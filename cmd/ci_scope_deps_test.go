@@ -72,3 +72,27 @@ func TestCIScopeE2ESkipsOnlyUnimportedTrees(t *testing.T) {
 		}
 	}
 }
+
+// web-demo.yml skips its push build for changes under pkg/ trees that
+// cmd/corral-wasm does not import. A tree that the wasm build starts to
+// import must leave that list, or a change there no longer builds the site
+// that CI publishes.
+func TestWebDemoSkipsOnlyUnimportedTrees(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", ".github", "workflows", "web-demo.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var dropped []string
+	for _, m := range regexp.MustCompile(`(?m)^\s*- "!pkg/([a-z0-9_-]+)/\*\*"$`).FindAllStringSubmatch(string(raw), -1) {
+		dropped = append(dropped, m[1])
+	}
+	if len(dropped) == 0 {
+		t.Fatal(`web-demo.yml: no "!pkg/<tree>/**" exclusions found; update this test's pattern`)
+	}
+	imported := importedPkgTrees(t, []string{"GOOS=js", "GOARCH=wasm"}, "./cmd/corral-wasm")
+	for _, tree := range dropped {
+		if imported[tree] {
+			t.Errorf(`web-demo.yml drops "!pkg/%s/**", but cmd/corral-wasm imports pkg/%s: delete the exclusion`, tree, tree)
+		}
+	}
+}
