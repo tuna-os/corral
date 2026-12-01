@@ -33,7 +33,7 @@ jobs:
       - uses: actions/setup-go@v7.1.0 # zizmor: ignore[cache-poisoning] keeps the Go build cache, job runs only on tag pushes
         with:
           go-version-file: go.mod
-      - uses: sigstore/cosign-installer@v4.1.3
+      - uses: sigstore/cosign-installer@v4.1.4
         with:
           cosign-release: v3.1.5
       - uses: anchore/sbom-action/download-syft@v0.24.4
