@@ -4,7 +4,9 @@ This document records the dependency chain, current implementation state, and ha
 
 ## Status Summary
 
-The VDI epic waits on hardware and media prerequisites (`#129` and `#132`). The core Phase 1 desktop pool primitives (`pkg/vdi` and `cmd/corral-vdi`) have landed, and so have the platform adapters that support them (`pkg/snapshot`, `pkg/export`, `pkg/lifecycle`, `pkg/schedule`, `pkg/doctor`). The unit tests in CI give them full coverage.
+Issue #69 closed on 2026-10-15. PR #593 made the self-service broker on persistent VM pools on KubeVirt Stable. The other VDI surfaces stay Preview until each has its own end-to-end test. [vdi.md](vdi.md) gives the level of each surface and its evidence.
+
+Issues #129 and #132 are also closed. The hardware and media limits below still apply. CI has no device for passthrough tests and no Windows media. This page keeps the dependency chain as a record.
 
 ## Hardware & Media Blockers
 
@@ -43,6 +45,6 @@ The VDI epic waits on hardware and media prerequisites (`#129` and `#132`). The 
 | `#229` | Protocol-aware one-click connect | Done; [docs/vdi.md](vdi.md#connect) |
 | `#230` | CT-backed ephemeral pools | Done (#520, #528, #530, #544, #557) |
 
-## Roadmap Recommendation
+## Epic Closure
 
-Keep issue `#69` tracked as an epic until the hardware/media blockers in `#129` and `#132` have a resolution. `pkg/vdi` remains active in the codebase for static pool creation and manual assignment.
+PR #593 closed issue #69. To promote a Preview surface to Stable, give it its own end-to-end test (see [vdi.md](vdi.md)). `pkg/vdi` stays active for static pool creation and manual assignment.

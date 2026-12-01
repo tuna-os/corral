@@ -1,6 +1,6 @@
 # Corral Roadmap
 
-**Last updated**: 2026-10-15 | **Maintainer**: tuna-os (hanthor) / architect agent
+**Last updated**: 2026-12-01 | **Maintainer**: tuna-os (hanthor) / architect agent
 
 ---
 
@@ -33,20 +33,23 @@ images on a KubeVirt cluster (`scripts/boot-gate.sh` in tunaOS).
 
 | Priority | Item | Tracking | Status |
 |----------|------|----------|--------|
-| P0 | Launch: Show HN and announcements (drafts in `docs/blog/`) | #423, #424, #425, #426 | 🟡 Drafts merged (#611); a person must post them |
+| — | Launch: Show HN and announcements (drafts in `docs/blog/`) | #423, #424, #425, #426 | ⚪ Not planned: triage closed all four issues on 2026-10-29 |
 | P3 | Dependency hygiene | #97 | 🟢 Ongoing (Renovate) |
 
 ---
 
 ## Roadmap (dependency order)
 
-Phases 1 to 3 are done (see the Done list). The launch remains. Each
-launch item has a draft in `docs/blog/` and a `ready-for-human` label.
+Phases 1 to 3 are done (see the Done list). Phase 4 is not planned.
 
 ### Phase 4: Launch and outreach
 
 The git history is clean (#264), v0.7.0 is public (#339), and tunaOS uses
 the gate (#431).
+
+On 2026-10-29, triage closed the four launch issues as not planned,
+because no maintainer asked for them. The drafts stay in `docs/blog/`. A
+maintainer can reopen an issue with the `approved-direction` label.
 
 | Item | Issue | Depends on |
 |------|-------|------------|
