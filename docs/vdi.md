@@ -6,8 +6,8 @@ each pool from clones of an already-built VM. `corral web` adds the Phase 2
 [self-service broker](#self-service-broker): an authenticated user claims,
 starts, connects to, and releases their own desktop without an admin. The
 broker takes back a desktop that its user left, with care.
-[Issue #69](https://github.com/tuna-os/corral/issues/69) tracks the VDI epic
-(see also [VDI Epic Status](vdi-epic-status.md)). What's here is real and cluster-tested:
+[Issue #69](https://github.com/tuna-os/corral/issues/69) tracked the VDI epic
+until it closed on 2026-10-15 (see also [VDI Epic Status](vdi-epic-status.md)). What's here is real and cluster-tested:
 create a pool, hand a member to a user, connect, release it, delete the pool.
 
 **Stability level** (see the [criteria](enterprise-readiness.md#stability-levels)):
@@ -417,6 +417,5 @@ When a golden VM asks for host devices or GPUs (via `gpus` or `hostDevices` in i
 
 None of this is a secret. See [RFC-0001](rfc/0001-vdi-plugin.md) for the
 full phased plan, and [docs/vdi-epic-status.md](vdi-epic-status.md) for the
-hardware gating and dependency chain. See
-[issue #69](https://github.com/tuna-os/corral/issues/69) for the work that
-the project tracks next.
+hardware gating and dependency chain. The level table at the top of this
+page names the surfaces that stay Preview.
