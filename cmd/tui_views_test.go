@@ -1021,8 +1021,14 @@ func TestTUIHardware_ScalesThroughTheBackendSizer(t *testing.T) {
 	f.Reset()
 	unchanged := newHWEditModel(kubeVM("web-prod"))
 	_ = unchanged.apply()
-	if len(f.Calls()) != 0 {
-		t.Errorf("an unchanged form still ran %v", f.Calls())
+	// A web metrics sampler started by another test can still use the
+	// package-level KubeVirt runner and issue `kubectl top`; that is not work
+	// the form started (#784).
+	for _, c := range f.Calls() {
+		if c.Name == "kubectl" && len(c.Args) > 0 && c.Args[0] == "top" {
+			continue
+		}
+		t.Errorf("an unchanged form still ran %v", c)
 	}
 
 	inc := newHWEditModel(types.VM{Name: "web", Backend: "incus", Context: "lab", CPU: 2, Mem: "4Gi"})
