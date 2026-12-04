@@ -1,7 +1,7 @@
 # Corral web UI image — runs `corral web` in-cluster.
 # Binaries are cross-compiled/downloaded into build/<arch>/ first (see CI).
 # BuildKit supplies TARGETARCH for each requested target platform.
-FROM docker.io/library/alpine:3.24
+FROM docker.io/library/alpine:3.25
 ARG TARGETARCH
 
 # qemu-img powers compressed qcow2 disk exports (the default raw.gz export
