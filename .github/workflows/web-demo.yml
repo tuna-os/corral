@@ -28,7 +28,6 @@ on:
       - "!pkg/schedule/**"
       - "!pkg/setup/**"
       - "!pkg/testenv/**"
-      - "!pkg/vdi/**"
       - "!pkg/vmtest/**"
   # A pull request builds the site only when it touches the demo itself, the
   # web client or the demo cluster. Other pkg/ changes are built by the push to

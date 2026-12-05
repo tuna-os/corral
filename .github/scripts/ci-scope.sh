@@ -35,12 +35,13 @@ else
             .github/scripts/ci-scope.sh | .github/workflows/ci.yml) select_all ;;
         esac
         # code: everything except prose and repository metadata. Other
-        # workflows have their own triggers and are not read by any test.
+        # workflows have their own triggers; web-demo.yml is read by cmd/ci_scope_deps_test.go.
         case "$f" in
             docs/backend-parity.md) hit[code]=1 ;;
             docs/* | *.md | *.mdx | .ste-budget | LICENSE | .github/CODEOWNERS | .github/ISSUE_TEMPLATE/* | \
                 .github/actionlint.yaml | .github/zizmor.yml | .github/workflows/actions.lock) ;;
-            .github/workflows/*) [ "$f" = .github/workflows/ci.yml ] && hit[code]=1 ;;
+            .github/workflows/ci.yml | .github/workflows/web-demo.yml) hit[code]=1 ;;
+            .github/workflows/*) ;;
             *) hit[code]=1 ;;
         esac
         # e2e: the filter e2e.yml used to carry.
