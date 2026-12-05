@@ -58,6 +58,12 @@ func handleCreateVM(w http.ResponseWriter, r *http.Request) {
 		errResp(w, http.StatusBadRequest, fmt.Errorf("name is required"))
 		return
 	}
+	// The new guest's name and namespace reach the command lines that
+	// create it (kubectl create ns, kubectl get vm, incus launch).
+	if optionValue(req.Name, req.Namespace) {
+		errResp(w, http.StatusBadRequest, errOptionValue)
+		return
+	}
 	ns := req.Namespace
 	if ns == "" {
 		ns = kubevirt.DefaultNamespace

@@ -207,6 +207,11 @@ func requireConsole(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
+		// A desktop holder is authorized for the broker's own context only.
+		if r.URL.Query().Get("context") != "" {
+			errResp(w, http.StatusForbidden, errReadOnly(callerOrAnonymous(r)))
+			return
+		}
 		if b := vdiBroker; b != nil {
 			login, _ := caller(r)
 			holds, err := b.HoldsMember(login, r.PathValue("ns"), r.PathValue("name"))

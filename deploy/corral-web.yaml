@@ -301,3 +301,34 @@ spec:
   tls:
     - hosts:
         - corral
+---
+# Only the Tailscale proxies may reach corral-web. The identity headers are
+# trusted because every request comes through them (ADR-0003); without this
+# policy any pod or guest on the cluster network could reach the Service.
+# Needs a CNI that enforces NetworkPolicy.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: corral-web-only-from-proxy
+  namespace: corral
+spec:
+  podSelector:
+    matchLabels:
+      app: corral-web
+  policyTypes:
+    - Ingress
+  ingress:
+    # The Tailscale operator's Ingress proxy pods.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: tailscale
+      ports:
+        - port: 8006
+    # The operator-less proxy from deploy/corral-web-tailscale-proxy.yaml.
+    - from:
+        - podSelector:
+            matchLabels:
+              app: corral-web-tailscale
+      ports:
+        - port: 8006

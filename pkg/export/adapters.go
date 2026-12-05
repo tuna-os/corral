@@ -58,7 +58,7 @@ func (k KubeVirt) Export(ctx context.Context, req Request, progress ProgressFunc
 			return Result{}, err
 		}
 		progress.report("converting to qcow2", 0, 0)
-		if out, err := runner.Run(qemuImg(), "convert", "-O", "qcow2", "-c", raw, req.Dest); err != nil {
+		if out, err := runner.Run(qemuImg(), "convert", "-f", "raw", "-O", "qcow2", "-c", raw, req.Dest); err != nil {
 			return Result{}, fmt.Errorf("qemu-img convert: %s", commandError(out, err))
 		}
 	} else if _, err := client.Export(req.Ref.Name, "", req.Dest); err != nil {
@@ -107,7 +107,7 @@ func (q QEMU) Export(ctx context.Context, req Request, progress ProgressFunc) (R
 	// qemu-img reports no incremental progress, but it can say how large the
 	// uncompressed disk is — enough for a caller to show a meaningful total
 	// rather than a spinner with no scale.
-	progress.report("converting disk", 0, virtualSize(disk))
+	progress.report("converting disk", 0, virtualSize(disk, ""))
 	args := []string{"convert", "-O", "qcow2", "-c", disk, req.Dest}
 	if format == RawGz {
 		// qemu-img has no gzip output, so raw first and compress after.
@@ -194,7 +194,7 @@ func (l Libvirt) Export(ctx context.Context, req Request, progress ProgressFunc)
 		return Result{}, err
 	}
 
-	progress.report("converting disk", 0, virtualSize(disk))
+	progress.report("converting disk", 0, virtualSize(disk, ""))
 	target := "qcow2"
 	out := req.Dest
 	if format == RawGz {
@@ -341,8 +341,8 @@ func (i Incus) exportDisk(ctx context.Context, req Request, remote string, consi
 		return Result{}, err
 	}
 
-	progress.report("converting disk", 0, virtualSize(raw))
-	if out, err := runner.Run(qemuImg(), "convert", "-O", "qcow2", "-c", raw, req.Dest); err != nil {
+	progress.report("converting disk", 0, virtualSize(raw, "raw"))
+	if out, err := runner.Run(qemuImg(), "convert", "-f", "raw", "-O", "qcow2", "-c", raw, req.Dest); err != nil {
 		return Result{}, fmt.Errorf("qemu-img convert: %s", commandError(out, err))
 	}
 	return finish(req.Dest, Qcow2, consistency)
@@ -498,8 +498,8 @@ func (p PVE) Export(ctx context.Context, req Request, progress ProgressFunc) (Re
 		defer os.Remove(dest)
 	}
 
-	progress.report("converting disk", 0, virtualSize(raw))
-	args := []string{"convert", "-O", target}
+	progress.report("converting disk", 0, virtualSize(raw, "raw"))
+	args := []string{"convert", "-f", "raw", "-O", target}
 	if target == "qcow2" {
 		args = append(args, "-c")
 	}
@@ -636,8 +636,14 @@ type diskInfo struct {
 }
 
 // virtualSize reports a disk's uncompressed size, or 0 when qemu-img won't say.
-func virtualSize(path string) int64 {
-	out, err := runner.Run(qemuImg(), "info", "--output=json", path)
+// format names the image format when the caller knows it, so qemu-img does
+// not guess it from the file's content.
+func virtualSize(path, format string) int64 {
+	args := []string{"info", "--output=json"}
+	if format != "" {
+		args = append(args, "-f", format)
+	}
+	out, err := runner.Run(qemuImg(), append(args, path)...)
 	if err != nil {
 		return 0
 	}
@@ -807,7 +813,7 @@ func (v VSphere) Export(ctx context.Context, req Request, progress ProgressFunc)
 		return Result{}, err
 	}
 
-	progress.report("converting disk", 0, virtualSize(vmdk))
+	progress.report("converting disk", 0, virtualSize(vmdk, ""))
 	if format == RawGz {
 		raw := req.Dest + ".raw"
 		defer func() { _ = os.Remove(raw) }()
