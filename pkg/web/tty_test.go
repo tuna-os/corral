@@ -11,10 +11,12 @@ package web
 // the echo cannot observe a half-started process.
 
 import (
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"golang.org/x/net/websocket"
@@ -104,15 +106,29 @@ func TestTTYBridge_ProxiesIncusExec(t *testing.T) {
 	if _, err := ws.Write([]byte("hello\n")); err != nil {
 		t.Fatalf("ws.Write: %v", err)
 	}
-	buf := make([]byte, 256)
+	// The pty may hand the echo over in several chunks (the first read has
+	// returned just "h"), so keep reading until the text has arrived.
 	_ = ws.SetReadDeadline(time.Now().Add(5 * time.Second))
-	n, err := ws.Read(buf)
+	got, err := readUntilContains(ws, "hello")
 	if err != nil {
-		t.Fatalf("ws.Read: %v", err)
+		t.Fatalf("ws.Read: %v (got so far %q)", err, got)
 	}
-	if got := string(buf[:n]); !strings.Contains(got, "hello") {
-		t.Errorf("ws got %q, want it to contain the shell output", got)
+}
+
+// readUntilContains reads from r until the accumulated output contains want,
+// returning what it read. It stops with the read error (typically the
+// deadline) when want has not arrived.
+func readUntilContains(r io.Reader, want string) (string, error) {
+	var acc strings.Builder
+	buf := make([]byte, 256)
+	for !strings.Contains(acc.String(), want) {
+		n, err := r.Read(buf)
+		acc.Write(buf[:n])
+		if err != nil && !strings.Contains(acc.String(), want) {
+			return acc.String(), err
+		}
 	}
+	return acc.String(), nil
 }
 
 // pollArgv waits for the stub to record its argv, proving the server spawned
@@ -128,5 +144,17 @@ func pollArgv(t *testing.T, log string) string {
 			t.Fatal("timed out waiting for the console command to start")
 		}
 		time.Sleep(10 * time.Millisecond)
+	}
+}
+
+func TestReadUntilContains_SpansChunks(t *testing.T) {
+	// One byte per Read is the "h" then "ello" delivery the pty produced in CI.
+	got, err := readUntilContains(iotest.OneByteReader(strings.NewReader("hello\r\n")), "hello")
+	if err != nil || !strings.Contains(got, "hello") {
+		t.Fatalf("got %q, %v; want output containing hello", got, err)
+	}
+	got, err = readUntilContains(strings.NewReader("hel"), "hello")
+	if err == nil {
+		t.Fatalf("got %q with no error; want the read error when the text never arrives", got)
 	}
 }
