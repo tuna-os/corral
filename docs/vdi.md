@@ -248,7 +248,7 @@ Without a broker, a Lease expires if nobody renews it for an hour, as
 before.
 
 An expired claim still protects the desktop. Corral does not give the member
-to a second user, because nothing stopped or recreated it: the VM can still
+to a second user, because nothing stopped or recreated it. The VM can still
 run the session of the holder. The holder claims the pool again to renew
 the claim. To give the member to a different user, release it first, with
 `corral vdi unassign`.
