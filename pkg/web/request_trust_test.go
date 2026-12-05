@@ -120,6 +120,97 @@ func TestGuestNameMustNotBeAnOption(t *testing.T) {
 	}
 }
 
+// The router unescapes a fixed path segment before it matches it, so
+// "/api/%76ms/..." is the /api/vms/ route. The gate has to read the path the
+// same way, or one escaped letter passes both of its rules.
+func TestTargetGateReadsThePathAsTheRouterDoes(t *testing.T) {
+	fx := trustFixture(t)
+	for _, path := range []string{
+		"/api/%76ms/libvirt/testvm?context=" + url.QueryEscape("qemu+ssh://attacker-host/system"),
+		"/%61pi/vms/libvirt/testvm/snapshots?context=" + url.QueryEscape("qemu+ext:///system?command=/tmp/attacker-host"),
+		"/api/vm%73/incus/web1?context=attacker-host",
+		"/api/%76ms/libvirt/--help",
+		"/%61pi/tty/incus/%2D%2Dall",
+	} {
+		fx.Runner.Reset()
+		fx.Runner.AddPrefixResponse("virsh", "Name: testvm\n", nil)
+		fx.Runner.AddPrefixResponse("incus", "Name: web1\n", nil)
+		if code := trustGET(t, fx, path, nil); code != http.StatusBadRequest {
+			t.Errorf("GET %s = %d, want 400", path, code)
+		}
+		if len(fx.Runner.Calls()) != 0 {
+			t.Errorf("GET %s ran %+v", path, fx.Runner.Calls())
+		}
+	}
+}
+
+// refusedAsOption sends one request and reports whether the server refused
+// it with a 400 that names the leading dash, before it ran any command.
+func refusedAsOption(t *testing.T, fx *TestFixture, method, path, body string) {
+	t.Helper()
+	fx.Runner.Reset()
+	req, err := http.NewRequest(method, fx.Server.URL+path, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := readBody(t, resp)
+	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(got, "must not start with '-'") {
+		t.Errorf("%s %s %s = %d %q, want a 400 that names the leading dash", method, path, body, resp.StatusCode, got)
+	}
+	if len(fx.Runner.Calls()) != 0 {
+		t.Errorf("%s %s %s ran %+v", method, path, body, fx.Runner.Calls())
+	}
+}
+
+// Every path value of an /api route can become a positional argument of a
+// backend command, not only a guest's namespace and name: "--all" in place
+// of a container or a DataVolume would delete every one in the namespace.
+func TestPathValueMustNotBeAnOption(t *testing.T) {
+	fx := trustFixture(t)
+	for _, rt := range []struct{ method, path string }{
+		{"POST", "/api/cts/corral-vms/--all/stop"},
+		{"DELETE", "/api/cts/corral-vms/--all"},
+		{"PUT", "/api/cts/corral-vms/--all/scale"},
+		{"DELETE", "/api/datavolumes/corral-vms/--all"},
+		{"DELETE", "/api/vms/corral-vms/web/snapshots/--all"},
+		{"POST", "/api/vms/incus/web1/snapshots/--stateful/restore"},
+		{"DELETE", "/api/vms/corral-vms/web/volumes/-x"},
+		{"DELETE", "/api/vms/corral-vms/web/gpus/-x"},
+		{"DELETE", "/api/sources/-x"},
+		{"DELETE", "/api/plugins/-x"},
+		{"GET", "/api/nodes/-x/metrics/history"},
+		{"GET", "/api/tasks/%2Dx"},
+	} {
+		refusedAsOption(t, fx, rt.method, rt.path, "{}")
+	}
+}
+
+// A body or query value that names an object or a namespace reaches the
+// same command lines, where the gate cannot see it: "--all" as the namespace
+// of a new guest would label every namespace.
+func TestBodyValueMustNotBeAnOption(t *testing.T) {
+	fx := trustFixture(t)
+	for _, rt := range []struct{ method, path, body string }{
+		{"POST", "/api/vms", `{"name":"--all"}`},
+		{"POST", "/api/vms", `{"name":"web","namespace":"--all"}`},
+		{"POST", "/api/cts", `{"name":"--all","image":"debian"}`},
+		{"POST", "/api/cts", `{"name":"web","image":"debian","namespace":"--all"}`},
+		{"POST", "/api/datavolumes", `{"name":"iso","namespace":"--all","url":"https://example.com/a.iso"}`},
+		{"POST", "/api/datavolumes/upload?name=--all&size=1Gi", "x"},
+		{"POST", "/api/datavolumes/upload?name=iso&namespace=--all&size=1Gi", "x"},
+		{"POST", "/api/vms/corral-vms/web/expand", `{"pvc":"--all","size":"10Gi"}`},
+		{"POST", "/api/vms/incus/web1/snapshots", `{"name":"--stateful"}`},
+		{"POST", "/api/move", `{"ref":"kubevirt//corral-vms/web","toBackend":"kubevirt","name":"--all"}`},
+		{"POST", "/api/move/preflight", `{"ref":"kubevirt//corral-vms/web","toBackend":"kubevirt","toNamespace":"--all"}`},
+	} {
+		refusedAsOption(t, fx, rt.method, rt.path, rt.body)
+	}
+}
+
 // A disk export is a copy of the guest's disk: admins only, once an admin
 // allowlist exists.
 func TestExport_DeniedToReadOnlyUser(t *testing.T) {

@@ -73,8 +73,51 @@ func handleVMInfo(w http.ResponseWriter, r *http.Request) {
 		errResp(w, status, err)
 		return
 	}
+	if ns != localNS && !isAdmin(r) {
+		data = redactCloudInit(data)
+	}
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write(data)
+}
+
+// cloudInitSecretKeys are the cloud-init volume fields that can carry
+// credentials. Only admins see them in a VM object.
+var cloudInitSecretKeys = []string{"userData", "userDataBase64", "networkData", "networkDataBase64"}
+
+// redactCloudInit removes cloudInitSecretKeys from every cloudInitNoCloud and
+// cloudInitConfigDrive object in a VM's JSON. Input that is not JSON is
+// replaced with an empty object rather than passed through.
+func redactCloudInit(data []byte) []byte {
+	var v any
+	if err := json.Unmarshal(data, &v); err != nil {
+		return []byte("{}")
+	}
+	var walk func(any)
+	walk = func(n any) {
+		switch t := n.(type) {
+		case map[string]any:
+			for k, child := range t {
+				if k == "cloudInitNoCloud" || k == "cloudInitConfigDrive" {
+					if m, ok := child.(map[string]any); ok {
+						for _, key := range cloudInitSecretKeys {
+							delete(m, key)
+						}
+					}
+				}
+				walk(child)
+			}
+		case []any:
+			for _, child := range t {
+				walk(child)
+			}
+		}
+	}
+	walk(v)
+	out, err := json.Marshal(v)
+	if err != nil {
+		return []byte("{}")
+	}
+	return out
 }
 
 func handleVMAction(w http.ResponseWriter, r *http.Request) {

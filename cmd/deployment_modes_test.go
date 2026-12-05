@@ -178,6 +178,33 @@ func TestTailscaleIngressManifest(t *testing.T) {
 		t.Errorf("found %d Ingress docs, want exactly 1 (no second path)", ingresses)
 	}
 
+	// The Service is a second path unless a NetworkPolicy keeps it to the
+	// Tailscale proxies.
+	policies := 0
+	for _, doc := range docs {
+		if kind, _ := doc["kind"].(string); kind != "NetworkPolicy" {
+			continue
+		}
+		spec, _ := doc["spec"].(map[string]any)
+		sel, _ := spec["podSelector"].(map[string]any)
+		labels, _ := sel["matchLabels"].(map[string]any)
+		if labels["app"] != "corral-web" {
+			continue
+		}
+		policies++
+		types, _ := spec["policyTypes"].([]any)
+		if len(types) != 1 || types[0] != "Ingress" {
+			t.Errorf("NetworkPolicy policyTypes = %v, want [Ingress]", types)
+		}
+		rules, _ := spec["ingress"].([]any)
+		if len(rules) != 2 {
+			t.Errorf("NetworkPolicy has %d ingress rules, want 2 (the two proxies)", len(rules))
+		}
+	}
+	if policies != 1 {
+		t.Errorf("found %d NetworkPolicy docs for app=corral-web, want 1", policies)
+	}
+
 	// The probes supervisors rely on must stay wired.
 	text, err := os.ReadFile(filepath.Join("..", "deploy", "corral-web.yaml"))
 	if err != nil {

@@ -1,27 +1,34 @@
 package web
 
 import (
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/tuna-os/corral/pkg/config"
 )
 
-// targetRoutePrefixes are the routes whose first two path segments name a
+// targetRoutes are the /api routes whose next two path segments name a
 // guest: {ns}/{name}. Their handlers hand both segments, and for libvirt and
 // Incus the ?context= value, to backend command lines. The /console/ HTML
 // page runs no command and validates its own segments; the console
 // WebSocket it opens is covered here.
-var targetRoutePrefixes = []string{"/api/vms/", "/api/vnc/", "/api/tty/", "/api/rdp/"}
+var targetRoutes = []string{"vms", "vnc", "tty", "rdp"}
 
-// targetGate refuses a guest route whose request values would choose more
-// than the guest. Two rules:
+// targetGate refuses a request whose values would choose more than the
+// object the route names. Two rules:
 //
-//   - The namespace and name must not start with "-": they reach virsh,
-//     incus, kubectl and virtctl as positional arguments, where a leading
-//     dash is read as an option.
+//   - No path value of an /api route may start with "-". Handlers hand these
+//     values (a namespace, a guest, a container, a DataVolume, a snapshot) to
+//     virsh, incus, kubectl, virtctl and VBoxManage as positional arguments,
+//     where a leading dash is read as an option: "--all" in place of a name
+//     would make one delete act on every object of the namespace. The rule
+//     reads the path, not the route table, so a new route is covered when it
+//     is added.
 //   - For the libvirt and Incus namespaces, ?context= is a connection URI or
 //     remote, not a name. It must be one the operator configured: the
 //     server's default, or the context of a configured context of that
@@ -31,21 +38,27 @@ var targetRoutePrefixes = []string{"/api/vms/", "/api/vnc/", "/api/tty/", "/api/
 // It runs on every method, because GET routes reach these backends too.
 func targetGate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		ns, name, ok := targetSegments(r)
-		if !ok {
+		segments := routeSegments(r)
+		if segments[0] != "api" {
 			next.ServeHTTP(w, r)
 			return
 		}
-		if strings.HasPrefix(ns, "-") || strings.HasPrefix(name, "-") {
-			errResp(w, http.StatusBadRequest, fmt.Errorf("a namespace or name must not start with '-'"))
-			return
+		for _, value := range segments[1:] {
+			if strings.HasPrefix(value, "-") {
+				errResp(w, http.StatusBadRequest, fmt.Errorf("a path value must not start with '-'"))
+				return
+			}
 		}
 		backend := ""
-		switch ns {
+		switch ns, _ := targetNamespace(segments); ns {
 		case "libvirt", "incus":
 			backend = ns
 		default:
 			next.ServeHTTP(w, r)
+			return
+		}
+		if len(segments) > 3 && !guestNamePattern.MatchString(segments[3]) {
+			errResp(w, http.StatusBadRequest, fmt.Errorf("invalid %s guest name", backend))
 			return
 		}
 		values := r.URL.Query()["context"]
@@ -61,27 +74,48 @@ func targetGate(next http.Handler) http.Handler {
 	})
 }
 
-// targetSegments returns the {ns} and {name} segments of a guest route,
-// unescaped the way the route table unescapes them.
-func targetSegments(r *http.Request) (ns, name string, ok bool) {
-	p := r.URL.EscapedPath()
-	for _, prefix := range targetRoutePrefixes {
-		rest, found := strings.CutPrefix(p, prefix)
-		if !found {
-			continue
+// routeSegments returns the segments of the request path as the route table
+// reads them: split at "/" first, then unescaped one by one. The router
+// matches a fixed segment in its unescaped form, so "/api/%76ms/libvirt/x" is
+// the /api/vms/ route. A rule that compared the escaped path with "/api/vms/"
+// would let that request pass.
+func routeSegments(r *http.Request) []string {
+	segments := strings.Split(strings.TrimPrefix(r.URL.EscapedPath(), "/"), "/")
+	for i, segment := range segments {
+		if value, err := url.PathUnescape(segment); err == nil {
+			segments[i] = value
 		}
-		parts := strings.SplitN(rest, "/", 3)
-		if len(parts) < 2 {
-			return "", "", false
-		}
-		ns, err1 := url.PathUnescape(parts[0])
-		name, err2 := url.PathUnescape(parts[1])
-		if err1 != nil || err2 != nil {
-			return "", "", false
-		}
-		return ns, name, true
 	}
-	return "", "", false
+	return segments
+}
+
+// targetNamespace returns the {ns} segment of a guest route.
+func targetNamespace(segments []string) (ns string, ok bool) {
+	if len(segments) < 4 || segments[0] != "api" || !slices.Contains(targetRoutes, segments[1]) {
+		return "", false
+	}
+	return segments[2], true
+}
+
+// guestNamePattern is what a libvirt domain or Incus instance name may look
+// like. The name reaches backend command lines and Incus API paths, so a
+// value with "/", "?" or "&" must not pass.
+var guestNamePattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+
+// errOptionValue answers a body or query value that optionValue refuses.
+var errOptionValue = errors.New("a name or a namespace must not start with '-'")
+
+// optionValue reports whether one of values starts with "-". targetGate
+// reads the path only, so a handler asks this about each body or query
+// value that names an object or a namespace: those values reach the same
+// command lines as path values do.
+func optionValue(values ...string) bool {
+	for _, value := range values {
+		if strings.HasPrefix(value, "-") {
+			return true
+		}
+	}
+	return false
 }
 
 // allowedBackendContext reports whether value is a libvirt URI or Incus

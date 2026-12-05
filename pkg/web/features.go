@@ -265,6 +265,11 @@ func handleExpand(w http.ResponseWriter, r *http.Request) {
 		errResp(w, http.StatusBadRequest, fmt.Errorf("pvc and size are required"))
 		return
 	}
+	// kubectl patch takes the pvc as a positional argument.
+	if optionValue(b.PVC) {
+		errResp(w, http.StatusBadRequest, errOptionValue)
+		return
+	}
 	done := taskBegin(requestUser(r), "expand disk", ns+"/"+b.PVC)
 	if err := kubeClient(r, ns).ExpandDisk(b.PVC, b.Size); err != nil {
 		done(err)
@@ -342,6 +347,11 @@ func handleCreateSnapshot(w http.ResponseWriter, r *http.Request) {
 		Name string `json:"name"`
 	}
 	json.NewDecoder(r.Body).Decode(&b)
+	// incus and VBoxManage take the name as a positional argument.
+	if optionValue(b.Name) {
+		errResp(w, http.StatusBadRequest, errOptionValue)
+		return
+	}
 	adapter, err := snapshot.For(ref)
 	if err != nil {
 		snapshotError(w, err)
@@ -680,6 +690,12 @@ func handleImportDataVolume(w http.ResponseWriter, r *http.Request) {
 		errResp(w, http.StatusBadRequest, fmt.Errorf("name and url are required"))
 		return
 	}
+	// kubectl create and kubectl label take the namespace as a positional
+	// argument (kubevirt.EnsureNamespace).
+	if optionValue(b.Name, b.Namespace) {
+		errResp(w, http.StatusBadRequest, errOptionValue)
+		return
+	}
 	done := taskBegin(requestUser(r), "import image", b.Namespace+"/"+b.Name)
 	if err := kubevirt.ImportDataVolume(b.Name, b.Namespace, b.URL, b.Size); err != nil {
 		done(err)
@@ -704,6 +720,11 @@ func handleUploadDataVolume(w http.ResponseWriter, r *http.Request) {
 	sc := r.URL.Query().Get("storageClass")
 	if name == "" || size == "" {
 		errResp(w, http.StatusBadRequest, fmt.Errorf("name and size are required"))
+		return
+	}
+	// virtctl image-upload takes the name as a positional argument.
+	if optionValue(name, ns) {
+		errResp(w, http.StatusBadRequest, errOptionValue)
 		return
 	}
 	if ns == "" {
