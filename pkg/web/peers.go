@@ -262,6 +262,12 @@ func peerGate(next http.Handler) http.Handler {
 			errResp(w, http.StatusBadRequest, fmt.Errorf("invalid Corral peer target"))
 			return
 		}
+		// The relay carries the peer token, so the route table's admin-only
+		// checks must be applied here before the request leaves.
+		if isDiskExport(r) && !isAdmin(r) {
+			errResp(w, http.StatusForbidden, errReadOnly(callerOrAnonymous(r)))
+			return
+		}
 		proxyPeerVM(w, r, peer, remoteNS)
 	})
 }

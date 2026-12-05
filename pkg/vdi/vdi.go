@@ -656,12 +656,10 @@ func claimVM(namespace, pool, identity string) (string, bool, error) {
 	})
 	for _, v := range items {
 		if assignedTo := assignedIdentity(v); assignedTo != "" && assignedTo != identity {
-			// Legacy Phase 1 labels have no ownership primitive and must not
-			// be stolen. A member with an expired Lease, however, is reclaimable.
-			current, leaseErr := readLease(namespace, leaseName(v.Metadata.Name))
-			if leaseErr != nil || !leaseExpired(current, time.Now().UTC()) {
-				continue
-			}
+			// The member is another identity's until a release ends that
+			// claim. This holds for a legacy Phase 1 label with no Lease
+			// and for a Lease that expired: see acquireLease.
+			continue
 		}
 		name := v.Metadata.Name
 		acquired, claimErr := acquireLease(namespace, pool, name, identity)

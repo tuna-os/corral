@@ -29,8 +29,9 @@ type middleware func(http.Handler) http.Handler
 //     and mutations from non-admins, except the VDI self-service routes,
 //     which authorize against the desktop's owner (selfServiceMutation).
 //     It also refuses cross-origin mutations and disk exports.
-//  4. targetGate refuses guest routes whose name, namespace or libvirt/Incus
-//     context would choose more than a configured guest.
+//  4. targetGate refuses a path value that a backend command would read as
+//     an option, and guest routes whose libvirt/Incus context would choose
+//     more than a configured guest.
 //  5. activityTracker records accepted, non-machinery requests as activity.
 //  6. peerGate proxies VM subresources on a peer Corral before the route
 //     table can resolve them against a local backend.
