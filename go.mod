@@ -21,8 +21,8 @@ require (
 	// vSphere backend (RFC-0003): github.com/vmware/govmomi v0.56.0 (Apache-2.0, latest stable;
 	// VMware's supported SDK for https://<vc>/sdk/vim25). Fixtures run against govmomi/simulator.
 	github.com/vmware/govmomi v0.56.2
-	golang.org/x/crypto v0.59.0 // GO-2026-5932: openpgp subpackage is unmaintained/unfixable; this repo only uses x/crypto/bcrypt (cmd/corral-auth), openpgp is not imported — see #193
-	golang.org/x/net v0.63.0
+	golang.org/x/crypto v0.60.0 // GO-2026-5932: openpgp subpackage is unmaintained/unfixable; this repo only uses x/crypto/bcrypt (cmd/corral-auth), openpgp is not imported — see #193
+	golang.org/x/net v0.64.0
 	golang.org/x/oauth2 v0.38.0
 	golang.org/x/sys v0.50.0
 	golang.org/x/term v0.48.0
