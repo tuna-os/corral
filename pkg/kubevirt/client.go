@@ -118,43 +118,15 @@ func (c *Client) baseRunner() shell.Runner {
 // defaultClientRunner is a package-level runner override for tests.
 // Set it to intercept all client calls without modifying each NewClient call site.
 var defaultClientRunner shell.Runner
-var contextScopeMu sync.Mutex
 
 // SetDefaultRunner overrides the runner for all kubevirt clients (for unit tests).
 func SetDefaultRunner(r shell.Runner) { defaultClientRunner = r }
 
-// WithContext scopes package-level create helpers (Apply, image import,
-// proxy creation) to one kubeconfig context. Client lifecycle methods already
-// carry their own runner; this bridge keeps the older manifest pipeline safe
-// until all package-level helpers become methods.
-func WithContext(context string, fn func() error) error {
-	if context == "" {
-		return fn()
-	}
-	contextScopeMu.Lock()
-	defer contextScopeMu.Unlock()
-	runnerMu.Lock()
-	oldApply, oldPackage := applyRunner, defaultPackageRunner
-	bound := shell.WithKubeContext(shell.DefaultKubectl, context)
-	applyRunner, defaultPackageRunner = bound, bound
-	runnerMu.Unlock()
-	defer func() {
-		runnerMu.Lock()
-		applyRunner, defaultPackageRunner = oldApply, oldPackage
-		runnerMu.Unlock()
-	}()
-	return fn()
-}
-
+// CreateVMInContext provisions a VM in context and returns its generated
+// cloud-init password. The package-level CreateVM stays on the default
+// context; this is the context-bound form used by the web server.
 func CreateVMInContext(opts types.CreateOpts, context string) (password string, err error) {
-	err = WithContext(context, func() error {
-		if inner := CreateVM(opts); inner != nil {
-			return inner
-		}
-		password = LastPassword
-		return nil
-	})
-	return password, err
+	return InContext(context).CreateVM(opts)
 }
 
 // DefaultNamespace is the default namespace for KubeVirt VMs. Override with
@@ -174,7 +146,14 @@ func defaultNamespace() string {
 // local QEMU otherwise — so one command works in both places. Cheap enough to
 // call inline (a single cached kubectl get with a short timeout).
 func Reachable() bool {
-	_, err := getPackageRunner().Run("kubectl", "get", "kubevirt",
+	return Kube{}.Reachable()
+}
+
+// Reachable reports whether a KubeVirt-capable cluster is usable right now in
+// this Kube's scope: the kubeconfig points somewhere the API answers AND
+// KubeVirt is installed.
+func (k Kube) Reachable() bool {
+	_, err := k.runPkg("kubectl", "get", "kubevirt",
 		"-A", "--request-timeout=5s", "-o", "name")
 	return err == nil
 }
@@ -182,11 +161,15 @@ func Reachable() bool {
 // EnsureNamespace creates the namespace if it doesn't exist and labels it
 // for privileged pods (needed by the bootc builder Job).
 func EnsureNamespace(ns string) {
+	Kube{}.EnsureNamespace(ns)
+}
+
+func (k Kube) EnsureNamespace(ns string) {
 	if ns == "" {
 		ns = DefaultNamespace
 	}
-	runPkg("kubectl", "create", "ns", ns) // no-op if it exists
-	runPkg("kubectl", "label", "ns", ns,
+	_, _ = k.runPkg("kubectl", "create", "ns", ns) // no-op if it exists
+	_, _ = k.runPkg("kubectl", "label", "ns", ns,
 		"pod-security.kubernetes.io/enforce=privileged", "--overwrite")
 }
 
@@ -221,7 +204,12 @@ func (c *Client) VMExists(name string) bool {
 
 // DataVolumeStatus returns the import progress for a VM's ISO DataVolume.
 func DataVolumeStatus(name, ns string) string {
-	return dataVolumeStatus(getPackageRunner(), name, ns)
+	return Kube{}.DataVolumeStatus(name, ns)
+}
+
+// DataVolumeStatus is the context-bound form of the package-level helper.
+func (k Kube) DataVolumeStatus(name, ns string) string {
+	return dataVolumeStatus(k.packageRunner(), name, ns)
 }
 func dataVolumeStatus(r shell.Runner, name, ns string) string {
 	out, err := r.Run("kubectl", "get", "datavolume", name+"-iso", "-n", ns, "-o", "json")
@@ -749,24 +737,30 @@ func (c *Client) ensureVirtctl() (string, error) {
 	return path, nil
 }
 
-// Apply marshals a manifest object and pipes it to kubectl apply.
+// Apply marshals a manifest object and pipes it to kubectl apply in the
+// default context.
 func Apply(obj map[string]any) error {
-	data, err := json.Marshal(obj)
-	if err != nil {
-		return err
-	}
-	return applyManifest(string(data))
+	return Kube{}.Apply(obj)
 }
 
 // CreateVM provisions the namespace, disks, and VirtualMachine described by opts.
 // Used by both the CLI create command and the web UI.
 func CreateVM(opts types.CreateOpts) error {
+	password, err := Kube{}.CreateVM(opts)
+	LastPassword = password
+	return err
+}
+
+// CreateVM is the context-bound form of the package-level helper. It returns
+// the generated cloud-init password directly instead of publishing it in the
+// process-global LastPassword.
+func (k Kube) CreateVM(opts types.CreateOpts) (string, error) {
 	ns := opts.Namespace
 	if ns == "" {
 		ns = DefaultNamespace
 		opts.Namespace = ns
 	}
-	EnsureNamespace(ns)
+	k.EnsureNamespace(ns)
 
 	name := opts.Name
 	hasISO := opts.ISO != ""
@@ -779,51 +773,51 @@ func CreateVM(opts types.CreateOpts) error {
 	}
 	sc := opts.StorageClass
 	if sc == "" {
-		sc = PreferredStorageClass()
+		sc = k.PreferredStorageClass()
 	}
 
 	if hasISO {
-		if err := Apply(labelForVM(GenerateDataVolume(name+"-iso", ns, opts.ISO, DetectISOSize(opts.ISO)), name)); err != nil {
-			return fmt.Errorf("creating ISO DataVolume: %w", err)
+		if err := k.Apply(labelForVM(GenerateDataVolume(name+"-iso", ns, opts.ISO, DetectISOSize(opts.ISO)), name)); err != nil {
+			return "", fmt.Errorf("creating ISO DataVolume: %w", err)
 		}
 		fmt.Fprintf(os.Stderr, "ISO DataVolume: %s-iso (importing from %s)\n", name, opts.ISO)
-		if err := Apply(labelForVM(GeneratePVCWithClass(name+"-disk", ns, diskSize, sc), name)); err != nil {
-			return fmt.Errorf("creating boot PVC: %w", err)
+		if err := k.Apply(labelForVM(GeneratePVCWithClass(name+"-disk", ns, diskSize, sc), name)); err != nil {
+			return "", fmt.Errorf("creating boot PVC: %w", err)
 		}
 		fmt.Fprintf(os.Stderr, "Boot PVC: %s-disk (%s)\n", name, diskSize)
 	} else if hasImport {
 		// CDI imports the qcow2/raw image straight into the boot disk PVC.
-		if err := Apply(labelForVM(GenerateBootDataVolume(name+"-disk", ns, opts.ImportURL, diskSize, sc), name)); err != nil {
-			return fmt.Errorf("creating import DataVolume: %w", err)
+		if err := k.Apply(labelForVM(GenerateBootDataVolume(name+"-disk", ns, opts.ImportURL, diskSize, sc), name)); err != nil {
+			return "", fmt.Errorf("creating import DataVolume: %w", err)
 		}
 		fmt.Fprintf(os.Stderr, "Importing %s → %s-disk (%s)\n", opts.ImportURL, name, diskSize)
 	} else if hasContainer && opts.Disk != "" {
-		if err := Apply(labelForVM(GeneratePVCWithClass(name+"-data", ns, opts.Disk, sc), name)); err != nil {
-			return fmt.Errorf("creating data PVC: %w", err)
+		if err := k.Apply(labelForVM(GeneratePVCWithClass(name+"-data", ns, opts.Disk, sc), name)); err != nil {
+			return "", fmt.Errorf("creating data PVC: %w", err)
 		}
 	} else if !hasPVC && !hasContainer {
-		if err := Apply(labelForVM(GeneratePVCWithClass(name+"-disk", ns, diskSize, sc), name)); err != nil {
-			return fmt.Errorf("creating boot PVC: %w", err)
+		if err := k.Apply(labelForVM(GeneratePVCWithClass(name+"-disk", ns, diskSize, sc), name)); err != nil {
+			return "", fmt.Errorf("creating boot PVC: %w", err)
 		}
 	}
 
-	vm := GenerateVM(opts)
+	vm, password := generateVM(opts)
 
 	// KubeVirt limits inline cloud-init userData to 2048 bytes.  When
 	// provisioning scripts (from Lima --file) exceed that, store the
 	// userData in a Secret and reference it via userDataSecretRef.
 	if userData, ok := extractUserData(volumesFromVM(vm)); ok && len(userData) > 2048 {
 		secretName := name + "-cloudinit"
-		if err := createCloudInitSecret(secretName, ns, name, userData); err != nil {
-			return fmt.Errorf("creating cloud-init Secret: %w", err)
+		if err := k.createCloudInitSecret(secretName, ns, name, userData); err != nil {
+			return "", fmt.Errorf("creating cloud-init Secret: %w", err)
 		}
 		replaceUserDataWithSecret(volumesFromVM(vm), secretName)
 	}
 
-	if err := Apply(vm); err != nil {
-		return fmt.Errorf("creating VM: %w", err)
+	if err := k.Apply(vm); err != nil {
+		return "", fmt.Errorf("creating VM: %w", err)
 	}
-	return nil
+	return password, nil
 }
 
 // volumesFromVM extracts the volumes slice from a GenerateVM manifest.
@@ -865,7 +859,7 @@ func replaceUserDataWithSecret(volumes []map[string]any, secretName string) {
 }
 
 // createCloudInitSecret creates a Secret containing vm's cloud-init userData.
-func createCloudInitSecret(name, ns, vm, userData string) error {
+func (k Kube) createCloudInitSecret(name, ns, vm, userData string) error {
 	secret := map[string]any{
 		"apiVersion": "v1",
 		"kind":       "Secret",
@@ -878,20 +872,7 @@ func createCloudInitSecret(name, ns, vm, userData string) error {
 			"userData": base64.StdEncoding.EncodeToString([]byte(userData)),
 		},
 	}
-	return Apply(secret)
-}
-
-// applyManifest pipes a YAML manifest string to kubectl apply.
-func applyManifest(yaml string) error {
-	out, err := getApplyRunner().RunStdin(yaml, "kubectl", "apply", "-f", "-")
-	if err != nil {
-		// RunStdin returns combined stdout+stderr; surface it so callers don't
-		// just see "exit status 1".
-		if msg := strings.TrimSpace(string(out)); msg != "" {
-			return fmt.Errorf("%w: %s", err, msg)
-		}
-	}
-	return err
+	return k.Apply(secret)
 }
 
 // The package shell-out runners are swapped by tests (SetApplyRunner /
@@ -919,11 +900,6 @@ func SetPackageRunner(r shell.Runner) {
 	runnerMu.Lock()
 	defer runnerMu.Unlock()
 	defaultPackageRunner = r
-}
-
-// runPkg is a helper for package-level functions to use the testable runner.
-func runPkg(name string, args ...string) ([]byte, error) {
-	return getPackageRunner().Run(name, args...)
 }
 
 // cpuSpec builds a hotplug-ready CPU topology: one core/thread per socket so

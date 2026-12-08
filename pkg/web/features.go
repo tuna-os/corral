@@ -154,7 +154,7 @@ func handleRemovePlugin(w http.ResponseWriter, r *http.Request) {
 // handleCapabilities reports cluster storage capabilities so the UI can
 // enable/disable expand and snapshot controls.
 func handleCapabilities(w http.ResponseWriter, r *http.Request) {
-	c := kubevirt.ClusterCapabilities()
+	c := requestKube(r).ClusterCapabilities()
 	// Installed plugins, so the UI can light up their features
 	// (the bootc flag stays separate: it's compile-time, not a binary on disk).
 	plugins := []string{}
@@ -508,7 +508,7 @@ func handleSetTag(w http.ResponseWriter, r *http.Request) {
 
 // GET /api/nads — Multus NetworkAttachmentDefinitions for secondary NICs
 func handleNADs(w http.ResponseWriter, r *http.Request) {
-	jsonResp(w, http.StatusOK, kubevirt.ListNADs())
+	jsonResp(w, http.StatusOK, requestKube(r).ListNADs())
 }
 
 // POST /api/vms/{ns}/{name}/nics  body: {nad, iface}
@@ -535,8 +535,9 @@ func handleAddNIC(w http.ResponseWriter, r *http.Request) {
 // build log, like the initial bootc create.
 func handleBootcRebuild(w http.ResponseWriter, r *http.Request) {
 	ns, name := r.PathValue("ns"), r.PathValue("name")
-	// The legacy rebuild orchestrator's clients and streaming commands use the
-	// server's default cluster. A package-runner scope cannot retarget them all.
+	// The rebuild orchestrator runs in this context. Its Kube value carries
+	// the context to every client, command, and apply, so no package global is
+	// retargeted while the rebuild runs.
 	context := config.KubeContext()
 	query, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil || len(query["context"]) > 1 {
@@ -561,7 +562,7 @@ func handleBootcRebuild(w http.ResponseWriter, r *http.Request) {
 		// The durable corral.bootc/image annotation on the VM, not the local
 		// registry (which is lost on server-pod restart and not the source
 		// of truth for this — see kubevirt.BootcImageOf).
-		image = kubevirt.BootcImageOf(name, ns)
+		image = kubevirt.InContext(context).BootcImageOf(name, ns)
 	}
 	if image == "" {
 		errResp(w, http.StatusBadRequest,
@@ -573,8 +574,9 @@ func handleBootcRebuild(w http.ResponseWriter, r *http.Request) {
 	id := fmt.Sprintf("bootc-rebuild-%s-%d", name, time.Now().UnixNano())
 	task := tasks.start(r.Context(), id)
 	done := taskBegin(requestUser(r), "bootc rebuild", ns+"/"+name)
+	k := kubevirt.InContext(context)
 	go func() {
-		err := kubevirt.BootcRebuild(name, ns, image, sshKey, "", "", task)
+		err := k.BootcRebuild(name, ns, image, sshKey, "", "", task)
 		if err == nil && store != nil {
 			ref := types.InstanceRef{Backend: "kubevirt", Context: context, Namespace: ns, Name: name}
 			if saveErr := store.SetRef(ref, types.RegistryEntry{Backend: "kubevirt", Namespace: ns}); saveErr != nil {
@@ -665,15 +667,16 @@ func handleDeleteSource(w http.ResponseWriter, r *http.Request) {
 
 // GET /api/instancetypes — cluster instancetypes + preferences for the create wizard
 func handleInstanceTypes(w http.ResponseWriter, r *http.Request) {
+	k := requestKube(r)
 	jsonResp(w, http.StatusOK, map[string][]string{
-		"instancetypes": kubevirt.ListInstanceTypes(),
-		"preferences":   kubevirt.ListPreferences(),
+		"instancetypes": k.ListInstanceTypes(),
+		"preferences":   k.ListPreferences(),
 	})
 }
 
 // GET /api/datavolumes — image/ISO library
 func handleListDataVolumes(w http.ResponseWriter, r *http.Request) {
-	dvs, err := kubevirt.ListDataVolumes()
+	dvs, err := requestKube(r).ListDataVolumes()
 	if err != nil {
 		errResp(w, http.StatusBadGateway, err)
 		return
@@ -697,7 +700,7 @@ func handleImportDataVolume(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	done := taskBegin(requestUser(r), "import image", b.Namespace+"/"+b.Name)
-	if err := kubevirt.ImportDataVolume(b.Name, b.Namespace, b.URL, b.Size); err != nil {
+	if err := requestKube(r).ImportDataVolume(b.Name, b.Namespace, b.URL, b.Size); err != nil {
 		done(err)
 		errResp(w, http.StatusInternalServerError, err)
 		return
@@ -767,7 +770,7 @@ func handleUploadDataVolume(w http.ResponseWriter, r *http.Request) {
 func handleDeleteDataVolume(w http.ResponseWriter, r *http.Request) {
 	ns, name := r.PathValue("ns"), r.PathValue("name")
 	done := taskBegin(requestUser(r), "delete image", ns+"/"+name)
-	if err := kubevirt.DeleteDataVolume(ns, name); err != nil {
+	if err := requestKube(r).DeleteDataVolume(ns, name); err != nil {
 		done(err)
 		errResp(w, http.StatusInternalServerError, err)
 		return

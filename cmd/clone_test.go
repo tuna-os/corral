@@ -21,8 +21,10 @@ func TestCloneCLIUsesTheSourceBackendsCloner(t *testing.T) {
 			t.Errorf("clone on a KubeVirt VM: %v", err)
 		}
 	})
-	if !ranCommandLine(fake, "kubectl apply -f -") {
-		t.Errorf("clone did not apply a VirtualMachineClone; calls were %v", fake.Calls())
+	// The clone is applied to the source VM's own context, not to the
+	// kubeconfig's current context.
+	if !ranCommandLine(fake, "kubectl --context=prod apply -f -") {
+		t.Errorf("clone did not apply a VirtualMachineClone in context prod; calls were %v", fake.Calls())
 	}
 	entry, ok := registryStore.GetRef(types.InstanceRef{Backend: "kubevirt", Context: "prod", Namespace: "team-a", Name: "web-copy"})
 	if !ok || entry.Backend != "kubevirt" || entry.Context != "prod" || entry.Namespace != "team-a" {

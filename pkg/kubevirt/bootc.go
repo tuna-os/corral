@@ -17,15 +17,18 @@ import (
 	"time"
 
 	"github.com/tuna-os/corral/pkg/bootc"
-	"github.com/tuna-os/corral/pkg/shell"
 )
 
 func init() {
 	bootcBuildFunc = bootcBuildDisk
-	bootcVMFunc = generateBootcVM
+	bootcVMFunc = func(k Kube, name, namespace, pvcName, imageURI, sshKey, mem string, cpu int, node string) map[string]any {
+		return k.generateBootcVM(name, namespace, pvcName, imageURI, sshKey, mem, cpu, node)
+	}
 	bootcRebuildFunc = bootcRebuild
 	bootcResumeFunc = bootcResumeState
-	bootcCleanupFunc = cleanupBuilder
+	bootcCleanupFunc = func(k Kube, builderName, namespace string) {
+		k.cleanupBuilder(builderName, namespace)
+	}
 }
 
 // The bootc disk is built inside a short-lived **builder VM**, not a pod. The
@@ -57,18 +60,18 @@ func bootcBuildTimeout() time.Duration {
 // it via UEFI, so no manifest patch is needed — the rebuilt disk just takes the
 // same name. Sizing/networks/node on the VM are preserved. provisionScript is
 // applied inside the newly installed root filesystem before the VM starts.
-func bootcRebuild(name, namespace, imageURI, sshPublicKey, diskSize, provisionScript string, progress io.Writer) error {
+func bootcRebuild(k Kube, name, namespace, imageURI, sshPublicKey, diskSize, provisionScript string, progress io.Writer) error {
 	if progress == nil {
 		progress = os.Stderr
 	}
-	c := NewClient(namespace)
+	c := k.client(namespace)
 	pvc := name + "-bootc-disk"
 
 	// `--wipe` destroys the disk (incl. /var where the composefs SSH key lives),
 	// so rebuild must re-bake the key. Callers without one (the web server pod has
 	// no ~/.ssh) fall back to the key recorded on the VM at create time.
 	if strings.TrimSpace(sshPublicKey) == "" {
-		if out, err := runPkg("kubectl", "get", "vm", name, "-n", namespace,
+		if out, err := k.runPkg("kubectl", "get", "vm", name, "-n", namespace,
 			"-o", `jsonpath={.metadata.annotations.corral\.bootc/ssh-key}`); err == nil {
 			sshPublicKey = strings.TrimSpace(string(out))
 		}
@@ -79,7 +82,7 @@ func bootcRebuild(name, namespace, imageURI, sshPublicKey, diskSize, provisionSc
 
 	// Reuse the existing disk size unless the caller overrides it.
 	if diskSize == "" {
-		if out, err := runPkg("kubectl", "get", "pvc", pvc, "-n", namespace,
+		if out, err := k.runPkg("kubectl", "get", "pvc", pvc, "-n", namespace,
 			"-o", "jsonpath={.spec.resources.requests.storage}"); err == nil {
 			diskSize = strings.TrimSpace(string(out))
 		}
@@ -91,11 +94,11 @@ func bootcRebuild(name, namespace, imageURI, sshPublicKey, diskSize, provisionSc
 	c.waitStopped(name)
 
 	fmt.Fprintf(progress, "  Removing the old disk (%s)...\n", pvc)
-	runPkg("kubectl", "delete", "pvc", pvc, "-n", namespace, "--ignore-not-found")
+	k.runPkg("kubectl", "delete", "pvc", pvc, "-n", namespace, "--ignore-not-found")
 	// Wait for the PVC to actually disappear so the rebuild's fresh PVC isn't a
 	// no-op against a terminating one.
 	for i := 0; i < 60; i++ {
-		if _, err := runPkg("kubectl", "get", "pvc", pvc, "-n", namespace); err != nil {
+		if _, err := k.runPkg("kubectl", "get", "pvc", pvc, "-n", namespace); err != nil {
 			break
 		}
 		time.Sleep(2 * time.Second)
@@ -105,7 +108,7 @@ func bootcRebuild(name, namespace, imageURI, sshPublicKey, diskSize, provisionSc
 	// bootcBuildDisk to fall back to PreferredStorageClass(), same as before
 	// storageClass existed as an explicit override. The account provision
 	// script is applied after bootc installs the replacement disk.
-	if _, err := bootcBuildDisk(name, namespace, imageURI, sshPublicKey, diskSize, "", provisionScript, nil, "", progress); err != nil {
+	if _, err := bootcBuildDisk(k, name, namespace, imageURI, sshPublicKey, diskSize, "", provisionScript, nil, "", progress); err != nil {
 		return fmt.Errorf("rebuild: %w", err)
 	}
 
@@ -121,7 +124,7 @@ func bootcRebuild(name, namespace, imageURI, sshPublicKey, diskSize, provisionSc
 // onto it via `bootc install to-disk`, waits for that VM to finish, then deletes
 // the builder (keeping the disk). Progress/builder logs go to progress.
 // storageClass "" falls back to PreferredStorageClass().
-func bootcBuildDisk(name, namespace, imageURI, sshPublicKey, diskSize, storageClass, provisionScript string, kargs []string, node string, progress io.Writer) (*BootcBuildResult, error) {
+func bootcBuildDisk(k Kube, name, namespace, imageURI, sshPublicKey, diskSize, storageClass, provisionScript string, kargs []string, node string, progress io.Writer) (*BootcBuildResult, error) {
 	if progress == nil {
 		progress = os.Stderr
 	}
@@ -129,7 +132,7 @@ func bootcBuildDisk(name, namespace, imageURI, sshPublicKey, diskSize, storageCl
 		diskSize = "80Gi"
 	}
 	if storageClass == "" {
-		storageClass = PreferredStorageClass()
+		storageClass = k.PreferredStorageClass()
 	}
 
 	pvcName := name + "-bootc-disk"
@@ -144,23 +147,23 @@ func bootcBuildDisk(name, namespace, imageURI, sshPublicKey, diskSize, storageCl
 	if err != nil {
 		return nil, fmt.Errorf("marshaling PVC: %w", err)
 	}
-	if err := applyManifest(string(data)); err != nil {
+	if err := k.applyManifest(string(data)); err != nil {
 		return nil, fmt.Errorf("creating disk PVC: %w", err)
 	}
 
 	// Step 2: the builder VM. Clean up any stale one first so cloud-init re-runs.
-	cleanupBuilder(builderName, namespace)
-	c := NewClient(namespace)
+	k.cleanupBuilder(builderName, namespace)
+	c := k.client(namespace)
 	c.waitStopped(builderName)
 
 	// The cloud-init script is larger than KubeVirt's 2 KB inline userData limit,
 	// so deliver it via a Secret the VM references with cloudInitNoCloud.secretRef.
-	secret := labelForVM(generateBuilderSecret(builderName+"-cloudinit", namespace, imageURI, sshPublicKey, provisionScript, kargs), name)
+	secret := labelForVM(k.generateBuilderSecret(builderName+"-cloudinit", namespace, imageURI, sshPublicKey, provisionScript, kargs), name)
 	sdata, err := json.Marshal(secret)
 	if err != nil {
 		return nil, fmt.Errorf("marshaling builder secret: %w", err)
 	}
-	if err := applyManifest(string(sdata)); err != nil {
+	if err := k.applyManifest(string(sdata)); err != nil {
 		return nil, fmt.Errorf("creating builder secret: %w", err)
 	}
 
@@ -169,11 +172,11 @@ func bootcBuildDisk(name, namespace, imageURI, sshPublicKey, diskSize, storageCl
 	if err != nil {
 		return nil, fmt.Errorf("marshaling builder VM: %w", err)
 	}
-	if err := applyManifest(string(bdata)); err != nil {
+	if err := k.applyManifest(string(bdata)); err != nil {
 		return nil, fmt.Errorf("creating builder VM: %w", err)
 	}
 	if err := c.StartVM(builderName); err != nil {
-		shell.Command("kubectl", "delete", "vm", builderName, "-n", namespace, "--ignore-not-found").Run()
+		_, _ = k.runPkg("kubectl", "delete", "vm", builderName, "-n", namespace, "--ignore-not-found")
 		return nil, fmt.Errorf("starting builder VM: %w", err)
 	}
 
@@ -182,13 +185,13 @@ func bootcBuildDisk(name, namespace, imageURI, sshPublicKey, diskSize, storageCl
 	// keeps running/finishes independently — see bootcResumeState, which lets a
 	// later `corral bootc create --resume` pick up from here instead of Step 4.
 	fmt.Fprintf(progress, "  Builder VM started — installing (this can take 20-40 min)...\n")
-	if err := waitForBuilderVM(builderName, namespace, progress); err != nil {
-		shell.Command("kubectl", "delete", "vm", builderName, "-n", namespace, "--ignore-not-found").Run()
+	if err := k.waitForBuilderVM(builderName, namespace, progress); err != nil {
+		_, _ = k.runPkg("kubectl", "delete", "vm", builderName, "-n", namespace, "--ignore-not-found")
 		return nil, fmt.Errorf("bootc build failed: %w", err)
 	}
 
 	// Step 4: delete the builder VM + its cloud-init secret (keeps the disk PVC).
-	cleanupBuilder(builderName, namespace)
+	k.cleanupBuilder(builderName, namespace)
 
 	fmt.Fprintf(progress, "  Disk ready: pvc/%s\n", pvcName)
 	return &BootcBuildResult{PVCName: pvcName}, nil
@@ -196,9 +199,9 @@ func bootcBuildDisk(name, namespace, imageURI, sshPublicKey, diskSize, storageCl
 
 // cleanupBuilder deletes the builder VM and its cloud-init secret, leaving
 // the disk PVC (which the final VM boots from) untouched.
-func cleanupBuilder(builderName, namespace string) {
-	shell.Command("kubectl", "delete", "vm", builderName, "-n", namespace, "--ignore-not-found").Run()
-	shell.Command("kubectl", "delete", "secret", builderName+"-cloudinit", "-n", namespace, "--ignore-not-found").Run()
+func (k Kube) cleanupBuilder(builderName, namespace string) {
+	_, _ = k.runPkg("kubectl", "delete", "vm", builderName, "-n", namespace, "--ignore-not-found")
+	_, _ = k.runPkg("kubectl", "delete", "secret", builderName+"-cloudinit", "-n", namespace, "--ignore-not-found")
 }
 
 // bootcResumeState checks whether name has a completed-but-unfinished bootc
@@ -210,23 +213,23 @@ func cleanupBuilder(builderName, namespace string) {
 // generateBuilderVM records. ready=false means there's nothing to resume;
 // failed=true means a builder exists but didn't succeed (don't resume, the
 // caller should report the failure and let the user retry a fresh build).
-func bootcResumeState(name, namespace string) (imageURI, pvcName string, ready, failed bool) {
+func bootcResumeState(k Kube, name, namespace string) (imageURI, pvcName string, ready, failed bool) {
 	builderName := name + "-bootc-builder"
 	pvcName = name + "-bootc-disk"
 
-	out, err := shell.Command("kubectl", "get", "vm", builderName, "-n", namespace,
-		"-o", `jsonpath={.metadata.annotations.corral\.bootc/image}`).Output()
+	out, err := k.runPkg("kubectl", "get", "vm", builderName, "-n", namespace,
+		"-o", `jsonpath={.metadata.annotations.corral\.bootc/image}`)
 	if err != nil || strings.TrimSpace(string(out)) == "" {
 		return "", pvcName, false, false // no builder (or no annotation) — nothing to resume
 	}
 	imageURI = strings.TrimSpace(string(out))
 
-	phase := builderVMIPhase(builderName, namespace)
+	phase := k.builderVMIPhase(builderName, namespace)
 	if phase != "Succeeded" {
 		return imageURI, pvcName, false, phase == "Failed"
 	}
 
-	if err := shell.Command("kubectl", "get", "pvc", pvcName, "-n", namespace).Run(); err != nil {
+	if _, err := k.runPkg("kubectl", "get", "pvc", pvcName, "-n", namespace); err != nil {
 		return imageURI, pvcName, false, false // builder succeeded but the disk is gone — can't resume
 	}
 	return imageURI, pvcName, true, false
@@ -274,10 +277,14 @@ func builderImage() string {
 // builderScript returns the cloud-init the builder VM runs, with the image,
 // SSH key and kernel arguments substituted in.
 func builderScript(imageURI, sshPublicKey, provisionScript string, kargs []string) string {
+	return Kube{}.builderScript(imageURI, sshPublicKey, provisionScript, kargs)
+}
+
+func (k Kube) builderScript(imageURI, sshPublicKey, provisionScript string, kargs []string) string {
 	return strings.NewReplacer(
 		"__IMAGE__", imageURI,
 		"__SSHKEY__", strings.TrimSpace(sshPublicKey),
-		"__MIRRORCONF__", builderMirrorConf(),
+		"__MIRRORCONF__", k.builderMirrorConf(),
 		"__PROVISIONB64__", base64.StdEncoding.EncodeToString([]byte(provisionScript)),
 		"__RUNNERB64__", base64.StdEncoding.EncodeToString([]byte(bootc.InstalledRootRunner)),
 		"__KARGS__", BootcKargFlags(kargs),
@@ -299,9 +306,13 @@ const (
 // clusters without it. CORRAL_REGISTRY_MIRROR overrides the host; set it to
 // "off"/"none" to force-disable even when the cache is present.
 func bootcRegistryMirror() string {
+	return Kube{}.bootcRegistryMirror()
+}
+
+func (k Kube) bootcRegistryMirror() string {
 	switch v := strings.TrimSpace(os.Getenv("CORRAL_REGISTRY_MIRROR")); strings.ToLower(v) {
 	case "":
-		return detectRegistryCache() // default: use the cache when it's deployed
+		return k.detectRegistryCache() // default: use the cache when it's deployed
 	case "off", "none", "false", "0":
 		return ""
 	default:
@@ -312,7 +323,11 @@ func bootcRegistryMirror() string {
 // detectRegistryCache returns the cache Service's cluster DNS host:port when the
 // Service exists, else "". Probed per build (builds are infrequent).
 func detectRegistryCache() string {
-	out, err := runPkg("kubectl", "get", "svc", registryCacheService,
+	return Kube{}.detectRegistryCache()
+}
+
+func (k Kube) detectRegistryCache() string {
+	out, err := k.runPkg("kubectl", "get", "svc", registryCacheService,
 		"-n", registryCacheNamespace, "-o", "jsonpath={.metadata.name}")
 	if err != nil || strings.TrimSpace(string(out)) == "" {
 		return ""
@@ -325,7 +340,11 @@ func detectRegistryCache() string {
 // indented to sit under `content: |`. Empty (a harmless empty drop-in) when no
 // mirror is configured. See deploy/registry-cache.yaml.
 func builderMirrorConf() string {
-	host := bootcRegistryMirror()
+	return Kube{}.builderMirrorConf()
+}
+
+func (k Kube) builderMirrorConf() string {
+	host := k.bootcRegistryMirror()
 	if host == "" {
 		return ""
 	}
@@ -343,6 +362,10 @@ func builderMirrorConf() string {
 // generateBuilderSecret holds the cloud-init userData (too large for KubeVirt's
 // 2 KB inline limit) for the builder VM to reference via cloudInitNoCloud.secretRef.
 func generateBuilderSecret(name, namespace, imageURI, sshPublicKey, provisionScript string, kargs []string) map[string]any {
+	return Kube{}.generateBuilderSecret(name, namespace, imageURI, sshPublicKey, provisionScript, kargs)
+}
+
+func (k Kube) generateBuilderSecret(name, namespace, imageURI, sshPublicKey, provisionScript string, kargs []string) map[string]any {
 	return map[string]any{
 		"apiVersion": "v1",
 		"kind":       "Secret",
@@ -351,7 +374,7 @@ func generateBuilderSecret(name, namespace, imageURI, sshPublicKey, provisionScr
 			"namespace": namespace,
 			"labels":    map[string]any{"corral-bootc-builder": name},
 		},
-		"stringData": map[string]any{"userdata": builderScript(imageURI, sshPublicKey, provisionScript, kargs)},
+		"stringData": map[string]any{"userdata": k.builderScript(imageURI, sshPublicKey, provisionScript, kargs)},
 	}
 }
 
@@ -601,7 +624,7 @@ var ansiRe = regexp.MustCompile(`\x1b\[[0-9;:]*[a-zA-Z]`)
 // pod's guest-console-log) until it prints CORRAL_BUILD_OK or CORRAL_BUILD_FAIL,
 // or the VMI ends, streaming relevant lines to progress. Times out per
 // bootcBuildTimeout.
-func waitForBuilderVM(name, namespace string, progress io.Writer) error {
+func (k Kube) waitForBuilderVM(name, namespace string, progress io.Writer) error {
 	deadline := time.Now().Add(bootcBuildTimeout())
 	seen := map[string]bool{}
 	var lastFail string
@@ -625,7 +648,7 @@ func waitForBuilderVM(name, namespace string, progress io.Writer) error {
 	}
 
 	for time.Now().Before(deadline) {
-		log := builderSerialLog(name, namespace)
+		log := k.builderSerialLog(name, namespace)
 		if log != "" {
 			ok, fail := emit(log)
 			if ok {
@@ -641,12 +664,12 @@ func waitForBuilderVM(name, namespace string, progress io.Writer) error {
 		// empty for several seconds — a single read here used to declare
 		// completed builds failed ("ended without success" with a finished
 		// disk PVC sitting right there).
-		if phase := builderVMIPhase(name, namespace); phase == "Succeeded" || phase == "Failed" {
+		if phase := k.builderVMIPhase(name, namespace); phase == "Succeeded" || phase == "Failed" {
 			// Try reading the serial log for up to 60s — the virt-launcher pod
 			// may linger briefly after the guest powers off.
 			for attempt := 0; attempt < 12; attempt++ {
 				time.Sleep(5 * time.Second)
-				log := builderSerialLog(name, namespace)
+				log := k.builderSerialLog(name, namespace)
 				if log == "" {
 					continue
 				}
@@ -664,7 +687,7 @@ func waitForBuilderVM(name, namespace string, progress io.Writer) error {
 			// actually write data to the disk? A successful bootc install
 			// produces a 4-8 GB disk image; a failed/empty one is <1 MB.
 			if phase == "Succeeded" {
-				size := bootcDiskSizeBytes(name, namespace)
+				size := k.bootcDiskSizeBytes(name, namespace)
 				if size > 500*1024*1024 { // >500MB = real OS installed
 					fmt.Fprintf(progress, "  Builder powered off cleanly; disk has %d MB of data — success.\n", size/1024/1024)
 					return nil
@@ -685,13 +708,13 @@ func waitForBuilderVM(name, namespace string, progress io.Writer) error {
 // check fails (PVC doesn't exist, pod can't schedule, etc). This is the durable
 // ground-truth for build success: a real bootc install writes 4-8 GB, a
 // failed/empty one stays at the sparse file header size (<1 MB).
-func bootcDiskSizeBytes(builderName, namespace string) int64 {
+func (k Kube) bootcDiskSizeBytes(builderName, namespace string) int64 {
 	base := strings.TrimSuffix(builderName, "-bootc-builder")
 	pvcName := base + "-bootc-disk"
 	podName := base + "-sizecheck"
 
 	// Clean up any leftover from a prior attempt.
-	shell.Command("kubectl", "delete", "pod", podName, "-n", namespace, "--ignore-not-found", "--wait=false").Run()
+	_, _ = k.runPkg("kubectl", "delete", "pod", podName, "-n", namespace, "--ignore-not-found", "--wait=false")
 	time.Sleep(2 * time.Second)
 
 	manifest := fmt.Sprintf(`{
@@ -706,10 +729,8 @@ func bootcDiskSizeBytes(builderName, namespace string) int64 {
 		}
 	}`, podName, namespace, VMLabel, base, pvcName)
 
-	cmd := shell.Command("kubectl", "apply", "-f", "-")
-	cmd.Stdin = strings.NewReader(manifest)
-	if out, err := cmd.CombinedOutput(); err != nil {
-		shell.Command("kubectl", "delete", "pod", podName, "-n", namespace, "--ignore-not-found").Run()
+	if out, err := k.runPkgStdin(manifest, "kubectl", "apply", "-f", "-"); err != nil {
+		_, _ = k.runPkg("kubectl", "delete", "pod", podName, "-n", namespace, "--ignore-not-found")
 		_ = out
 		return -1
 	}
@@ -717,20 +738,20 @@ func bootcDiskSizeBytes(builderName, namespace string) int64 {
 	// Wait for the pod to complete (up to 60s).
 	deadline := time.Now().Add(60 * time.Second)
 	for time.Now().Before(deadline) {
-		out, err := shell.Command("kubectl", "get", "pod", podName, "-n", namespace,
-			"-o", "jsonpath={.status.phase}").Output()
+		out, err := k.runPkg("kubectl", "get", "pod", podName, "-n", namespace,
+			"-o", "jsonpath={.status.phase}")
 		if err == nil && strings.TrimSpace(string(out)) == "Succeeded" {
 			break
 		}
 		if err == nil && strings.TrimSpace(string(out)) == "Failed" {
-			shell.Command("kubectl", "delete", "pod", podName, "-n", namespace, "--ignore-not-found").Run()
+			_, _ = k.runPkg("kubectl", "delete", "pod", podName, "-n", namespace, "--ignore-not-found")
 			return -1
 		}
 		time.Sleep(3 * time.Second)
 	}
 
-	out, err := shell.Command("kubectl", "logs", podName, "-n", namespace).Output()
-	shell.Command("kubectl", "delete", "pod", podName, "-n", namespace, "--ignore-not-found").Run()
+	out, err := k.runPkg("kubectl", "logs", podName, "-n", namespace)
+	_, _ = k.runPkg("kubectl", "delete", "pod", podName, "-n", namespace, "--ignore-not-found")
 	if err != nil {
 		return -1
 	}
@@ -744,23 +765,23 @@ func bootcDiskSizeBytes(builderName, namespace string) int64 {
 
 // builderSerialLog returns the captured serial console of the builder VM, read
 // from its virt-launcher pod's guest-console-log container. Empty if not ready.
-func builderSerialLog(name, namespace string) string {
-	pod := builderLauncherPod(name, namespace)
+func (k Kube) builderSerialLog(name, namespace string) string {
+	pod := k.builderLauncherPod(name, namespace)
 	if pod == "" {
 		return ""
 	}
-	out, err := shell.Command("kubectl", "logs", pod, "-c", "guest-console-log", "-n", namespace).Output()
+	out, err := k.runPkg("kubectl", "logs", pod, "-c", "guest-console-log", "-n", namespace)
 	if err != nil {
 		return ""
 	}
 	return string(out)
 }
 
-func builderLauncherPod(name, namespace string) string {
-	out, err := shell.Command("kubectl", "get", "pod", "-n", namespace,
+func (k Kube) builderLauncherPod(name, namespace string) string {
+	out, err := k.runPkg("kubectl", "get", "pod", "-n", namespace,
 		"-l", "kubevirt.io/created-by",
 		"--field-selector=status.phase!=Failed",
-		"-o", "jsonpath={range .items[*]}{.metadata.name}{\"\\n\"}{end}").Output()
+		"-o", "jsonpath={range .items[*]}{.metadata.name}{\"\n\"}{end}")
 	if err != nil {
 		return ""
 	}
@@ -773,9 +794,9 @@ func builderLauncherPod(name, namespace string) string {
 	return ""
 }
 
-func builderVMIPhase(name, namespace string) string {
-	out, err := shell.Command("kubectl", "get", "vmi", name, "-n", namespace,
-		"-o", "jsonpath={.status.phase}").Output()
+func (k Kube) builderVMIPhase(name, namespace string) string {
+	out, err := k.runPkg("kubectl", "get", "vmi", name, "-n", namespace,
+		"-o", "jsonpath={.status.phase}")
 	if err != nil {
 		return ""
 	}
@@ -786,6 +807,11 @@ func builderVMIPhase(name, namespace string) string {
 // disk PVC via UEFI firmware + the bootloader bootc installed (systemd-boot or
 // GRUB). No kernelBoot — the disk is fully self-bootable.
 func generateBootcVM(name, namespace, pvcName, imageURI, sshKey, mem string, cpu int, node string) map[string]any {
+	return Kube{}.generateBootcVM(name, namespace, pvcName, imageURI, sshKey, mem, cpu, node)
+}
+
+// generateBootcVM is the context-bound form of the package-level helper.
+func (k Kube) generateBootcVM(name, namespace, pvcName, imageURI, sshKey, mem string, cpu int, node string) map[string]any {
 	if mem == "" {
 		mem = "4G"
 	}

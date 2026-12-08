@@ -16,12 +16,23 @@ import (
 // kubeClient, incusClient, and libvirtClient bind a backend client to the
 // context the request names and to the request itself, so the commands they
 // run log the request ID.
-func kubeClient(r *http.Request, ns string) *kubevirt.Client {
+func requestKubeContext(r *http.Request) string {
 	context := r.URL.Query().Get("context")
 	if context == "" {
 		context = config.KubeContext()
 	}
-	return kubevirt.NewClientForContext(ns, context).WithContext(r.Context())
+	return context
+}
+
+// requestKube is the context-bound package helper scope for a request. Like
+// kubeClient, it honors the request's context selector and falls back to the
+// configured default, without touching package globals.
+func requestKube(r *http.Request) kubevirt.Kube {
+	return kubevirt.InContext(requestKubeContext(r))
+}
+
+func kubeClient(r *http.Request, ns string) *kubevirt.Client {
+	return kubevirt.NewClientForContext(ns, requestKubeContext(r)).WithContext(r.Context())
 }
 
 func incusClient(r *http.Request) incus.Client {

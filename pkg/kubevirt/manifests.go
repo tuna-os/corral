@@ -14,11 +14,20 @@ import (
 	"strings"
 	"time"
 
-	"github.com/tuna-os/corral/pkg/shell"
 	"github.com/tuna-os/corral/pkg/types"
 )
 
 func GenerateVM(opts types.CreateOpts) map[string]any {
+	vm, password := generateVM(opts)
+	LastPassword = password
+	return vm
+}
+
+// generateVM builds the VM manifest and returns the generated cloud-init
+// password with it, so a caller does not have to read the process-global
+// LastPassword. Concurrent creates on different contexts therefore cannot
+// exchange passwords.
+func generateVM(opts types.CreateOpts) (map[string]any, string) {
 	name := opts.Name
 	ns := opts.Namespace
 	if ns == "" {
@@ -104,8 +113,6 @@ func GenerateVM(opts types.CreateOpts) map[string]any {
 	if pwd == "" {
 		pwd = randomPassword()
 	}
-	LastPassword = pwd
-
 	userData := fmt.Sprintf("#cloud-config\npassword: %s\nchpasswd:\n  expire: False\nssh_pwauth: true\n", pwd)
 	if opts.SSHPublicKey != "" {
 		// May hold several keys (e.g. resolved from a GitHub account),
@@ -229,7 +236,7 @@ func GenerateVM(opts types.CreateOpts) map[string]any {
 		IsolateEmulatorThread: opts.IsolateEmulatorThread,
 		Tags:                  opts.Tags,
 	})
-	return vm
+	return vm, pwd
 }
 
 // ephemeralTTL parses opts.TTL (e.g. "4h", "30m"); an empty or invalid value
@@ -571,21 +578,31 @@ func GenerateLANService(name, namespace string, ports []int) map[string]any {
 // IngressClass, so it always applies and simply sits <pending> if nothing
 // fulfills it.
 func ApplyLANService(name, ns string, ports []int) error {
-	if err := applyProxyManifest("RBAC", GenerateProxyRBAC(name, ns)); err != nil {
+	return Kube{}.ApplyLANService(name, ns, ports)
+}
+
+// ApplyLANService is the context-bound form of the package-level helper.
+func (k Kube) ApplyLANService(name, ns string, ports []int) error {
+	if err := k.applyProxyManifest("RBAC", GenerateProxyRBAC(name, ns)); err != nil {
 		return err
 	}
 	deploy, _ := json.Marshal(GenerateProxyDeployment(name, ns, ports))
-	if err := applyProxyManifest("deployment", string(deploy)); err != nil {
+	if err := k.applyProxyManifest("deployment", string(deploy)); err != nil {
 		return err
 	}
 	svc, _ := json.Marshal(GenerateLANService(name, ns, ports))
-	return applyProxyManifest("LAN service", string(svc))
+	return k.applyProxyManifest("LAN service", string(svc))
 }
 
 // LANServiceIP returns the external IP a LoadBalancer controller has
 // assigned to name-lan, or "" if it's still <pending> (or doesn't exist).
 func LANServiceIP(name, ns string) string {
-	out, err := runPkg("kubectl", "get", "svc", name+"-lan", "-n", ns, "-o", "json")
+	return Kube{}.LANServiceIP(name, ns)
+}
+
+// LANServiceIP is the context-bound form of the package-level helper.
+func (k Kube) LANServiceIP(name, ns string) string {
+	out, err := k.runPkg("kubectl", "get", "svc", name+"-lan", "-n", ns, "-o", "json")
 	if err != nil {
 		return ""
 	}
@@ -606,7 +623,12 @@ func LANServiceIP(name, ns string) string {
 
 // ExposedPorts returns the currently exposed proxy ports for a VM.
 func ExposedPorts(name, ns string) []int {
-	out, err := runPkg("kubectl", "get", "svc", name+"-proxy", "-n", ns, "-o", "json")
+	return Kube{}.ExposedPorts(name, ns)
+}
+
+// ExposedPorts is the context-bound form of the package-level helper.
+func (k Kube) ExposedPorts(name, ns string) []int {
+	out, err := k.runPkg("kubectl", "get", "svc", name+"-proxy", "-n", ns, "-o", "json")
 	if err != nil {
 		return nil
 	}
@@ -631,10 +653,10 @@ func ExposedPorts(name, ns string) []int {
 // grants only vmi get + vnc get (both held by corral-web, so the RBAC
 // privilege-escalation check passes); retries cover transient apiserver/webhook
 // blips during the post-build churn.
-func applyProxyManifest(label, manifest string) error {
+func (k Kube) applyProxyManifest(label, manifest string) error {
 	var err error
 	for attempt := 0; attempt < 12; attempt++ {
-		if err = applyManifest(manifest); err == nil {
+		if err = k.applyManifest(manifest); err == nil {
 			return nil
 		}
 		time.Sleep(5 * time.Second)
@@ -651,22 +673,27 @@ var ConsolePorts = []int{22, 5900, 3389}
 
 // ApplyProxy creates/updates the proxy resources for a VM.
 func ApplyProxy(name, ns string, ports []int) error {
+	return Kube{}.ApplyProxy(name, ns, ports)
+}
+
+// ApplyProxy is the context-bound form of the package-level helper.
+func (k Kube) ApplyProxy(name, ns string, ports []int) error {
 	// The proxy Service is only useful if the Tailscale K8s operator is there to
 	// turn its `tailscale.com/expose` annotation into a tailnet device. Without
 	// the operator (e.g. a plain/kind cluster) the proxy Deployment is just a
 	// useless socat pod, so skip it — keeps non-operator clusters clean.
-	if !tailscaleOperatorPresent() {
+	if !k.tailscaleOperatorPresent() {
 		return nil
 	}
-	if err := applyProxyManifest("RBAC", GenerateProxyRBAC(name, ns)); err != nil {
+	if err := k.applyProxyManifest("RBAC", GenerateProxyRBAC(name, ns)); err != nil {
 		return err
 	}
 	svc, _ := json.Marshal(GenerateProxyService(name, ns, ports))
-	if err := applyProxyManifest("service", string(svc)); err != nil {
+	if err := k.applyProxyManifest("service", string(svc)); err != nil {
 		return err
 	}
 	deploy, _ := json.Marshal(GenerateProxyDeployment(name, ns, ports))
-	if err := applyProxyManifest("deployment", string(deploy)); err != nil {
+	if err := k.applyProxyManifest("deployment", string(deploy)); err != nil {
 		return err
 	}
 	return nil
@@ -675,8 +702,8 @@ func ApplyProxy(name, ns string, ports []int) error {
 // tailscaleOperatorPresent reports whether the Tailscale K8s operator is
 // installed, by checking for the `tailscale` IngressClass it registers. Used to
 // skip exposing VMs on clusters without the operator.
-func tailscaleOperatorPresent() bool {
-	_, err := runPkg("kubectl", "get", "ingressclass", "tailscale")
+func (k Kube) tailscaleOperatorPresent() bool {
+	_, err := k.runPkg("kubectl", "get", "ingressclass", "tailscale")
 	return err == nil
 }
 
@@ -700,8 +727,14 @@ func proxyDeleteArgs(name, ns string) [][]string {
 // cluster. Client.DeleteVM uses the client's own runner instead, so it
 // cleans up in the VM's context.
 func DeleteProxy(name, ns string) error {
+	return Kube{}.DeleteProxy(name, ns)
+}
+
+// DeleteProxy is the context-bound form of the package-level helper. It uses
+// the bound runner so deletes land in the same cluster as the proxy apply.
+func (k Kube) DeleteProxy(name, ns string) error {
 	for _, args := range proxyDeleteArgs(name, ns) {
-		_ = shell.Command("kubectl", args...).Run()
+		_, _ = k.runPkg("kubectl", args...)
 	}
 	return nil
 }
