@@ -35,6 +35,7 @@ package vmtest
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -339,6 +340,8 @@ func (s *Spec) Validate() error {
 	for i, f := range s.Files {
 		if !strings.HasPrefix(f.Path, "/") {
 			problems = append(problems, fmt.Sprintf("files[%d] path %q is not absolute", i, f.Path))
+		} else if !filepath.IsLocal(filepath.FromSlash(strings.TrimPrefix(f.Path, "/"))) {
+			problems = append(problems, fmt.Sprintf("files[%d] path %q leaves the build directory", i, f.Path))
 		}
 	}
 	if g := s.GuestAssertions; g != nil {

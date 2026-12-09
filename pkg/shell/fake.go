@@ -29,12 +29,14 @@ type Runner interface {
 
 // Real is the production Runner that delegates to os/exec. It logs every
 // command at debug level, with secrets redacted. Bind gives it a request
-// context, whose ID then appears on each of those records.
+// context, whose ID then appears on each of those records. kubectl and
+// virtctl get the context Corral selected (see selectedKubeContext).
 type Real struct {
 	ctx context.Context
 }
 
 func (r Real) Run(name string, args ...string) ([]byte, error) {
+	args = selectedKubeContext(name, args)
 	start := time.Now()
 	out, err := exec.Command(name, args...).CombinedOutput()
 	logCommand(r.ctx, name, args, 0, start, out, err)
@@ -42,6 +44,7 @@ func (r Real) Run(name string, args ...string) ([]byte, error) {
 }
 
 func (r Real) RunStdin(stdin string, name string, args ...string) ([]byte, error) {
+	args = selectedKubeContext(name, args)
 	start := time.Now()
 	cmd := exec.Command(name, args...)
 	cmd.Stdin = strings.NewReader(stdin)
@@ -51,6 +54,19 @@ func (r Real) RunStdin(stdin string, name string, args ...string) ([]byte, error
 }
 
 func (r Real) bind(ctx context.Context) Runner { return Real{ctx: ctx} }
+
+// selectedKubeContext gives a kubectl or virtctl call the context Corral
+// selected (CORRAL_KUBE_CONTEXT), unless the call already names one. Real is
+// the last step of every runner chain, and some callers use it with no
+// wrapper, so this is the one place that covers them all: the kubectl timeout
+// runner passes virtctl through untouched, and a call that nothing binds runs
+// in the kubeconfig's current context, which can be another cluster.
+func selectedKubeContext(name string, args []string) []string {
+	if base := filepath.Base(name); base == "kubectl" || base == "virtctl" {
+		return injectKubectlContext(args)
+	}
+	return args
+}
 
 func (Real) LookPath(name string) (string, error) {
 	return exec.LookPath(name)
