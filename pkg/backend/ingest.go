@@ -118,7 +118,10 @@ func (libvirtAdapter) AcceptsUEFI() bool { return true }
 // the adapter derived. Production keeps the defaults below.
 var (
 	kubevirtUpload   = kubevirt.UploadDataVolumeTo
-	kubevirtCreateVM = kubevirt.CreateVM
+	kubevirtCreateVM = func(k kubevirt.Kube, opts types.CreateOpts) error {
+		_, err := k.CreateVM(opts)
+		return err
+	}
 )
 
 // Ingest uploads the disk into a CDI DataVolume and creates a VM that adopts
@@ -150,13 +153,8 @@ func (a kubevirtAdapter) Ingest(ref types.InstanceRef, disk string, shape Shape)
 	// once around all three steps. While it is open it retargets every
 	// package call in the process (#800), and the upload can take hours. The
 	// upload carries the context itself.
-	var class string
-	if err := kubevirt.WithContext(ref.Context, func() error {
-		class = kubevirt.PreferredStorageClass()
-		return nil
-	}); err != nil {
-		return err
-	}
+	kube := kubevirt.InContext(ref.Context)
+	class := kube.PreferredStorageClass()
 
 	// The upload creates the DataVolume and its PVC. Progress goes to stderr,
 	// which is where the CLI's other long operations report.
@@ -166,12 +164,10 @@ func (a kubevirtAdapter) Ingest(ref types.InstanceRef, disk string, shape Shape)
 
 	// PVC, not ImportURL: the disk is already in the cluster, and pointing CDI
 	// at a URL would make it fetch what was just uploaded.
-	return kubevirt.WithContext(ref.Context, func() error {
-		return kubevirtCreateVM(types.CreateOpts{
-			Name: ref.Name, Namespace: namespace, Backend: "kubevirt",
-			CPU: shape.CPU, Mem: shape.Mem, Disk: size,
-			PVC: claim, SSHPublicKey: shape.SSHKey, UEFI: shape.UEFI,
-		})
+	return kubevirtCreateVM(kube, types.CreateOpts{
+		Name: ref.Name, Namespace: namespace, Backend: "kubevirt",
+		CPU: shape.CPU, Mem: shape.Mem, Disk: size,
+		PVC: claim, SSHPublicKey: shape.SSHKey, UEFI: shape.UEFI,
 	})
 }
 
