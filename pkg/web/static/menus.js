@@ -6,6 +6,7 @@ import { markRendered, renderContent, select } from './router.js';
 import { refresh } from './refresh.js';
 import { ctAction } from './content/ct.js';
 import { cloneVM, exportVM, migrateVM, post, vmAction } from './content/vm.js';
+import { openCreateDialog } from './create.js';
 import { loadPools, poolState, showMoveDialog, summariseOutcomes } from './pools.js';
 import { state } from './state.js';
 import { setTag } from './tags.js';
@@ -461,19 +462,7 @@ export function dataVolumeMenuItems(dv, opts = {}) {
       icon: 'plus',
       label: 'Create VM from this disk…',
       mutate: true,
-      action: () => {
-        const btn = document.querySelector('#btn-create');
-        if (btn) btn.click();
-        const srcType = document.querySelector('[name=sourceType]');
-        if (srcType) {
-          srcType.value = 'pvc';
-          srcType.dispatchEvent(new Event('change'));
-        }
-        const pvcInput = document.querySelector('[name=pvcSource]');
-        if (pvcInput) {
-          pvcInput.value = dv.name;
-        }
-      },
+      action: () => { openCreateDialog({ pvcSource: dv.name }); },
     });
   }
 
@@ -498,14 +487,7 @@ export function imageSourceMenuItems(img, opts = {}) {
     icon: 'plus',
     label: `Create VM from ${img.name}…`,
     mutate: true,
-    action: () => {
-      const btn = document.querySelector('#btn-create');
-      if (btn) btn.click();
-      const catSelect = document.querySelector('[name=catalogImage]');
-      if (catSelect) {
-        catSelect.value = img.name;
-      }
-    },
+    action: () => { openCreateDialog({ catalogImage: img.name }); },
   });
 
   if (img.custom && typeof opts.onRemove === 'function') {
