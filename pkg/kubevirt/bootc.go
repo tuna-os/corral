@@ -94,7 +94,9 @@ func bootcRebuild(k Kube, name, namespace, imageURI, sshPublicKey, diskSize, pro
 	c.waitStopped(name)
 
 	fmt.Fprintf(progress, "  Removing the old disk (%s)...\n", pvc)
-	k.runPkg("kubectl", "delete", "pvc", pvc, "-n", namespace, "--ignore-not-found")
+	if _, err := k.runPkg("kubectl", "delete", "pvc", pvc, "-n", namespace, "--ignore-not-found"); err != nil {
+		fmt.Fprintf(progress, "  warning: deleting %s: %v\n", pvc, err)
+	}
 	// Wait for the PVC to actually disappear so the rebuild's fresh PVC isn't a
 	// no-op against a terminating one.
 	for i := 0; i < 60; i++ {
