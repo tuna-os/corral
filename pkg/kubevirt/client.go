@@ -168,8 +168,8 @@ func (k Kube) EnsureNamespace(ns string) {
 	if ns == "" {
 		ns = DefaultNamespace
 	}
-	_, _ = k.runPkg("kubectl", "create", "ns", ns) // no-op if it exists
-	_, _ = k.runPkg("kubectl", "label", "ns", ns,
+	k.bestEffort("kubectl", "create", "ns", ns) // no-op if it exists
+	k.bestEffort("kubectl", "label", "ns", ns,
 		"pod-security.kubernetes.io/enforce=privileged", "--overwrite")
 }
 

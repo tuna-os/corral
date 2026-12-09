@@ -176,7 +176,7 @@ func bootcBuildDisk(k Kube, name, namespace, imageURI, sshPublicKey, diskSize, s
 		return nil, fmt.Errorf("creating builder VM: %w", err)
 	}
 	if err := c.StartVM(builderName); err != nil {
-		_, _ = k.runPkg("kubectl", "delete", "vm", builderName, "-n", namespace, "--ignore-not-found")
+		k.bestEffort("kubectl", "delete", "vm", builderName, "-n", namespace, "--ignore-not-found")
 		return nil, fmt.Errorf("starting builder VM: %w", err)
 	}
 
@@ -186,7 +186,7 @@ func bootcBuildDisk(k Kube, name, namespace, imageURI, sshPublicKey, diskSize, s
 	// later `corral bootc create --resume` pick up from here instead of Step 4.
 	fmt.Fprintf(progress, "  Builder VM started — installing (this can take 20-40 min)...\n")
 	if err := k.waitForBuilderVM(builderName, namespace, progress); err != nil {
-		_, _ = k.runPkg("kubectl", "delete", "vm", builderName, "-n", namespace, "--ignore-not-found")
+		k.bestEffort("kubectl", "delete", "vm", builderName, "-n", namespace, "--ignore-not-found")
 		return nil, fmt.Errorf("bootc build failed: %w", err)
 	}
 
@@ -200,8 +200,8 @@ func bootcBuildDisk(k Kube, name, namespace, imageURI, sshPublicKey, diskSize, s
 // cleanupBuilder deletes the builder VM and its cloud-init secret, leaving
 // the disk PVC (which the final VM boots from) untouched.
 func (k Kube) cleanupBuilder(builderName, namespace string) {
-	_, _ = k.runPkg("kubectl", "delete", "vm", builderName, "-n", namespace, "--ignore-not-found")
-	_, _ = k.runPkg("kubectl", "delete", "secret", builderName+"-cloudinit", "-n", namespace, "--ignore-not-found")
+	k.bestEffort("kubectl", "delete", "vm", builderName, "-n", namespace, "--ignore-not-found")
+	k.bestEffort("kubectl", "delete", "secret", builderName+"-cloudinit", "-n", namespace, "--ignore-not-found")
 }
 
 // bootcResumeState checks whether name has a completed-but-unfinished bootc
@@ -322,10 +322,6 @@ func (k Kube) bootcRegistryMirror() string {
 
 // detectRegistryCache returns the cache Service's cluster DNS host:port when the
 // Service exists, else "". Probed per build (builds are infrequent).
-func detectRegistryCache() string {
-	return Kube{}.detectRegistryCache()
-}
-
 func (k Kube) detectRegistryCache() string {
 	out, err := k.runPkg("kubectl", "get", "svc", registryCacheService,
 		"-n", registryCacheNamespace, "-o", "jsonpath={.metadata.name}")
@@ -339,10 +335,6 @@ func (k Kube) detectRegistryCache() string {
 // podman at the cache for ghcr.io (where the heavy desktop bootc images live),
 // indented to sit under `content: |`. Empty (a harmless empty drop-in) when no
 // mirror is configured. See deploy/registry-cache.yaml.
-func builderMirrorConf() string {
-	return Kube{}.builderMirrorConf()
-}
-
 func (k Kube) builderMirrorConf() string {
 	host := k.bootcRegistryMirror()
 	if host == "" {
@@ -714,7 +706,7 @@ func (k Kube) bootcDiskSizeBytes(builderName, namespace string) int64 {
 	podName := base + "-sizecheck"
 
 	// Clean up any leftover from a prior attempt.
-	_, _ = k.runPkg("kubectl", "delete", "pod", podName, "-n", namespace, "--ignore-not-found", "--wait=false")
+	k.bestEffort("kubectl", "delete", "pod", podName, "-n", namespace, "--ignore-not-found", "--wait=false")
 	time.Sleep(2 * time.Second)
 
 	manifest := fmt.Sprintf(`{
@@ -730,7 +722,7 @@ func (k Kube) bootcDiskSizeBytes(builderName, namespace string) int64 {
 	}`, podName, namespace, VMLabel, base, pvcName)
 
 	if out, err := k.runPkgStdin(manifest, "kubectl", "apply", "-f", "-"); err != nil {
-		_, _ = k.runPkg("kubectl", "delete", "pod", podName, "-n", namespace, "--ignore-not-found")
+		k.bestEffort("kubectl", "delete", "pod", podName, "-n", namespace, "--ignore-not-found")
 		_ = out
 		return -1
 	}
@@ -744,14 +736,14 @@ func (k Kube) bootcDiskSizeBytes(builderName, namespace string) int64 {
 			break
 		}
 		if err == nil && strings.TrimSpace(string(out)) == "Failed" {
-			_, _ = k.runPkg("kubectl", "delete", "pod", podName, "-n", namespace, "--ignore-not-found")
+			k.bestEffort("kubectl", "delete", "pod", podName, "-n", namespace, "--ignore-not-found")
 			return -1
 		}
 		time.Sleep(3 * time.Second)
 	}
 
 	out, err := k.runPkg("kubectl", "logs", podName, "-n", namespace)
-	_, _ = k.runPkg("kubectl", "delete", "pod", podName, "-n", namespace, "--ignore-not-found")
+	k.bestEffort("kubectl", "delete", "pod", podName, "-n", namespace, "--ignore-not-found")
 	if err != nil {
 		return -1
 	}

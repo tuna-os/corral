@@ -734,7 +734,7 @@ func DeleteProxy(name, ns string) error {
 // the bound runner so deletes land in the same cluster as the proxy apply.
 func (k Kube) DeleteProxy(name, ns string) error {
 	for _, args := range proxyDeleteArgs(name, ns) {
-		_, _ = k.runPkg("kubectl", args...)
+		k.bestEffort("kubectl", args...)
 	}
 	return nil
 }

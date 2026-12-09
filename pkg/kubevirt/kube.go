@@ -84,6 +84,15 @@ func (k Kube) runPkg(name string, args ...string) ([]byte, error) {
 	return k.packageRunner().Run(name, args...)
 }
 
+// bestEffort runs a cleanup-style command whose failure is deliberately
+// tolerated (for example `delete --ignore-not-found`, or creating a namespace
+// that may already exist).
+func (k Kube) bestEffort(name string, args ...string) {
+	if _, err := k.runPkg(name, args...); err != nil {
+		return
+	}
+}
+
 func (k Kube) runPkgStdin(stdin, name string, args ...string) ([]byte, error) {
 	return k.packageRunner().RunStdin(stdin, name, args...)
 }
@@ -108,15 +117,4 @@ func (k Kube) applyManifest(yaml string) error {
 		}
 	}
 	return err
-}
-
-// runPkg is the package-level form of Kube.runPkg. It reads the current
-// package runner at call time.
-func runPkg(name string, args ...string) ([]byte, error) {
-	return Kube{}.runPkg(name, args...)
-}
-
-// applyManifest is the package-level form of Kube.applyManifest.
-func applyManifest(yaml string) error {
-	return Kube{}.applyManifest(yaml)
 }
