@@ -154,6 +154,22 @@ func TestValidate_ReportsEveryProblemAtOnce(t *testing.T) {
 	}
 }
 
+func TestValidate_RejectsFilesPathOutsideBuildDir(t *testing.T) {
+	for _, p := range []string{"/../../home/dev/.ssh/authorized_keys", "/a/../../etc/x", "/..", "/"} {
+		spec := &Spec{Bootc: "x", Files: []File{{Path: p}}}
+		spec.WithDefaults()
+		err := spec.Validate()
+		if err == nil || !strings.Contains(err.Error(), "files[0]") {
+			t.Errorf("path %q: want a files[0] error, got %v", p, err)
+		}
+	}
+	ok := &Spec{Bootc: "x", Files: []File{{Path: "/etc/motd"}, {Path: "/etc/a/../b"}}}
+	ok.WithDefaults()
+	if err := ok.Validate(); err != nil {
+		t.Errorf("clean paths rejected: %v", err)
+	}
+}
+
 func TestNegativeIntervalTurnsCaptureOff(t *testing.T) {
 	spec := &Spec{Bootc: "x", Screenshots: Screenshots{Interval: Duration(-1)}}
 	spec.WithDefaults()
