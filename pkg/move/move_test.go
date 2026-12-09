@@ -412,7 +412,8 @@ func TestPreflightArtifactLandsInScratch(t *testing.T) {
 	target := to("qemu")
 	target.Scratch = "/var/tmp/corral"
 	plan := Preflight(sourceVM(), target)
-	if filepath.Dir(plan.Artifact) != "/var/tmp/corral" {
+	// One level down: the move works in a directory of its own inside scratch.
+	if filepath.Dir(filepath.Dir(plan.Artifact)) != "/var/tmp/corral" {
 		t.Fatalf("artifact = %q, want it under the scratch directory", plan.Artifact)
 	}
 	if !strings.Contains(plan.Artifact, "web-1") || !strings.HasSuffix(plan.Artifact, ".qcow2") {
@@ -464,6 +465,76 @@ func TestExecuteRemovesTheArtifact(t *testing.T) {
 	}
 	if _, err := os.Stat(s.exportedTo); !os.IsNotExist(err) {
 		t.Fatalf("the scratch artifact should be cleaned up, %s still exists", s.exportedTo)
+	}
+}
+
+// The exporters create their files with the umask. In a scratch directory that
+// other users can list (the default is the system temp directory) the guest's
+// disk would be theirs to read for as long as the move runs. So the export has
+// to land in a directory that only this user can enter, and none of it may
+// stay behind.
+func TestExecuteExportsIntoAPrivateDirectory(t *testing.T) {
+	newStub(t)
+	scratch := t.TempDir()
+	target := to("qemu")
+	target.Scratch = scratch
+	plan := Preflight(sourceVM(), target)
+
+	inner := exportDisk
+	var exportDir string
+	var mode os.FileMode
+	exportDisk = func(ctx context.Context, req export.Request, progress export.ProgressFunc) (export.Result, error) {
+		exportDir = filepath.Dir(req.Dest)
+		info, err := os.Stat(exportDir)
+		if err != nil {
+			return export.Result{}, err
+		}
+		mode = info.Mode().Perm()
+		return inner(ctx, req, progress)
+	}
+
+	if _, err := Execute(context.Background(), plan, nil); err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	if exportDir == scratch {
+		t.Fatalf("the disk was exported straight into the scratch directory %s", scratch)
+	}
+	if mode&0o077 != 0 {
+		t.Fatalf("the export directory has mode %o, want no access for group or others", mode)
+	}
+	left, err := os.ReadDir(scratch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(left) != 0 {
+		t.Fatalf("the move left %d entries in scratch, want none", len(left))
+	}
+}
+
+// A directory that is already there may be one another user prepared, so the
+// move refuses it. It refuses before it stops the source, and it does not
+// remove what it did not create.
+func TestExecuteRefusesADirectoryItDidNotCreate(t *testing.T) {
+	s := newStub(t)
+	src := sourceVM()
+	src.VM.Running = true
+	target := to("qemu")
+	target.Scratch = t.TempDir()
+	plan := Preflight(src, target)
+
+	prepared := filepath.Dir(plan.Artifact)
+	if err := os.Mkdir(prepared, 0o777); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := Execute(context.Background(), plan, nil); err == nil {
+		t.Fatal("expected the move to refuse a scratch directory that already exists")
+	}
+	if len(s.stopped) != 0 || s.exportedTo != "" {
+		t.Fatalf("the refusal came too late: stopped %v, exported to %q", s.stopped, s.exportedTo)
+	}
+	if _, err := os.Stat(prepared); err != nil {
+		t.Fatalf("the move removed a directory it did not create: %v", err)
 	}
 }
 

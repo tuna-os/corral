@@ -17,11 +17,13 @@ package backend
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 
 	"github.com/tuna-os/corral/pkg/bootc"
 	"github.com/tuna-os/corral/pkg/incus"
 	"github.com/tuna-os/corral/pkg/kubevirt"
 	"github.com/tuna-os/corral/pkg/proxmoxbe"
+	"github.com/tuna-os/corral/pkg/qemu"
 	"github.com/tuna-os/corral/pkg/types"
 )
 
@@ -90,8 +92,16 @@ func (qemuAdapter) AcceptsUEFI() bool { return true }
 
 // ── libvirt ───────────────────────────────────────────────────────
 
+// A move hands Ingest a disk in its scratch directory, which is the system
+// temp directory unless the operator names another and which the move clears
+// afterwards. The domain's own disk therefore goes to Corral's state
+// directory: a temp directory is emptied at boot or by age, and a fixed name
+// in one is a name any local user can take first. It sits below "cache", as
+// the disk of a bootc-built domain does, because that is the one name under
+// the VM home that no local VM can have.
 func (a libvirtAdapter) Ingest(ref types.InstanceRef, disk string, shape Shape) error {
-	return bootc.LibvirtTarget{}.Import(ref, disk, bootc.CreateOpts{
+	diskDir := filepath.Join(qemu.VMHome(), "cache", "libvirt")
+	return bootc.LibvirtTarget{DiskDir: diskDir}.Import(ref, disk, bootc.CreateOpts{
 		CPU: shape.CPU, Memory: shape.Mem, Disk: shape.Disk, SSHKey: shape.SSHKey,
 	})
 }
@@ -107,7 +117,7 @@ func (libvirtAdapter) AcceptsUEFI() bool { return true }
 // backends use, and CreateVM is wrapped so tests can capture the exact opts
 // the adapter derived. Production keeps the defaults below.
 var (
-	kubevirtUpload   = kubevirt.UploadDataVolume
+	kubevirtUpload   = kubevirt.UploadDataVolumeTo
 	kubevirtCreateVM = kubevirt.CreateVM
 )
 
@@ -130,19 +140,25 @@ func (a kubevirtAdapter) Ingest(ref types.InstanceRef, disk string, shape Shape)
 	}
 	claim := ref.Name + "-disk"
 
-	// The upload creates the DataVolume and its PVC. Progress goes to stderr,
-	// which is where the CLI's other long operations report.
-	if err := kubevirtUpload(claim, namespace, disk, size,
-		kubevirt.PreferredStorageClass(), os.Stderr); err != nil {
-		return fmt.Errorf("uploading the disk into %s/%s: %w", namespace, claim, err)
-	}
+	// Every step runs in the destination's context. The upload and the create
+	// helpers are package calls that do not know the adapter's client, so
+	// without this they go to the context Corral started with, and a move to
+	// another cluster puts the guest's disk and its VM in the wrong one.
+	return kubevirt.WithContext(ref.Context, func() error {
+		// The upload creates the DataVolume and its PVC. Progress goes to
+		// stderr, which is where the CLI's other long operations report.
+		if err := kubevirtUpload(ref.Context, claim, namespace, disk, size,
+			kubevirt.PreferredStorageClass(), os.Stderr); err != nil {
+			return fmt.Errorf("uploading the disk into %s/%s: %w", namespace, claim, err)
+		}
 
-	// PVC, not ImportURL: the disk is already in the cluster, and pointing CDI
-	// at a URL would make it fetch what was just uploaded.
-	return kubevirtCreateVM(types.CreateOpts{
-		Name: ref.Name, Namespace: namespace, Backend: "kubevirt",
-		CPU: shape.CPU, Mem: shape.Mem, Disk: size,
-		PVC: claim, SSHPublicKey: shape.SSHKey, UEFI: shape.UEFI,
+		// PVC, not ImportURL: the disk is already in the cluster, and pointing
+		// CDI at a URL would make it fetch what was just uploaded.
+		return kubevirtCreateVM(types.CreateOpts{
+			Name: ref.Name, Namespace: namespace, Backend: "kubevirt",
+			CPU: shape.CPU, Mem: shape.Mem, Disk: size,
+			PVC: claim, SSHPublicKey: shape.SSHKey, UEFI: shape.UEFI,
+		})
 	})
 }
 
