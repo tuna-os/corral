@@ -9,12 +9,13 @@
 cmd/              Cobra CLI (root, subcommands, TUI)
 ├── root.go       entrypoint, plugin dispatch, post-quit actions
 ├── commands.go   list, start, stop, ssh (TCP/vsock), viewer, logs, info, restart, pause, migrate, scale, adddisk, rmdisk, snapshot
-├── create.go     corral create (all flags, both backends, CLI catalog/import/bootc)
+├── create.go     corral create flags and CLI/TUI options adapter
 ├── clone.go      corral clone (kubevirt VM disk + config clone)
 ├── ct.go         corral ct (create/list/start/stop/delete/console — Containers, pkg/ct)
 ├── images.go     corral images (list catalog + imported datavolumes)
-├── config.go     corral config (show, set auth key)
+├── config.go     corral config (show, get/set default backend)
 ├── web.go        corral web (--addr, serve embedded SPA)
+├── console.go    corral console (one VM's console page on a free local port, URL printed for scripts)
 ├── tui.go        Bubble Tea TUI root model (state, Update loop, list/doctor/detail views, context filter)
 ├── tui_items.go  TUI list items (VMs, CTs, actions) and which actions apply to each
 ├── tui_actions.go TUI action dispatch (run selected action, SSH/viewer/export/clone)
@@ -34,8 +35,10 @@ cmd/              Cobra CLI (root, subcommands, TUI)
 └── corral-bootc/   plugin binary (built with -tags bootc, separate from core)
 
 pkg/              Library code (importable)
+├── create/       request-based create orchestration, backend dispatch, bootc and post-create lifecycle
+├── lima/         Lima YAML parsing, source translation and provisioning cloud-init
 ├── catalog/      curated OS image catalog (containerdisks)
-├── config/       ~/.config/tailvm/config.yaml reader (Tailscale auth key)
+├── config/       ~/.config/corral/config.yaml reader
 ├── cronops/      shared CronJob/RBAC manifest builders for scheduled-op plugins (backup, snapsched, schedule)
 ├── backend/      the parity matrix + conformance tests; see docs/backend-parity.md
 ├── ct/           Containers (CT) — pet pods, not KubeVirt VMs; see docs/adr/0005
@@ -53,7 +56,7 @@ pkg/              Library code (importable)
 │   └── bootc.go           bootc implementation (//go:build bootc — Job + kernel-boot VM)
 ├── plugin/        extension system (krew-style, marketplace fetch, install/remove)
 ├── qemu/          QEMU backend (local VMs via systemd user service)
-├── registry/      ~/.local/share/tailvm/registry.json — VM name → backend/namespace/password
+├── registry/      ~/.local/share/corral/registry.json — VM name → backend/namespace/password
 ├── vdi/           desktop pools (RFC-0001 phase 1) — clone-based pool create, label-based assignment
 ├── types/         shared types (VM, CreateOpts, RegistryEntry)
 └── web/           Proxmox-style web UI
@@ -77,7 +80,11 @@ pkg/              Library code (importable)
     │                     doctor, plugins, NADs, NICs, images, instancetypes, datavolumes, boot options, ISO upload
     └── static/
         ├── index.html    dark SPA shell, create dialog (6 source types), CT create dialog, build dialog
-        ├── app.js        entry module: poll loop, content router, boot, mobile drawer
+        ├── app.js        entry module: boot and lifecycle wiring
+        ├── refresh.js    fleet loading, failure recovery and render coordination
+        ├── refresh-state.js shared render fingerprint and refresh status
+        ├── poll.js       single-flight schedule and DOM-free render policy
+        ├── router.js     selection, deep links and registered screen dispatch
         ├── state.js      shared state store and event bus (select, inventory, tasks)
         ├── api.js        fetch wrapper, VM/CT API URLs and selection keys
         ├── tree.js       sidebar tree (Server/Namespace/Pool views, VMs+CTs merged), filter, multi-select
@@ -96,7 +103,8 @@ marketplace/      Plugin registry (hosted at tuna-os/corral)
 └── index.json    plugin entries (name, description, version, platform download URLs)
 
 deploy/           On-cluster manifests
-├── corral-web.yaml             production namespace, RBAC, web Deployment, Service, Tailscale Ingress
+├── corral-web.yaml             production namespace, RBAC, in-cluster kubeconfig, web Deployment, Service, Tailscale Ingress
+├── corral-web-tailscale-proxy.yaml  tailscale pod serving corral.<tailnet>.ts.net when the operator is absent
 ├── corral-web-e2e.yaml         isolated web Deployment for live end-to-end tests
 ├── corral-web-servicemonitor.yaml  optional Prometheus Operator scrape config
 ├── corral-web-alerts.yaml      optional PrometheusRule alerts for collection health
@@ -139,7 +147,7 @@ unacceptable.
 3. **Web** — Embedded SPA served at `corral web --addr :8006`
 
 All three share the same `pkg/kubevirt` backend and
-`~/.local/share/tailvm/registry.json`. A VM created in the browser is
+`~/.local/share/corral/registry.json`. A VM created in the browser is
 immediately `corral ssh`-able and vice versa.
 
 ### Embedded SPA — no JS build step
@@ -194,10 +202,9 @@ can't support, so the user does not see a failure at submit time.
 ### Secrets stay local
 
 - Corral generates a cloud-init password for each VM and stores it in
-  `~/.local/share/tailvm/registry.json` (mode 0600).
-- The Tailscale auth key comes from `~/.config/tailvm/config.yaml` or the
-  `TS_AUTHKEY` environment variable (seeded from Bitwarden by the dotfiles
-  Ansible role).
+  `~/.local/share/corral/registry.json` (mode 0600).
+- A guest never receives a Tailscale auth key. Cluster VMs join the tailnet through
+  the Tailscale operator's per-VM proxy, which holds its own credentials.
 - SSH public keys are read from `~/.ssh/id_ed25519.pub` (fallbacks:
   `id_rsa.pub`, `id_ecdsa.pub`).
 - **No secrets in git, no secrets in cluster state.** The on-cluster
@@ -205,11 +212,11 @@ can't support, so the user does not see a failure at submit time.
 
 ### Namespace conventions
 
-- Default namespace: `tailvm` (overridable with `--namespace` or
-  `-n`).
+- Default namespace: `corral-vms` (overridable with `--namespace`/`-n`
+  or the `CORRAL_NAMESPACE` environment variable).
 - VM names must match `[a-z0-9][a-z0-9-]*` (Kubernetes DNS label).
-- On-disk state uses `tailvm` prefix (`~/.local/share/tailvm/`,
-  `~/.config/tailvm/`) for backward compat with the legacy Python `tailvm`.
+- On-disk state lives in `~/.local/share/corral/` and `~/.config/corral/`.
+  Corral does not read the legacy Python `tailvm` directories.
 
 ## Data flow
 
@@ -220,7 +227,7 @@ corral create web --kubevirt --image fedora
   │
   ├─ catalog.Find("fedora")              → containerDisk URI
   ├─ kubevirt.NewClient(ns).CreateVM(opts) → kubectl apply VM manifest
-  │   ├─ cloud-init: SSH key + Tailscale auth key + password
+  │   ├─ cloud-init: SSH key + password
   │   └─ containerDisk registry URL
   └─ registry.Set("web", {backend, namespace, password})
 ```
@@ -232,6 +239,7 @@ corral bootc create dev --image quay.io/centos-bootc/...
   │
   ├─ kubevirt.BootcBuildDisk()           → block PVC + short-lived builder VM
   │   ├─ builder VM: bootc install to-disk (composefs/ostree auto-detected)
+  │   ├─ optional account provision script runs inside installed root
   │   └─ Progress streams to stderr / task log
   ├─ kubevirt.GenerateBootcVM()          → VM manifest (UEFI-boots the disk)
   ├─ kubevirt.Apply(vm)                  → kubectl apply
@@ -284,7 +292,8 @@ shape.
 ## On-cluster deployment
 
 The `deploy/corral-web.yaml` manifest:
-1. Creates the `tailvm` namespace (privileged pod-security)
+1. Creates the `corral` namespace (privileged pod-security); VMs go to
+   `corral-vms` (`CORRAL_NAMESPACE`)
 2. ServiceAccount + scoped ClusterRole (VM lifecycle, subresources,
    snapshots, CDI, PVCs, nodes, events, metrics, instancetypes, etc.)
 3. Deployment (ghcr.io/tuna-os/corral:latest, port 8006)

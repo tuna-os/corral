@@ -6,15 +6,15 @@ each pool from clones of an already-built VM. `corral web` adds the Phase 2
 [self-service broker](#self-service-broker): an authenticated user claims,
 starts, connects to, and releases their own desktop without an admin. The
 broker takes back a desktop that its user left, with care.
-[Issue #69](https://github.com/tuna-os/corral/issues/69) tracks the VDI epic
-(see also [VDI Epic Status](vdi-epic-status.md)). What's here is real and cluster-tested:
+[Issue #69](https://github.com/tuna-os/corral/issues/69) tracked the VDI epic
+until it closed on 2026-10-15 (see also [VDI Epic Status](vdi-epic-status.md)). What's here is real and cluster-tested:
 create a pool, hand a member to a user, connect, release it, delete the pool.
 
 **Stability level** (see the [criteria](enterprise-readiness.md#stability-levels)):
 
 | Surface | Backend | Level | Evidence |
 |---|---|---|---|
-| The [self-service broker](#self-service-broker) on persistent VM pools (members by the `corral.dev/vdi-pool` label): claim, ownership, connect, release, reclaim | KubeVirt | Stable | `scripts/e2e-vdi.sh` in the `e2e-kind` job of [e2e.yml](../.github/workflows/e2e.yml); the [upgrade test](#upgrade-from-v060); [troubleshooting](troubleshooting.md#vdi-desktops) |
+| The [self-service broker](#self-service-broker) on persistent VM pools (members by the `corral.dev/vdi-pool` label): claim, ownership, connect, release, reclaim | KubeVirt | Stable | `scripts/e2e-vdi.sh` in the `e2e-kind` job of [ci.yml](../.github/workflows/ci.yml); the [upgrade test](#upgrade-from-v060); [troubleshooting](troubleshooting.md#vdi-desktops) |
 | The `corral vdi` CLI (`pool create` clones, `assign`, `unassign`, `connect`), ephemeral VM pools (`--ephemeral`), [CT-backed pools](vdi-ct-pools.md), [USB redirection](#native-usb-redirection), [device capacity checks](#gpu--host-device-capacity-validation) | KubeVirt | Preview | Unit tests. CI has no end-to-end test of these yet. |
 
 This page is about pools of VMs. For pools of ephemeral Linux desktops that
@@ -221,9 +221,12 @@ annotations. Every 30 seconds it applies this policy:
 A reclaim does the same as a release. A persistent VM member stops and
 keeps its disks. The broker destroys an ephemeral member and creates it again
 from its source: a VM from its golden VM, a CT from its image. To make a VM pool
-ephemeral, create it with `corral vdi pool create --ephemeral`. If the stop or
-the recreate fails, the user keeps the desktop, the task log records the
-failure, and the next pass tries again.
+ephemeral, create it with `corral vdi pool create --ephemeral`.
+
+If the stop or the recreate fails, the user keeps the desktop, the task log
+records the failure, and the next pass tries again. Before the recreate starts, the broker
+writes the golden VM on the claim. Thus the next pass also recreates the
+member when the failed recreate left a clone without the ephemeral mark.
 
 A desktop response shows the session: `connected`, `disconnectedAt`, and
 `reclaimAt` with `reclaimReason` (`disconnect-grace` or `max-duration`).
@@ -243,6 +246,12 @@ The broker does not do these things:
 its namespaces. A claim then ends only by a release or by this policy.
 Without a broker, a Lease expires if nobody renews it for an hour, as
 before.
+
+An expired claim still protects the desktop. Corral does not give the member
+to a second user, because nothing stopped or recreated it. The VM can still
+run the session of the holder. The holder claims the pool again to renew
+the claim. To give the member to a different user, release it first, with
+`corral vdi unassign`.
 
 **Restarts.** After a restart, the broker reads the session marks from the
 Leases. A desktop that was connected when the old process stopped gets
@@ -414,6 +423,5 @@ When a golden VM asks for host devices or GPUs (via `gpus` or `hostDevices` in i
 
 None of this is a secret. See [RFC-0001](rfc/0001-vdi-plugin.md) for the
 full phased plan, and [docs/vdi-epic-status.md](vdi-epic-status.md) for the
-hardware gating and dependency chain. See
-[issue #69](https://github.com/tuna-os/corral/issues/69) for the work that
-the project tracks next.
+hardware gating and dependency chain. The level table at the top of this
+page names the surfaces that stay Preview.

@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/tuna-os/corral/pkg/incus"
 	"github.com/tuna-os/corral/pkg/kubevirt"
@@ -25,6 +26,7 @@ import (
 	"github.com/tuna-os/corral/pkg/nutanix"
 	"github.com/tuna-os/corral/pkg/proxmoxbe"
 	"github.com/tuna-os/corral/pkg/qemu"
+	"github.com/tuna-os/corral/pkg/rfb"
 	"github.com/tuna-os/corral/pkg/types"
 	"github.com/tuna-os/corral/pkg/virtualbox"
 	"github.com/tuna-os/corral/pkg/vsphere"
@@ -94,6 +96,11 @@ func (kubevirtAdapter) DefaultNamespace() string { return kubevirt.DefaultNamesp
 func (a kubevirtAdapter) Start(name string) error  { return a.client.StartVM(name) }
 func (a kubevirtAdapter) Stop(name string) error   { return a.client.StopVM(name) }
 func (a kubevirtAdapter) Delete(name string) error { return a.client.DeleteVM(name) }
+
+func (a kubevirtAdapter) Purge(name string) ([]string, error) { return a.client.PurgeVM(name) }
+func (a kubevirtAdapter) WaitRemoved(removed []string, timeout time.Duration) error {
+	return a.client.WaitRemoved(removed, timeout)
+}
 
 func (a kubevirtAdapter) Restart(name string) error { return a.client.RestartVM(name) }
 
@@ -173,12 +180,70 @@ func (a kubevirtAdapter) Events(name string) ([]Event, error) {
 }
 
 func (a kubevirtAdapter) View(name string) error { return a.client.Viewer(name) }
+
+// Screenshot has virtctl write the PNG, then judges it with the same analysis
+// as a QMP capture, so --require-paint means the same thing on both backends.
+func (a kubevirtAdapter) Screenshot(name, outPath string) (qemu.Frame, error) {
+	if err := a.client.Screenshot(name, outPath); err != nil {
+		return qemu.Frame{}, err
+	}
+	return qemu.AnalyzePNG(outPath)
+}
+
 func (a kubevirtAdapter) Logs(name string) error { return a.client.Logs(name) }
 
 func (a kubevirtAdapter) Describe(name string) ([]byte, error) { return a.client.VMInfo(name) }
 
+func (a kubevirtAdapter) Details(name string) (types.VMDetails, error) {
+	return a.client.Details(name)
+}
+
 func (a kubevirtAdapter) SSH(name string, opts SSHOptions) error {
 	return a.client.SSH(name, opts.User, opts.Identity, opts.Command, opts.Port, opts.Password, opts.LocalForwards)
+}
+
+func (a kubevirtAdapter) Copy(name string, opts types.CopyOptions) error {
+	return a.client.Copy(name, opts)
+}
+
+func (a kubevirtAdapter) Exec(name string, opts SSHOptions) ([]byte, error) {
+	return a.client.Exec(name, opts.User, opts.Identity, opts.Command, opts.Port)
+}
+
+// Console input goes over the VNC console as RFB events. Text is mapped by
+// qemu.TextKeys, so KubeVirt types and refuses exactly what local QEMU does.
+// Every key is mapped before the console opens, so a refused key or
+// character sends nothing.
+func (a kubevirtAdapter) PressKeys(name string, keys ...string) error {
+	syms, err := rfb.Keysyms(keys)
+	if err != nil {
+		return err
+	}
+	return a.client.PressKeysyms(name, [][]uint32{syms})
+}
+
+func (a kubevirtAdapter) TypeText(name, text string) error {
+	combos, err := qemu.TextKeys(text)
+	if err != nil {
+		return err
+	}
+	syms := make([][]uint32, 0, len(combos))
+	for i, r := range []rune(text) {
+		combo, err := rfb.CharKeysyms(r, combos[i])
+		if err != nil {
+			return err
+		}
+		syms = append(syms, combo)
+	}
+	return a.client.PressKeysyms(name, syms)
+}
+
+func (a kubevirtAdapter) MovePointer(name string, x, y int) error {
+	return a.client.MovePointer(name, x, y)
+}
+
+func (a kubevirtAdapter) Click(name string, x, y int, button string, double bool) error {
+	return a.client.Click(name, x, y, button, double)
 }
 
 // ── local QEMU ────────────────────────────────────────────────────
@@ -213,6 +278,10 @@ func (qemuAdapter) View(name string) error                 { return qemu.Viewer(
 func (qemuAdapter) Logs(name string) error                 { return qemu.Logs(name) }
 func (qemuAdapter) SerialLogs(name string, tail int) error { return qemu.LogsSerial(name, tail) }
 
+func (qemuAdapter) Screenshot(name, outPath string) (qemu.Frame, error) {
+	return qemu.Capture(name, outPath)
+}
+
 func (qemuAdapter) Describe(name string) ([]byte, error) { return qemu.Info(name) }
 
 func (qemuAdapter) SSH(name string, opts SSHOptions) error {
@@ -221,6 +290,21 @@ func (qemuAdapter) SSH(name string, opts SSHOptions) error {
 	}
 	return qemu.SSH(name, opts.User, opts.Identity, opts.Command, opts.Port, opts.Password, opts.LocalForwards)
 }
+
+// Exec probes loopback or vsock the way a CI harness does, so a guest with
+// no tailnet address still answers.
+func (qemuAdapter) Exec(name string, opts SSHOptions) ([]byte, error) {
+	execOpts := qemu.ExecOpts{User: opts.User, IdentityFile: opts.Identity, Timeout: 10 * time.Second}
+	if opts.Vsock {
+		return qemu.ExecViaVsock(name, opts.Command, execOpts)
+	}
+	return qemu.Exec(name, opts.Command, execOpts)
+}
+
+// Console input goes through the QMP monitor's send-key. No Clicker: the unit
+// gives the guest no tablet, so an absolute position has nothing to land on.
+func (qemuAdapter) PressKeys(name string, keys ...string) error { return qemu.SendKey(name, keys...) }
+func (qemuAdapter) TypeText(name, text string) error            { return qemu.SendKeys(name, text) }
 
 // Events: journald already keeps the local backend's history, keyed by the
 // unit systemd started. This is the only backend outside KubeVirt and PVE
@@ -267,6 +351,10 @@ func (a incusAdapter) Describe(name string) ([]byte, error) { return a.client.In
 // so user, identity, and password do not apply.
 func (a incusAdapter) SSH(name string, opts SSHOptions) error {
 	return a.client.SSH(name, opts.Command)
+}
+
+func (a incusAdapter) Exec(name string, opts SSHOptions) ([]byte, error) {
+	return a.client.Exec(name, opts.Command)
 }
 
 func (a incusAdapter) Address(name string) (string, error) {

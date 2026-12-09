@@ -218,12 +218,18 @@ func GenerateVM(opts types.CreateOpts) map[string]any {
 		}
 	}
 
-	return map[string]any{
+	vm := map[string]any{
 		"apiVersion": "kubevirt.io/v1",
 		"kind":       "VirtualMachine",
 		"metadata":   metadata,
 		"spec":       spec,
 	}
+	ApplyPlacement(vm, Placement{
+		DedicatedCPUs:         opts.DedicatedCPUs,
+		IsolateEmulatorThread: opts.IsolateEmulatorThread,
+		Tags:                  opts.Tags,
+	})
+	return vm
 }
 
 // ephemeralTTL parses opts.TTL (e.g. "4h", "30m"); an empty or invalid value
@@ -382,6 +388,7 @@ func GenerateProxyService(name, namespace string, ports []int) map[string]any {
 		"metadata": map[string]any{
 			"name":        name + "-proxy",
 			"namespace":   namespace,
+			"labels":      map[string]string{VMLabel: name},
 			"annotations": proxyAnnotations(name),
 		},
 		"spec": map[string]any{
@@ -448,7 +455,7 @@ func GenerateProxyDeployment(name, namespace string, ports []int) map[string]any
 				"capabilities":             map[string]any{"drop": []string{"ALL"}},
 				"seccompProfile":           map[string]any{"type": "RuntimeDefault"},
 			},
-			"command": []string{"sh", "-c", "apk add --no-cache curl >/dev/null 2>&1\ncurl -sSL \"https://github.com/kubevirt/kubevirt/releases/download/v1.8.2/virtctl-v1.8.2-linux-amd64\" -o /tmp/virtctl\nchmod +x /tmp/virtctl"},
+			"command": []string{"sh", "-c", "apk add --no-cache curl >/dev/null 2>&1\n" + VirtctlInstallScript("/tmp/virtctl")},
 			"volumeMounts": []map[string]any{
 				{"name": "tools", "mountPath": "/tmp"},
 			},
@@ -462,8 +469,9 @@ func GenerateProxyDeployment(name, namespace string, ports []int) map[string]any
 			"name":      name + "-proxy",
 			"namespace": namespace,
 			"labels": map[string]string{
-				"app": "corral-proxy",
-				"vm":  name,
+				"app":   "corral-proxy",
+				"vm":    name,
+				VMLabel: name,
 			},
 		},
 		"spec": map[string]any{
@@ -538,8 +546,9 @@ func GenerateLANService(name, namespace string, ports []int) map[string]any {
 			"name":      name + "-lan",
 			"namespace": namespace,
 			"labels": map[string]string{
-				"app": "corral-proxy",
-				"vm":  name,
+				"app":   "corral-proxy",
+				"vm":    name,
+				VMLabel: name,
 			},
 		},
 		"spec": map[string]any{
@@ -697,38 +706,48 @@ func DeleteProxy(name, ns string) error {
 	return nil
 }
 
-// GenerateProxyRBAC creates RBAC resources for the proxy.
+// GenerateProxyRBAC creates RBAC resources for the proxy. Each proxy serves
+// one VM, so both Role rules name that VM: a proxy pod cannot read another
+// VM in the namespace or open its console.
 func GenerateProxyRBAC(name, ns string) string {
 	return fmt.Sprintf(`apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: corral-%s-proxy
-  namespace: %s
+  name: corral-%[1]s-proxy
+  namespace: %[2]s
+  labels:
+    %[3]s: %[1]q
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
-  name: corral-%s-proxy
-  namespace: %s
+  name: corral-%[1]s-proxy
+  namespace: %[2]s
+  labels:
+    %[3]s: %[1]q
 rules:
   - apiGroups: ["subresources.kubevirt.io"]
     resources: ["virtualmachineinstances/vnc"]
+    resourceNames: [%[1]q]
     verbs: ["get"]
   - apiGroups: ["kubevirt.io"]
     resources: ["virtualmachineinstances"]
+    resourceNames: [%[1]q]
     verbs: ["get"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: corral-%s-proxy
-  namespace: %s
+  name: corral-%[1]s-proxy
+  namespace: %[2]s
+  labels:
+    %[3]s: %[1]q
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
-  name: corral-%s-proxy
+  name: corral-%[1]s-proxy
 subjects:
   - kind: ServiceAccount
-    name: corral-%s-proxy
-`, name, ns, name, ns, name, ns, name, name)
+    name: corral-%[1]s-proxy
+`, name, ns, VMLabel)
 }

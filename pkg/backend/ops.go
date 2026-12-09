@@ -25,7 +25,9 @@ package backend
 
 import (
 	"fmt"
+	"time"
 
+	"github.com/tuna-os/corral/pkg/qemu"
 	"github.com/tuna-os/corral/pkg/types"
 )
 
@@ -37,6 +39,18 @@ type Power interface {
 	Start(name string) error
 	Stop(name string) error
 	Delete(name string) error
+}
+
+// Purger is Power.Delete for a backend whose guest is spread over several
+// objects, as a KubeVirt VM is over disks, Secrets and proxies. Purge deletes
+// the guest and everything the backend created for it, including the debris
+// of an interrupted create, and names each object it removed. WaitRemoved
+// blocks until those objects are actually gone. Not a Family: the matrix
+// already gates delete on Power; this is what `corral delete --json` and
+// `--wait` ask for when a backend can answer.
+type Purger interface {
+	Purge(name string) (removed []string, err error)
+	WaitRemoved(removed []string, timeout time.Duration) error
 }
 
 // Restarter reboots a guest through the backend's own mechanism. Separate from
@@ -162,6 +176,14 @@ type Viewer interface {
 	View(name string) error
 }
 
+// Screenshotter saves the guest's framebuffer as a PNG and reports what it
+// shows: over the QMP monitor for local QEMU, through the vnc/screenshot
+// subresource for KubeVirt. Not a Family, for the same reason as Viewer. The
+// frame carries the blank verdict `corral screenshot --require-paint` gates on.
+type Screenshotter interface {
+	Screenshot(name, outPath string) (qemu.Frame, error)
+}
+
 // Logger shows the guest's log through the backend's own source of one: the
 // virt-launcher pod, the unit's journal, the instance console log. A backend
 // without one has no Logger, and `corral logs` says so instead of reading some
@@ -186,6 +208,15 @@ type Describer interface {
 	Describe(name string) ([]byte, error)
 }
 
+// Detailer returns a guest's placement and hardware as a structured shape:
+// `corral info --json` prints it, so scripts read node, CPU topology and
+// pinning, disks, and input devices without parsing a backend's own object.
+// Not a Family, for the same reason as Describer. A backend without one makes
+// `corral info --json` refuse by name; its human `corral info` still works.
+type Detailer interface {
+	Details(name string) (types.VMDetails, error)
+}
+
 // SSHOptions carries `corral ssh`'s flags to whichever client a backend
 // shells in with. A backend uses what its client understands and ignores the
 // rest: `incus exec` has no user or identity, and only local QEMU has vsock.
@@ -206,6 +237,48 @@ type SSHOptions struct {
 // guest's address. Not a Family, for the same reason as Viewer.
 type Sheller interface {
 	SSH(name string, opts SSHOptions) error
+}
+
+// Copier transfers literal files or directory trees between this machine and a
+// guest. It is independent of Sheller: an exec console is not an SSH transport.
+// Like Sheller, this terminal capability is not a matrix operation family.
+type Copier interface {
+	Copy(name string, opts types.CopyOptions) error
+}
+
+// Execer runs one command in the guest with no terminal and hands back its
+// combined output, for a caller that is a program rather than a person:
+// `corral wait` asking whether a unit is active. opts.Command is the command;
+// LocalForwards and Password do not apply, because nothing can answer a
+// prompt. A nonzero exit, of the command or of the client that carries it, is
+// the error. Not a Family, for the same reason as Sheller.
+type Execer interface {
+	Exec(name string, opts SSHOptions) ([]byte, error)
+}
+
+// Keyboarder sends keys to the guest's console: through the QMP monitor for
+// local QEMU, as RFB key events on the VNC console for KubeVirt. It reaches
+// what only a keyboard reaches — a greeter, a LUKS prompt, a guest with no
+// SSH. Keys are QEMU key names ("ret", "ctrl", "f2"); text is refused if a
+// character has no US-keyboard mapping (qemu.TextKeys). Not a Family, for the
+// same reason as Viewer: it drives the console rather than performing an
+// operation the matrix gates a row on.
+type Keyboarder interface {
+	// PressKeys presses one combination together, e.g. "ctrl", "alt", "f2".
+	PressKeys(name string, keys ...string) error
+	// TypeText types text one character at a time.
+	TypeText(name, text string) error
+}
+
+// Clicker moves the guest's pointer to an absolute position in framebuffer
+// pixels and clicks there. KubeVirt sends RFB pointer events and needs a
+// tablet in the VMI. Local QEMU has no Clicker: its VM has only the relative
+// PS/2 mouse, so an absolute position cannot be placed.
+type Clicker interface {
+	MovePointer(name string, x, y int) error
+	// Click clicks button ("left", "middle", "right") at (x, y), twice when
+	// double is set.
+	Click(name string, x, y int, button string, double bool) error
 }
 
 // ── the registry ──────────────────────────────────────────────────

@@ -8,6 +8,9 @@ it there**. Not every feature every backend has — parity across backends for t
 features Corral has. Where a backend genuinely cannot do a thing, the matrix
 records that with a reason instead of silence.
 
+For the decision not to add an nspawn or NSL backend yet, see the
+[nspawn / NSL evaluation](research/nspawn-nsl-backend.md).
+
 ## How this document is kept honest
 
 The table below is **generated from `pkg/backend.Matrix`**, which is the single
@@ -107,7 +110,9 @@ stays covered.
 **2. Generalise the adapter contract.** *Done:* `pkg/backend/ops.go` defines a
 small interface per operation family — `Power`, `Restarter`, `Suspender`,
 `Sizer`, `Storer`, `Mover`, `Cloner`, `Templater`, `Tagger`, `Observer`,
-`Exporter`, plus `Addresser`. `pkg/backend/adapters.go` holds one adapter per
+`Exporter`, plus `Addresser` and `Purger`. `Purger` is the full form of
+`Power.Delete`: it names each object that a delete removes, for
+`corral delete --json` and `--wait`. `pkg/backend/adapters.go` holds one adapter per
 backend. It is the only place where code translates a backend's own signature. A surface
 calls `backend.For(ref)` and asserts the family it needs; it never switches on a
 backend name again.
@@ -310,7 +315,7 @@ Three layers, and each one catches what the others cannot:
   native command with the right arguments for each operation. "Does Incus LXC
   work at all" gets its answer here: the tests assert the commands, not the
   daemon's behaviour.
-- **Real-backend e2e** — `.github/workflows/e2e.yml` runs kind with emulated
+- **Real-backend e2e** — the `e2e-kind` job of `.github/workflows/ci.yml` runs kind with emulated
   KubeVirt. `.github/workflows/e2e-incus.yml` runs a real Incus daemon, a real
   libvirt, and local QEMU on one runner. It checks a triple-backend aggregate
   inventory and the snapshot/export/device adapters against the real tools. It

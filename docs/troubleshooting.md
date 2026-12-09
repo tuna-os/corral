@@ -86,6 +86,8 @@ also when you do not use that feature.
   The role of the token needs `VM.Audit` and `VM.PowerMgmt`.
 - Proxmox: `TLS trust` fails when your system does not trust the server
   certificate. Pin it with `proxmox.fingerprint`.
+  The pin is the SHA-256 fingerprint of the server certificate itself, not of a CA.
+  Corral refuses a pin on an `http://` host.
 
 ## Collect evidence
 
@@ -109,7 +111,8 @@ corral list --log-level debug --log-format json 2>corral.log
 
 The TUI draws on the terminal, so it always writes its log to a file. The
 default file is `~/.cache/corral/tui.log` (`$XDG_CACHE_HOME/corral` when
-that variable is set).
+that variable is set). When Corral can find neither directory, the TUI does
+not start: name a file with `--log-file` or `CORRAL_LOG_FILE`.
 
 `corral web` gives each HTTP request an ID and sends it back in the
 `X-Request-ID` response header (see [Request IDs](api.md#request-ids)). Each
@@ -138,7 +141,7 @@ Use these commands and files too.
 | `corral logs NAME` | KubeVirt: the `compute` container log of the `virt-launcher` pod. Local QEMU: the systemd journal of the VM unit |
 | `corral logs NAME --serial --tail 100` | Local QEMU: the serial console of the guest, also when the guest never reaches SSH |
 | `corral diagnose NAME --bundle-dir ./diag` | Local QEMU: serial log, screenshot, journal, QMP status and host checks in one directory |
-| `corral screenshot NAME` | Local QEMU: a PNG of the screen. `--require-paint` fails when the screen is blank |
+| `corral screenshot NAME` | Local QEMU and KubeVirt: a PNG of the screen. `--require-paint` fails when the screen is blank |
 | `corral qmp NAME query-status` | Local QEMU: the raw state from the QEMU monitor |
 | `--json` | Machine-readable output for `corral list` and other commands |
 
@@ -229,6 +232,8 @@ If the VM starts but you cannot log in, read the console of the guest first.
   firmware on. `corral diagnose NAME` looks in it for a kernel panic or an
   emergency shell. `corral screenshot NAME` shows the screen.
 - KubeVirt: open the console in the web UI, or run `corral viewer NAME`.
+  `corral screenshot NAME` saves the screen as a PNG through `virtctl vnc
+  screenshot`.
 - Incus and libvirt: open the console in the web UI.
 
 | Error | Cause and fix |
@@ -273,8 +278,9 @@ KubeVirt VM, Corral saves the cloud-init password at create time.
   not give `-u`. Try `corral ssh NAME -u fedora`.
 - **bootc.** Corral puts your public key on the `root` account. Use
   `corral ssh NAME -u root`.
-- **The guest has no SSH server.** Use the console in the web UI, or
-  `corral type` and `corral key` on a local QEMU VM.
+- **The guest has no SSH server.** Use the console in the web UI. Or use
+  `corral key`, `corral type` and `corral pointer` on a local QEMU or KubeVirt
+  VM.
 
 ### Tailscale
 
@@ -286,6 +292,21 @@ KubeVirt VM, Corral saves the cloud-init password at create time.
   skips that step. `corral ssh` still works through `virtctl`.
 - `corral config` shows whether you set `TS_AUTHKEY` or
   `tailscale.auth_key`. No create path uses the key today.
+
+## Delete
+
+| Error | Cause and fix |
+|---|---|
+| `still present after 5m0s: persistentvolumeclaim/NAME` | `--wait` stopped before Kubernetes removed the object. A pod that uses the disk keeps the PVC. Run `kubectl get pod -n NAMESPACE` to find the pod, then run the delete again |
+| `delete pvc: ... is forbidden` | Your Kubernetes account cannot delete that kind of object. Corral continues with the other objects. Ask your cluster administrator for the `delete` permission |
+| `2 of 3 deletes failed` | Corral deleted the other names. The lines above the error give the cause for each name. With `--json`, the `error` field gives it |
+| `instance "NAME" does not exist` | No context has a VM with that name, and the default context has no objects for it. Run `corral list`, or add `--context` |
+
+An interrupted `corral bootc create` leaves a builder VM, `NAME-bootc-builder`,
+and a disk, `NAME-bootc-disk`. Do not delete these objects with `kubectl`.
+Run `corral delete NAME`. It removes the builder VM, its Secret and the disk
+in one step. To remove all old interrupted builds, run
+`corral gc --builders`.
 
 ## Move
 
@@ -341,7 +362,12 @@ for the gaps and for the native commands that you can use until then.
 
 Some commands work on local QEMU only. On another backend they stop with
 `diagnose is only supported for QEMU VMs` or a similar message. These are
-`diagnose`, `qmp`, `screenshot`, `type` and `key`.
+`diagnose` and `qmp`.
+
+`screenshot`, `type` and `key` work on local QEMU and KubeVirt. `pointer`
+works on KubeVirt only, because a local QEMU VM has no tablet input device. On
+any other backend these commands stop with
+`the NAME backend does not support ACTION yet`.
 
 ## Environment variables
 

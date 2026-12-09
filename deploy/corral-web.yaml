@@ -2,7 +2,14 @@
 # Image: built from the corral repo Containerfile, pushed to
 # ghcr.io/tuna-os/corral (public — no pull secret needed).
 # Reachable at https://corral.<tailnet>.ts.net via the Tailscale operator
-# (Ingress with ingressClassName: tailscale terminates HTTPS).
+# (Ingress with ingressClassName: tailscale terminates HTTPS). No operator
+# (it needs an OAuth client)? Apply deploy/corral-web-tailscale-proxy.yaml
+# next to this file instead; it serves the same name from a tailscale pod.
+#
+# Updates: the image tracks main (:latest, pulled Always). After a release,
+#   kubectl -n corral rollout restart deploy/corral-web
+# Rollback or pin: kubectl -n corral set image deploy/corral-web \
+#   corral-web=ghcr.io/tuna-os/corral@sha256:<digest>
 ---
 apiVersion: v1
 kind: Namespace
@@ -70,13 +77,15 @@ rules:
   - apiGroups: [""]
     resources: ["secrets"]
     verbs: ["get", "create", "delete"]
-  # User-defined custom image/ISO sources persist in a ConfigMap.
+  # User-defined custom image/ISO sources persist in a ConfigMap. VM delete
+  # removes a Windows VM's answer-file ConfigMap (<vm>-autounattend).
   - apiGroups: [""]
     resources: ["configmaps"]
-    verbs: ["get", "list", "create", "update", "patch"]
+    verbs: ["get", "list", "create", "update", "patch", "delete"]
+  # VM delete removes a bootc build's leftover <vm>-sizecheck pod.
   - apiGroups: [""]
     resources: ["pods"]
-    verbs: ["get", "list"]
+    verbs: ["get", "list", "delete"]
   # Bootc builder reads pod logs to extract build variables.
   - apiGroups: [""]
     resources: ["pods/log"]
@@ -110,6 +119,12 @@ rules:
   - apiGroups: ["batch"]
     resources: ["jobs"]
     verbs: ["get", "list", "create", "delete"]
+  # VM delete removes the VM's scheduled start/stop, snapshot and backup
+  # CronJobs (corral-start-<vm>, corral-stop-<vm>, corral-snap-<vm>,
+  # corral-backup-<vm>), by name only.
+  - apiGroups: ["batch"]
+    resources: ["cronjobs"]
+    verbs: ["delete"]
   # Tailscale operator detection (ApplyProxy): tailscaleOperatorPresent() checks
   # for the `tailscale` IngressClass the operator registers.
   - apiGroups: ["networking.k8s.io"]
@@ -148,6 +163,37 @@ subjects:
     name: corral-web
     namespace: corral
 ---
+# kubectl drops its in-cluster fallback as soon as any client flag is set,
+# and corral adds --request-timeout to every read (pkg/shell): with no
+# kubeconfig, each read dialled localhost:8080 and the UI listed no VMs.
+# This kubeconfig is the in-cluster config written out: the pod's own
+# service-account token and CA, re-read by every kubectl run.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: corral-web-kubeconfig
+  namespace: corral
+data:
+  config: |
+    apiVersion: v1
+    kind: Config
+    clusters:
+      - name: in-cluster
+        cluster:
+          server: https://kubernetes.default.svc
+          certificate-authority: /var/run/secrets/kubernetes.io/serviceaccount/ca.crt
+    users:
+      - name: corral-web
+        user:
+          tokenFile: /var/run/secrets/kubernetes.io/serviceaccount/token
+    contexts:
+      - name: in-cluster
+        context:
+          cluster: in-cluster
+          user: corral-web
+          namespace: corral
+    current-context: in-cluster
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -168,6 +214,8 @@ spec:
       serviceAccountName: corral-web
       containers:
         - name: corral-web
+          # :latest is what main publishes; Always makes each rollout
+          # restart pull the newest build (see the header for the update path).
           image: ghcr.io/tuna-os/corral:latest
           imagePullPolicy: Always
           # --metrics starts the background fleet collector and serves
@@ -184,6 +232,8 @@ spec:
             # Override with CORRAL_NAMESPACE=custom-ns if needed.
             - name: CORRAL_NAMESPACE
               value: corral-vms
+            - name: KUBECONFIG
+              value: /etc/corral/kube/config
             # Admin allowlist (comma-separated tailnet logins). When unset,
             # the UI is single-user/open. When set, only these logins may
             # perform mutating actions; everyone else is read-only. Identity
@@ -214,6 +264,14 @@ spec:
               memory: 64Mi
             limits:
               memory: 256Mi
+          volumeMounts:
+            - name: kubeconfig
+              mountPath: /etc/corral/kube
+              readOnly: true
+      volumes:
+        - name: kubeconfig
+          configMap:
+            name: corral-web-kubeconfig
 ---
 apiVersion: v1
 kind: Service
@@ -243,3 +301,34 @@ spec:
   tls:
     - hosts:
         - corral
+---
+# Only the Tailscale proxies may reach corral-web. The identity headers are
+# trusted because every request comes through them (ADR-0003); without this
+# policy any pod or guest on the cluster network could reach the Service.
+# Needs a CNI that enforces NetworkPolicy.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: corral-web-only-from-proxy
+  namespace: corral
+spec:
+  podSelector:
+    matchLabels:
+      app: corral-web
+  policyTypes:
+    - Ingress
+  ingress:
+    # The Tailscale operator's Ingress proxy pods.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: tailscale
+      ports:
+        - port: 8006
+    # The operator-less proxy from deploy/corral-web-tailscale-proxy.yaml.
+    - from:
+        - podSelector:
+            matchLabels:
+              app: corral-web-tailscale
+      ports:
+        - port: 8006

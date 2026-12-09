@@ -100,10 +100,11 @@ Never post account credentials or API keys in issues or pull requests.
   `corral ssh` picks the right path: a Kubernetes API tunnel for cluster VMs,
   a Tailscale-bound port-forward for local ones. Or use `--vsock` for QEMU
   AF_VSOCK transport on live ISOs. It changes no config files.
-- **VMs that join the tailnet themselves.** Drop a Tailscale auth key in
-  `~/.config/tailvm/config.yaml` (or `TS_AUTHKEY`). Then every cloud-init VM
-  runs `tailscale up` on first boot. It shows up as a real machine on your
-  tailnet, MagicDNS name and all.
+- **Cluster VMs on your tailnet, no agent in the guest**. When the cluster
+  runs the Tailscale Kubernetes operator, `corral create` gives each KubeVirt
+  VM a proxy. The proxy shows up on your tailnet as `<name>-vm`, with SSH, VNC
+  and RDP. Guests do not run `tailscale up` themselves. To make a guest a
+  tailnet node of its own, install Tailscale in the guest.
 - **Extensions with a marketplace.** Niche features ship as plugins:
   `corral plugin search`, then `corral plugin install bootc`. Then
   `corral bootc create dev --image ghcr.io/...` builds an OS disk *on the
@@ -242,9 +243,13 @@ For a per-user unit to run after you log out, enable linger:
 
 Development tasks run through [`just`](https://github.com/casey/just), and a
 bare `just` lists them. They include `build`, `test`, `vet`, `ci` (the
-pre-push gate), and `regen-catalog`. That last one refreshes the Universal
-Blue / Bluefin / TunaOS bootc catalog from ghcr. It drops any image with no
-rebuild in ~60 days.
+pre-push gate), and `regen-catalog`. It checks bootc images on public GHCR
+and candidate installer ISOs. New entries and aliases need an upstream rebuild
+within 60 days. The script keeps stale or unavailable entries for manual review.
+
+Each week, the catalog-refresh workflow opens a PR and dispatches CI. Repository
+Actions settings must allow GitHub Actions to create pull requests. Renovate
+also tracks versions of the selected containerdisks.
 
 ## Try it in 30 seconds — no cluster needed
 
@@ -272,6 +277,10 @@ corral create web --kubevirt --container-disk quay.io/containerdisks/ubuntu:24.0
 corral start web
 corral ssh web
 
+# Copy literal files or directory trees through the KubeVirt API (SFTP)
+corral cp ./build.tar web:/tmp/build.tar -u ubuntu
+corral cp -r web:/home/ubuntu/results ./results -u ubuntu
+
 # Cluster VM from an installer ISO (CDI imports it for you, progress in `corral list`)
 corral create bluefin --kubevirt --iso https://download.example/bluefin.iso
 
@@ -291,6 +300,74 @@ corral ct console devbox
 corral ct create myproj --devcontainer ./myproj
 ```
 
+For persistent KubeVirt workspaces, use `--import URL` to put a bootable cloud
+image on a root PVC. A container disk remains ephemeral even with a separate
+`--disk` data PVC. See the [persistent workspace recipe](docs/user-guide.md#a-persistent-kubevirt-workspace-root)
+and [copy/authentication/trust details](docs/user-guide.md#copying-files-to-and-from-kubevirt).
+
+Local QEMU defaults to the host architecture. `--arch amd64|arm64` selects
+the **guest** architecture independently of the Corral binary: amd64 uses
+`qemu-system-x86_64` and the `q35` board; arm64 uses
+`qemu-system-aarch64` and `virt`. Linux uses KVM for native guests only if the
+caller can open `/dev/kvm` read/write. Otherwise Corral uses TCG and records
+that choice. Native guests use Hypervisor.framework on macOS.
+
+Cross-architecture guests always use TCG with an emulated CPU, never KVM/HVF
+or the host CPU model. For example, an amd64 guest on an Apple Silicon Mac
+uses the x86_64 emulator, `q35`, amd64 UEFI, and TCG.
+This is slower than native virtualization.
+
+To import a verified amd64 boot disk without a local disk build:
+```bash
+corral --backend qemu create NAME --qcow /absolute/path/disk.qcow2 --firmware uefi --arch amd64 --loopback
+```
+UEFI search follows the **guest** architecture. Firmware for amd64 comes from
+Homebrew on Apple Silicon; Corral does not replace it with firmware for ARM.
+ARM64 guests use UEFI: Corral selects it when `--firmware` is not set. Files from `CORRAL_OVMF_CODE` and
+`CORRAL_OVMF_VARS` must match the selected guest architecture.
+Intel Macs also discover Homebrew's ARM64 UEFI firmware under
+`/usr/local/share/qemu`; ARM64 guests there use TCG, not Hypervisor.framework.
+
+Corral records the guest `architecture` and `acceleration` in VM info.
+It saves the exact emulator command for subsequent starts.
+`--arch` works only for QEMU on the local host. Other backends reject it.
+The `--bootc` path also rejects it.
+`--loopback` binds the guest VNC console and forwarded SSH to `127.0.0.1`,
+even when Tailscale is active; it is also local-QEMU-create-only.
+
+Corral does not authenticate the disk's publisher or qualification: its
+product-specific consumer must verify the release artifact first. Argument
+and metadata tests are not proof that a particular guest boots on macOS;
+actual native-host disk and browser qualification is still required.
+
+Without a systemd user session, Corral records a direct QEMU process.
+Stop identifies that VM over its private QMP socket and requests `quit`.
+A PID file alone is not enough to send a signal to a process.
+
+QEMU can stop unexpectedly and leave its PID file. The system can then give that PID to a different process.
+Corral treats the VM as stopped if the PID runs a different command.
+Corral also treats it as stopped if no process listens on the recorded QMP socket.
+In both cases, Corral removes the PID file and sends no signal.
+
+If Corral cannot prove the identity or the retirement, stop fails.
+Delete then retains the disk and PID state for diagnosis.
+For an older direct VM without QMP, its actual supervisor must stop it first.
+
+CI runs on Linux and macOS with both amd64 and ARM64 hosts.
+It checks retirement of real QEMU processes and ownership of loopback RFB.
+A 200-character QMP sequence takes more than five seconds.
+The CLI also creates and starts an empty disk.
+It waits for firmware pixels with `qemu//local/NAME`, then stops and deletes
+the VM. CI keeps the frame and checks that Corral removed its own files.
+
+All four hosts retain the amd64-guest UEFI case.
+The Intel macOS job also runs an empty ARM64 guest with Homebrew firmware.
+It checks QMP's guest architecture, live TCG translation state and attached firmware files.
+Both cases keep runtime and owned-cleanup receipts with the firmware frame.
+
+These checks qualify backend/CLI behavior, not a Tuna guest or the desktop
+launcher. They do not prove firstboot, login, or a browser session.
+
 ## How VMs are reached
 
 | | Local (qemu) | Cluster (kubevirt) |
@@ -298,7 +375,7 @@ corral ct create myproj --devcontainer ./myproj
 | SSH | host's Tailscale IP, forwarded port | `virtctl ssh` API tunnel — works with zero exposure |
 | VNC | host's Tailscale IP, `vnc://…` | `virtctl vnc` proxy |
 | Published ports | — (host is already on the tailnet) | per-VM proxy Service tagged `tailscale.com/expose` → `<name>-vm.<tailnet>.ts.net` |
-| VM on the tailnet itself | — | automatic via cloud-init when an auth key is configured |
+| VM on the tailnet itself | — | not automatic; the proxy above is the tailnet device. Install Tailscale in the guest if you need it |
 
 Corral never binds anything to `0.0.0.0`. Ports of local VMs attach only to
 the host's Tailscale IP.
@@ -338,6 +415,27 @@ VM that runs, without any local tooling:
 (Corral applies the SSH key again across the `--wipe`). Rebuild your OS in CI,
 `corral create` it as a VM in minutes.
 
+To make the greeter usable on a desktop image, create a login account before
+the first boot:
+
+```bash
+corral bootc create dev --image ghcr.io/tuna-os/marlin:tuna \
+  --user tuna --password-prompt
+# Scripts give the password as the first line of stdin:
+printf '%s\n' "$PASSWORD" | corral bootc create dev \
+  --image ghcr.io/tuna-os/marlin:tuna --user tuna --password-stdin
+# Or give a SHA-512 crypt hash:
+corral bootc create dev --image ghcr.io/tuna-os/marlin:tuna \
+  --user tuna --password-hash '$6$rounds=656000$<salt>$<hash>'
+```
+
+Corral hides the password prompt and rejects plaintext `--password`. The
+account goes into the installed deployment's `/etc`, with its home in
+`/var/home`, so it is there at the first boot. The `--user`,
+`--password-prompt`, `--password-stdin`, and `--password-hash` flags are also
+available on `bootc rebuild`, `bootc upgrade`, and `bootc switch`. A resumed
+build reuses an already-installed disk and cannot add an account.
+
 **Faster builds:** deploy `deploy/registry-cache.yaml` (an on-cluster
 pull-through cache for ghcr.io). The builder then pulls images through it
 automatically, with no config. To turn it off, set
@@ -361,7 +459,9 @@ corral backup unschedule web
 Needs `rclone` configured for your remote (`rclone config`) and `virtctl`.
 Scheduled backups run as non-root in the pinned `rclone/rclone` image.
 An init container copies `kubectl` and downloads `virtctl` into a
-shared volume, so no corral-owned image is necessary. Your local rclone
+shared volume, so no corral-owned image is necessary. The init container
+downloads the `virtctl` release that Corral pins and checks its SHA-256.
+If the check fails, the job stops. Your local rclone
 config goes into a namespaced Secret that the CronJob mounts.
 
 ### The Windows plugin
@@ -513,14 +613,15 @@ Container" could recognize Corral natively.
 ## Configuration
 
 ```yaml
-# ~/.config/tailvm/config.yaml
-tailscale:
-  auth_key: tskey-...   # or export TS_AUTHKEY; flag --ts-authkey overrides
+# ~/.config/corral/config.yaml ($XDG_CONFIG_HOME/corral/ when that is set)
+default:
+  backend: kubevirt   # or: corral config set-default-backend kubevirt
 ```
 
 `corral config` shows what's active. State lives in
-`~/.local/share/tailvm/` (registry + local VM disks). The legacy `tailvm`
-tool shares this directory, so existing VMs still work.
+`~/.local/share/corral/` (`registry.json` and local VM disks under `vms/`).
+Corral does not read the legacy `tailvm` directories (`~/.config/tailvm/`,
+`~/.local/share/tailvm/`).
 
 Environment overrides (handy for the in-cluster web deployment):
 
@@ -567,12 +668,14 @@ corral list             all VMs, every configured context
 corral context          get | use <name> | add <name> --backend <bck> | list | rm <name>
 corral create <name>    --kubevirt | (default: local qemu)
                         --mem 4G --cpu 2 --disk 20G --iso … --container-disk …
-                        --pvc … --node … --cloud-init … --instancetype … --ts-authkey …
+                        --pvc … --node … --cloud-init … --instancetype …
                         --storage-class … --ephemeral --ttl 4h
                         --lan | --network-nad ns/name [--bridge-iface net1]  (LAN bridge NIC)
 corral gc               [kubevirt] [--dry-run] [--delete-after 72h]
                         stop --ephemeral VMs past their --ttl (PVCs kept),
                         delete them once stopped past --delete-after
+                        --builders [--builder-age 2h]: also purge interrupted
+                          bootc builds (builder VM with no final VM)
 corral clone <src> <dst>  [kubevirt] clone a VM's disk + config to a new name
 corral plugin           search | install <name> | list | remove <name>   (extensions)
 corral start|stop <name>
@@ -590,10 +693,17 @@ corral addnic <name>    [kubevirt] --network-nad ns/name --iface net1
                           bridge a LAN NIC onto an existing VM
 corral ssh <name>       [-u user] [-i key] [-c cmd] [-p port] [--password …]
                           [-L [bind:]port:host:hostport ...]  local port forward(s)
+corral cp <src> <dst>   [kubevirt] local ↔ instance:path; [-r] [-u user] [-i key]
 corral viewer <name>    VNC via xdg-open
+corral key <name> <key>...  [qemu|kubevirt] press a key combination (ret, ctrl alt f2)
+corral type <name> [text]   [qemu|kubevirt] [--file PATH|-] [--powershell] [--enter]
+                          type UTF-8 input; --powershell sends an encoded launcher
+corral pointer <name> <x> <y>  [kubevirt] [--click left|middle|right] [--double]
 corral logs <name>      journald (local) / virt-launcher (cluster)
 corral info <name>      raw JSON
-corral delete <name>    [-f] removes VM, disks, proxy, registry entry
+corral delete <name>…   [-f] [--wait [--timeout 5m]] [--json] removes each VM
+                          and every object corral made for it (disks, Secrets,
+                          proxy, snapshots, leftover bootc builder), registry entry
 
 corral ct create <name>  --image … [--cpu 1] [--mem 512Mi] [--disk 5Gi]
                           [--privileged]  (distrobox-style persistent rootfs)
@@ -606,6 +716,29 @@ corral vdi assign <pool> <user>
 corral vdi unassign <member>
 corral vdi connect <member>
 ```
+
+`corral type` needs one source: positional text, `--file PATH`, or `--file -`
+for stdin. Ordinary input must map to a US keyboard.
+
+With `--powershell`, Corral accepts Unicode in PowerShell source, with an
+optional UTF-8 BOM at the start. It types
+`powershell.exe -NoLogo -NoProfile -EncodedCommand` with UTF-16LE Base64.
+For example: `corral type winvm --file script.ps1 --powershell --enter`.
+Corral refuses empty or BOM-only PowerShell source.
+The launcher has a limit of 8,191 characters for Windows `cmd.exe` compatibility.
+
+Manually focus the guest's command field or shell first.
+Corral does not open Run, change focus, elevate through UAC, or handle credentials.
+`--enter` explicitly appends Return; ordinary input's own newlines still press Return.
+Success means Corral sent the input, not that a script ran.
+Check an observable guest result, such as a file the script creates.
+
+Base64 is reversible, not encryption or secret storage.
+Run or shell history can retain the source.
+Normal output stays silent.
+With `--json`, Corral reports only the VM, action, source character count, and whether the user chose `--enter`.
+This count excludes a stripped BOM or appended Return.
+Corral never prints the source or encoded payload.
 
 ### KubeVirt feature support & cluster requirements
 
@@ -654,7 +787,10 @@ Full design document: [SPEC.md](SPEC.md).
 
 ## Requirements
 
-- Local backend: `qemu-system-x86_64` + KVM, systemd user session
+- Local backend: `qemu-system-x86_64` or `qemu-system-aarch64` must match the guest.
+  Linux uses KVM for native guests; macOS uses Hypervisor.framework.
+  Cross-architecture guests use TCG. UEFI firmware must match the guest.
+  A systemd user session is optional.
 - Cluster backend: `kubectl` context with KubeVirt (+ CDI for ISO import),
   `virtctl`; Tailscale operator for published ports
 - `tailscale` on the host; `sshpass` only if you use password SSH

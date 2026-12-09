@@ -32,7 +32,8 @@ corral vmtest gate --bootc ghcr.io/tuna-os/yellowfin:gnome-testing \
   --check 'systemctl --failed --no-legend' \
   --video
 # exit 0 → the image booted, the hook passed, every check passed
-ssh -i corral-vmtest-out/ssh/id_ed25519 -p 2242 tester@127.0.0.1
+# With --keep, use the SSH command printed in the summary. The private key
+# is kept outside corral-vmtest-out/ and is not uploaded with the evidence.
 corral delete gate
 ```
 
@@ -41,8 +42,10 @@ Add `--rm` for a pure gate, where nothing runs after it.
 ### What it writes
 
 Every run fills an artifact directory (`--artifacts`, default
-`corral-vmtest-out/`). Upload it from CI and a failure is diagnosable without
-a second run:
+`corral-vmtest-out/`). Upload it from CI; a failure is diagnosable without a
+second run. The generated SSH identity is kept in a private temporary directory
+outside the artifact directory. With the default `--keep`, use the SSH command
+printed in the summary.
 
 | File | What it tells you |
 |---|---|
@@ -52,8 +55,6 @@ a second run:
 | `ready.png` / `failure.png` | the screen at the moment the run ended |
 | `timelapse.webm` | the boot as a video (`--video`, needs ffmpeg) |
 | `diagnostics/` | failed units, `bootc status`, journal warnings |
-| `layer/Containerfile` | exactly what the run added to the image |
-| `ssh/id_ed25519` | the run's own keypair |
 
 ### Exit codes
 
@@ -131,6 +132,30 @@ deviation of its luminance is at or under 0.02. A guest that boots and never
 draws is the failure an SSH probe hides. Without this flag, no exit code
 catches it and somebody has to look at a picture.
 
+Paint is a point-in-time measurement, not proof of guest initialization or
+that a later screenshot will remain painted. QEMU's initial host-rendered
+“Guest has not initialized the display (yet).” message is nonuniform too.
+For guest boot gates, paint must accompany a readiness milestone.
+A host message does not prove that firmware or an OS drew.
+
+CI checks the native lifecycle of QEMU with an empty disk.
+This proves neither an OS boot nor a desktop boot.
+The ARM guest first waits for one of these EDK2 messages:
+`BdsDxe: loading Boot…`, `BdsDxe: starting Boot…`, or
+`BdsDxe: failed to load Boot…`.
+EDK2 prints these messages after it initializes the console.
+An empty disk can produce failed-load output.
+This shows firmware progress, not an OS boot.
+
+The CLI then runs `wait --paint` within the same 30-second budget.
+The 100 ms interval stays unchanged.
+The separate `screenshot --require-paint` captures the current framebuffer.
+Its 0.02 threshold stays unchanged.
+The check never uses an earlier image.
+
+Artifacts retain the milestone receipt, the serial output, and the live screenshot.
+On failure, cleanup saves the serial output before it stops or deletes the VM.
+
 An image that checks itself on boot can report a failure as well as a pass.
 Give that line to `--fail-marker`, and the run fails (exit 6) when the line
 appears. It does not wait for the timeout. corral checks the failure marker
@@ -145,14 +170,25 @@ corral vmtest desk --bootc "$IMAGE" --rm \
 corral matches the markers against the whole console, not one line at a
 time. Thus one `(?s)` pattern can need two lines in either order.
 
-You can also drive the console keyboard directly, which is the only way into a
-LUKS passphrase prompt or a greeter:
+You can also drive the console keyboard and pointer directly. This is the only
+way into a LUKS passphrase prompt, or into a greeter on an image with no sshd:
 
 ```bash
 corral screenshot desk -o greeter.png
+corral key desk ret
 corral type desk 'correct horse battery staple' --enter
 corral key desk ctrl alt f2
+corral pointer desk 1236 12 --click left
 ```
+
+`corral screenshot` also captures a KubeVirt VM, through KubeVirt's VNC
+screenshot subresource (`virtctl vnc screenshot`). It reports the same frame
+size and deviation, and `--require-paint` fails a blank KubeVirt frame the same
+way.
+
+`type` and `key` work on local QEMU and KubeVirt VMs. `pointer` works on
+KubeVirt VMs that have a tablet input device. See
+[Console keyboard and pointer](user-guide.md#console-keyboard-and-pointer).
 
 ### Kernel arguments and the root filesystem
 
@@ -219,6 +255,83 @@ corral vmtest gate -f verify.yaml
 A flag beats the file, and only when you pass it. An unknown field in the file
 is an error, not a warning: a misspelled `packages:` that installs nothing
 wastes the whole run.
+
+### Guest behavior assertions
+
+The guest suite is optional. It adapts the boot, identity and graphical scenarios from
+[Frostyard's smoke features](https://github.com/frostyard/testsuite/tree/4cd5e6096b4daca53c24d0eb3523013e07521d16/tests/smoke/features).
+It uses the same spec and SSH `checks:` machinery, not a BDD runner or a
+container test. For a headless image, omit `desktop`:
+
+```yaml
+bootc: quay.io/fedora/fedora-bootc:41
+guestAssertions:
+  id: fedora              # exact /etc/os-release ID
+  versionId: "41"         # optional exact VERSION_ID
+```
+
+For a desktop image, specify the installed session executable and the
+display-manager unit that systemd must show as active (names differ by distribution):
+
+```yaml
+bootc: ghcr.io/tuna-os/yellowfin:gnome-testing
+guestAssertions:
+  id: fedora              # replace with the image's actual ID
+  desktop:
+    sessionCommand: gnome-shell
+    displayManagerUnit: gdm.service
+screenshots:
+  requirePaint: true
+```
+
+The suite checks the system bus, journal, systemd service inventory and
+os-release identity and human-readable names. A desktop check also needs a
+graphical default target, the specified executable and an active manager.
+Missing tools and failed scenarios fail the run; their commands and
+output are in `result.json` alongside the serial log and other artifacts.
+Other `checks:` still run. A headless configuration makes no claim about the
+absence of a desktop.
+
+Add image-specific checks (including any failed-unit
+allowlist or provenance requirements) separately; the suite does not assume
+Frostyard's distribution or packages. A painted frame is useful evidence but
+not proof of a successful user login.
+
+These checks run only after the QEMU guest reports ready and SSH answers. A
+container-only layer test is not evidence that the VM booted. For real-boot
+regression coverage on a prepared KVM host, configure both images and run:
+
+```bash
+export CORRAL_VMTEST_HEADLESS_IMAGE=quay.io/fedora/fedora-bootc:41
+export CORRAL_VMTEST_HEADLESS_ID=fedora CORRAL_VMTEST_HEADLESS_VERSION=41
+export CORRAL_VMTEST_DESKTOP_IMAGE=your-desktop-bootc-image
+export CORRAL_VMTEST_DESKTOP_ID=your-os-id
+export CORRAL_VMTEST_DESKTOP_COMMAND=gnome-shell CORRAL_VMTEST_DESKTOP_UNIT=gdm.service
+export CORRAL_REQUIRE_TOOLS=bootc-local-build,kvm,guest-images
+export CORRAL_VMTEST_ARTIFACTS="$PWD/vmtest-guest-out"
+sudo -E "$(command -v go)" test -tags e2evmtest -timeout 90m -count=1 -v ./pkg/vmtest/ -run 'TestE2E_GuestAssertion'
+```
+
+This also boots the headless image with a deliberately incorrect identity and
+asserts an `ExitCheck` failure with check output, serial log and result file.
+The desktop case uses a 32 GiB disk and builds the existing test layer to enable
+SSH. Its desktop configuration does not change. When a case passes, it also
+checks for nonempty serial and result evidence. `CORRAL_VMTEST_ARTIFACTS` preserves each case's artifacts under
+its VM name; without it, Go removes them with its temporary test directories.
+
+`CORRAL_REQUIRE_TOOLS` makes missing images/identities (`guest-images`), local
+build tools or KVM fail these acceptance cases. Without this setting, missing
+prerequisites skip the case for local development. A skipped case is not boot
+evidence.
+
+The existing **VM test harness** Actions workflow exposes the same cases on
+manual dispatch. To use them, enable `guest_assertions` and configure `image`,
+`headless_id` and `headless_version`. Then supply `desktop_image`, `desktop_id`,
+and the desktop command/unit (plus an optional desktop version). The workflow runs all three
+cases with required prerequisites and uploads `vmtest-guest-out/` alongside its
+usual evidence, even on failure. Guest acceptance is opt-in; scheduled and PR
+runs keep their existing scope. A successful job for the container layer does not
+satisfy guest acceptance.
 
 ### GitHub Actions
 
@@ -356,13 +469,44 @@ check "systemctl --failed --no-legend"         # empty, or a known allowlist
 check "bootc status --format json | jq -r '.status.booted.image.image.image'"
 ```
 
+Each `check` runs one time. To wait until a condition is true, use `corral wait`.
+It works on local QEMU and on KubeVirt, and it fails with the name of the
+condition that is not true:
+
+```bash
+corral wait gate --boot-complete --unit gdm.service --paint --timeout 15m
+```
+
+See [Wait until a VM is ready](user-guide.md#wait-until-a-vm-is-ready).
+
 ## KubeVirt backend (clusters, heavy images, local dev parity)
 
 ```bash
 corral bootc create gate --image ghcr.io/tuna-os/yellowfin:gnome -n corral-vms
 # or: corral create gate --kubevirt --bootc <image> [-s <storage-class>]
 corral start gate      # bootc creates the VM stopped
+corral wait gate --unit gdm.service --paint --timeout 15m
 ```
+
+To test a desktop image with a real login account from its first boot:
+
+```bash
+corral bootc create gate --image ghcr.io/tuna-os/yellowfin:gnome \
+  --user tester --password-prompt
+```
+
+For automation, pipe the password to `--password-stdin`. Corral reads the
+first line of stdin:
+
+```bash
+printf '%s\n' "$PASSWORD" | corral bootc create gate \
+  --image ghcr.io/tuna-os/yellowfin:gnome --user tester --password-stdin
+```
+
+You can also use `--password-hash` with a SHA-512 crypt value. Do not put a
+plaintext password on a command line. The account flags work on local and
+KubeVirt backends. The account goes into the installed deployment's `/etc`
+and `/var`, so the greeter shows it at the first boot.
 
 The build runs in a builder VM **on the cluster** (`bootc install to-disk`
 onto a PVC). This is the only way to install images whose filesystems the

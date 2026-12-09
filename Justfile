@@ -63,7 +63,7 @@ vet:
     go vet -tags bootc ./...
 
 # Lint (both gates CI runs). Needs golangci-lint built with this repo's Go:
-#   go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.13.2
+#   go install github.com/golangci/golangci-lint/v2/cmd/golangci-lint@v2.14.0
 lint:
     golangci-lint run --disable=errcheck ./...
     golangci-lint run --default=none --enable=errcheck --new-from-merge-base=origin/main ./...
@@ -80,7 +80,7 @@ fmt-check:
 web addr="127.0.0.1:8006":
     go run -tags bootc . web --addr {{addr}}
 
-# Refresh the ublue/bluefin/tuna bootc catalog from ghcr (drops >60d-stale). Needs gh + curl.
+# Refresh curated public GHCR images and installer ISOs; retain stale entries. Needs Python and curl.
 regen-catalog:
     python3 scripts/regen-catalog.py
     gofmt -w pkg/catalog/catalog_generated.go

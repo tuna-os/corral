@@ -15,7 +15,6 @@ import (
 )
 
 var (
-	forceDelete      bool
 	sshUser          string
 	sshIdentity      string
 	sshCommand       string
@@ -73,54 +72,18 @@ var stopCmd = &cobra.Command{
 	},
 }
 
-var deleteCmd = &cobra.Command{
-	Use:   "delete [name]",
-	Short: "Delete a VM and its disks",
-	Example: `  corral delete myvm       # asks to confirm
-  corral delete myvm -f    # skip the confirmation`,
-	Args: cobra.MaximumNArgs(1),
-	RunE: func(cmd *cobra.Command, args []string) error {
-		name, err := requireOrPrompt(args, "delete")
-		if err != nil {
-			return err
-		}
-		p, peer, peerErr := resolvePeerTarget(name)
-		if peerErr != nil {
-			return peerErr
-		}
-		var power backend.Power
-		if !peer {
-			power, err = instancePower(name)
-			if err != nil {
-				return err
-			}
-		}
-		if !forceDelete {
-			fmt.Fprintf(os.Stderr, "Delete VM %q and its disks? [y/N] ", name)
-			var resp string
-			fmt.Fscanln(os.Stdin, &resp)
-			if resp != "y" && resp != "Y" && resp != "yes" {
-				return fmt.Errorf("aborted")
-			}
-		}
-		if peer {
-			return p.action("DELETE", "")
-		}
-		if err := power.Delete(name); err != nil {
-			return err
-		}
-		if registryStore != nil {
-			registryStore.Remove(name)
-		}
-		return nil
-	},
-}
-
 var infoCmd = &cobra.Command{
-	Use:     "info [name]",
-	Short:   "Show VM details",
-	Example: `  corral info myvm`,
-	Args:    cobra.MaximumNArgs(1),
+	Use:   "info [name]",
+	Short: "Show VM details",
+	Long: `Show VM details.
+
+Without --json, info prints the backend's own description of the VM. With
+--json, it prints one structured object: name, namespace, backend, status,
+node, CPU topology and pinning, memory, disks, input devices, firmware, IP
+addresses, tags, labels, and the bootc image if one is recorded.`,
+	Example: `  corral info myvm
+  corral info myvm --json | jq '{node, cpu, inputs}'`,
+	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		name, err := requireOrPrompt(args, "view details for")
 		if err != nil {
@@ -135,6 +98,17 @@ var infoCmd = &cobra.Command{
 		adapter, err := instanceAdapter(name)
 		if err != nil {
 			return err
+		}
+		if jsonOutput {
+			detailer, ok := adapter.(backend.Detailer)
+			if !ok {
+				return unsupported(adapter, "info --json")
+			}
+			details, err := detailer.Details(name)
+			if err != nil {
+				return err
+			}
+			return printJSON(details)
 		}
 		describer, ok := adapter.(backend.Describer)
 		if !ok {
@@ -175,13 +149,12 @@ var viewerCmd = &cobra.Command{
 // <name>`, checking (in order) the explicit flag, then whatever's
 // remembered in the registry, then $USER/"root" for username. If
 // flagUser was passed explicitly and differs from what's remembered, it's
-// saved back to the registry — so a user only needs `-u` once per host,
-// not on every `corral ssh` call.
-func resolveSSHCredentials(name, backend, flagUser, flagPassword string) (user, password string) {
+// saved back to the registry when possible — so a user only needs `-u` once
+// per host. A failed cache write warns but does not change this request's credentials.
+func resolveSSHCredentials(ref types.InstanceRef, flagUser, flagPassword string) (user, password string) {
 	var saved types.RegistryEntry
-	var hadEntry bool
 	if registryStore != nil {
-		saved, hadEntry = registryStore.Get(name)
+		saved, _ = registryStore.GetRef(ref)
 	}
 
 	user = flagUser
@@ -198,10 +171,9 @@ func resolveSSHCredentials(name, backend, flagUser, flagPassword string) (user, 
 	if flagUser != "" && flagUser != saved.Username && registryStore != nil {
 		updated := saved
 		updated.Username = flagUser
-		if !hadEntry {
-			updated.Backend = backend
+		if err := registryStore.SetRef(ref, updated); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: could not remember SSH username; using the requested credentials for this session: %v\n", err)
 		}
-		registryStore.Set(name, updated)
 	}
 
 	password = flagPassword
@@ -260,7 +232,7 @@ something the VM has listening on its own port 80.`,
 		if !ok {
 			return unsupported(adapter, "ssh")
 		}
-		user, password := resolveSSHCredentials(name, ref.Backend, sshUser, sshPassword)
+		user, password := resolveSSHCredentials(ref, sshUser, sshPassword)
 		return sheller.SSH(name, backend.SSHOptions{
 			User: user, Identity: sshIdentity, Command: sshCommand, Port: sshPort,
 			Password: password, LocalForwards: sshLocalForwards, Vsock: sshVsock,
@@ -310,13 +282,11 @@ This is the log iso-e2e.sh gates on; corral diagnose bundles it.`,
 func init() {
 	rootCmd.AddCommand(startCmd)
 	rootCmd.AddCommand(stopCmd)
-	rootCmd.AddCommand(deleteCmd)
 	rootCmd.AddCommand(infoCmd)
 	rootCmd.AddCommand(viewerCmd)
 	rootCmd.AddCommand(sshCmd)
 	rootCmd.AddCommand(logsCmd)
 
-	deleteCmd.Flags().BoolVarP(&forceDelete, "force", "f", false, "Skip confirmation")
 	sshCmd.Flags().StringVarP(&sshUser, "user", "u", "", "SSH username (default: $USER)")
 	sshCmd.Flags().StringVarP(&sshIdentity, "identity", "i", "", "Path to SSH private key")
 	sshCmd.Flags().StringVarP(&sshCommand, "command", "c", "", "Command to execute (non-interactive)")
@@ -335,16 +305,9 @@ func requireOrPrompt(args []string, action string) (string, error) {
 				return args[0], nil
 			}
 		}
+		selectedVM = nil
 		vm, err := resolveVM(args[0])
 		if err != nil {
-			if registryStore != nil {
-				if entry, ok := registryStore.Get(args[0]); ok {
-					fallback := types.VM{Name: args[0], Backend: entry.Backend, Context: entry.Context, Namespace: entry.Namespace}
-					selectedVM = &fallback
-					activateVMContext(fallback)
-					return args[0], nil
-				}
-			}
 			return "", err
 		}
 		selectedVM = &vm
@@ -387,11 +350,6 @@ func resolveNamespace(name string) (string, string) {
 	if vm, err := resolveVM(name); err == nil {
 		activateVMContext(vm)
 		return vm.Namespace, vm.Backend
-	}
-	if registryStore != nil {
-		if entry, ok := registryStore.Get(name); ok && entry.Namespace != "" {
-			return entry.Namespace, entry.Backend
-		}
 	}
 	// Search all KubeVirt namespaces for the VM
 	client := kubevirt.NewClient("")

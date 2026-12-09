@@ -1,8 +1,9 @@
 // UI smoke test: drives the real dashboard against `corral web --demo` with
-// headless Chromium. Run by .github/workflows/ui-smoke.yml; locally:
+// headless Chromium. Run by the ui-smoke job of .github/workflows/ci.yml; locally:
 //
 //   corral web --demo --addr 127.0.0.1:8899 &
-//   npx playwright install chromium && node scripts/ui-smoke.mjs
+//   npm ci --prefix e2e && (cd e2e && npx playwright install chromium)
+//   node scripts/ui-smoke.mjs
 //
 // Asserts the load-bearing screens render and a stateful action round-trips.
 // Fails (exit 1) on any assertion or page error.
@@ -10,7 +11,7 @@
 
 import { mkdir } from 'node:fs/promises';
 import { mkdirSync } from 'node:fs';
-import { chromium } from 'playwright';
+import { chromium } from '../e2e/node_modules/playwright/index.mjs';
 
 const BASE = process.env.CORRAL_URL || 'http://127.0.0.1:8899/';
 // Named checks save a screenshot here; the workflow uploads the directory.
@@ -95,6 +96,30 @@ await mkdir('test-results', { recursive: true });
 await consolePopup.screenshot({ path: 'test-results/console-popout.png' });
 await consolePopup.close();
 await page.click('[data-tab="summary"]');
+
+// Named acceptance check: console-page. /console/{ns}/{name} is the console
+// for scripts: it must connect with no dashboard navigation, show the screen
+// at 1:1, and give the canvas keyboard focus.
+{
+  const vms = await (await page.request.get(new URL('/api/vms', BASE).href)).json();
+  const vm = vms.find((v) => v.name === 'web-prod');
+  const consolePage = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  consolePage.on('pageerror', (e) => pageErrors.push(e.message));
+  const sockets = [];
+  consolePage.on('websocket', (ws) => sockets.push(new URL(ws.url()).pathname));
+  await consolePage.goto(new URL(`/console/${vm.namespace}/${vm.name}`, BASE).href);
+  await consolePage.waitForSelector('body[data-connected="true"]', { timeout: 10000 }).catch(() => {});
+  check(await consolePage.locator('body[data-connected="true"]').count() === 1, 'console-page connects with no dashboard navigation');
+  check(sockets.includes(`/api/vnc/${vm.namespace}/${vm.name}`), 'console-page uses the VNC websocket of the VM');
+  const canvas = consolePage.locator('#vnc-canvas');
+  check(
+    await canvas.count() === 1 && await canvas.evaluate((el) => el.width === 800 && Math.round(el.getBoundingClientRect().width) === 800),
+    'console-page shows the screen at 1:1',
+  );
+  check(await consolePage.evaluate(() => document.activeElement?.id) === 'vnc-canvas', 'console-page focuses the canvas');
+  await consolePage.screenshot({ path: `${SHOTS}/console-page.png` });
+  await consolePage.close();
+}
 
 // Stateful action: toggle power and watch the status flip. State-agnostic so
 // the script also works against an already-toggled long-running server.

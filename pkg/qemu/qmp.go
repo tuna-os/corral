@@ -35,6 +35,12 @@ func qmpDial(sockPath string) (net.Conn, *bufio.Reader, error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("connecting to QMP socket %s: %w (is the VM running?)", sockPath, err)
 	}
+	// Bound the greeting and command reads too, not only the connect. A
+	// stale or foreign local listener must not hang cancellation forever.
+	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		_ = conn.Close()
+		return nil, nil, err
+	}
 	reader := bufio.NewReader(conn)
 
 	// Greeting arrives unprompted on connect.
@@ -70,6 +76,11 @@ func readQMPMessage(reader *bufio.Reader) (*qmpResponse, error) {
 }
 
 func qmpExecute(conn net.Conn, reader *bufio.Reader, command string, args map[string]any) (json.RawMessage, error) {
+	// A sequence such as typing shares one connection for many seconds.
+	// Bound each exchange, not the lifetime of that connection.
+	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		return nil, err
+	}
 	req := map[string]any{"execute": command}
 	if args != nil {
 		req["arguments"] = args
@@ -241,15 +252,27 @@ func qmpSimple(name, command, verb string) error {
 // passphrase that is quietly missing a character fails in a way that looks
 // like the guest's fault.
 func SendKeys(name, text string) error {
-	var combos [][]string
+	combos, err := TextKeys(text)
+	if err != nil {
+		return err
+	}
+	return sendKeyCombos(name, combos)
+}
+
+// TextKeys returns the QEMU key combination that types each character of
+// text on a US keyboard, shift included, or an error naming the first
+// character with no mapping. Every console-input path types through it, so
+// a character refused at one backend is refused at all of them.
+func TextKeys(text string) ([][]string, error) {
+	combos := make([][]string, 0, len(text))
 	for _, r := range text {
 		keys, ok := qcodesFor(r)
 		if !ok {
-			return fmt.Errorf("cannot type %q at the console: no US-keyboard mapping", r)
+			return nil, fmt.Errorf("cannot type %q at the console: no US-keyboard mapping", r)
 		}
 		combos = append(combos, keys)
 	}
-	return sendKeyCombos(name, combos)
+	return combos, nil
 }
 
 // SendKey presses one combination of named QEMU key codes together, e.g.

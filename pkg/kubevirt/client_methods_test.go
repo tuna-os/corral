@@ -2,6 +2,7 @@ package kubevirt
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 
@@ -65,17 +66,23 @@ func TestClient_StopVM(t *testing.T) {
 	}
 }
 
+// DeleteVM is PurgeVM without the report: it deletes the same objects and
+// returns the same error.
 func TestClient_DeleteVM(t *testing.T) {
 	c, r := newFakeClient()
-	r.AddResponseKV("/fake/bin/virtctl", []string{"stop", "testvm", "-n", "tailvm"}, "", nil)
-	r.AddResponseKV("kubectl", []string{"delete", "vm", "testvm", "-n", "tailvm", "--ignore-not-found"}, "", nil)
-	r.AddPrefixResponse("kubectl delete pvc testvm-", "", nil)
-	r.AddPrefixResponse("kubectl delete datavolume testvm-", "", nil)
-	r.AddResponseKV("kubectl", []string{"delete", "pvc", "-n", "tailvm", "-l", "corral.dev/vm=testvm", "--ignore-not-found", "--wait=false"}, "", nil)
-	r.AddResponseKV("kubectl", []string{"delete", "vmsnapshot", "-n", "tailvm", "-l", "corral.dev/vm=testvm", "--ignore-not-found"}, "", nil)
-
+	r.AddPrefixResponse("kubectl delete", "", nil)
+	r.AddPrefixResponse("kubectl get", "", nil)
 	if err := c.DeleteVM("testvm"); err != nil {
 		t.Fatalf("DeleteVM: %v", err)
+	}
+	if !hasMutation(mutations(r), "kubectl delete vm testvm -n tailvm") {
+		t.Errorf("DeleteVM did not delete the VM; calls %v", r.Calls())
+	}
+
+	r.AddResponseKV("kubectl", []string{"delete", "vm", "testvm", "-n", "tailvm", "--ignore-not-found", "--wait=false", "-o", "name"},
+		"Error from server (Forbidden)", errors.New("exit status 1"))
+	if err := c.DeleteVM("testvm"); err == nil || !strings.Contains(err.Error(), "Forbidden") {
+		t.Errorf("DeleteVM err = %v, want the kubectl failure", err)
 	}
 }
 
@@ -348,6 +355,37 @@ func TestVirtctlSSHArgs_IdentityCommandPort(t *testing.T) {
 		if !strings.Contains(joined, want) {
 			t.Errorf("expected %q in args, got %v", want, args)
 		}
+	}
+}
+
+// Exec is virtctl ssh with no terminal: the command, then batch options so a
+// missing key fails at once instead of waiting on a prompt, and the target last.
+func TestClient_Exec(t *testing.T) {
+	c, r := newFakeClient()
+	r.AddPrefixResponse("/fake/bin/virtctl ssh", "active\n", nil)
+	out, err := c.Exec("myvm", "root", "", "systemctl is-active gdm", 22)
+	if err != nil || string(out) != "active\n" {
+		t.Fatalf("Exec = %q, %v", out, err)
+	}
+	args := r.LastCall().Args
+	joined := strings.Join(args, " ")
+	for _, want := range []string{"--namespace=tailvm", "--username=root", "--command=systemctl is-active gdm",
+		"--local-ssh-opts=-o BatchMode=yes", "--local-ssh-opts=-o ServerAliveInterval=5"} {
+		if !strings.Contains(joined, want) {
+			t.Errorf("Exec args missing %q: %v", want, args)
+		}
+	}
+	if args[len(args)-1] != "vm/myvm" {
+		t.Errorf("expected vm/myvm as the final arg, got %v", args)
+	}
+}
+
+func TestClient_Exec_NonzeroExitIsTheError(t *testing.T) {
+	c, r := newFakeClient()
+	r.AddPrefixResponse("/fake/bin/virtctl ssh", "inactive\n", errSimulated)
+	out, err := c.Exec("myvm", "root", "", "systemctl is-active gdm", 22)
+	if err == nil || string(out) != "inactive\n" {
+		t.Fatalf("Exec = %q, %v; want the output and the error", out, err)
 	}
 }
 

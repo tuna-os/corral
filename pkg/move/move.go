@@ -309,7 +309,7 @@ func Preflight(src Source, dst Target) Plan {
 	// Space. Provisioned size is the worst case both for the artifact and for
 	// what the destination will allocate.
 	scratch := firstNonEmpty(dst.Scratch, os.TempDir())
-	plan.Artifact = filepath.Join(scratch, artifactName(from, plan.Format))
+	plan.Artifact = filepath.Join(scratch, scratchDirName(), artifactName(from, plan.Format))
 	if size, err := parseSize(src.VM.Disk); err == nil {
 		plan.EstimatedBytes = size
 		if free, err := freeSpace(scratch); err == nil && free > 0 && free < size {
@@ -429,6 +429,37 @@ func Execute(ctx context.Context, plan Plan, progress ProgressFunc) (Result, err
 		return Result{}, fmt.Errorf("this move was refused by preflight: %s", plan.Refusals[0])
 	}
 
+	// The disk is exported into a directory of its own, which only this user
+	// can enter. The exporters (qemu-img, virtctl, os.Create) make their files
+	// with the umask, so in a shared scratch directory every local user could
+	// read the guest's disk for as long as the move runs. Made before the
+	// source is stopped: a move that cannot have its directory touches nothing.
+	scratchDir := filepath.Dir(plan.Artifact)
+	if err := makePrivateDir(scratchDir); err != nil {
+		return Result{}, err
+	}
+	result, err := execute(ctx, plan, progress)
+	if rmErr := os.RemoveAll(scratchDir); rmErr != nil {
+		result.Warnings = append(result.Warnings,
+			fmt.Sprintf("the scratch directory %s could not be removed: %v", scratchDir, rmErr))
+	}
+	return result, err
+}
+
+// makePrivateDir creates dir for this user alone. os.Mkdir rather than
+// MkdirAll for the last element: it fails when the name is already there,
+// a symlink included, so nobody else can have prepared the directory.
+func makePrivateDir(dir string) error {
+	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
+		return fmt.Errorf("creating the scratch directory: %w", err)
+	}
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		return fmt.Errorf("creating a private directory for the exported disk: %w", err)
+	}
+	return nil
+}
+
+func execute(ctx context.Context, plan Plan, progress ProgressFunc) (Result, error) {
 	result := Result{Destination: plan.Destination, Warnings: plan.Warnings, Dropped: plan.Dropped}
 
 	if plan.StopFirst {
@@ -530,6 +561,10 @@ func artifactName(ref types.InstanceRef, format export.Format) string {
 	}
 	return fmt.Sprintf("corral-move-%s-%s-%s.%s", ref.Backend, name, randomToken(), ext)
 }
+
+// scratchDirName is the directory, inside scratch, that one move works in.
+// Execute creates it for this user alone and removes it afterwards.
+func scratchDirName() string { return "corral-move-" + randomToken() }
 
 // randomToken is 8 hex characters from crypto/rand.
 //

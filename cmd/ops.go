@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"fmt"
+	"strconv"
 
 	"github.com/spf13/cobra"
 	"github.com/tuna-os/corral/pkg/backend"
@@ -63,32 +64,41 @@ func qemuOnly(args []string, action string) (string, error) {
 
 var screenshotCmd = &cobra.Command{
 	Use:   "screenshot [name]",
-	Short: "Capture a screenshot of a QEMU VM's framebuffer",
-	Long: `Capture the current framebuffer of a running QEMU VM over its QMP
-monitor socket and save it as a PNG — no VNC client needed. Useful as boot
-evidence in CI.
+	Short: "Capture a screenshot of a QEMU or KubeVirt VM's framebuffer",
+	Long: `Capture the current framebuffer of a running VM and save it as a PNG —
+no VNC client needed. Useful as boot evidence in CI.
+
+A local QEMU VM is captured over its QMP monitor socket. A KubeVirt VM is
+captured through KubeVirt's VNC screenshot subresource (virtctl vnc
+screenshot), so it needs virtctl and shows what the web UI console shows.
 
 The capture reports the frame's size and the standard deviation of its
 luminance. A deviation at or under the blank threshold means nothing painted:
 the guest is up and the compositor never drew, which is the failure a passing
 SSH probe hides. --require-paint turns that into a nonzero exit, so one command
-is a desktop gate.
-
-KubeVirt VMs aren't supported here — use ` + "`corral viewer`" + ` for VNC instead.`,
+is a desktop gate.`,
 	Example: `  corral screenshot myvm
   corral screenshot myvm -o boot-evidence.png
   corral screenshot myvm --require-paint   # fail if the screen is blank`,
 	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		name, err := qemuOnly(args, "screenshot")
+		name, err := requireOrPrompt(args, "screenshot")
 		if err != nil {
 			return err
+		}
+		adapter, err := instanceAdapter(name)
+		if err != nil {
+			return err
+		}
+		shooter, ok := adapter.(backend.Screenshotter)
+		if !ok {
+			return unsupported(adapter, "screenshot")
 		}
 		out := screenshotOutput
 		if out == "" {
 			out = name + "-screenshot.png"
 		}
-		frame, err := qemu.Capture(name, out)
+		frame, err := shooter.Screenshot(name, out)
 		if err != nil {
 			return err
 		}
@@ -106,60 +116,231 @@ KubeVirt VMs aren't supported here — use ` + "`corral viewer`" + ` for VNC ins
 	},
 }
 
-// The console keyboard. A guest that cannot answer SSH is not out of reach:
-// QEMU injects scancodes at the emulated keyboard, which is the only way into a
-// LUKS passphrase prompt, a greeter, or a login shell on an image that ships
-// sshd off. TunaOS's published-media tests are driven this way.
+// The console keyboard and pointer. A guest that cannot answer SSH is not out
+// of reach: local QEMU injects keys at the emulated keyboard through QMP, and
+// a KubeVirt VM takes key and pointer events on its VNC console. That is the
+// only way into a LUKS passphrase prompt, a greeter, or a login shell on an
+// image that ships sshd off. TunaOS's published-media tests are driven this
+// way.
 
-var typeEnter bool
+var (
+	typeEnter      bool
+	typeFile       string
+	typePowerShell bool
+	pointerClick   string
+	pointerDouble  bool
+)
+
+// keyboarderFor resolves the VM's adapter as a Keyboarder, or refuses by
+// backend name.
+func keyboarderFor(name, action string) (backend.Keyboarder, error) {
+	adapter, err := instanceAdapter(name)
+	if err != nil {
+		return nil, err
+	}
+	keyboarder, ok := adapter.(backend.Keyboarder)
+	if !ok {
+		return nil, unsupported(adapter, action)
+	}
+	return keyboarder, nil
+}
+
+// The --json results of `key`, `type`, and `pointer`: what was sent to which
+// VM. `type` reports how many characters it typed, never the text, because
+// the text is often a passphrase.
+type keyResult struct {
+	VM     string   `json:"vm"`
+	Action string   `json:"action"`
+	Keys   []string `json:"keys"`
+}
+
+type typeResult struct {
+	VM         string `json:"vm"`
+	Action     string `json:"action"`
+	Characters int    `json:"characters"`
+	Enter      bool   `json:"enter"`
+}
+
+type pointerResult struct {
+	VM     string `json:"vm"`
+	Action string `json:"action"`
+	X      int    `json:"x"`
+	Y      int    `json:"y"`
+	// Button is empty for a move without a click.
+	Button string `json:"button,omitempty"`
+	Double bool   `json:"double"`
+}
+
+// printConsoleInput prints a console-input result under --json; plain output
+// stays silent, as it always has for `key` and `type`.
+func printConsoleInput(result any) error {
+	if !jsonOutput {
+		return nil
+	}
+	return printJSON(result)
+}
 
 var typeCmd = &cobra.Command{
-	Use:   "type <name> <text>",
-	Short: "Type text at a QEMU VM's console",
-	Long: `Type text at a running QEMU VM's emulated keyboard, through its QMP
-monitor — no VNC client, and no SSH in the guest.
+	Use:   "type <name> [text] [--file PATH|-] [--powershell] [--enter]",
+	Short: "Type text at a VM's console",
+	Long: `Type text at a running VM's keyboard — no VNC client, and no SSH in
+the guest. A local QEMU VM gets the keys through its QMP monitor. A KubeVirt
+VM gets them as key events on its VNC console (virtctl vnc), so it needs
+virtctl; KubeVirt allows one VNC session, so an open web console disconnects.
 
 Use it to answer what only a keyboard can answer: a LUKS passphrase prompt, a
 greeter, a login on an image that ships sshd disabled. Pair it with
 ` + "`corral screenshot`" + ` to see what the guest is showing first.
 
-Only characters a US keyboard produces are typed; anything else is refused
-rather than silently dropped, because a passphrase missing one character fails
-as if the guest were at fault.`,
+Choose exactly one input source: positional text, --file PATH, or --file -
+to read standard input. Input must be UTF-8. Ordinary text is limited to
+characters a US keyboard produces; anything else is refused before typing.
+
+--powershell treats the input as PowerShell source (an optional leading UTF-8
+BOM is removed) and types powershell.exe -NoLogo -NoProfile -EncodedCommand
+with a UTF-16LE Base64 payload. Unicode, quotes and newlines stay in the
+payload. Empty source is refused. The launcher must fit the Windows cmd.exe
+limit of 8191 characters.
+Base64 is not encryption: the source can be recovered, and Run/shell history
+may retain it. Do not use this to hide secrets.
+
+Manually focus a guest command field or shell first. No focus, Run dialog,
+elevation or credentials are automated. --enter explicitly appends Return;
+otherwise only the text or launcher is typed. Newlines in ordinary input
+still type Return. Success acknowledges input sent, not script execution:
+check an observable guest result (for example a file written by the script).
+
+With --json, prints {"vm", "action": "type", "characters", "enter"}. The character
+count measures source, excluding a stripped BOM and the optional appended Return,
+not the launcher. Neither the source nor encoded payload is printed.`,
 	Example: `  corral screenshot vm -o before.png
   corral type vm 'correct horse battery staple' --enter
+  corral type vm --file script.ps1 --powershell --enter
+  cat script.ps1 | corral type vm --file - --powershell
   corral key vm ctrl alt f2`,
-	Args: cobra.ExactArgs(2),
+	Args: typeInputArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		name, err := qemuOnly(args[:1], "type")
+		text, characters, err := prepareTypeInput(cmd, args)
 		if err != nil {
 			return err
 		}
-		if err := qemu.SendKeys(name, args[1]); err != nil {
+		name, err := requireOrPrompt(args[:1], "type")
+		if err != nil {
+			return err
+		}
+		keyboarder, err := keyboarderFor(name, "type")
+		if err != nil {
 			return err
 		}
 		if typeEnter {
-			return qemu.SendKey(name, "ret")
+			// A newline types as Return, on the same connection as the text.
+			text += "\n"
 		}
-		return nil
+		if err := keyboarder.TypeText(name, text); err != nil {
+			return err
+		}
+		return printConsoleInput(typeResult{VM: name, Action: "type",
+			Characters: characters, Enter: typeEnter})
 	},
 }
 
 var keyCmd = &cobra.Command{
 	Use:   "key <name> <key>...",
-	Short: "Press a key combination at a QEMU VM's console",
-	Long: `Press one combination of QEMU key names together at a running QEMU
-VM's emulated keyboard, e.g. "ret", "esc", or "ctrl alt f2" to switch virtual
-console.`,
+	Short: "Press a key combination at a VM's console",
+	Long: `Press one combination of QEMU key names together at a running VM's
+keyboard, e.g. "ret", "esc", or "ctrl alt f2" to switch virtual console. The
+keys go down in the order given and come up in reverse.
+
+A local QEMU VM gets the keys through its QMP monitor. A KubeVirt VM gets them
+as key events on its VNC console (virtctl vnc); KubeVirt allows one VNC
+session, so an open web console disconnects.
+
+Key names: letters, digits, ret, esc, tab, spc, backspace, delete, insert,
+home, end, pgup, pgdn, up, down, left, right, f1 to f24, shift, shift_r, ctrl,
+ctrl_r, alt, alt_r, meta_l and meta_r (Super), menu, minus, equal,
+bracket_left, bracket_right, semicolon, apostrophe, grave_accent, backslash,
+comma, dot, slash, the kp_ keypad keys, print, sysrq, pause, and media keys
+such as volumeup and audiomute.
+
+With --json, prints {"vm", "action": "key", "keys"}.`,
 	Example: `  corral key vm ret
-  corral key vm ctrl alt delete`,
+  corral key vm ctrl alt delete
+  corral key vm meta_l`,
 	Args: cobra.MinimumNArgs(2),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		name, err := qemuOnly(args[:1], "key")
+		name, err := requireOrPrompt(args[:1], "key")
 		if err != nil {
 			return err
 		}
-		return qemu.SendKey(name, args[1:]...)
+		keyboarder, err := keyboarderFor(name, "key")
+		if err != nil {
+			return err
+		}
+		if err := keyboarder.PressKeys(name, args[1:]...); err != nil {
+			return err
+		}
+		return printConsoleInput(keyResult{VM: name, Action: "key", Keys: args[1:]})
+	},
+}
+
+var pointerCmd = &cobra.Command{
+	Use:   "pointer <name> <x> <y>",
+	Short: "Move the pointer at a VM's console, and click",
+	Long: `Move the pointer of a running VM's display to (x, y), in screen
+pixels from the top-left corner, and click there with --click. The position
+must be inside the screen that ` + "`corral screenshot`" + ` shows.
+
+A KubeVirt VM gets the events on its VNC console (virtctl vnc); KubeVirt
+allows one VNC session, so an open web console disconnects. The VMI needs a
+tablet input device, which puts the pointer at an exact position; without one
+the command stops before it sends anything. Local QEMU VMs have no tablet, so
+this command does not support them.
+
+With --json, prints {"vm", "action": "pointer", "x", "y", "button", "double"}.`,
+	Example: `  corral pointer vm 640 400                 # move only
+  corral pointer vm 1236 12 --click left     # open GNOME quick settings
+  corral pointer vm 300 200 --double         # double-click with the left button`,
+	Args: cobra.ExactArgs(3),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		x, err := strconv.Atoi(args[1])
+		if err != nil || x < 0 {
+			return fmt.Errorf("x must be a pixel position of 0 or more, got %q", args[1])
+		}
+		y, err := strconv.Atoi(args[2])
+		if err != nil || y < 0 {
+			return fmt.Errorf("y must be a pixel position of 0 or more, got %q", args[2])
+		}
+		button := pointerClick
+		if pointerDouble && button == "" {
+			button = "left"
+		}
+		switch button {
+		case "", "left", "middle", "right":
+		default:
+			return fmt.Errorf("--click must be left, middle, or right, got %q", button)
+		}
+		name, err := requireOrPrompt(args[:1], "pointer")
+		if err != nil {
+			return err
+		}
+		adapter, err := instanceAdapter(name)
+		if err != nil {
+			return err
+		}
+		clicker, ok := adapter.(backend.Clicker)
+		if !ok {
+			return unsupported(adapter, "pointer")
+		}
+		if button == "" {
+			err = clicker.MovePointer(name, x, y)
+		} else {
+			err = clicker.Click(name, x, y, button, pointerDouble)
+		}
+		if err != nil {
+			return err
+		}
+		return printConsoleInput(pointerResult{VM: name, Action: "pointer",
+			X: x, Y: y, Button: button, Double: pointerDouble})
 	},
 }
 
@@ -621,8 +802,12 @@ var snapshotDeleteCmd = &cobra.Command{
 }
 
 func init() {
-	rootCmd.AddCommand(restartCmd, pauseCmd, unpauseCmd, migrateCmd, scaleCmd, addDiskCmd, rmDiskCmd, exportCmd, snapshotCmd, templateCmd, screenshotCmd, typeCmd, keyCmd, networksCmd, addNicCmd, lanServiceCmd)
+	rootCmd.AddCommand(restartCmd, pauseCmd, unpauseCmd, migrateCmd, scaleCmd, addDiskCmd, rmDiskCmd, exportCmd, snapshotCmd, templateCmd, screenshotCmd, typeCmd, keyCmd, pointerCmd, networksCmd, addNicCmd, lanServiceCmd)
 	typeCmd.Flags().BoolVar(&typeEnter, "enter", false, "Press Return after the text")
+	typeCmd.Flags().StringVar(&typeFile, "file", "", "Read UTF-8 input from this path, or - for standard input")
+	typeCmd.Flags().BoolVar(&typePowerShell, "powershell", false, "Type a Windows PowerShell -EncodedCommand launcher for the source")
+	pointerCmd.Flags().StringVar(&pointerClick, "click", "", "Click this button at the position: left, middle, or right")
+	pointerCmd.Flags().BoolVar(&pointerDouble, "double", false, "Double-click (the left button unless --click names another)")
 	templateCmd.AddCommand(templateMarkCmd, templateUnmarkCmd, templateListCmd, templateNewCmd)
 
 	migrateCmd.Flags().StringVar(&migrateNode, "node", "", "Target node (default: scheduler chooses)")

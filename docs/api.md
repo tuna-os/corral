@@ -43,7 +43,7 @@ VMs that run.
 [
   {
     "name": "web",
-    "namespace": "tailvm",
+    "namespace": "corral-vms",
     "status": "Running",
     "ready": true,
     "running": true,
@@ -65,7 +65,7 @@ Create a VM.
 | Field | Type | Required | Notes |
 |---|---|---|---|
 | `name` | string | yes | `[a-z0-9][a-z0-9-]*` |
-| `namespace` | string | no | defaults to `tailvm` |
+| `namespace` | string | no | defaults to `corral-vms` (`CORRAL_NAMESPACE`) |
 | `cpu` | int | no | default 2 |
 | `mem` | string | no | e.g. `4G`, default `4G` |
 | `disk` | string | no | e.g. `20G`, default `20G` |
@@ -86,7 +86,7 @@ Exactly one *source* field must be set.
 **Response** (201 Created):
 
 ```json
-{"name": "web", "namespace": "tailvm"}
+{"name": "web", "namespace": "corral-vms"}
 ```
 
 **Bootc response** (202 Accepted, build is async):
@@ -337,7 +337,7 @@ imported from URLs.
 Start a CDI import. Body:
 
 ```json
-{"name": "jammy", "namespace": "tailvm", "url": "https://.../jammy.qcow2", "size": "10Gi"}
+{"name": "jammy", "namespace": "corral-vms", "url": "https://.../jammy.qcow2", "size": "10Gi"}
 ```
 
 **Response**: `{"name": "jammy"}`
@@ -607,6 +607,27 @@ the browser.
 
 Upgrade to WebSocket → bridges `virtctl console`. Use with xterm.js in the
 browser.
+
+### `GET /console/{ns}/{name}`
+
+An HTML page that shows only the VNC console of one VM. Scripts and browser automation use it. The page connects through `/api/vnc/{ns}/{name}`, so the same origin, identity, and VDI checks apply.
+
+| Query | Effect |
+|---|---|
+| *(default)* | Shows the screen at 1:1 scale. |
+| `?scale=fit` | Scales the screen to the window. |
+| `?context=<name>` | Sends the backend context to the websocket. |
+
+The page sets these hooks:
+
+- `<body data-connected>` has the value `true` while the console has a connection, and `false` at other times. `#vnc-screen` has the same attribute.
+- `<body>` has `data-vm`, `data-namespace`, and `data-scale`.
+- `#vnc-canvas` is the noVNC canvas. It gets keyboard focus at each connect.
+
+After a disconnect, the page connects again. The wait starts at 1 second and increases to 5 seconds.
+
+- `400`: the `scale` value is not `one` or `fit`.
+- `404`: the namespace or the name is not 1–253 letters, digits, `.`, `_`, or `-` that start with a letter or a digit.
 
 ### `GET /api/vms/{ns}/{name}/export`
 

@@ -48,8 +48,22 @@ corral-auth --addr 127.0.0.1:8443 \
 | `--basic-htpasswd` | Apache htpasswd file for simple logins |
 | `--issuer`, `--client-id`, `--client-secret`, `--redirect-url` | OIDC provider settings |
 | `--passkey-store`, `--passkey-rp-id`, `--passkey-origin` | Passkey settings |
+| `--revocation-store` | File that keeps logged-out sessions revoked across gateway restarts (`CORRAL_AUTH_REVOCATION_STORE`). Defaults to `<passkey-store>.revoked` when a passkey store is set. Unset otherwise, so revocations live in memory and a cookie copied before logout works again after a restart until its 8-hour cap. Set it on OIDC and Basic-auth gateways |
+| `--passkey-enroll-token` | Bootstrap token for the first passkey of a new user (16+ characters) |
 
-Add `CORRAL_ADMINS` as a second lock. It names the tailnet logins that may change state. All others get read-only access.
+### Sign-in rules
+
+The gateway applies these rules to each sign-in method:
+
+- A session lasts 8 hours. The server refuses an older cookie. Logout ends the session on the server too.
+- OIDC sends the `email` claim to Corral only when the provider sets `email_verified`. Without it, put the `issuer|subject` login in `CORRAL_ADMINS`.
+- A passkey that you add from an OIDC or Basic session goes to that login. The display name does not choose the account.
+- The bootstrap token adds the first passkey of a new user only. To add more passkeys, sign in as that user. The token must have 16 or more characters.
+- To give a new passkey to a user who lost all passkeys, remove that user from the passkey store first.
+- After 10 wrong Basic passwords for one user in 5 minutes, the gateway refuses that user until the window ends. The same limit applies to wrong bootstrap tokens.
+- The gateway refuses state changes from other sites.
+
+Add `CORRAL_ADMINS` as a second lock. It names the tailnet logins that may change state. All others get read-only access. Read-only access includes no consoles and no disk export.
 
 ```bash
 CORRAL_ADMINS="alice@github,bob@github" corral web --addr 127.0.0.1:8006
@@ -175,12 +189,43 @@ kubectl -n corral set env deploy/corral-web CORRAL_ADMINS="alice@github"
 
 The pod reads `Tailscale-User-Login` from the proxy and grants admin rights to listed logins only. Unlisted tailnet users see a read-only UI.
 
-### Preflight without live infra
+### Without the operator
 
-`TestTailscaleIngressManifest` guards the trust base in CI. It asserts one `Ingress`, class `tailscale`, live `/healthz` and `/readyz` probes, and the no-second-path note.
+The operator needs a Tailscale OAuth client. If you have none, run the proxy that `deploy/corral-web-tailscale-proxy.yaml` ships. It is one `tailscale/tailscale` pod named `corral`. It serves HTTPS on :443 with its own `ts.net` certificate and proxies to the `corral-web` Service. WebSockets pass through, so noVNC works. `tailscale serve` sets the same `Tailscale-User-Login` header the operator does.
 
 ```bash
-go test ./cmd/ -run TestTailscaleIngressManifest -count=1
+# Optional: a reusable, tagged auth key, read from a file (never argv).
+kubectl -n corral create secret generic corral-web-tailscale-auth \
+  --from-file=TS_AUTHKEY=/path/to/authkey-file
+kubectl apply -f deploy/corral-web.yaml -f deploy/corral-web-tailscale-proxy.yaml
+# No key? Open the login URL once:
+kubectl -n corral logs deploy/corral-web-tailscale | grep -m1 login.tailscale.com
+```
+
+Without a key, the pod waits up to 24 hours (`TS_BOOT_TIMEOUT`) for you to open the login URL. Then it restarts and logs a new URL.
+
+The node state lives in the Secret `corral-web-tailscale-state`, so the name and certificate survive pod and node restarts. The Ingress in `corral-web.yaml` does nothing without the operator. Run one or the other, not both: both want the name `corral`.
+
+A name already held by an old offline device gives you `corral-1`. Delete the old device in the admin console before the first login.
+
+### Updating
+
+The Deployment runs `ghcr.io/tuna-os/corral:latest` with `imagePullPolicy: Always`. Main publishes that tag. Pull the newest build with a restart:
+
+```bash
+kubectl -n corral rollout restart deploy/corral-web
+kubectl -n corral rollout status deploy/corral-web
+kubectl -n corral get pod -l app=corral-web -o jsonpath='{.items[0].status.containerStatuses[0].imageID}'
+```
+
+Pin or roll back with `kubectl -n corral set image deploy/corral-web corral-web=ghcr.io/tuna-os/corral@sha256:<digest>`. The next `kubectl apply -f deploy/corral-web.yaml` returns it to `:latest`.
+
+### Preflight without live infra
+
+`TestTailscaleIngressManifest` guards the trust base in CI. It asserts one `Ingress`, class `tailscale`, live `/healthz` and `/readyz` probes, and the no-second-path note. `TestTailscaleProxyManifest` pins the operator-less proxy: no `Ingress` or `Service` of its own, one `Recreate` pod, state in a Secret, and HTTPS proxied to `corral-web`.
+
+```bash
+go test ./cmd/ -run 'TestTailscale(Ingress|Proxy)Manifest' -count=1
 ```
 
 Manual gate: the steps above need a live tailnet and a cluster. The test pins the manifest. A person still must apply it and open the MagicDNS URL.

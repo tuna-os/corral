@@ -31,10 +31,13 @@ type lease struct {
 }
 
 // leaseRef names one member's Lease and the labels it carries.
+// Annotations is set only when a holder renews its own expired claim and
+// the old Lease carries a mark that the new one must keep.
 type leaseRef struct {
-	Namespace string
-	Name      string
-	Labels    map[string]string
+	Namespace   string
+	Name        string
+	Labels      map[string]string
+	Annotations map[string]string
 }
 
 func leaseName(member string) string { return leasePrefix + member }
@@ -61,6 +64,9 @@ func leaseExpired(l lease, now time.Time) bool {
 
 func leaseManifest(ref leaseRef, holder string, duration time.Duration, now time.Time, resourceVersion string) []byte {
 	metadata := map[string]any{"name": ref.Name, "namespace": ref.Namespace, "labels": ref.Labels}
+	if len(ref.Annotations) > 0 {
+		metadata["annotations"] = ref.Annotations
+	}
 	if resourceVersion != "" {
 		metadata["resourceVersion"] = resourceVersion
 	}
@@ -174,9 +180,16 @@ func isNotFound(out []byte, err error) bool {
 	return strings.Contains(msg, "notfound") || strings.Contains(msg, "not found")
 }
 
-// acquireLease uses Lease creation as a first-writer-wins primitive. An
-// expired lease is replaced with its resourceVersion, making recovery a
-// compare-and-swap instead of another list-then-label race.
+// acquireLease uses Lease creation as a first-writer-wins primitive. The
+// holder renews its own expired Lease with a compare-and-swap on its
+// resourceVersion.
+//
+// An expired Lease of another identity is never taken over. The member
+// behind it did not go through a release: the VM can still run the
+// holder's session, and an ephemeral member still has the holder's disks.
+// Only a release stops or recreates the member, so only a release (the
+// holder's, or an administrator's) ends the claim. CT pools have the same
+// rule.
 func acquireLease(namespace, pool, member, identity string) (bool, error) {
 	now := time.Now().UTC()
 	ref := vmLeaseRef(namespace, pool, member)
@@ -184,11 +197,17 @@ func acquireLease(namespace, pool, member, identity string) (bool, error) {
 	if err != nil || created {
 		return created, err
 	}
-	if current.Spec.HolderIdentity == identity && !leaseExpired(current, now) {
-		return true, nil
+	if holder := current.Spec.HolderIdentity; holder != "" && holder != identity {
+		return false, nil
 	}
 	if !leaseExpired(current, now) {
-		return false, nil
+		return true, nil
+	}
+	// A release that failed after it began to recreate the member left the
+	// golden VM on the Lease. Keep it, or the next release takes the new
+	// clone for a persistent member and keeps its disks.
+	if golden := current.Metadata.Annotations[annoGolden]; golden != "" {
+		ref.Annotations = map[string]string{annoGolden: golden}
 	}
 	return replaceLease(ref, identity, claimDuration, now, current.Metadata.ResourceVersion), nil
 }

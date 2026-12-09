@@ -1,5 +1,12 @@
+// Storage screen: what a source offers, and the disks imported from it.
+//
+// The counterpart to Storage View in the sidebar. Proxmox puts the contents of
+// a storage target on its own screen rather than only in the tree, because the
+// tree has room for a name and nothing else — the same reason this exists.
+
+import { registerScreen } from '../ui/screens.js';
 import { api } from '../api.js';
-import { refresh } from '../app.js';
+import { refresh } from '../refresh.js';
 import { icon } from '../icons.js';
 import { dataVolumeMenuItems, imageSourceMenuItems } from '../menus.js';
 import { state } from '../state.js';
@@ -81,3 +88,5 @@ function renderDataVolumes(main, ns) {
     if (dv) attachContextMenu(tr, () => dataVolumeMenuItems(dv, { onDelete: deleteDV }));
   });
 }
+
+registerScreen('storage', renderStorage);

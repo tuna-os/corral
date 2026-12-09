@@ -458,6 +458,49 @@ func TestLibvirtTarget_DomainIsUEFI(t *testing.T) {
 	}
 }
 
+// Import keeps the domain's disk next to the built disk unless the caller
+// names a directory. A move names one: its built disk is in scratch space,
+// which is the system temp directory by default and which the move clears.
+func TestLibvirtTarget_ImportKeepsTheDiskWhereTheCallerSays(t *testing.T) {
+	built := filepath.Join(t.TempDir(), "built.qcow2")
+	if err := os.WriteFile(built, []byte("disk"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	diskDir := filepath.Join(t.TempDir(), "disks")
+
+	for _, tc := range []struct {
+		name   string
+		target LibvirtTarget
+		want   string
+	}{
+		{"no directory named", LibvirtTarget{}, filepath.Join(filepath.Dir(built), "dev.qcow2")},
+		{"directory named", LibvirtTarget{DiskDir: diskDir}, filepath.Join(diskDir, "dev.qcow2")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := withFake(t)
+			fake.AddPrefixResponse("/fake/bin/qemu-img", "", nil)
+			fake.AddPrefixResponse("virsh", "", nil)
+
+			ref := types.InstanceRef{Backend: "libvirt", Name: "dev"}
+			if err := tc.target.Import(ref, built, CreateOpts{CPU: 2, Memory: "4Gi"}); err != nil {
+				t.Fatal(err)
+			}
+			var got string
+			for _, call := range fake.Calls() {
+				if len(call.Args) > 0 && call.Args[0] == "convert" {
+					got = call.Args[len(call.Args)-1]
+				}
+			}
+			if got != tc.want {
+				t.Fatalf("the disk was converted to %q, want %q", got, tc.want)
+			}
+			if _, err := os.Stat(filepath.Dir(tc.want)); err != nil {
+				t.Fatalf("the directory for the disk is missing: %v", err)
+			}
+		})
+	}
+}
+
 // A remote hypervisor (qemu+ssh, qemu+tcp, …) has its own filesystem: the
 // manager's local OVMF paths may not exist there, so they must never leak
 // into the domain — the target daemon auto-selects from its own descriptors.
@@ -493,6 +536,8 @@ func assertDomainShape(t *testing.T, doc string) {
 		"virtio boot disk": "bus='virtio'",
 		"the built disk":   "/disks/dev.qcow2",
 		"boot from disk":   "<boot dev='hd'/>",
+		// An absolute pointer, so VNC clicks land where they are aimed.
+		"USB tablet": "<input type='tablet' bus='usb'/>",
 	} {
 		if !strings.Contains(doc, want) {
 			t.Errorf("domain is missing the %s (%q)", what, want)
