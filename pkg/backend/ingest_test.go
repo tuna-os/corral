@@ -226,14 +226,23 @@ func TestKubevirtIngest_RunsInTheDestinationContext(t *testing.T) {
 	s := &kubevirtStubs{}
 	stubKubevirt(t, s)
 
-	// A context binds the package calls to shell.DefaultKubectl, so that is
-	// what records them here.
-	fake := shell.NewFake()
+	// A context binds the package calls to shell.DefaultKubectl, so this
+	// fake records the calls made inside the destination's scope, and only
+	// those. Calls outside the scope go to the runner stubKubevirt installed.
+	scoped := shell.NewFake()
 	oldKubectl := shell.DefaultKubectl
-	shell.DefaultKubectl = fake
+	shell.DefaultKubectl = scoped
 	t.Cleanup(func() { shell.DefaultKubectl = oldKubectl })
 
-	// Stand in for CreateVM with a package call of the kind it makes.
+	// Stand in for the upload and for CreateVM with a package call each. The
+	// one in the upload is a call that another part of the process makes
+	// while a long upload runs.
+	var uploadContext string
+	kubevirtUpload = func(context, _, _, _, _, _ string, _ io.Writer) error {
+		uploadContext = context
+		kubevirt.PreferredStorageClass()
+		return nil
+	}
 	kubevirtCreateVM = func(types.CreateOpts) error {
 		kubevirt.PreferredStorageClass()
 		return nil
@@ -244,12 +253,15 @@ func TestKubevirtIngest_RunsInTheDestinationContext(t *testing.T) {
 		t.Fatalf("Ingest: %v", err)
 	}
 
-	if s.uploadArgs == nil || s.uploadArgs.context != "prod-b" {
-		t.Fatalf("the upload was not sent to the destination context: %+v", s.uploadArgs)
+	if uploadContext != "prod-b" {
+		t.Fatalf("the upload was sent to context %q, want the destination context", uploadContext)
 	}
-	calls := fake.Calls()
-	if len(calls) < 2 {
-		t.Fatalf("want the storage-class lookup and the create step on the context-bound runner, got %v", calls)
+	// Two calls in the scope: the storage-class lookup and the create step.
+	// A third is the call made during the upload, which means the scope
+	// stayed open for the whole upload and retargeted the rest of the process.
+	calls := scoped.Calls()
+	if len(calls) != 2 {
+		t.Fatalf("want the storage-class lookup and the create step in the destination's scope, got %d calls: %v", len(calls), calls)
 	}
 	for _, call := range calls {
 		if len(call.Args) == 0 || call.Args[0] != "--context=prod-b" {

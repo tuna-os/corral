@@ -140,20 +140,33 @@ func (a kubevirtAdapter) Ingest(ref types.InstanceRef, disk string, shape Shape)
 	}
 	claim := ref.Name + "-disk"
 
-	// Every step runs in the destination's context. The upload and the create
-	// helpers are package calls that do not know the adapter's client, so
-	// without this they go to the context Corral started with, and a move to
-	// another cluster puts the guest's disk and its VM in the wrong one.
-	return kubevirt.WithContext(ref.Context, func() error {
-		// The upload creates the DataVolume and its PVC. Progress goes to
-		// stderr, which is where the CLI's other long operations report.
-		if err := kubevirtUpload(ref.Context, claim, namespace, disk, size,
-			kubevirt.PreferredStorageClass(), os.Stderr); err != nil {
-			return fmt.Errorf("uploading the disk into %s/%s: %w", namespace, claim, err)
-		}
+	// Every step runs in the destination's context. The storage-class lookup
+	// and the create helpers are package calls that do not know the adapter's
+	// client, so without this they go to the context Corral started with, and
+	// a move to another cluster puts the guest's disk and its VM in the wrong
+	// one.
+	//
+	// The scope is opened twice, for the lookup and for the create, and not
+	// once around all three steps. While it is open it retargets every
+	// package call in the process (#800), and the upload can take hours. The
+	// upload carries the context itself.
+	var class string
+	if err := kubevirt.WithContext(ref.Context, func() error {
+		class = kubevirt.PreferredStorageClass()
+		return nil
+	}); err != nil {
+		return err
+	}
 
-		// PVC, not ImportURL: the disk is already in the cluster, and pointing
-		// CDI at a URL would make it fetch what was just uploaded.
+	// The upload creates the DataVolume and its PVC. Progress goes to stderr,
+	// which is where the CLI's other long operations report.
+	if err := kubevirtUpload(ref.Context, claim, namespace, disk, size, class, os.Stderr); err != nil {
+		return fmt.Errorf("uploading the disk into %s/%s: %w", namespace, claim, err)
+	}
+
+	// PVC, not ImportURL: the disk is already in the cluster, and pointing CDI
+	// at a URL would make it fetch what was just uploaded.
+	return kubevirt.WithContext(ref.Context, func() error {
 		return kubevirtCreateVM(types.CreateOpts{
 			Name: ref.Name, Namespace: namespace, Backend: "kubevirt",
 			CPU: shape.CPU, Mem: shape.Mem, Disk: size,
