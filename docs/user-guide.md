@@ -463,6 +463,10 @@ corral move web --to libvirt
 corral move web --to qemu --name web-local
 ```
 
+During the move, Corral keeps the disk in a private directory below the
+system temporary directory. `--scratch DIR` selects a different directory.
+Corral removes its private directory when the move ends.
+
 To move a KubeVirt VM to another node of the same cluster with no stop, use
 `corral migrate web --node NODE`.
 

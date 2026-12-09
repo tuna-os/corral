@@ -9,16 +9,21 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/tuna-os/corral/pkg/bootc"
 	"github.com/tuna-os/corral/pkg/kubevirt"
+	"github.com/tuna-os/corral/pkg/libvirt"
+	"github.com/tuna-os/corral/pkg/qemu"
 	"github.com/tuna-os/corral/pkg/shell"
 	"github.com/tuna-os/corral/pkg/types"
 )
 
 type uploadArgs struct {
-	claim, namespace, path, size, class string
+	context, claim, namespace, path, size, class string
 }
 
 type kubevirtStubs struct {
@@ -35,8 +40,8 @@ type kubevirtStubs struct {
 func stubKubevirt(t *testing.T, s *kubevirtStubs) {
 	t.Helper()
 	oldUpload, oldCreate := kubevirtUpload, kubevirtCreateVM
-	kubevirtUpload = func(claim, namespace, path, size, class string, _ io.Writer) error {
-		s.uploadArgs = &uploadArgs{claim, namespace, path, size, class}
+	kubevirtUpload = func(context, claim, namespace, path, size, class string, _ io.Writer) error {
+		s.uploadArgs = &uploadArgs{context, claim, namespace, path, size, class}
 		return s.uploadErr
 	}
 	kubevirtCreateVM = func(opts types.CreateOpts) error {
@@ -210,5 +215,103 @@ func TestKubevirtIngest_CreateVMAppliesTheUploadedClaim(t *testing.T) {
 	}
 	if !strings.Contains(applied.Stdin, "efi") {
 		t.Errorf("applied manifest drops the UEFI firmware request:\n%s", applied.Stdin)
+	}
+}
+
+// A move names the destination's kube context. The upload and the create
+// helpers are package calls, so the ingester has to carry that context to
+// both. Without it they run in the context Corral started with: the guest's
+// disk and its VM go to another cluster than the one the plan names.
+func TestKubevirtIngest_RunsInTheDestinationContext(t *testing.T) {
+	s := &kubevirtStubs{}
+	stubKubevirt(t, s)
+
+	// A context binds the package calls to shell.DefaultKubectl, so this
+	// fake records the calls made inside the destination's scope, and only
+	// those. Calls outside the scope go to the runner stubKubevirt installed.
+	scoped := shell.NewFake()
+	oldKubectl := shell.DefaultKubectl
+	shell.DefaultKubectl = scoped
+	t.Cleanup(func() { shell.DefaultKubectl = oldKubectl })
+
+	// Stand in for the upload and for CreateVM with a package call each. The
+	// one in the upload is a call that another part of the process makes
+	// while a long upload runs.
+	var uploadContext string
+	kubevirtUpload = func(context, _, _, _, _, _ string, _ io.Writer) error {
+		uploadContext = context
+		kubevirt.PreferredStorageClass()
+		return nil
+	}
+	kubevirtCreateVM = func(types.CreateOpts) error {
+		kubevirt.PreferredStorageClass()
+		return nil
+	}
+
+	ref := types.InstanceRef{Backend: "kubevirt", Context: "prod-b", Namespace: "corral-vms", Name: "web-1"}
+	if err := (kubevirtAdapter{}).Ingest(ref, "/tmp/web-1.qcow2", Shape{Disk: "30Gi"}); err != nil {
+		t.Fatalf("Ingest: %v", err)
+	}
+
+	if uploadContext != "prod-b" {
+		t.Fatalf("the upload was sent to context %q, want the destination context", uploadContext)
+	}
+	// Two calls in the scope: the storage-class lookup and the create step.
+	// A third is the call made during the upload, which means the scope
+	// stayed open for the whole upload and retargeted the rest of the process.
+	calls := scoped.Calls()
+	if len(calls) != 2 {
+		t.Fatalf("want the storage-class lookup and the create step in the destination's scope, got %d calls: %v", len(calls), calls)
+	}
+	for _, call := range calls {
+		if len(call.Args) == 0 || call.Args[0] != "--context=prod-b" {
+			t.Errorf("%s %v ran outside the destination context", call.Name, call.Args)
+		}
+	}
+}
+
+// A move hands the libvirt ingester a disk in its scratch directory. The
+// domain's own disk must not stay there: scratch is the system temp directory
+// by default, the move clears it, and a fixed name in a shared temp directory
+// is one that another local user can take first.
+func TestLibvirtIngest_KeepsTheDiskOutOfScratch(t *testing.T) {
+	fake := shell.NewFake()
+	fake.AddPrefixResponse("/fake/bin/qemu-img", "", nil)
+	fake.AddPrefixResponse("virsh", "", nil)
+	bootc.SetRunner(fake)
+	t.Cleanup(func() { bootc.SetRunner(shell.Real{}) })
+
+	home := t.TempDir()
+	qemu.SetStateDirs(home, t.TempDir())
+	t.Cleanup(func() { qemu.SetStateDirs("", "") })
+
+	scratch := t.TempDir()
+	exported := filepath.Join(scratch, "exported.qcow2")
+	if err := os.WriteFile(exported, []byte("disk"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	adapter := libvirtAdapter{client: libvirt.NewClient("qemu:///system")}
+	ref := types.InstanceRef{Backend: "libvirt", Context: "qemu:///system", Name: "web"}
+	if err := adapter.Ingest(ref, exported, Shape{CPU: 2, Mem: "4Gi"}); err != nil {
+		t.Fatalf("Ingest: %v", err)
+	}
+
+	var got string
+	for _, call := range fake.Calls() {
+		if len(call.Args) > 0 && call.Args[0] == "convert" {
+			got = call.Args[len(call.Args)-1]
+		}
+	}
+	want := filepath.Join(home, "cache", "libvirt", "web.qcow2")
+	if got != want {
+		t.Fatalf("the domain's disk was written to %q, want %q", got, want)
+	}
+	left, err := os.ReadDir(scratch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(left) != 1 {
+		t.Fatalf("scratch holds %d entries, want only the exported disk", len(left))
 	}
 }
