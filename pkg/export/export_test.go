@@ -229,6 +229,7 @@ func TestLibvirt_DisclosesCrashConsistency(t *testing.T) {
 	ref := types.InstanceRef{Backend: "libvirt", Context: "qemu:///system", Name: "web"}
 	fake.AddResponse("virsh -c qemu:///system domblklist web --details",
 		"Type   Device Target Source\n-----------------------------------\nfile   disk   vda    "+disk+"\n", nil)
+	fake.AddResponse("virsh -c qemu:///system dumpxml web", libvirtDomainXML(disk, "qcow2"), nil)
 	fake.AddResponse("virsh -c qemu:///system domstate web", "running", nil)
 	fake.AddPrefixResponse("/fake/bin/qemu-img info", `{"virtual-size":100}`, nil)
 	// Produce a real output file so finish() succeeds.
@@ -257,6 +258,7 @@ func TestLibvirt_StoppedDomainIsOfflineConsistent(t *testing.T) {
 	ref := types.InstanceRef{Backend: "libvirt", Context: "qemu:///system", Name: "web"}
 	fake.AddResponse("virsh -c qemu:///system domblklist web --details",
 		"Type   Device Target Source\n---\nfile   disk   vda    "+disk+"\n", nil)
+	fake.AddResponse("virsh -c qemu:///system dumpxml web", libvirtDomainXML(disk, "qcow2"), nil)
 	fake.AddResponse("virsh -c qemu:///system domstate web", "shut off", nil)
 	fake.AddPrefixResponse("/fake/bin/qemu-img", "", nil)
 
@@ -266,6 +268,86 @@ func TestLibvirt_StoppedDomainIsOfflineConsistent(t *testing.T) {
 	}
 	if result.Consistency != snapshot.Offline {
 		t.Errorf("consistency = %q, want offline for a stopped domain", result.Consistency)
+	}
+}
+
+// libvirtDomainXML is a domain with a CD drive and one disk at path. format
+// is the type of the disk's driver; empty leaves the driver element out.
+func libvirtDomainXML(path, format string) string {
+	driver := ""
+	if format != "" {
+		driver = "<driver name='qemu' type='" + format + "'/>"
+	}
+	return "<domain type='kvm'><name>web</name><devices>" +
+		"<disk type='file' device='cdrom'><driver name='qemu' type='raw'/><source file='/iso/seed.iso'/><target dev='sda'/></disk>" +
+		"<disk type='file' device='disk'>" + driver + "<source file='" + path + "'/><target dev='vda'/></disk>" +
+		"</devices></domain>"
+}
+
+// The guest wrote every byte of a raw disk. qemu-img must be told the format
+// that libvirt runs the disk with, or it takes the format from those bytes,
+// and a qcow2 header there can name a file of this host as its backing file.
+func TestLibvirt_TellsQemuImgTheDiskFormat(t *testing.T) {
+	for _, format := range []string{"raw", "qcow2"} {
+		fake := withFake(t)
+		dir := t.TempDir()
+		disk := filepath.Join(dir, "web.img")
+		if err := os.WriteFile(disk, []byte("disk"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		dest := filepath.Join(dir, "out.qcow2")
+		if err := os.WriteFile(dest, []byte("converted"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		ref := types.InstanceRef{Backend: "libvirt", Context: "qemu:///system", Name: "web"}
+		fake.AddResponse("virsh -c qemu:///system domblklist web --details",
+			"Type   Device Target Source\n---\nfile   disk   vda    "+disk+"\n", nil)
+		fake.AddResponse("virsh -c qemu:///system dumpxml web", libvirtDomainXML(disk, format), nil)
+		fake.AddResponse("virsh -c qemu:///system domstate web", "shut off", nil)
+		fake.AddPrefixResponse("/fake/bin/qemu-img", "", nil)
+
+		if _, err := (Libvirt{}).Export(context.Background(), Request{Ref: ref, Dest: dest}, nil); err != nil {
+			t.Fatal(err)
+		}
+		seen := 0
+		for _, call := range fake.Calls() {
+			if call.Name != "/fake/bin/qemu-img" {
+				continue
+			}
+			seen++
+			line := strings.Join(call.Args, " ")
+			if !strings.Contains(line, "-f "+format+" ") {
+				t.Errorf("driver type %s: qemu-img ran without -f %s: %s", format, format, line)
+			}
+		}
+		if seen != 2 {
+			t.Errorf("driver type %s: qemu-img ran %d times, want info and convert", format, seen)
+		}
+	}
+}
+
+// With no format in the domain XML there is nothing safe to tell qemu-img,
+// so the export is refused before qemu-img opens the disk.
+func TestLibvirt_RefusesADiskWithNoFormat(t *testing.T) {
+	fake := withFake(t)
+	disk := filepath.Join(t.TempDir(), "web.img")
+	ref := types.InstanceRef{Backend: "libvirt", Context: "qemu:///system", Name: "web"}
+	fake.AddResponse("virsh -c qemu:///system domblklist web --details",
+		"Type   Device Target Source\n---\nfile   disk   vda    "+disk+"\n", nil)
+	fake.AddResponse("virsh -c qemu:///system dumpxml web", libvirtDomainXML(disk, ""), nil)
+	fake.AddPrefixResponse("/fake/bin/qemu-img", "", nil)
+
+	_, err := (Libvirt{}).Export(context.Background(),
+		Request{Ref: ref, Dest: filepath.Join(t.TempDir(), "out.qcow2")}, nil)
+	var u *Unsupported
+	if !errors.As(err, &u) {
+		t.Fatalf("want a typed refusal, got %T: %v", err, err)
+	}
+	for _, call := range fake.Calls() {
+		if call.Name == "/fake/bin/qemu-img" {
+			t.Fatalf("qemu-img opened a disk of unknown format: %v", call.Args)
+		}
 	}
 }
 

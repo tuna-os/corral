@@ -237,9 +237,29 @@ func proxyPeerVM(w http.ResponseWriter, r *http.Request, peer config.PeerConfig,
 	}
 	defer resp.Body.Close()
 	w.Header().Set("Content-Type", resp.Header.Get("Content-Type"))
+	// A relay with the peer token is an admin on the peer, so the peer
+	// answers with the whole VM object. A caller who is not an admin here
+	// gets it as handleVMInfo gives a local guest: without the cloud-init
+	// fields.
+	if r.Method == http.MethodGet && path == remotePrefix && !isAdmin(r) &&
+		strings.HasPrefix(resp.Header.Get("Content-Type"), "application/json") {
+		body, err := io.ReadAll(io.LimitReader(resp.Body, maxPeerVMInfo))
+		if err != nil {
+			errResp(w, 502, err)
+			return
+		}
+		w.WriteHeader(resp.StatusCode)
+		_, _ = w.Write(redactCloudInit(body))
+		return
+	}
 	w.WriteHeader(resp.StatusCode)
 	_, _ = io.Copy(w, resp.Body)
 }
+
+// maxPeerVMInfo bounds the VM object that proxyPeerVM reads into memory to
+// redact it. An object in a cluster is at most a few megabytes; a longer
+// answer is cut, is then not JSON, and the caller gets an empty object.
+const maxPeerVMInfo = 16 << 20
 
 // peerGate makes every VM subresource federatable, not just lifecycle and
 // info. It runs before the route table so newly-added capability endpoints do
