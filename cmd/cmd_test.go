@@ -61,8 +61,7 @@ func TestAllVMNames_Empty(t *testing.T) {
 	oldStore := registryStore
 	registryStore = nil
 	defer func() { registryStore = oldStore }()
-	os.Setenv("HOME", t.TempDir())
-	defer os.Unsetenv("HOME")
+	t.Setenv("HOME", t.TempDir())
 
 	names := allVMNames()
 	// Should be empty (or just whatever happens to exist)
@@ -96,8 +95,7 @@ func TestRequireOrPrompt_NoVMs(t *testing.T) {
 	oldStore := registryStore
 	registryStore = nil
 	defer func() { registryStore = oldStore }()
-	os.Setenv("HOME", t.TempDir())
-	defer os.Unsetenv("HOME")
+	t.Setenv("HOME", t.TempDir())
 
 	_, err := requireOrPrompt([]string{"nonexistent-vm"}, "test")
 	if err != nil {
@@ -111,8 +109,7 @@ func TestRequireOrPrompt_EmptyArgs(t *testing.T) {
 	oldStore := registryStore
 	registryStore = nil
 	defer func() { registryStore = oldStore }()
-	os.Setenv("HOME", t.TempDir())
-	defer os.Unsetenv("HOME")
+	t.Setenv("HOME", t.TempDir())
 
 	_, err := requireOrPrompt([]string{}, "test")
 	if err == nil {
@@ -124,8 +121,7 @@ func TestRequireOrPrompt_EmptyStringArg(t *testing.T) {
 	oldStore := registryStore
 	registryStore = nil
 	defer func() { registryStore = oldStore }()
-	os.Setenv("HOME", t.TempDir())
-	defer os.Unsetenv("HOME")
+	t.Setenv("HOME", t.TempDir())
 
 	_, err := requireOrPrompt([]string{""}, "test")
 	if err == nil {
@@ -394,8 +390,7 @@ func TestStartCmd_NoArgs(t *testing.T) {
 	oldStore := registryStore
 	registryStore = nil
 	defer func() { registryStore = oldStore }()
-	os.Setenv("HOME", t.TempDir())
-	defer os.Unsetenv("HOME")
+	t.Setenv("HOME", t.TempDir())
 
 	err := startCmd.RunE(startCmd, []string{})
 	if err == nil {
