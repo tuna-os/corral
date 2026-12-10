@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/tuna-os/corral/pkg/cronops"
-	"github.com/tuna-os/corral/pkg/kubevirt"
 )
 
 // Snapshot scheduling — the GUI half of the snapsched plugin. The plugin ships
@@ -88,6 +87,7 @@ func handleSetSnapSchedule(w http.ResponseWriter, r *http.Request) {
 		b.Keep = 12
 	}
 	done := taskBegin(requestUser(r), "snapshot schedule", ns+"/"+name)
+	k := requestKube(r)
 	// RBAC (idempotent) + the CronJob.
 	for _, obj := range []map[string]any{
 		cronops.ServiceAccount(ns),
@@ -97,7 +97,7 @@ func handleSetSnapSchedule(w http.ResponseWriter, r *http.Request) {
 			cronops.SnapshotScript(name, ns, b.Keep),
 			map[string]string{snapschedLabel: name}),
 	} {
-		if err := kubevirt.Apply(obj); err != nil {
+		if err := k.Apply(obj); err != nil {
 			done(err)
 			errResp(w, http.StatusInternalServerError, err)
 			return

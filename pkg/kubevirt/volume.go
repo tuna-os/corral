@@ -18,8 +18,8 @@ func (c *Client) AddVolume(name, size string) (string, error) {
 		size = "10Gi"
 	}
 	pvcName := fmt.Sprintf("%s-hp-%d", name, time.Now().Unix())
-	pvc := labelForVM(GeneratePVCWithClass(pvcName, c.Namespace, size, PreferredStorageClass()), name)
-	if err := Apply(pvc); err != nil {
+	pvc := labelForVM(GeneratePVCWithClass(pvcName, c.Namespace, size, c.kube().PreferredStorageClass()), name)
+	if err := c.kube().Apply(pvc); err != nil {
 		return "", fmt.Errorf("creating disk PVC: %w", err)
 	}
 	_, err = c.runner().Run(virtctl, "addvolume", name, "--volume-name="+pvcName, "-n", c.Namespace)

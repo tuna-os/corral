@@ -43,14 +43,12 @@ func createBootcInContext(req createRequest, ns, context string) (id string, tas
 	done := taskBegin(req.user, "bootc build", ns+"/"+req.Name)
 
 	go func() {
-		err := kubevirt.WithContext(context, func() error {
-			build, buildErr := kubevirt.BootcBuildDisk(req.Name, ns, image, sshKey, req.Disk, req.StorageClass, "", nil, req.Node, task)
-			if buildErr != nil {
-				return buildErr
-			}
-			vm := kubevirt.GenerateBootcVM(req.Name, ns, build.PVCName, image, sshKey, req.Mem, req.CPU, req.Node)
-			return kubevirt.Apply(vm)
-		})
+		k := kubevirt.InContext(context)
+		build, err := k.BootcBuildDisk(req.Name, ns, image, sshKey, req.Disk, req.StorageClass, "", nil, req.Node, task)
+		if err == nil {
+			vm := k.GenerateBootcVM(req.Name, ns, build.PVCName, image, sshKey, req.Mem, req.CPU, req.Node)
+			err = k.Apply(vm)
+		}
 		if err == nil && store != nil {
 			ref := types.InstanceRef{Backend: "kubevirt", Context: context, Namespace: ns, Name: req.Name}
 			store.SetRef(ref, types.RegistryEntry{
@@ -69,7 +67,7 @@ func createBootcInContext(req createRequest, ns, context string) (id string, tas
 		// via virtctl port-forward.
 		if err == nil {
 			dp := taskBegin(req.user, "tailnet expose", ns+"/"+req.Name)
-			dp(kubevirt.WithContext(context, func() error { return kubevirt.ApplyProxy(req.Name, ns, kubevirt.ConsolePorts) }))
+			dp(k.ApplyProxy(req.Name, ns, kubevirt.ConsolePorts))
 		}
 	}()
 	return id, task, nil

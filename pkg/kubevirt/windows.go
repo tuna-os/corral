@@ -139,6 +139,11 @@ func GenerateWindowsVM(name, ns, mem string, cpu int, unattended bool) map[strin
 // there's then no way for corral to know what account/password ends up
 // on the guest — the operator drives Setup manually.
 func CreateWindowsVM(name, ns, iso, disk, mem string, cpu int, unattended bool) (password string, err error) {
+	return Kube{}.CreateWindowsVM(name, ns, iso, disk, mem, cpu, unattended)
+}
+
+// CreateWindowsVM is the context-bound form of the package-level helper.
+func (k Kube) CreateWindowsVM(name, ns, iso, disk, mem string, cpu int, unattended bool) (password string, err error) {
 	if ns == "" {
 		ns = DefaultNamespace
 	}
@@ -154,36 +159,31 @@ func CreateWindowsVM(name, ns, iso, disk, mem string, cpu int, unattended bool) 
 	if iso == "" {
 		return "", fmt.Errorf("a Windows installer ISO URL is required")
 	}
-	EnsureNamespace(ns)
-	sc := PreferredStorageClass()
+	k.EnsureNamespace(ns)
+	sc := k.PreferredStorageClass()
 
-	if err := Apply(labelForVM(GenerateDataVolume(name+"-iso", ns, iso, DetectISOSize(iso)), name)); err != nil {
+	if err := k.Apply(labelForVM(GenerateDataVolume(name+"-iso", ns, iso, DetectISOSize(iso)), name)); err != nil {
 		return "", fmt.Errorf("creating ISO DataVolume: %w", err)
 	}
-	if err := Apply(labelForVM(GeneratePVCWithClass(name+"-disk", ns, disk, sc), name)); err != nil {
+	if err := k.Apply(labelForVM(GeneratePVCWithClass(name+"-disk", ns, disk, sc), name)); err != nil {
 		return "", fmt.Errorf("creating boot disk PVC: %w", err)
 	}
 	if unattended {
 		password = windows.RandomPassword()
 		xml := windows.AutounattendXML(name, password)
-		if err := Apply(GenerateAutounattendConfigMap(name, ns, xml)); err != nil {
+		if err := k.Apply(GenerateAutounattendConfigMap(name, ns, xml)); err != nil {
 			return "", fmt.Errorf("creating autounattend ConfigMap: %w", err)
 		}
 	}
-	if err := Apply(GenerateWindowsVM(name, ns, mem, cpu, unattended)); err != nil {
+	if err := k.Apply(GenerateWindowsVM(name, ns, mem, cpu, unattended)); err != nil {
 		return "", fmt.Errorf("creating VM: %w", err)
 	}
-	if err := ApplyProxy(name, ns, ConsolePorts); err != nil {
+	if err := k.ApplyProxy(name, ns, ConsolePorts); err != nil {
 		return "", fmt.Errorf("exposing console: %w", err)
 	}
 	return password, nil
 }
 
 func CreateWindowsVMInContext(name, ns, iso, disk, mem string, cpu int, unattended bool, context string) (password string, err error) {
-	err = WithContext(context, func() error {
-		var inner error
-		password, inner = CreateWindowsVM(name, ns, iso, disk, mem, cpu, unattended)
-		return inner
-	})
-	return password, err
+	return InContext(context).CreateWindowsVM(name, ns, iso, disk, mem, cpu, unattended)
 }

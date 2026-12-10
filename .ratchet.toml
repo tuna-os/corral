@@ -15,4 +15,4 @@ description = "non-test Go statements that discard a call's results with _ = / _
 pattern = '^[ \t]*_[ \t]*(?:,[ \t]*_[ \t]*)?=[ \t]*[\w.]+\('
 include = ["**/*.go"]
 exclude = ["**/vendor/**", "**/testdata/**", "**/*_test.go", "**/e2e/**", "**/tests/**", "**/test/**"]
-budget = 174
+budget = 173

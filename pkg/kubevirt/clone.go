@@ -24,5 +24,5 @@ func (c *Client) Clone(src, dst string) error {
 			"labelFilters": []string{"*", "!corral.dev/template"},
 		},
 	}
-	return Apply(obj)
+	return c.kube().Apply(obj)
 }

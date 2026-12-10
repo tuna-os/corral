@@ -52,7 +52,12 @@ func (c *Client) GuestInfo(name string) (map[string]any, error) {
 // ListNADs returns Multus NetworkAttachmentDefinitions ("ns/name"). Empty when
 // Multus isn't installed.
 func ListNADs() []string {
-	out, err := runPkg("kubectl", "get", "net-attach-def", "-A",
+	return Kube{}.ListNADs()
+}
+
+// ListNADs is the context-bound form of the package-level helper.
+func (k Kube) ListNADs() []string {
+	out, err := k.runPkg("kubectl", "get", "net-attach-def", "-A",
 		"-o", "jsonpath={range .items[*]}{.metadata.namespace}/{.metadata.name}{\"\\n\"}{end}")
 	if err != nil {
 		return []string{}
@@ -177,16 +182,26 @@ func (c *Client) CreateFromTemplate(template, newName string) error {
 
 // ListInstanceTypes returns cluster-wide KubeVirt instancetype names (sizing).
 func ListInstanceTypes() []string {
-	return kubectlNames("virtualmachineclusterinstancetypes")
+	return Kube{}.ListInstanceTypes()
+}
+
+// ListInstanceTypes is the context-bound form of the package-level helper.
+func (k Kube) ListInstanceTypes() []string {
+	return k.kubectlNames("virtualmachineclusterinstancetypes")
 }
 
 // ListPreferences returns cluster-wide KubeVirt preference names (guest defaults).
 func ListPreferences() []string {
-	return kubectlNames("virtualmachineclusterpreferences")
+	return Kube{}.ListPreferences()
 }
 
-func kubectlNames(resource string) []string {
-	out, err := runPkg("kubectl", "get", resource,
+// ListPreferences is the context-bound form of the package-level helper.
+func (k Kube) ListPreferences() []string {
+	return k.kubectlNames("virtualmachineclusterpreferences")
+}
+
+func (k Kube) kubectlNames(resource string) []string {
+	out, err := k.runPkg("kubectl", "get", resource,
 		"-o", "jsonpath={range .items[*]}{.metadata.name}{\"\\n\"}{end}")
 	if err != nil {
 		return []string{}
@@ -214,7 +229,12 @@ type DataVolumeInfo struct {
 
 // ListDataVolumes returns all CDI DataVolumes (imported ISOs/images).
 func ListDataVolumes() ([]DataVolumeInfo, error) {
-	out, err := runPkg("kubectl", "get", "datavolumes", "-A", "-o", "json")
+	return Kube{}.ListDataVolumes()
+}
+
+// ListDataVolumes is the context-bound form of the package-level helper.
+func (k Kube) ListDataVolumes() ([]DataVolumeInfo, error) {
+	out, err := k.runPkg("kubectl", "get", "datavolumes", "-A", "-o", "json")
 	if err != nil {
 		return nil, err
 	}
@@ -281,23 +301,33 @@ type pvcResources struct {
 
 // ImportDataVolume creates a CDI DataVolume importing an image from a URL.
 func ImportDataVolume(name, namespace, url, size string) error {
+	return Kube{}.ImportDataVolume(name, namespace, url, size)
+}
+
+// ImportDataVolume is the context-bound form of the package-level helper.
+func (k Kube) ImportDataVolume(name, namespace, url, size string) error {
 	if namespace == "" {
 		namespace = DefaultNamespace
 	}
 	if size == "" {
 		size = DetectISOSize(url)
 	}
-	EnsureNamespace(namespace)
+	k.EnsureNamespace(namespace)
 	dv := GenerateDataVolume(name, namespace, url, size)
-	if sc := PreferredStorageClass(); sc != "" {
+	if sc := k.PreferredStorageClass(); sc != "" {
 		dv["spec"].(map[string]any)["pvc"].(map[string]any)["storageClassName"] = sc
 	}
-	return Apply(dv)
+	return k.Apply(dv)
 }
 
 // DeleteDataVolume removes a DataVolume (and its PVC).
 func DeleteDataVolume(namespace, name string) error {
-	_, err := runPkg("kubectl", "delete", "datavolume", name, "-n", namespace, "--ignore-not-found")
+	return Kube{}.DeleteDataVolume(namespace, name)
+}
+
+// DeleteDataVolume is the context-bound form of the package-level helper.
+func (k Kube) DeleteDataVolume(namespace, name string) error {
+	_, err := k.runPkg("kubectl", "delete", "datavolume", name, "-n", namespace, "--ignore-not-found")
 	return err
 }
 
@@ -389,7 +419,12 @@ type Usage struct {
 // virt-launcher pods' vm.kubevirt.io/name label and their node. Returns nil
 // when metrics-server is unavailable, so callers degrade gracefully.
 func SampleAllUsage() map[string]Usage {
-	out, err := runPkg("kubectl", "get", "pods", "-A", "-l", "kubevirt.io=virt-launcher", "-o", "json")
+	return Kube{}.SampleAllUsage()
+}
+
+// SampleAllUsage is the context-bound form of the package-level helper.
+func (k Kube) SampleAllUsage() map[string]Usage {
+	out, err := k.runPkg("kubectl", "get", "pods", "-A", "-l", "kubevirt.io=virt-launcher", "-o", "json")
 	if err != nil {
 		return nil
 	}
@@ -418,7 +453,7 @@ func SampleAllUsage() map[string]Usage {
 	if len(podToVM) == 0 {
 		return map[string]Usage{}
 	}
-	top, err := runPkg("kubectl", "top", "pod", "-A", "-l", "kubevirt.io=virt-launcher", "--no-headers")
+	top, err := k.runPkg("kubectl", "top", "pod", "-A", "-l", "kubevirt.io=virt-launcher", "--no-headers")
 	if err != nil {
 		return nil // metrics-server absent
 	}
@@ -441,7 +476,12 @@ func SampleAllUsage() map[string]Usage {
 
 // SampleAllCPU is SampleAllUsage reduced to millicores per "namespace/vm".
 func SampleAllCPU() map[string]int {
-	all := SampleAllUsage()
+	return Kube{}.SampleAllCPU()
+}
+
+// SampleAllCPU is the context-bound form of the package-level helper.
+func (k Kube) SampleAllCPU() map[string]int {
+	all := k.SampleAllUsage()
 	if all == nil {
 		return nil
 	}
@@ -498,13 +538,23 @@ func GeneratePVCWithClass(name, namespace, size, storageClass string) map[string
 // "local-path" when present (local NVMe speed — no network IO), else "" (cluster default).
 // Snapshot and expansion features are detected automatically from the cluster.
 func PreferredStorageClass() string {
-	return ClusterCapabilities().StorageClass
+	return Kube{}.PreferredStorageClass()
+}
+
+// PreferredStorageClass is the context-bound form of the package-level helper.
+func (k Kube) PreferredStorageClass() string {
+	return k.ClusterCapabilities().StorageClass
 }
 
 // ClusterCapabilities reports which optional storage operations are available,
 // so callers can enable/disable UI controls rather than fail on click.
 func ClusterCapabilities() types.Capabilities {
-	out, err := runPkg("kubectl", "get", "sc", "-o", "json")
+	return Kube{}.ClusterCapabilities()
+}
+
+// ClusterCapabilities is the context-bound form of the package-level helper.
+func (k Kube) ClusterCapabilities() types.Capabilities {
+	out, err := k.runPkg("kubectl", "get", "sc", "-o", "json")
 	if err != nil {
 		return types.Capabilities{}
 	}
@@ -540,12 +590,12 @@ func ClusterCapabilities() types.Capabilities {
 	return types.Capabilities{
 		StorageClass: effective,
 		CanExpand:    expand[effective],
-		CanSnapshot:  hasSnapshotClass(),
+		CanSnapshot:  k.hasSnapshotClass(),
 	}
 }
 
-func hasSnapshotClass() bool {
-	out, err := runPkg("kubectl", "get", "volumesnapshotclass", "-o", "name")
+func (k Kube) hasSnapshotClass() bool {
+	out, err := k.runPkg("kubectl", "get", "volumesnapshotclass", "-o", "name")
 	return err == nil && len(strings.TrimSpace(string(out))) > 0
 }
 
