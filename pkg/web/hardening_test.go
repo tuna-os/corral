@@ -80,7 +80,7 @@ func TestVMInfo_PeerRelayRedactsCloudInitForReadOnlyUser(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		defer resp.Body.Close()
+		defer func() { _ = resp.Body.Close() }()
 		body, _ := io.ReadAll(resp.Body)
 		if resp.StatusCode != http.StatusOK {
 			t.Fatalf("%s: got %d: %s", login, resp.StatusCode, body)

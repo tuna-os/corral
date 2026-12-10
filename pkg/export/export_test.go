@@ -292,9 +292,13 @@ func TestLibvirt_TellsQemuImgTheDiskFormat(t *testing.T) {
 		fake := withFake(t)
 		dir := t.TempDir()
 		disk := filepath.Join(dir, "web.img")
-		os.WriteFile(disk, []byte("disk"), 0o644)
+		if err := os.WriteFile(disk, []byte("disk"), 0o644); err != nil {
+			t.Fatal(err)
+		}
 		dest := filepath.Join(dir, "out.qcow2")
-		os.WriteFile(dest, []byte("converted"), 0o644)
+		if err := os.WriteFile(dest, []byte("converted"), 0o644); err != nil {
+			t.Fatal(err)
+		}
 
 		ref := types.InstanceRef{Backend: "libvirt", Context: "qemu:///system", Name: "web"}
 		fake.AddResponse("virsh -c qemu:///system domblklist web --details",
