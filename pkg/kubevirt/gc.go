@@ -128,8 +128,8 @@ func planGC(vms []types.VM, now time.Time, deleteAfter time.Duration) map[string
 // listManagedPVCs returns every PVC (all namespaces) that carries ManagedLabel
 // — i.e. corral created it. Label-scoped on purpose: an unrelated app PVC is
 // never a candidate, even if its name looks like a corral disk.
-func listManagedPVCs() ([]pvcRef, error) {
-	out, err := getPackageRunner().Run("kubectl", "get", "pvc", "-A",
+func (k Kube) listManagedPVCs() ([]pvcRef, error) {
+	out, err := k.runPkg("kubectl", "get", "pvc", "-A",
 		"-l", ManagedLabel+"=true",
 		"-o", "jsonpath={range .items[*]}{.metadata.namespace}/{.metadata.name}{\"\\n\"}{end}")
 	if err != nil {
@@ -154,8 +154,8 @@ func listManagedPVCs() ([]pvcRef, error) {
 // whose owning VM no longer exists — the leaked disks left behind when a build
 // or gate died between creating the PVC and creating/cleaning up its VM. bootc
 // builder VMs are transient, so a "-bootc-disk" with no VM is the common leak.
-func collectOrphanPVCs(dryRun bool, liveVMs map[string]bool, result *GCResult) {
-	pvcs, err := listManagedPVCs()
+func (k Kube) collectOrphanPVCs(dryRun bool, liveVMs map[string]bool, result *GCResult) {
+	pvcs, err := k.listManagedPVCs()
 	if err != nil {
 		result.Errors = append(result.Errors, err.Error())
 		return
@@ -167,7 +167,7 @@ func collectOrphanPVCs(dryRun bool, liveVMs map[string]bool, result *GCResult) {
 			result.OrphanedPVCs = append(result.OrphanedPVCs, p.String())
 			continue
 		}
-		if _, err := getPackageRunner().Run("kubectl", "delete", "pvc", p.Name,
+		if _, err := k.runPkg("kubectl", "delete", "pvc", p.Name,
 			"-n", p.Namespace, "--ignore-not-found"); err != nil {
 			result.Errors = append(result.Errors, fmt.Sprintf("%s: delete pvc: %v", p, err))
 			continue
@@ -183,9 +183,14 @@ func collectOrphanPVCs(dryRun bool, liveVMs map[string]bool, result *GCResult) {
 // expires; deleting destroys PVCs, so it waits for a much longer, separate
 // grace period. dryRun reports planned actions without touching anything.
 func GC(dryRun bool, deleteAfter time.Duration) (GCResult, error) {
+	return Kube{}.GC(dryRun, deleteAfter)
+}
+
+// GC is the context-bound form of the package-level helper.
+func (k Kube) GC(dryRun bool, deleteAfter time.Duration) (GCResult, error) {
 	var result GCResult
 
-	vms, err := NewClient("").ListVMs()
+	vms, err := k.client("").ListVMs()
 	if err != nil {
 		return result, fmt.Errorf("listing VMs: %w", err)
 	}
@@ -205,7 +210,7 @@ func GC(dryRun bool, deleteAfter time.Duration) (GCResult, error) {
 				result.Stopped = append(result.Stopped, name)
 				continue
 			}
-			c := NewClient(vm.Namespace)
+			c := k.client(vm.Namespace)
 			if err := c.StopVM(name); err != nil {
 				result.Errors = append(result.Errors, fmt.Sprintf("%s: stop: %v", name, err))
 				continue
@@ -221,7 +226,7 @@ func GC(dryRun bool, deleteAfter time.Duration) (GCResult, error) {
 				result.Deleted = append(result.Deleted, name)
 				continue
 			}
-			if err := NewClient(vm.Namespace).DeleteVM(name); err != nil {
+			if err := k.client(vm.Namespace).DeleteVM(name); err != nil {
 				result.Errors = append(result.Errors, fmt.Sprintf("%s: delete: %v", name, err))
 				continue
 			}
@@ -245,7 +250,7 @@ func GC(dryRun bool, deleteAfter time.Duration) (GCResult, error) {
 			liveVMs[strings.TrimSuffix(vm.Name, "-bootc-builder")] = true
 		}
 	}
-	collectOrphanPVCs(dryRun, liveVMs, &result)
+	k.collectOrphanPVCs(dryRun, liveVMs, &result)
 
 	return result, nil
 }
@@ -285,8 +290,13 @@ func planOrphanBuilders(builders []orphanBuilder, vms map[string]bool, now time.
 // with `corral bootc create --resume` counts as interrupted. dryRun only
 // reports.
 func GCBuilders(dryRun bool, olderThan time.Duration) (GCResult, error) {
+	return Kube{}.GCBuilders(dryRun, olderThan)
+}
+
+// GCBuilders is the context-bound form of the package-level helper.
+func (k Kube) GCBuilders(dryRun bool, olderThan time.Duration) (GCResult, error) {
 	var result GCResult
-	out, err := getPackageRunner().Run("kubectl", "get", "vm", "-A", "-o", "json")
+	out, err := k.runPkg("kubectl", "get", "vm", "-A", "-o", "json")
 	if err != nil {
 		return result, fmt.Errorf("listing VMs: %w", commandError(out, err))
 	}
@@ -319,7 +329,7 @@ func GCBuilders(dryRun bool, olderThan time.Duration) (GCResult, error) {
 	for _, b := range planOrphanBuilders(builders, vms, time.Now(), olderThan) {
 		ref := b.Namespace + "/" + b.Name
 		if !dryRun {
-			if _, err := NewClient(b.Namespace).PurgeVM(b.Name); err != nil {
+			if _, err := k.client(b.Namespace).PurgeVM(b.Name); err != nil {
 				result.Errors = append(result.Errors, fmt.Sprintf("%s: %v", ref, err))
 				continue
 			}

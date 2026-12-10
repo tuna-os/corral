@@ -27,11 +27,11 @@ type BootcBuildResult struct {
 
 // Registered by bootc.go when the `bootc` build tag is set; nil otherwise.
 var (
-	bootcBuildFunc   func(name, namespace, imageURI, sshPublicKey, diskSize, storageClass, provisionScript string, kargs []string, node string, progress io.Writer) (*BootcBuildResult, error)
-	bootcVMFunc      func(name, namespace, pvcName, imageURI, sshKey, mem string, cpu int, node string) map[string]any
-	bootcRebuildFunc func(name, namespace, imageURI, sshPublicKey, diskSize, provisionScript string, progress io.Writer) error
-	bootcResumeFunc  func(name, namespace string) (imageURI, pvcName string, ready, failed bool)
-	bootcCleanupFunc func(builderName, namespace string)
+	bootcBuildFunc   func(Kube, string, string, string, string, string, string, string, []string, string, io.Writer) (*BootcBuildResult, error)
+	bootcVMFunc      func(Kube, string, string, string, string, string, string, int, string) map[string]any
+	bootcRebuildFunc func(Kube, string, string, string, string, string, string, io.Writer) error
+	bootcResumeFunc  func(Kube, string, string) (imageURI, pvcName string, ready, failed bool)
+	bootcCleanupFunc func(Kube, string, string)
 )
 
 // BootcAvailable reports whether the bootc plugin is compiled into this binary.
@@ -41,7 +41,12 @@ func BootcAvailable() bool { return bootcBuildFunc != nil }
 // durable `corral.bootc/image` annotation (survives server-pod restarts, unlike
 // the in-pod registry). Empty if the VM/annotation is absent.
 func BootcImageOf(name, namespace string) string {
-	out, err := runPkg("kubectl", "get", "vm", name, "-n", namespace,
+	return Kube{}.BootcImageOf(name, namespace)
+}
+
+// BootcImageOf is the context-bound form of the package-level helper.
+func (k Kube) BootcImageOf(name, namespace string) string {
+	out, err := k.runPkg("kubectl", "get", "vm", name, "-n", namespace,
 		"-o", `jsonpath={.metadata.annotations.corral\.bootc/image}`)
 	if err != nil {
 		return ""
@@ -58,10 +63,15 @@ func BootcImageOf(name, namespace string) string {
 // installed root before the disk is handed to the final VM. Errors if the
 // plugin isn't compiled in.
 func BootcBuildDisk(name, namespace, imageURI, sshPublicKey, diskSize, storageClass, provisionScript string, kargs []string, node string, progress io.Writer) (*BootcBuildResult, error) {
+	return Kube{}.BootcBuildDisk(name, namespace, imageURI, sshPublicKey, diskSize, storageClass, provisionScript, kargs, node, progress)
+}
+
+// BootcBuildDisk is the context-bound form of the package-level helper.
+func (k Kube) BootcBuildDisk(name, namespace, imageURI, sshPublicKey, diskSize, storageClass, provisionScript string, kargs []string, node string, progress io.Writer) (*BootcBuildResult, error) {
 	if bootcBuildFunc == nil {
 		return nil, errBootcUnavailable()
 	}
-	return bootcBuildFunc(name, namespace, imageURI, sshPublicKey, diskSize, storageClass, provisionScript, kargs, node, progress)
+	return bootcBuildFunc(k, name, namespace, imageURI, sshPublicKey, diskSize, storageClass, provisionScript, kargs, node, progress)
 }
 
 // bootcKargsAnnotation records, on the builder VM, the kernel arguments its
@@ -97,7 +107,12 @@ func BootcKargFlags(kargs []string) string {
 // installed, read from its corral.bootc/kargs annotation. A builder from
 // before the annotation existed, or one that installed none, returns nil.
 func BootcBuiltKargs(name, namespace string) []string {
-	out, err := runPkg("kubectl", "get", "vm", name+"-bootc-builder", "-n", namespace,
+	return Kube{}.BootcBuiltKargs(name, namespace)
+}
+
+// BootcBuiltKargs is the context-bound form of the package-level helper.
+func (k Kube) BootcBuiltKargs(name, namespace string) []string {
+	out, err := k.runPkg("kubectl", "get", "vm", name+"-bootc-builder", "-n", namespace,
 		"-o", "jsonpath={.metadata.annotations."+strings.ReplaceAll(bootcKargsAnnotation, ".", `\.`)+"}")
 	if err != nil {
 		return nil
@@ -124,10 +139,15 @@ func MissingKargs(requested, installed []string) []string {
 // GenerateBootcVM builds the final VM manifest that UEFI-boots a bootc-built
 // block disk PVC. Returns nil if the plugin isn't compiled in.
 func GenerateBootcVM(name, namespace, pvcName, imageURI, sshKey, mem string, cpu int, node string) map[string]any {
+	return Kube{}.GenerateBootcVM(name, namespace, pvcName, imageURI, sshKey, mem, cpu, node)
+}
+
+// GenerateBootcVM is the context-bound form of the package-level helper.
+func (k Kube) GenerateBootcVM(name, namespace, pvcName, imageURI, sshKey, mem string, cpu int, node string) map[string]any {
 	if bootcVMFunc == nil {
 		return nil
 	}
-	return bootcVMFunc(name, namespace, pvcName, imageURI, sshKey, mem, cpu, node)
+	return bootcVMFunc(k, name, namespace, pvcName, imageURI, sshKey, mem, cpu, node)
 }
 
 // BootcRebuild rebuilds an existing bootc VM's disk from imageURI (the same
@@ -136,10 +156,15 @@ func GenerateBootcVM(name, namespace, pvcName, imageURI, sshKey, mem string, cpu
 // sizing/networking — only the disk and optional provision script change.
 // Errors if the plugin isn't compiled in.
 func BootcRebuild(name, namespace, imageURI, sshPublicKey, diskSize, provisionScript string, progress io.Writer) error {
+	return Kube{}.BootcRebuild(name, namespace, imageURI, sshPublicKey, diskSize, provisionScript, progress)
+}
+
+// BootcRebuild is the context-bound form of the package-level helper.
+func (k Kube) BootcRebuild(name, namespace, imageURI, sshPublicKey, diskSize, provisionScript string, progress io.Writer) error {
 	if bootcRebuildFunc == nil {
 		return errBootcUnavailable()
 	}
-	return bootcRebuildFunc(name, namespace, imageURI, sshPublicKey, diskSize, provisionScript, progress)
+	return bootcRebuildFunc(k, name, namespace, imageURI, sshPublicKey, diskSize, provisionScript, progress)
 }
 
 // BootcResumeState reports whether name has a completed-but-unfinished bootc
@@ -149,17 +174,27 @@ func BootcRebuild(name, namespace, imageURI, sshPublicKey, diskSize, provisionSc
 // directly without rerunning the build. False (both ready and failed) if the
 // plugin isn't compiled in — there's nothing to resume without it.
 func BootcResumeState(name, namespace string) (imageURI, pvcName string, ready, failed bool) {
+	return Kube{}.BootcResumeState(name, namespace)
+}
+
+// BootcResumeState is the context-bound form of the package-level helper.
+func (k Kube) BootcResumeState(name, namespace string) (imageURI, pvcName string, ready, failed bool) {
 	if bootcResumeFunc == nil {
 		return "", "", false, false
 	}
-	return bootcResumeFunc(name, namespace)
+	return bootcResumeFunc(k, name, namespace)
 }
 
 // BootcCleanupBuilder deletes a builder VM and its cloud-init secret after a
 // resumed build's final VM has been created. No-op if the plugin isn't
 // compiled in (there's no builder to clean up without it).
 func BootcCleanupBuilder(builderName, namespace string) {
+	Kube{}.BootcCleanupBuilder(builderName, namespace)
+}
+
+// BootcCleanupBuilder is the context-bound form of the package-level helper.
+func (k Kube) BootcCleanupBuilder(builderName, namespace string) {
 	if bootcCleanupFunc != nil {
-		bootcCleanupFunc(builderName, namespace)
+		bootcCleanupFunc(k, builderName, namespace)
 	}
 }

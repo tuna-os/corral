@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/tuna-os/corral/pkg/config"
 	"github.com/tuna-os/corral/pkg/kubevirt"
 )
 
@@ -71,7 +72,14 @@ func (r *cpuRing) get(key string) []cpuSample {
 var sampleAllUsage = kubevirt.SampleAllUsage
 
 func (r *cpuRing) sample() {
-	usage := sampleAllUsage()
+	r.sampleWith(sampleAllUsage)
+}
+
+// sampleWith takes the reading through sample. startMetricSampler gives it a
+// Kube method bound to the default cluster, so a create scoped to another
+// context cannot redirect the history.
+func (r *cpuRing) sampleWith(sample func() map[string]kubevirt.Usage) {
+	usage := sample()
 	if usage == nil {
 		return // metrics-server absent: record nothing rather than zeros
 	}
@@ -132,12 +140,13 @@ func (r *cpuRing) current() []vmUsage {
 // SampleAllUsage returns nil when it's absent, so ticks are cheap no-ops until
 // it comes online.
 func startMetricSampler() {
+	sample := kubevirt.InContext(config.KubeContext()).SampleAllUsage
 	go func() {
-		cpuHist.sample() // seed immediately so the first graph isn't empty
+		cpuHist.sampleWith(sample) // seed immediately so the first graph isn't empty
 		t := time.NewTicker(metricSampleInterval)
 		defer t.Stop()
 		for range t.C {
-			cpuHist.sample()
+			cpuHist.sampleWith(sample)
 		}
 	}()
 }

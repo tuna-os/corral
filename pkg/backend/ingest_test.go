@@ -44,7 +44,7 @@ func stubKubevirt(t *testing.T, s *kubevirtStubs) {
 		s.uploadArgs = &uploadArgs{context, claim, namespace, path, size, class}
 		return s.uploadErr
 	}
-	kubevirtCreateVM = func(opts types.CreateOpts) error {
+	kubevirtCreateVM = func(_ kubevirt.Kube, opts types.CreateOpts) error {
 		cp := opts
 		s.created = &cp
 		return s.createErr
@@ -226,13 +226,11 @@ func TestKubevirtIngest_RunsInTheDestinationContext(t *testing.T) {
 	s := &kubevirtStubs{}
 	stubKubevirt(t, s)
 
-	// A context binds the package calls to shell.DefaultKubectl, so this
-	// fake records the calls made inside the destination's scope, and only
-	// those. Calls outside the scope go to the runner stubKubevirt installed.
+	// InContext binds a Kube to the package runner, so this fake records
+	// the calls made through the destination's Kube, tagged with its context.
 	scoped := shell.NewFake()
-	oldKubectl := shell.DefaultKubectl
-	shell.DefaultKubectl = scoped
-	t.Cleanup(func() { shell.DefaultKubectl = oldKubectl })
+	scoped.AddPrefixResponse("kubectl get sc", `{"items":[]}`, nil)
+	kubevirt.SetPackageRunner(scoped)
 
 	// Stand in for the upload and for CreateVM with a package call each. The
 	// one in the upload is a call that another part of the process makes
@@ -240,11 +238,11 @@ func TestKubevirtIngest_RunsInTheDestinationContext(t *testing.T) {
 	var uploadContext string
 	kubevirtUpload = func(context, _, _, _, _, _ string, _ io.Writer) error {
 		uploadContext = context
-		kubevirt.PreferredStorageClass()
+		kubevirt.PreferredStorageClass() // process-wide call, must not be scoped
 		return nil
 	}
-	kubevirtCreateVM = func(types.CreateOpts) error {
-		kubevirt.PreferredStorageClass()
+	kubevirtCreateVM = func(k kubevirt.Kube, _ types.CreateOpts) error {
+		k.PreferredStorageClass()
 		return nil
 	}
 
@@ -256,17 +254,20 @@ func TestKubevirtIngest_RunsInTheDestinationContext(t *testing.T) {
 	if uploadContext != "prod-b" {
 		t.Fatalf("the upload was sent to context %q, want the destination context", uploadContext)
 	}
-	// Two calls in the scope: the storage-class lookup and the create step.
-	// A third is the call made during the upload, which means the scope
-	// stayed open for the whole upload and retargeted the rest of the process.
-	calls := scoped.Calls()
-	if len(calls) != 2 {
-		t.Fatalf("want the storage-class lookup and the create step in the destination's scope, got %d calls: %v", len(calls), calls)
-	}
-	for _, call := range calls {
-		if len(call.Args) == 0 || call.Args[0] != "--context=prod-b" {
-			t.Errorf("%s %v ran outside the destination context", call.Name, call.Args)
+	// Exactly two calls carry the destination context: the storage-class
+	// lookup and the create step. Calls made by the rest of the process while
+	// the upload runs must stay unscoped.
+	scopedCalls := 0
+	for _, call := range scoped.Calls() {
+		if len(call.Args) > 0 && call.Args[0] == "--context=prod-b" {
+			scopedCalls++
 		}
+	}
+	if scopedCalls != 2 {
+		t.Fatalf("want 2 calls in the destination context, got %d: %v", scopedCalls, scoped.Calls())
+	}
+	if len(scoped.Calls()) <= scopedCalls {
+		t.Fatalf("the process-wide call during the upload should stay unscoped: %v", scoped.Calls())
 	}
 }
 
