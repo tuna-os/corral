@@ -4,10 +4,12 @@ import (
 	"archive/tar"
 	"context"
 	"encoding/json"
+	"encoding/xml"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/tuna-os/corral/pkg/incus"
@@ -181,6 +183,10 @@ func (l Libvirt) Export(ctx context.Context, req Request, progress ProgressFunc)
 	if err != nil {
 		return Result{}, err
 	}
+	diskFormat, err := l.diskFormat(req.Ref, disk)
+	if err != nil {
+		return Result{}, err
+	}
 	consistency := snapshot.Offline
 	if out, err := l.virsh(req.Ref, "domstate", req.Ref.Name); err == nil &&
 		strings.Contains(strings.ToLower(string(out)), "running") {
@@ -194,14 +200,14 @@ func (l Libvirt) Export(ctx context.Context, req Request, progress ProgressFunc)
 		return Result{}, err
 	}
 
-	progress.report("converting disk", 0, virtualSize(disk, ""))
+	progress.report("converting disk", 0, virtualSize(disk, diskFormat))
 	target := "qcow2"
 	out := req.Dest
 	if format == RawGz {
 		target, out = "raw", req.Dest+".raw"
 		defer os.Remove(out)
 	}
-	args := []string{"convert", "-O", target}
+	args := []string{"convert", "-f", diskFormat, "-O", target}
 	if target == "qcow2" {
 		args = append(args, "-c")
 	}
@@ -235,6 +241,44 @@ func (l Libvirt) diskPath(ref types.InstanceRef) (string, error) {
 	return "", unsupported("libvirt",
 		fmt.Sprintf("%s has no file-backed disk to export", ref.Name),
 		"network- or volume-backed disks must be exported through their storage system")
+}
+
+// diskFormatPattern is what an image format name in a domain XML may look
+// like. The name becomes an argument of qemu-img.
+var diskFormatPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
+
+// diskFormat returns the image format libvirt runs the disk at path with: the
+// type of its <driver> element in the domain XML. qemu-img must get it with
+// -f. Without -f it takes the format from the first bytes of the file, and
+// the guest wrote those bytes when the disk is raw: a qcow2 header there can
+// name a file of this host as its backing file, and the export would hold
+// that file's content.
+func (l Libvirt) diskFormat(ref types.InstanceRef, path string) (string, error) {
+	out, err := l.virsh(ref, "dumpxml", ref.Name)
+	if err != nil {
+		return "", fmt.Errorf("virsh dumpxml: %s", commandError(out, err))
+	}
+	var domain struct {
+		Disks []struct {
+			Driver struct {
+				Type string `xml:"type,attr"`
+			} `xml:"driver"`
+			Source struct {
+				File string `xml:"file,attr"`
+			} `xml:"source"`
+		} `xml:"devices>disk"`
+	}
+	if err := xml.Unmarshal(out, &domain); err != nil {
+		return "", fmt.Errorf("virsh dumpxml: %w", err)
+	}
+	for _, disk := range domain.Disks {
+		if disk.Source.File == path && diskFormatPattern.MatchString(disk.Driver.Type) {
+			return disk.Driver.Type, nil
+		}
+	}
+	return "", unsupported("libvirt",
+		fmt.Sprintf("the domain XML of %s does not name the image format of %s", ref.Name, path),
+		"set the type of the disk's <driver> element in the domain XML")
 }
 
 // isRemoteURI reports whether a libvirt URI names another host, whose disk

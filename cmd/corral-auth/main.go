@@ -262,7 +262,12 @@ func (g *gateway) login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	state, nonce, verifier := randomToken(), randomToken(), oauth2.GenerateVerifier()
-	s.Values["state"], s.Values["nonce"], s.Values["verifier"] = state, nonce, verifier
+	// The sign-in starts from empty values. Save signs whatever the session
+	// holds with a new timestamp, so a signed-in cookie that came in must not
+	// go out again: its holder could renew it before each 8-hour limit, with
+	// no visit to the identity provider, and a logged-out one would work again
+	// when its revocation entry is dropped.
+	s.Values = map[interface{}]interface{}{"state": state, "nonce": nonce, "verifier": verifier}
 	if err := s.Save(r, w); err != nil {
 		http.Error(w, "saving session", 500)
 		return
@@ -458,12 +463,26 @@ func env(name, fallback string) string {
 	return fallback
 }
 
+// secretFlag returns the flag's value, or the environment variable when the
+// flag was not given. A secret is never a flag default: the usage text prints
+// every default, and it is written on each flag error and for --help.
+func secretFlag(value, name string) string {
+	if value != "" {
+		return value
+	}
+	return os.Getenv(name)
+}
+
 func main() {
 	if sdk.HandleMetadata(sdk.Metadata{Name: "auth", Version: "0.2.0", Description: "OIDC, Basic Auth, and passkey gateway", Capabilities: []string{"auth-gateway", "oidc", "basic-auth", "passkeys"}, Permissions: []string{"listen on network", "proxy Corral HTTP traffic", "store signed sessions and passkeys"}, SupportedBackends: []string{"all"}}) {
 		return
 	}
 	var addr, upstream, issuer, clientID, clientSecret, redirectURL, secret, basicFile, passkeyFile, passkeyRPID, passkeyOrigin, enrollToken, peerToken, revokeFile string
 	c := &cobra.Command{Use: "corral-auth", Short: "OIDC authentication gateway for corral web", RunE: func(*cobra.Command, []string) error {
+		secret = secretFlag(secret, "CORRAL_AUTH_COOKIE_SECRET")
+		clientSecret = secretFlag(clientSecret, "CORRAL_OIDC_CLIENT_SECRET")
+		enrollToken = secretFlag(enrollToken, "CORRAL_PASSKEY_ENROLL_TOKEN")
+		peerToken = secretFlag(peerToken, "CORRAL_PEER_TOKEN")
 		k, err := cookieKey(secret)
 		if err != nil {
 			return err
@@ -511,17 +530,16 @@ func main() {
 	f.StringVar(&upstream, "upstream", env("CORRAL_AUTH_UPSTREAM", "http://127.0.0.1:8006"), "corral web URL")
 	f.StringVar(&issuer, "issuer", env("CORRAL_OIDC_ISSUER", ""), "OIDC issuer URL")
 	f.StringVar(&clientID, "client-id", env("CORRAL_OIDC_CLIENT_ID", ""), "OIDC client ID")
-	f.StringVar(&clientSecret, "client-secret", env("CORRAL_OIDC_CLIENT_SECRET", ""), "OIDC client secret")
+	f.StringVar(&clientSecret, "client-secret", "", "OIDC client secret (prefer the CORRAL_OIDC_CLIENT_SECRET environment variable)")
 	f.StringVar(&redirectURL, "redirect-url", env("CORRAL_OIDC_REDIRECT_URL", ""), "OIDC callback URL")
-	f.StringVar(&secret, "cookie-secret", env("CORRAL_AUTH_COOKIE_SECRET", ""), "32+ byte session signing key")
+	f.StringVar(&secret, "cookie-secret", "", "32+ byte session signing key (prefer the CORRAL_AUTH_COOKIE_SECRET environment variable)")
 	f.StringVar(&basicFile, "basic-htpasswd", env("CORRAL_BASIC_HTPASSWD", ""), "Apache htpasswd file for HTTP Basic authentication")
 	f.StringVar(&passkeyFile, "passkey-store", env("CORRAL_PASSKEY_STORE", ""), "Passkey credential JSON store")
 	f.StringVar(&passkeyRPID, "passkey-rp-id", env("CORRAL_PASSKEY_RP_ID", ""), "WebAuthn relying-party domain")
 	f.StringVar(&passkeyOrigin, "passkey-origin", env("CORRAL_PASSKEY_ORIGIN", ""), "WebAuthn HTTPS origin")
-	f.StringVar(&enrollToken, "passkey-enroll-token", env("CORRAL_PASSKEY_ENROLL_TOKEN", ""), "Bootstrap token for first passkey enrollment")
+	f.StringVar(&enrollToken, "passkey-enroll-token", "", "Bootstrap token for first passkey enrollment (prefer the CORRAL_PASSKEY_ENROLL_TOKEN environment variable)")
 	f.StringVar(&revokeFile, "revocation-store", env("CORRAL_AUTH_REVOCATION_STORE", ""), "File that keeps logged-out sessions revoked across restarts (default: <passkey-store>.revoked when a passkey store is set; otherwise in-memory only)")
-	f.StringVar(&peerToken, "peer-token", env("CORRAL_PEER_TOKEN", ""), "Scoped Corral-to-Corral service token passed to core")
-	_ = c.MarkFlagRequired("cookie-secret")
+	f.StringVar(&peerToken, "peer-token", "", "Scoped Corral-to-Corral service token passed to core (prefer the CORRAL_PEER_TOKEN environment variable)")
 	if err := c.Execute(); err != nil {
 		b, _ := json.Marshal(err.Error())
 		fmt.Fprintln(os.Stderr, string(b))
