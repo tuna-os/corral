@@ -237,6 +237,57 @@ func TestLogout_InvalidatesTheSessionServerSide(t *testing.T) {
 	}
 }
 
+// The start of a sign-in must not hand back the session it was given. Save
+// signs the values with a new timestamp, so a cookie that login passed on
+// could be renewed before each 8-hour limit and would outlive a logout.
+func TestLogin_DoesNotRenewTheSessionItWasGiven(t *testing.T) {
+	g := testGateway()
+	req := httptest.NewRequest(http.MethodGet, "/auth/login", nil)
+	req.AddCookie(sessionCookie(t, "https://issuer.invalid|alice", "alice"))
+	if login, _, _ := g.identity(req); login == "" {
+		t.Fatal("the fixture cookie does not sign in, so this test proves nothing")
+	}
+	rec := httptest.NewRecorder()
+	g.login(rec, req)
+	if rec.Code != http.StatusFound {
+		t.Fatalf("login = %d, want 302", rec.Code)
+	}
+
+	next := httptest.NewRequest(http.MethodGet, "/", nil)
+	for _, c := range rec.Result().Cookies() {
+		next.AddCookie(c)
+	}
+	if login, _, _ := g.identity(next); login != "" {
+		t.Fatalf("the cookie that login set signs in as %q", login)
+	}
+	s, err := g.sessions.Get(next, "corral_oidc")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := s.Values["sid"]; ok {
+		t.Error("the cookie that login set carries the old session id")
+	}
+	if state, _ := s.Values["state"].(string); state == "" {
+		t.Error("login stored no state for the callback")
+	}
+}
+
+// A secret comes from its flag or, when the flag is not given, from the
+// environment. It is not a flag default, which the usage text would print.
+func TestSecretFlag(t *testing.T) {
+	t.Setenv("CORRAL_TEST_SECRET", "from-env")
+	if got := secretFlag("", "CORRAL_TEST_SECRET"); got != "from-env" {
+		t.Errorf("no flag: got %q, want the environment value", got)
+	}
+	if got := secretFlag("from-flag", "CORRAL_TEST_SECRET"); got != "from-flag" {
+		t.Errorf("flag given: got %q, want the flag value", got)
+	}
+	t.Setenv("CORRAL_TEST_SECRET", "")
+	if got := secretFlag("", "CORRAL_TEST_SECRET"); got != "" {
+		t.Errorf("neither: got %q, want empty", got)
+	}
+}
+
 // oidcCallback drives the real callback against an httptest token endpoint,
 // with the ID token's signature check switched off (that is go-oidc's job);
 // the claim handling after it is what these tests are about.
