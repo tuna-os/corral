@@ -189,7 +189,7 @@ released another user's desktop).
   through that proxy; [ADR-0003](adr/0003-identity-source.md) describes the
   guarantee.
 - **Anonymous callers and Corral peers get nothing.** A request without an
-  identity gets 401. A request with the peer token is a service identity,
+  identity gets 401. A request with the [peer token](user-guide.md#backends-contexts-and-peers) is a service identity,
   not a user, and gets 403.
 - **Ownership is the Lease holder.** Only the holder or an admin may
   inspect, start, or release a desktop. A release names the holder that the
