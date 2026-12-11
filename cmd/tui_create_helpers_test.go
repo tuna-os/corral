@@ -116,17 +116,36 @@ func TestCreateValueOr(t *testing.T) {
 }
 
 func TestResetCreateVarsClearsEveryCreateLeftover(t *testing.T) {
-	// Other tests read the flag defaults cobra left in these vars, so put back
-	// exactly what was there.
-	kv, inc, force := createKubevirt, createIncus, createForce
-	fw, mem, cpu, disk := createFirmware, createMem, createCPU, createDisk
-	iso, qcow, bootc, kargs := createISO, createQCOW, createBootc, createKargs
-	pw, ci := createCloudInitPassword, createCloudInit
+	// Other tests read the flag defaults cobra left in these vars, and
+	// resetCreateVars clears all of them, so put back exactly what was there.
+	saved := struct {
+		kubevirt, incus, force, start, waitSSH, ephemeral, lan, lanService bool
+		firmware, mem, disk, iso, qcow                                     string
+		cpu                                                                int
+		containerDisk, image, imp, pvc, namespace, node                    string
+		cloudInitPassword, cloudInit, instanceType, preference             string
+		file, storageClass, bootc, ttl, nad, bridgeIface                   string
+		kargs                                                              []string
+		backend, context                                                   string
+	}{
+		createKubevirt, createIncus, createForce, createStart, createWaitSSH, createEphemeral, createLAN, createLANService,
+		createFirmware, createMem, createDisk, createISO, createQCOW,
+		createCPU,
+		createContainerDisk, createImage, createImport, createPVC, createNamespace, createNode,
+		createCloudInitPassword, createCloudInit, createInstanceType, createPreference,
+		createFile, createStorageClass, createBootc, createTTL, createNetworkNAD, createBridgeIface,
+		createKargs,
+		rootBackend, rootContext,
+	}
 	t.Cleanup(func() {
-		createKubevirt, createIncus, createForce = kv, inc, force
-		createFirmware, createMem, createCPU, createDisk = fw, mem, cpu, disk
-		createISO, createQCOW, createBootc, createKargs = iso, qcow, bootc, kargs
-		createCloudInitPassword, createCloudInit = pw, ci
+		createKubevirt, createIncus, createForce, createStart, createWaitSSH, createEphemeral, createLAN, createLANService = saved.kubevirt, saved.incus, saved.force, saved.start, saved.waitSSH, saved.ephemeral, saved.lan, saved.lanService
+		createFirmware, createMem, createDisk, createISO, createQCOW = saved.firmware, saved.mem, saved.disk, saved.iso, saved.qcow
+		createCPU = saved.cpu
+		createContainerDisk, createImage, createImport, createPVC, createNamespace, createNode = saved.containerDisk, saved.image, saved.imp, saved.pvc, saved.namespace, saved.node
+		createCloudInitPassword, createCloudInit, createInstanceType, createPreference = saved.cloudInitPassword, saved.cloudInit, saved.instanceType, saved.preference
+		createFile, createStorageClass, createBootc, createTTL, createNetworkNAD, createBridgeIface = saved.file, saved.storageClass, saved.bootc, saved.ttl, saved.nad, saved.bridgeIface
+		createKargs = saved.kargs
+		rootBackend, rootContext = saved.backend, saved.context
 	})
 
 	createKubevirt, createIncus, createForce = true, true, true
