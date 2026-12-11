@@ -377,6 +377,7 @@ any other backend these commands stop with
 | `CORRAL_KUBE_CONTEXT` | Kube context for `kubectl` and `virtctl`. `--context` sets it |
 | `CORRAL_INCUS_REMOTE` | Incus remote. `--context` sets it for Incus |
 | `CORRAL_LIBVIRT_URI` | libvirt URI. `--context` sets it for libvirt |
+| `CORRAL_PEER_TOKEN` | Service token that `corral web` and `corral-auth` accept from another Corral (`corral peer add --token`). A request with this token is an admin |
 | `CORRAL_NAMESPACE` | KubeVirt namespace (default `corral-vms`) |
 | `CORRAL_KUBECTL_TIMEOUT` | Timeout for each `kubectl` call (default `5s`) |
 | `CORRAL_LOG_LEVEL`, `CORRAL_LOG_FORMAT`, `CORRAL_LOG_FILE` | Log level, format and file. See [Collect evidence](#collect-evidence) |
