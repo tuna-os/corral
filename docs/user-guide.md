@@ -27,6 +27,22 @@ kubeconfig:
 corral peer add homelab https://corral.example.ts.net
 ```
 
+A peer that refuses anonymous callers needs a service token. Start the
+remote `corral web` with `CORRAL_PEER_TOKEN` set. If `corral-auth` is in
+front of it, give the gateway the same value in `CORRAL_PEER_TOKEN` or
+`--peer-token`. Then give that value to the local Corral:
+
+```bash
+corral peer add homelab https://corral.example.ts.net --token "$TOKEN"
+```
+
+Corral keeps the token in `config.yaml` and sends it as
+`Authorization: Bearer`. The remote Corral gives a request with this token
+admin rights, so treat the token as an admin password. A peer request is a
+service identity, not a user, so it cannot hold a VDI desktop. To change the
+token, run `corral peer add` again with the same name. Without `--token`,
+that command keeps the token that you saved before.
+
 For a console, Corral tries the direct address that the VM advertises first.
 It relays through the peer only when direct access is not available.
 
