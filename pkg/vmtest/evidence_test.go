@@ -193,6 +193,25 @@ func TestEvidenceFailureAndFirstFailure(t *testing.T) {
 	}
 }
 
+func TestResultUpdateFailurePreservesFirstFailure(t *testing.T) {
+	dir := t.TempDir()
+	for _, name := range []string{ResultFile, "publication"} {
+		if err := os.Mkdir(filepath.Join(dir, name), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	first := errors.New("preflight failed")
+	host := &fakeHost{preflightErr: first, now: time.Now()}
+	var out bytes.Buffer
+	result, err := host.runner().Run(&Spec{Name: "fixture", Bootc: "fixture", Artifacts: dir}, &out)
+	if !errors.Is(err, first) || result.ExitCode != ExitHost {
+		t.Fatalf("lost the preflight failure: exit %d, error %v", result.ExitCode, err)
+	}
+	if !strings.Contains(out.String(), "could not update the result file") {
+		t.Fatalf("missing result update warning in %q", out.String())
+	}
+}
+
 func TestOptionalMissingCapture(t *testing.T) {
 	host := &fakeHost{readyBy: readyBySSH, now: time.Now()}
 	result, err := host.runner().Run(&Spec{Name: "fixture", Bootc: "fixture", Artifacts: t.TempDir()}, nil)

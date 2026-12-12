@@ -76,7 +76,7 @@ func (r *Runner) Run(spec *Spec, out io.Writer) (returned *Result, runErr error)
 		result.Finished = r.Clock.Now()
 		result.Evidence.Finished = result.Finished
 		if result.Status == "" {
-			_ = result.fail(ExitEvidence, fmt.Errorf("run did not finalize"))
+			runErr = result.fail(ExitEvidence, fmt.Errorf("run did not finalize"))
 		}
 		prepareEvidence(spec, result)
 		if path, err := result.Write(artifacts); err != nil {
@@ -94,8 +94,10 @@ func (r *Runner) Run(spec *Spec, out io.Writer) (returned *Result, runErr error)
 			}
 			prepareEvidence(spec, result)
 			result.Evidence.PublishedCapture = false
-			// Best effort: the original failure already determines the gate.
-			_, _ = result.Write(artifacts)
+			// An update failure must not replace the original gate failure.
+			if _, err := result.Write(artifacts); err != nil {
+				progress(fmt.Sprintf("warning: could not update the result file: %v", err))
+			}
 		}
 	}()
 
