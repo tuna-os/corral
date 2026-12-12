@@ -46,6 +46,7 @@ on:
     # The `layer` job runs here; `boot` does not (see its own condition).
     paths:
       - "pkg/vmtest/**"
+      - "pkg/image/**"
       - "pkg/qemu/**"
       - "pkg/bootc/**"
       - "cmd/vmtest.go"
