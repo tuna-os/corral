@@ -12,6 +12,7 @@ import (
 
 	"charm.land/bubbles/v2/list"
 	tea "charm.land/bubbletea/v2"
+	"github.com/tuna-os/corral/pkg/backend"
 	"github.com/tuna-os/corral/pkg/ct"
 	"github.com/tuna-os/corral/pkg/doctor"
 	"github.com/tuna-os/corral/pkg/types"
@@ -79,6 +80,19 @@ func (m tuiModel) target() actionTarget {
 	return actionTarget{vm: m.selected, ct: m.selectedCT, isCT: m.isCT}
 }
 
+// inSessionContext runs fn, then puts back the context variables fn may have
+// moved. Backend work activates the context of the instance it acts on
+// (backend.ActivateContext), and the same variables hold the session's
+// default: without this, one operation on another cluster or remote re-points
+// the rest of the TUI session, and the fleet reload that follows drops the
+// default context's VMs (#824). Restore before loadFleet, so it sees the
+// session default.
+func inSessionContext(fn func()) {
+	restore := backend.SnapshotContexts()
+	defer restore()
+	fn()
+}
+
 // busyWith marks the model busy until a result message clears it.
 func (m *tuiModel) busyWith(label string) {
 	m.busy, m.busyLabel = true, label
@@ -93,7 +107,8 @@ func (m *tuiModel) runActionCmd(action string) tea.Cmd {
 	}
 	m.busyWith(action + " " + name)
 	return func() tea.Msg {
-		notice, kind := t.run(action)
+		var notice, kind string
+		inSessionContext(func() { notice, kind = t.run(action) })
 		return fleetMsg{fleet: loadFleet(th), notice: notice, noticeKind: kind}
 	}
 }
@@ -112,7 +127,9 @@ func (m *tuiModel) cloneCmd(dst string) tea.Cmd {
 	src, th := m.selected, m.th
 	m.busyWith("Cloning " + src.Name)
 	return func() tea.Msg {
-		if err := runClone(src, dst); err != nil {
+		var err error
+		inSessionContext(func() { err = runClone(src, dst) })
+		if err != nil {
 			return cloneDoneMsg{err: err}
 		}
 		return cloneDoneMsg{fleet: loadFleet(th)}
@@ -125,7 +142,9 @@ func (m *tuiModel) createCmd() tea.Cmd {
 	name := strings.TrimSpace(form.name.Value())
 	m.busyWith("Creating " + name)
 	return func() tea.Msg {
-		if err := applyCreate(form); err != nil {
+		var err error
+		inSessionContext(func() { err = applyCreate(form) })
+		if err != nil {
 			return createDoneMsg{name: name, err: err}
 		}
 		return createDoneMsg{name: name, fleet: loadFleet(th)}
@@ -152,7 +171,9 @@ func (m *tuiModel) portsCmd() tea.Cmd {
 	vm, ports := m.edit.vm, m.edit.enabledPorts()
 	m.busyWith("Applying ports")
 	return func() tea.Msg {
-		return portsAppliedMsg{err: applyPorts(vm, ports)}
+		var err error
+		inSessionContext(func() { err = applyPorts(vm, ports) })
+		return portsAppliedMsg{err: err}
 	}
 }
 
@@ -163,7 +184,11 @@ type editLoadedMsg struct{ edit editModel }
 func (m *tuiModel) portsLoadCmd() tea.Cmd {
 	vm := m.selected
 	m.busyWith("Loading ports")
-	return func() tea.Msg { return editLoadedMsg{edit: newEditModel(vm)} }
+	return func() tea.Msg {
+		var edit editModel
+		inSessionContext(func() { edit = newEditModel(vm) })
+		return editLoadedMsg{edit: edit}
+	}
 }
 
 // hwApplyCmd scales the VM or CT to the hardware form's values.
@@ -172,7 +197,9 @@ func (m *tuiModel) hwApplyCmd() tea.Cmd {
 	form, th := m.hwEdit, m.th
 	m.busyWith("Applying hardware")
 	return func() tea.Msg {
-		if status := form.apply(); status != "" {
+		var status string
+		inSessionContext(func() { status = form.apply() })
+		if status != "" {
 			return hwAppliedMsg{status: status}
 		}
 		return hwAppliedMsg{fleet: loadFleet(th)}

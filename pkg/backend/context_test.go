@@ -37,3 +37,29 @@ func TestActivateContextSetsOnlyTheBackendsVariable(t *testing.T) {
 		})
 	}
 }
+
+func TestSnapshotContextsRestoresSetAndUnsetVariables(t *testing.T) {
+	t.Setenv("CORRAL_KUBE_CONTEXT", "home")
+	t.Setenv("CORRAL_INCUS_REMOTE", "")
+	t.Setenv("CORRAL_LIBVIRT_URI", "")
+	// t.Setenv restores at cleanup; unset one so the snapshot sees it unset.
+	if err := os.Unsetenv("CORRAL_INCUS_REMOTE"); err != nil {
+		t.Fatal(err)
+	}
+
+	restore := SnapshotContexts()
+	ActivateContext(types.InstanceRef{Backend: "kubevirt", Context: "lab"})
+	ActivateContext(types.InstanceRef{Backend: "incus", Context: "lab"})
+	ActivateContext(types.InstanceRef{Backend: "libvirt", Context: "qemu+ssh://hv/system"})
+	restore()
+
+	if got := os.Getenv("CORRAL_KUBE_CONTEXT"); got != "home" {
+		t.Errorf("CORRAL_KUBE_CONTEXT = %q, want %q", got, "home")
+	}
+	if got, set := os.LookupEnv("CORRAL_INCUS_REMOTE"); set {
+		t.Errorf("CORRAL_INCUS_REMOTE = %q, want it unset", got)
+	}
+	if got, set := os.LookupEnv("CORRAL_LIBVIRT_URI"); !set || got != "" {
+		t.Errorf("CORRAL_LIBVIRT_URI = %q (set %v), want set and empty", got, set)
+	}
+}

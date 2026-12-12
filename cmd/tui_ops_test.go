@@ -1,10 +1,12 @@
 package cmd
 
 import (
+	"os"
 	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/tuna-os/corral/pkg/config"
 	"github.com/tuna-os/corral/pkg/ct"
 	"github.com/tuna-os/corral/pkg/kubevirt"
 	"github.com/tuna-os/corral/pkg/types"
@@ -257,5 +259,54 @@ func TestTUIOps_SnapshotsAndEventsLoadThroughCommands(t *testing.T) {
 		if !calledWith(f, "delete", "web-snap") || m.snapshots.notice != "deleted web-snap" {
 			t.Errorf("delete: notice %q, calls %v", m.snapshots.notice, f.Calls())
 		}
+	}
+}
+
+// A command that acts on a VM in another context must leave the session's
+// default context as it found it. Before #824 the clone below left
+// CORRAL_KUBE_CONTEXT on the lab cluster, so the next fleet reload lost the
+// default cluster's row and every later default-context call went to lab.
+func TestTUIOps_CommandKeepsTheSessionContext(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("KUBECONFIG", "")
+	t.Setenv("CORRAL_INCUS_REMOTE", "")
+	t.Setenv("CORRAL_LIBVIRT_URI", "")
+	if err := config.SetKubeContext("home"); err != nil {
+		t.Fatal(err)
+	}
+	if err := config.AddContext(config.ContextConfig{Name: "lab", Backend: "kubevirt", Context: "lab-ctx"}); err != nil {
+		t.Fatal(err)
+	}
+	// What cmd/root.go exports for the session before the TUI starts.
+	t.Setenv("CORRAL_KUBE_CONTEXT", "home")
+
+	src := types.VM{Name: "web", Backend: "kubevirt", Context: "lab-ctx", Namespace: "corral-vms"}
+	taken := src
+	taken.Name = "taken"
+	// resolveBackend finds the clone's target here and activates its context,
+	// as it does for a VM it finds in the fleet, without listing a cluster.
+	oldSelected := selectedVM
+	selectedVM = &taken
+	t.Cleanup(func() { selectedVM = oldSelected })
+
+	m := tuiModel{selected: src}
+	msg := m.cloneCmd("taken")()
+	done, ok := msg.(cloneDoneMsg)
+	if !ok || done.err == nil || !strings.Contains(done.err.Error(), "already exists") {
+		t.Fatalf("clone onto an existing VM returned %#v, want an 'already exists' refusal", msg)
+	}
+
+	if got := os.Getenv("CORRAL_KUBE_CONTEXT"); got != "home" {
+		t.Errorf("CORRAL_KUBE_CONTEXT = %q after the command, want the session's %q", got, "home")
+	}
+	var homeRow bool
+	for _, c := range config.Contexts() {
+		if c.Backend == "kubevirt" && c.Context == "home" {
+			homeRow = true
+		}
+	}
+	if !homeRow {
+		t.Errorf("config.Contexts() lost the default kubevirt/home row: %+v", config.Contexts())
 	}
 }
