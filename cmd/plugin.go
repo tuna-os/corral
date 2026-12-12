@@ -1,10 +1,10 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 	"os"
 
-	semver "github.com/Masterminds/semver/v3"
 	"github.com/spf13/cobra"
 	"github.com/tuna-os/corral/pkg/plugin"
 )
@@ -79,9 +79,12 @@ var pluginInstallCmd = &cobra.Command{
 		if len(idx.Plugins) == 0 && len(errs) > 0 {
 			return errs[0]
 		}
-		e := idx.Find(args[0])
-		if e == nil {
+		e, err := idx.Resolve(args[0])
+		if errors.Is(err, plugin.ErrPluginNotFound) {
 			return fmt.Errorf("no plugin %q in the marketplace (corral plugin search)", args[0])
+		}
+		if err != nil {
+			return err
 		}
 		pin, _ := cmd.Flags().GetBool("pin")
 		accept, _ := cmd.Flags().GetBool("accept-permissions")
@@ -144,20 +147,26 @@ var pluginUpdateCmd = &cobra.Command{Use: "update [name]", Short: "Update one pl
 		if state.Source != "" {
 			key = state.Source + "/" + p.Name
 		}
-		e := idx.Find(key)
-		if e == nil {
+		e, err := idx.Resolve(key)
+		if errors.Is(err, plugin.ErrPluginNotFound) {
 			fmt.Fprintf(os.Stderr, "warning: %s not found in source %s\n", p.Name, state.Source)
 			continue
 		}
-		old, _ := semver.NewVersion(state.Version)
-		next, _ := semver.NewVersion(e.Version)
-		if old != nil && next != nil && !next.GreaterThan(old) {
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "warning: %s not updated: %v\n", p.Name, err)
+			continue
+		}
+		if !e.Supersedes(state) {
 			continue
 		}
 		if err := e.InstallPinned(false); err != nil {
 			return err
 		}
-		fmt.Printf("Updated %s %s → %s\n", p.Name, state.Version, e.Version)
+		if e.Version == state.Version {
+			fmt.Printf("Updated %s %s (new build)\n", p.Name, e.Version)
+		} else {
+			fmt.Printf("Updated %s %s → %s\n", p.Name, state.Version, e.Version)
+		}
 		updated++
 	}
 	if updated == 0 {

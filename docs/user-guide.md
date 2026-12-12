@@ -27,6 +27,22 @@ kubeconfig:
 corral peer add homelab https://corral.example.ts.net
 ```
 
+A peer that refuses anonymous callers needs a service token. Start the
+remote `corral web` with `CORRAL_PEER_TOKEN` set. If `corral-auth` is in
+front of it, give the gateway the same value in `CORRAL_PEER_TOKEN` or
+`--peer-token`. Then give that value to the local Corral:
+
+```bash
+corral peer add homelab https://corral.example.ts.net --token "$TOKEN"
+```
+
+Corral keeps the token in `config.yaml` and sends it as
+`Authorization: Bearer`. The remote Corral gives a request with this token
+admin rights, so treat the token as an admin password. A peer request is a
+service identity, not a user, so it cannot hold a VDI desktop. To change the
+token, run `corral peer add` again with the same name. Without `--token`,
+that command keeps the token that you saved before.
+
 For a console, Corral tries the direct address that the VM advertises first.
 It relays through the peer only when direct access is not available.
 
@@ -94,6 +110,116 @@ stops with `create is not supported on backend NAME from the CLI`; Corral
 never creates the VM on a different backend instead.
 
 ## Common workflows
+
+### Copying files to and from KubeVirt
+
+```bash
+corral cp ./build.tar web:/tmp/build.tar -u ubuntu -i ~/.ssh/id_ed25519
+corral cp 'web:/tmp/report [final].txt' ./report.txt -u ubuntu
+corral cp -r ./workspace web:/home/ubuntu/ -u ubuntu
+# A fully scoped selector disambiguates duplicate names:
+corral cp ./build.tar kubevirt/production/corral-vms/web:/tmp/ -u ubuntu
+```
+
+Exactly one endpoint must be local. Corral does not accept guest-to-guest
+copies, Corral peers or backends other than KubeVirt. The guest needs an SSH server
+with an active SFTP subsystem. It must accept a private key or SSH-agent
+authentication. Install OpenSSH's `sftp` client and `virtctl` locally.
+
+`--identity` restricts authentication to that private key. Without it, Corral
+uses only the current SSH agent, with no implicit key files. Corral does not
+use password authentication. The username defaults to the remembered registry
+username, then `$USER`, then `root`. `--user` overrides it but does not change
+the registry.
+
+Paths are **literal**, even with spaces, quotes, `$`, semicolons, brackets and
+wildcards. Quote them against your local shell. No guest shell interprets these
+paths. Legacy SCP does not interpret them. Use `./local:name` or an absolute path
+for local names with colons.
+
+Relative guest paths start in the SFTP login directory.
+`~` is literal, not home-directory expansion.
+
+Corral refuses NUL, CR and LF. Copies can overwrite files; parent directories
+must already exist. Directories need `--recursive` (`-r`). Recursive copies
+include hidden files and empty directories but do not follow symlinks inside
+the tree. This is not an atomic sync, a backup that preserves permissions, or
+a disk-image move.
+
+`cp` uses a private host-key database in the cache directory for the OS user:
+`corral/guest-ssh/<scope>/known_hosts`. The scope hashes the resolved Kubernetes
+context, namespace and VM name. First use automatically pins the presented key.
+This is **trust on first use**, not independent verification. Corral does not
+accept changed keys, even if you recreate a VM under the same name. Corral never
+automatically removes or replaces pins.
+
+Independently investigate a changed key before you deliberately manage its
+scoped pin. There is no insecure bypass. `cp` does not use or change user/global
+`known_hosts` or SSH configuration. Corral refuses keys that are unsafe,
+symlinks/hardlinks, trust files/directories that are non-private, and ancestors that are unsafe.
+It does not silently repair them.
+
+The current user or root must own each ancestor. Other users must not have
+write access to ancestors, except in trusted sticky directories such as `/tmp`.
+Corral refuses identity/cache paths with literal `${` because OpenSSH would
+expand environment variables after validation. This restriction does not apply
+to transferred filenames.
+
+This private-storage implementation supports Linux and macOS; other hosts
+fail explicitly. This policy belongs to `cp`; the current `corral ssh` command
+does not share these pins.
+
+### A persistent KubeVirt workspace root
+
+Container-disk roots (`--container-disk`, also used by some catalog images)
+are ephemeral. Installed tools and root-filesystem changes can disappear when
+KubeVirt recreates the VMI. `--disk` adds a **blank data PVC** with persistent
+storage to a container-disk VM, not a persistent root. Corral does not format
+or mount that data disk in the guest.
+
+For a reusable workspace, use CDI to import a root image:
+
+```bash
+# Replace workspace-cluster everywhere below with your kubeconfig context.
+# Use a trusted, architecture/firmware-compatible qcow2/raw cloud image URL.
+: "${CLOUD_IMAGE_URL:?Set a trusted qcow2/raw cloud-image URL first}"
+corral context add workspace-cluster --backend kubevirt --context workspace-cluster
+corral create workspace --context workspace-cluster --kubevirt \
+  --namespace corral-vms --import "$CLOUD_IMAGE_URL" --disk 32Gi
+vm=kubevirt/workspace-cluster/corral-vms/workspace
+corral start "$vm"
+
+# On a Linux workstation with GNU timeout, bound each SSH attempt too.
+# This uses the existing ssh command's authentication/trust policy, not cp's.
+ready=false
+for attempt in $(seq 1 30); do
+  if boot_id=$(timeout 15s corral ssh "$vm" -u ubuntu -i ~/.ssh/id_ed25519 \
+      -c 'cloud-init status --wait >/dev/null && cat /proc/sys/kernel/random/boot_id'); then
+    printf 'Guest boot ID: %s\n' "$boot_id"
+    ready=true
+    break
+  fi
+  sleep 5
+done
+[ "$ready" = true ] || { echo 'Guest did not become ready' >&2; exit 1; }
+corral cp -r ./workspace "$vm:/home/ubuntu/" -u ubuntu -i ~/.ssh/id_ed25519
+```
+
+The cluster needs CDI and a suitable storage class with enough capacity for
+the imported/expanded root. The image must boot on this cluster and support
+NoCloud cloud-init. It must provision the selected guest account (`ubuntu`
+above), its SSH authorized key and an SSH/SFTP server.
+
+Corral includes the first available public key from local files in generated
+cloud-init: `~/.ssh/id_ed25519.pub`, `id_rsa.pub` or `id_ecdsa.pub`. Use its corresponding
+private key. Alternatively, explicitly provision your chosen key/account
+through `--cloud-init`. Imports do not install absent guest services or add
+cloud-init support to an incompatible image.
+
+The imported `workspace-disk` PVC holds the root across stop/start and VMI
+recreation. `corral delete` deletes its managed disk too. Record a new boot ID
+after a reboot and check your workspace files/tools. A successful import or
+an old boot ID does not prove persistence.
 
 ### CLI, TUI or web UI
 
@@ -225,6 +351,21 @@ Then `corral delete desk` removes the builder VM and the disk. Corral looks
 for these objects in the default context. Use `--context` for a different
 context.
 
+After deletion, Corral removes saved credentials for that backend, context,
+namespace and peer. Corral keeps old entries that lack a remote context.
+It warns because it cannot prove which cluster owns each entry.
+Corral does not use those entries for another target.
+
+Data in the registry does not prove that a VM exists.
+Check each entry's owner before you keep or remove it in
+`~/.local/share/corral/registry.json`. A new default context does not migrate
+these entries.
+
+Corral reports failures to save data in the registry even after the backend
+operation has finished. It does not delete VM or pool data to undo that operation.
+If Corral cannot save an SSH username, it warns you.
+It still uses the username you supplied for this connection.
+
 A delete does not wait for Kubernetes finalizers. Add `--wait` to wait until
 the deleted objects are gone. `--timeout` sets the maximum time. The default
 is 5 minutes. If an object stays after that time, the command fails and
@@ -264,6 +405,13 @@ command stops when all the conditions that you name are true:
 
 ```bash
 corral wait vm --unit gdm.service --paint --timeout 15m
+```
+
+A canonical ID selects the backend, context, and namespace for all probes.
+Use the ID to distinguish VMs with the same name in different namespaces:
+
+```bash
+corral wait kubevirt/prod/corral-vms/vm --unit gdm.service --paint --timeout 15m
 ```
 
 | Flag | The condition is true when |
@@ -330,6 +478,10 @@ corral move web --to libvirt --dry-run   # the plan and the warnings, no change
 corral move web --to libvirt
 corral move web --to qemu --name web-local
 ```
+
+During the move, Corral keeps the disk in a private directory below the
+system temporary directory. `--scratch DIR` selects a different directory.
+Corral removes its private directory when the move ends.
 
 To move a KubeVirt VM to another node of the same cluster with no stop, use
 `corral migrate web --node NODE`.
@@ -513,6 +665,10 @@ name work together: `node=corral-1 web` searches only that node.
 The one-key shortcuts do not operate when you type in a field or in a console.
 A read-only user does not see the actions that change a guest.
 
+The server also refuses these actions to a read-only user. A read-only user
+cannot open a console or export a disk. The one exception is a VDI desktop that
+the user holds.
+
 #### Theme & Branding
 
 In Corral's web UI, you can fully customize the accent colour, the header
@@ -683,15 +839,49 @@ need a VNC client.
 corral key <vm-name> ret                       # press one key
 corral key <vm-name> ctrl alt f2               # press a key combination
 corral type <vm-name> 'my passphrase' --enter  # type text, then press Return
+corral type <vm-name> --file input.txt         # UTF-8 text; no extra Return
+corral type <vm-name> --file script.ps1 --powershell --enter
+cat script.ps1 | corral type <vm-name> --file - --powershell --enter
 corral pointer <vm-name> 1236 12 --click left  # click at x=1236, y=12
 ```
 
 - `corral key` uses QEMU key names: `ret`, `esc`, `tab`, `spc`, `backspace`, `delete`, `ctrl`, `alt`, `shift`, `meta_l` (the Super key), `f1` to `f24`, `up`, `down`, `left`, `right`, letters and digits. `corral key --help` shows more names. The keys go down in the given order and come up in the opposite order.
-- `corral type` types only the characters of a US keyboard. If the text has a different character, the command stops and types nothing.
+- `corral type` needs one source: positional text, `--file PATH`, or `--file -` to read stdin.
+  Input must be valid UTF-8, and ordinary input must contain only characters a US keyboard can type.
+  Corral checks all input before it sends any keys.
+  It rejects unsupported characters; it does not silently discard them.
+  Corral does not trim files or stdin: ordinary newlines type Return.
+  `--enter` adds one extra Return explicitly.
+- With `--powershell`, Corral treats the input as PowerShell source and removes an optional UTF-8 BOM at the start.
+  It types `powershell.exe -NoLogo -NoProfile -EncodedCommand BASE64`.
+  The payload uses UTF-16LE without a BOM.
+  It preserves Unicode, quotes, and line breaks.
+  For supplementary characters, it uses UTF-16 surrogate pairs.
+
+  Corral refuses empty or BOM-only PowerShell source.
+  The complete ASCII launcher must fit the limit of 8,191 characters for a Windows `cmd.exe` command line.
+  Corral will refuse a longer script before it types any keys.
+  This mode uses the same QMP/VNC keyboard paths, not a guest agent or a new backend.
+- Manually focus a guest command field or shell that can launch `powershell.exe` before you send the launcher.
+  Corral does not open Run, focus a window, elevate through UAC, supply credentials, or automate Windows Setup.
+  Without `--enter`, Corral types the launcher but does not submit it.
+  Acknowledgement of console keys or synchronization of the transport confirms delivery, **not script execution**.
+  Check an observable guest result, such as a file that the script writes.
+  Inspect that result through your normal guest access.
+- Base64 is reversible, **not encryption**.
+  You can recover the source from the launcher, and Windows Run or shell history may retain it.
+  Do not treat `--powershell` as secret storage.
 - `corral pointer` moves the pointer to a position on the screen. The position is in pixels from the top-left corner, and it must be in the screen that `corral screenshot` shows. Add `--click left`, `--click middle` or `--click right` to click there. Add `--double` to double-click. Only KubeVirt VMs support this command, and the VMI must have a tablet input device.
 - A local QEMU VM gets the keys through its QMP monitor. A KubeVirt VM gets them on its VNC console through `virtctl vnc`, thus `virtctl` must be on your `PATH`.
 - KubeVirt allows one VNC session for each VM. Each command closes the VNC session that you have open, for example the console in the web UI. Open the console again after the command.
-- With `--json`, each command prints what it sent. For example, `corral pointer` prints `{"vm": "desk", "action": "pointer", "x": 1236, "y": 12, "button": "left", "double": false}`. `corral type` prints the number of characters, not the text.
+- Normal console-input output stays silent.
+  With `--json`, each command prints what it sent.
+  For example, `corral pointer` prints `{"vm": "desk", "action": "pointer", "x": 1236, "y": 12, "button": "left", "double": false}`.
+
+  For `corral type`, Corral prints only `{"vm", "action": "type", "characters", "enter"}`.
+  The value of `characters` counts the source, not the encoded launcher.
+  It excludes a stripped PowerShell BOM and the optional appended Return.
+  Corral never prints the source or its encoded payload.
 
 ---
 
@@ -735,6 +925,11 @@ only one of `--password-prompt`, `--password-stdin`, and `--password-hash`.
 The same account flags work with `bootc rebuild`, `bootc upgrade`, and
 `bootc switch`. You cannot use `--resume` to add an account to a disk that
 is already installed.
+
+The web API can rebuild a bootc disk only in the server's default KubeVirt context.
+It rejects a different, malformed or repeated `context` selector before it
+looks up the image or stops, deletes or builds resources.
+It does not try another cluster. Credentials keep the identity of that default target.
 
 #### Testing a bootc image (`corral vmtest`)
 
@@ -859,6 +1054,9 @@ The same command can target the TunaOS site checkout:
 `node scripts/capture-docs.mjs ../docs/static/img/screenshots/corral`.
 
 The `Screenshots` workflow runs this script when the web UI, the TUI or the
-demo fleet changes, and one time each week. It then opens a PR with the new
-images. When the `TUNAOS_DOCS_TOKEN` secret is set, it also opens a PR in
-tuna-os/docs. That PR updates the images on the TunaOS site.
+demo fleet changes, and one time each week. It retains the captures and a
+`corral-screenshot-patch` artifact for a maintainer to review and submit as a
+PR; automation does not create a Corral PR. The job summary and
+[contribution guide](../CONTRIBUTING.md#reviewing-generated-screenshots)
+describe the handoff. When the `TUNAOS_DOCS_TOKEN` secret is set, the separate
+site job still opens a PR in tuna-os/docs to update the TunaOS site images.

@@ -86,6 +86,8 @@ also when you do not use that feature.
   The role of the token needs `VM.Audit` and `VM.PowerMgmt`.
 - Proxmox: `TLS trust` fails when your system does not trust the server
   certificate. Pin it with `proxmox.fingerprint`.
+  The pin is the SHA-256 fingerprint of the server certificate itself, not of a CA.
+  Corral refuses a pin on an `http://` host.
 
 ## Collect evidence
 
@@ -109,7 +111,8 @@ corral list --log-level debug --log-format json 2>corral.log
 
 The TUI draws on the terminal, so it always writes its log to a file. The
 default file is `~/.cache/corral/tui.log` (`$XDG_CACHE_HOME/corral` when
-that variable is set).
+that variable is set). When Corral can find neither directory, the TUI does
+not start: name a file with `--log-file` or `CORRAL_LOG_FILE`.
 
 `corral web` gives each HTTP request an ID and sends it back in the
 `X-Request-ID` response header (see [Request IDs](api.md#request-ids)). Each
@@ -374,6 +377,7 @@ any other backend these commands stop with
 | `CORRAL_KUBE_CONTEXT` | Kube context for `kubectl` and `virtctl`. `--context` sets it |
 | `CORRAL_INCUS_REMOTE` | Incus remote. `--context` sets it for Incus |
 | `CORRAL_LIBVIRT_URI` | libvirt URI. `--context` sets it for libvirt |
+| `CORRAL_PEER_TOKEN` | Service token that `corral web` and `corral-auth` accept from another Corral (`corral peer add --token`). A request with this token is an admin |
 | `CORRAL_NAMESPACE` | KubeVirt namespace (default `corral-vms`) |
 | `CORRAL_KUBECTL_TIMEOUT` | Timeout for each `kubectl` call (default `5s`) |
 | `CORRAL_LOG_LEVEL`, `CORRAL_LOG_FORMAT`, `CORRAL_LOG_FILE` | Log level, format and file. See [Collect evidence](#collect-evidence) |

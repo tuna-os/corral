@@ -44,6 +44,10 @@ func handleCreateCT(w http.ResponseWriter, r *http.Request) {
 		errResp(w, http.StatusBadRequest, fmt.Errorf("name and image are required"))
 		return
 	}
+	if optionValue(req.Name, req.Namespace) {
+		errResp(w, http.StatusBadRequest, errOptionValue)
+		return
+	}
 	ns := req.Namespace
 	if ns == "" {
 		ns = kubevirt.DefaultNamespace

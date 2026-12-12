@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/tuna-os/corral/pkg/cronops"
-	"github.com/tuna-os/corral/pkg/kubevirt"
 )
 
 // Autostart/shutdown windows — the GUI half of the schedule plugin. Two
@@ -72,8 +71,9 @@ func handleSetPowerSchedule(w http.ResponseWriter, r *http.Request) {
 		objs = append(objs, cronops.CronJob(stopJobName(name), ns, b.Stop,
 			cronops.PowerScript(name, ns, false), map[string]string{powerLabel: name}))
 	}
+	k := requestKube(r)
 	for _, obj := range objs {
-		if err := kubevirt.Apply(obj); err != nil {
+		if err := k.Apply(obj); err != nil {
 			done(err)
 			errResp(w, http.StatusInternalServerError, err)
 			return

@@ -20,9 +20,11 @@ import { $, esc, toast } from './ui/dom.js';
 import { attachContextMenu } from './ui/menu.js';
 import { initInteractionTracking, onSettled } from './ui/interaction.js';
 import { onRouteChange } from './ui/route.js';
-import { cycleThemeMode, themeMode } from './ui/theme.js';
+import { cycleThemeMode, initThemePreferences, themeMode } from './ui/theme.js';
 import { onPageVisible, pageHidden } from './ui/visibility.js';
 import { initWorkspace, resetWorkspaceLayout, toggleTree } from './ui/workspace.js';
+
+initThemePreferences();
 
 // openVM selects a VM and, optionally, one of its tabs. "console" means the
 // best console the VM has: VNC when it has one, the serial terminal if not.

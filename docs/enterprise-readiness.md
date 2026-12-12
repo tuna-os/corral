@@ -80,7 +80,7 @@ new index together until the support window of the old clients ends.
 - Corral supports an upgrade from the previous minor release to the current
   one. To skip a minor release, upgrade through each release in sequence.
 - After an upgrade, Corral must read the on-disk state of the previous
-  release. This state is the registry file, the `tailvm-` names in
+  release. This state is the registry file, the `corral` paths and names in
   [SPEC.md](../SPEC.md) and the plugin state in `.installed/`. A format change needs a migration in code and
   a test that reads the old format.
 - A plugin can declare the Corral versions it supports in its `corral` field.
@@ -114,7 +114,7 @@ tests each backend.
 
 | Tier | Requirement | Backends today | Evidence |
 |---|---|---|---|
-| Tier 1 | A real backend runs in CI on each push to `main`. | KubeVirt, Incus, libvirt, local QEMU | [e2e.yml](../.github/workflows/e2e.yml) (kind with emulated KubeVirt), [e2e-incus.yml](../.github/workflows/e2e-incus.yml) (Incus, libvirt and QEMU) |
+| Tier 1 | A real backend runs in CI on each push to `main`. | KubeVirt, Incus, libvirt, local QEMU | [ci.yml](../.github/workflows/ci.yml) job `e2e-kind` (kind with emulated KubeVirt), [e2e-incus.yml](../.github/workflows/e2e-incus.yml) (Incus, libvirt and QEMU) |
 | Tier 2 | Unit tests and fixture tests. No live backend in CI. | Proxmox VE | `pkg/proxmoxbe` tests |
 | Tier 3 | A proposal or a work in progress. | vSphere, Nutanix, XenServer, VirtualBox | [RFC-0003](rfc/0003-enterprise-backends.md), #507, [manual pass](runbooks/enterprise-backends-manual-pass.md) |
 

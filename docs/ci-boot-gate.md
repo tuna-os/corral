@@ -132,6 +132,30 @@ deviation of its luminance is at or under 0.02. A guest that boots and never
 draws is the failure an SSH probe hides. Without this flag, no exit code
 catches it and somebody has to look at a picture.
 
+Paint is a point-in-time measurement, not proof of guest initialization or
+that a later screenshot will remain painted. QEMU's initial host-rendered
+“Guest has not initialized the display (yet).” message is nonuniform too.
+For guest boot gates, paint must accompany a readiness milestone.
+A host message does not prove that firmware or an OS drew.
+
+CI checks the native lifecycle of QEMU with an empty disk.
+This proves neither an OS boot nor a desktop boot.
+The ARM guest first waits for one of these EDK2 messages:
+`BdsDxe: loading Boot…`, `BdsDxe: starting Boot…`, or
+`BdsDxe: failed to load Boot…`.
+EDK2 prints these messages after it initializes the console.
+An empty disk can produce failed-load output.
+This shows firmware progress, not an OS boot.
+
+The CLI then runs `wait --paint` within the same 30-second budget.
+The 100 ms interval stays unchanged.
+The separate `screenshot --require-paint` captures the current framebuffer.
+Its 0.02 threshold stays unchanged.
+The check never uses an earlier image.
+
+Artifacts retain the milestone receipt, the serial output, and the live screenshot.
+On failure, cleanup saves the serial output before it stops or deletes the VM.
+
 An image that checks itself on boot can report a failure as well as a pass.
 Give that line to `--fail-marker`, and the run fails (exit 6) when the line
 appears. It does not wait for the timeout. corral checks the failure marker
@@ -283,13 +307,31 @@ export CORRAL_VMTEST_HEADLESS_ID=fedora CORRAL_VMTEST_HEADLESS_VERSION=41
 export CORRAL_VMTEST_DESKTOP_IMAGE=your-desktop-bootc-image
 export CORRAL_VMTEST_DESKTOP_ID=your-os-id
 export CORRAL_VMTEST_DESKTOP_COMMAND=gnome-shell CORRAL_VMTEST_DESKTOP_UNIT=gdm.service
-sudo -E go test -tags e2evmtest -timeout 90m -count=1 -v ./pkg/vmtest/ -run 'TestE2E_GuestAssertion'
+export CORRAL_REQUIRE_TOOLS=bootc-local-build,kvm,guest-images
+export CORRAL_VMTEST_ARTIFACTS="$PWD/vmtest-guest-out"
+sudo -E "$(command -v go)" test -tags e2evmtest -timeout 90m -count=1 -v ./pkg/vmtest/ -run 'TestE2E_GuestAssertion'
 ```
 
 This also boots the headless image with a deliberately incorrect identity and
 asserts an `ExitCheck` failure with check output, serial log and result file.
-A test skips a case when you do not configure its image or when the host does not
-have a VM prerequisite. Read the test output: a skipped case is not boot evidence.
+The desktop case uses a 32 GiB disk and builds the existing test layer to enable
+SSH. Its desktop configuration does not change. When a case passes, it also
+checks for nonempty serial and result evidence. `CORRAL_VMTEST_ARTIFACTS` preserves each case's artifacts under
+its VM name; without it, Go removes them with its temporary test directories.
+
+`CORRAL_REQUIRE_TOOLS` makes missing images/identities (`guest-images`), local
+build tools or KVM fail these acceptance cases. Without this setting, missing
+prerequisites skip the case for local development. A skipped case is not boot
+evidence.
+
+The existing **VM test harness** Actions workflow exposes the same cases on
+manual dispatch. To use them, enable `guest_assertions` and configure `image`,
+`headless_id` and `headless_version`. Then supply `desktop_image`, `desktop_id`,
+and the desktop command/unit (plus an optional desktop version). The workflow runs all three
+cases with required prerequisites and uploads `vmtest-guest-out/` alongside its
+usual evidence, even on failure. Guest acceptance is opt-in; scheduled and PR
+runs keep their existing scope. A successful job for the container layer does not
+satisfy guest acceptance.
 
 ### GitHub Actions
 

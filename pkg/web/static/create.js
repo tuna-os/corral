@@ -5,20 +5,33 @@ import { refresh } from './refresh.js';
 import { icon } from './icons.js';
 import { state } from './state.js';
 import { $, esc, toast } from './ui/dom.js';
+import { setOptions } from './ui/select.js';
 
 // ── Create dialog ─────────────────────────────────────────────────
 
-$('#btn-create').onclick = () => {
-  loadCatalog();
-  // Reset to the catalog (the simple path) and update field visibility
+// openCreateDialog opens the Create VM dialog. With `catalogImage` or
+// `pvcSource` it opens the full form with that source chosen, which is what a
+// context menu's "Create VM from …" asks for. Both lists load asynchronously,
+// so the choice is applied when its options arrive, not before; setting it
+// earlier matched no option and the dialog showed the first one instead.
+// Resolves once the requested list has loaded.
+export function openCreateDialog({ catalogImage = '', pvcSource = '' } = {}) {
+  const catalogLoaded = loadCatalog(catalogImage);
   const srcType = document.querySelector('[name=sourceType]');
-  if (srcType) srcType.value = 'catalog';
+  if (srcType) srcType.value = pvcSource ? 'pvc' : 'catalog';
   const nsInput = document.querySelector('#create-form [name=namespace]');
   if (nsInput && !nsInput.value) nsInput.value = state.caps.defaultNamespace || '';
-  updateSourceFields();
+  const pvcLoaded = updateSourceFields(pvcSource);
   wizardReset();
+  if (catalogImage || pvcSource) {
+    $('#wizard-simple').hidden = true;
+    $('#create-form').hidden = false;
+  }
   $('#create-dialog').showModal();
-};
+  return pvcSource ? pvcLoaded : catalogLoaded;
+}
+
+$('#btn-create').onclick = () => { openCreateDialog(); };
 $('#btn-cancel').onclick = () => $('#create-dialog').close();
 
 // ── Create CT dialog (#50) — a separate button + form, not a toggle on the
@@ -267,13 +280,13 @@ const SOURCE_HINTS = {
   pvc: 'existing-pvc-name',
 };
 
-async function loadCatalog() {
+async function loadCatalog(want = '') {
   let imgs;
   try { imgs = await api('/api/images'); } catch { imgs = []; }
   const sel = document.querySelector('[name=catalogImage]');
   // Catalog entries boot three ways; flag the slower ones so there are no surprises.
   const kindTag = (i) => (i.url ? ' [imports via CDI]' : i.iso ? ' [installer ISO]' : '');
-  if (sel) sel.innerHTML = imgs.map((i) => `<option value="${esc(i.name)}">${esc(i.name)} — ${esc(i.description)}${kindTag(i)}</option>`).join('');
+  if (sel) setOptions(sel, imgs.map((i) => `<option value="${esc(i.name)}">${esc(i.name)} — ${esc(i.description)}${kindTag(i)}</option>`).join(''), want);
 
   // Bootc image suggestions (datalist on the source field) when the plugin is on.
   if (state.caps.bootc) {
@@ -304,7 +317,10 @@ function isLocalTarget() {
   return selectedCreateBackend() === 'qemu';
 }
 
-function updateSourceFields() {
+// updateSourceFields shows the fields for the chosen source type. For an
+// existing disk it also reloads the disk list, choosing `pvcWant` if listed,
+// and returns that load.
+function updateSourceFields(pvcWant = '') {
   const backend = selectedCreateBackend();
   const local = backend === 'qemu';
   const fileBacked = backend === 'qemu' || backend === 'libvirt';
@@ -344,7 +360,7 @@ function updateSourceFields() {
         : '/path/on/this/host.qcow2 or https://…/image.qcow2';
       srcInput.removeAttribute('list');
     }
-    return;
+    return Promise.resolve();
   }
   const src = document.querySelector('[name=source]');
   if (src) {
@@ -354,7 +370,8 @@ function updateSourceFields() {
     else if (type === 'windows') src.setAttribute('list', 'windows-iso-catalog');
     else src.removeAttribute('list');
   }
-  if (type === 'pvc') loadPVCSources();
+  if (type === 'pvc') return loadPVCSources(pvcWant);
+  return Promise.resolve();
 }
 
 // The backends the form can create on, from /api/contexts, with the server's
@@ -390,19 +407,19 @@ export async function loadInstanceTypes() {
 // (#49) — includes uploaded ISOs and imported images, not just a free-text
 // PVC name. Ready-only (Succeeded) entries, since anything still importing
 // isn't bootable yet.
-async function loadPVCSources() {
+async function loadPVCSources(want = '') {
   const sel = document.querySelector('[name=pvcSource]');
   if (!sel) return;
   let dvs;
   try { dvs = await api('/api/datavolumes'); } catch { dvs = []; }
   const ready = dvs.filter((d) => d.phase === 'Succeeded');
-  sel.innerHTML = ready.length
+  setOptions(sel, ready.length
     ? ready.map((d) => `<option value="${esc(d.name)}">${esc(d.name)} (${esc(d.size || '?')}, ${esc(d.namespace)})</option>`).join('')
-    : `<option value="">— no ready images in the library, use Import/Upload first —</option>`;
+    : `<option value="">— no ready images in the library, use Import/Upload first —</option>`, want);
 }
 
-document.querySelector('[name=sourceType]').onchange = updateSourceFields;
-document.querySelector('#create-form [name=target]').onchange = updateSourceFields;
+document.querySelector('[name=sourceType]').onchange = () => { updateSourceFields(); };
+document.querySelector('#create-form [name=target]').onchange = () => { updateSourceFields(); };
 
 $('#create-form').onsubmit = async (e) => {
   e.preventDefault();

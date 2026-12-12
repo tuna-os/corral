@@ -5,6 +5,7 @@ import importlib.util
 import io
 import json
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 import urllib.error
@@ -170,6 +171,43 @@ class CatalogRefreshTests(unittest.TestCase):
         with patch.object(catalog, "registry_json", side_effect=responses):
             with self.assertRaises(catalog.RefreshError):
                 catalog.image_release("tuna-os/example", "latest", "public-token")
+
+
+class CommittedCatalogTests(unittest.TestCase):
+    """The checked-in candidate list and generated catalog, unpatched."""
+
+    def test_aurora_isos_use_upstream_names(self):
+        # Aurora dropped "-webui" from its ISO names; the old URLs return 404
+        # and abort the weekly refresh.
+        urls = {name: url for name, url, *_ in catalog.ISO_CANDIDATES if name.startswith("aurora")}
+        self.assertEqual(urls, {
+            "aurora-iso": "https://dl.getaurora.dev/aurora-stable-x86_64.iso",
+            "aurora-nvidia-open-iso": "https://dl.getaurora.dev/aurora-nvidia-open-stable-x86_64.iso"})
+
+    def test_generated_isos_match_candidates(self):
+        # A candidate whose URL differs from its generated row fails the
+        # refresh with an ISO name collision, so the two must change together.
+        _, isos = catalog.existing_catalog()
+        for name, url, *_ in catalog.ISO_CANDIDATES:
+            if name in isos:
+                self.assertEqual(isos[name][2], url, name)
+
+
+class TrackedFilesTests(unittest.TestCase):
+    """What the repository tracks beside these scripts."""
+
+    def test_no_compiled_python_is_tracked(self):
+        # Python loads a compiled file from __pycache__ in place of the source
+        # beside it, without reading the source when the file says so (PEP 552,
+        # unchecked hash). A review sees such a file only as a binary change.
+        root = Path(__file__).resolve().parent.parent
+        try:
+            listed = subprocess.run(
+                ["git", "-C", str(root), "ls-files", "-z", "--", "*.pyc", "*.pyo", "*.pyd"],
+                capture_output=True, text=True, check=True).stdout
+        except (OSError, subprocess.CalledProcessError):
+            self.skipTest("not a git checkout")
+        self.assertEqual([name for name in listed.split("\0") if name], [])
 
 
 if __name__ == "__main__":

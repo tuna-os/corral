@@ -614,7 +614,13 @@ func (QEMUTarget) Import(ref types.InstanceRef, disk string, opts CreateOpts) er
 // a UEFI bootloader — a BIOS domain simply will not boot one, and the symptom
 // is a blank screen rather than an error.
 
-type LibvirtTarget struct{}
+type LibvirtTarget struct {
+	// DiskDir is where Import keeps the domain's disk. Empty keeps it next to
+	// the built disk, which is right when that directory is one that lasts.
+	// A caller whose built disk is in scratch space names a directory here, so
+	// that the domain does not run from a place the caller is about to clear.
+	DiskDir string
+}
 
 func (LibvirtTarget) Requires() []string {
 	return []string{
@@ -716,7 +722,14 @@ func (l LibvirtTarget) Import(ref types.InstanceRef, disk string, opts CreateOpt
 	if _, err := os.Stat(disk); err != nil {
 		return fmt.Errorf("built disk %s is missing: %w", disk, err)
 	}
-	target := filepath.Join(filepath.Dir(disk), ref.Name+".qcow2")
+	diskDir := filepath.Dir(disk)
+	if l.DiskDir != "" {
+		diskDir = l.DiskDir
+		if err := os.MkdirAll(diskDir, 0o755); err != nil {
+			return err
+		}
+	}
+	target := filepath.Join(diskDir, ref.Name+".qcow2")
 	if out, err := runner.Run(qemuImg(), "convert", "-O", "qcow2", disk, target); err != nil {
 		return fmt.Errorf("qemu-img convert: %s", commandError(out, err))
 	}

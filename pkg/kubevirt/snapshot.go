@@ -35,7 +35,7 @@ func (c *Client) Snapshot(vm, snap string) (string, error) {
 			"source": map[string]any{"apiGroup": "kubevirt.io", "kind": "VirtualMachine", "name": vm},
 		},
 	}
-	return snap, Apply(obj)
+	return snap, c.kube().Apply(obj)
 }
 
 // ListSnapshots returns snapshots, optionally filtered to a single VM.
@@ -93,7 +93,7 @@ func (c *Client) RestoreSnapshot(vm, snap string) error {
 			"virtualMachineSnapshotName": snap,
 		},
 	}
-	return Apply(obj)
+	return c.kube().Apply(obj)
 }
 
 // DeleteSnapshot removes a VirtualMachineSnapshot.
