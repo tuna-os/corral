@@ -73,7 +73,7 @@ Artifacts (in --artifacts, default ` + vmtest.DefaultArtifactDir + `):
   result.json      the whole run, machine-readable
   serial.log       the guest's console, from the firmware on
   frames/          one screenshot per --screenshot-interval while booting
-  ready.png        the screen when the guest became ready (failure.png if not)
+  ready.png        the last screen sampled after readiness (failure.png if not ready)
   timelapse.webm   the boot as a video (--video, needs ffmpeg)
   diagnostics/     failed units, bootc status, journal warnings
 
@@ -283,7 +283,7 @@ func (o *vmtestOptions) bind(cmd *cobra.Command) {
 	f.IntVar(&o.cpus, "cpu", vmtest.DefaultCPUs, "vCPUs")
 	f.StringVar(&o.mem, "mem", vmtest.DefaultMemory, "Memory")
 	f.StringVar(&o.disk, "disk", vmtest.DefaultDisk, "Disk size")
-	f.DurationVar(&o.timeout, "timeout", vmtest.DefaultTimeout, "How long the guest gets to become ready")
+	f.DurationVar(&o.timeout, "timeout", vmtest.DefaultTimeout, "Time for the readiness gate and ready screenshot")
 	f.StringVar(&o.sshUser, "ssh-user", vmtest.DefaultSSHUser, "Account the readiness probe and the checks log in as")
 	f.StringVar(&o.readyMarker, "ready-marker", "", "Gate readiness on this regular expression appearing on the guest console, instead of on SSH")
 	f.StringVar(&o.failMarker, "fail-marker", "", "Fail at once when this regular expression appears on the guest console while waiting for ready")

@@ -52,7 +52,7 @@ printed in the summary.
 | `result.json` | the whole run: verdict, boot time, each check, each frame |
 | `serial.log` | the guest console, from the firmware to the readiness marker |
 | `frames/f*.png` | one screenshot per `--screenshot-interval` during the boot |
-| `ready.png` / `failure.png` | the screen at the moment the run ended |
+| `ready.png` / `failure.png` | the last frame after the guest passes or fails the readiness gate |
 | `timelapse.webm` | the boot as a video (`--video`, needs ffmpeg) |
 | `diagnostics/` | failed units, `bootc status`, journal warnings |
 
@@ -127,10 +127,12 @@ corral vmtest desk --bootc "$IMAGE" --ready-marker 'Reached target Graphical' \
 ```
 
 `--ready-marker` waits for a regular expression on the guest's serial console.
-`--require-paint` fails the run when the last frame is blank: the standard
-deviation of its luminance is at or under 0.02. A guest that boots and never
-draws is the failure an SSH probe hides. Without this flag, no exit code
-catches it and somebody has to look at a picture.
+After the guest passes the readiness gate, `vmtest` takes a screenshot.
+If the frame is blank, `vmtest` takes a new screenshot every second until
+the screen shows content or the `--timeout` boot budget ends.
+It saves the last frame as `ready.png` and records the number of tries in `result.json`.
+`--require-paint` fails the run if that frame is still blank.
+A frame is blank if its luminance standard deviation is 0.02 or less.
 
 Paint is a point-in-time measurement, not proof of guest initialization or
 that a later screenshot will remain painted. QEMU's initial host-rendered

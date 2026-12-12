@@ -39,6 +39,7 @@ type fakeHost struct {
 	hook         *HookResult
 	checks       []CheckResult
 	finalFrame   *qemu.Frame
+	capture      func(path string) (qemu.Frame, error)
 
 	framesStopped int
 	now           time.Time
@@ -95,13 +96,20 @@ func (f *fakeHost) StartFrames(*Spec, string) FrameSource {
 	return &fakeFrames{host: f}
 }
 func (f *fakeHost) CopySerialLog(string, string) (string, error) { return "", errors.New("no log") }
-func (f *fakeHost) CaptureFinal(_ *Spec, _, label string, _ *Result) *qemu.Frame {
-	f.call("capture-" + label)
-	return f.finalFrame
+func (f *fakeHost) CaptureFrame(_, path string) (qemu.Frame, error) {
+	f.call("capture-" + strings.TrimSuffix(filepath.Base(path), ".png"))
+	if f.capture != nil {
+		return f.capture(path)
+	}
+	if f.finalFrame == nil {
+		return qemu.Frame{}, errors.New("no frame")
+	}
+	return *f.finalFrame, nil
 }
 func (f *fakeHost) AssembleVideo(*Spec, string) (string, error) { return "", nil }
 func (f *fakeHost) Record(*Spec, io.Writer)                     { f.call("record") }
 func (f *fakeHost) Now() time.Time                              { return f.now }
+func (f *fakeHost) Sleep(d time.Duration)                       { f.now = f.now.Add(d) }
 
 type fakeFrames struct {
 	host    *fakeHost
@@ -296,6 +304,73 @@ func TestRunner_Run(t *testing.T) {
 				if _, statErr := os.Stat(host.layerDir); !os.IsNotExist(statErr) {
 					t.Errorf("temporary layer context %q still exists: %v", host.layerDir, statErr)
 				}
+			}
+		})
+	}
+}
+
+func TestRunner_ReadyFrame(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		budget   time.Duration
+		frames   []float64
+		wantAt   []time.Duration
+		wantLast int
+		wantExit int
+	}{
+		{"painted on the first attempt", 3 * time.Second, []float64{1}, []time.Duration{0}, 0, ExitOK},
+		{"blank then painted", 3 * time.Second, []float64{0, 1}, []time.Duration{0, time.Second}, 1, ExitOK},
+		{"blank at the deadline", 2500 * time.Millisecond, []float64{0, .01, .01, .02},
+			[]time.Duration{0, time.Second, 2 * time.Second, 2500 * time.Millisecond}, 3, ExitBlank},
+		{"ready with no budget left", 0, []float64{0}, []time.Duration{0}, 0, ExitBlank},
+		{"failed retry preserves the last frame", time.Second, []float64{0, -1},
+			[]time.Duration{0, time.Second}, 0, ExitBlank},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			start := time.Unix(0, 0)
+			ready := start.Add(42 * time.Second) // fakeHost.WaitReady advances the clock.
+			host := &fakeHost{readyBy: readyBySSH, now: start}
+			spec := &Spec{
+				Name:        "vt",
+				Bootc:       "img",
+				Artifacts:   t.TempDir(),
+				Timeout:     Duration(ready.Sub(start) + tc.budget),
+				Screenshots: Screenshots{RequirePaint: true},
+			}
+			var capturedAt []time.Duration
+			host.capture = func(path string) (qemu.Frame, error) {
+				i := len(capturedAt)
+				capturedAt = append(capturedAt, host.now.Sub(ready))
+				if i >= len(tc.frames) {
+					t.Fatalf("unexpected capture at %v", host.now.Sub(ready))
+				}
+				if err := os.WriteFile(path, fmt.Appendf(nil, "frame %d", i), 0o644); err != nil {
+					return qemu.Frame{}, err
+				}
+				if tc.frames[i] < 0 {
+					return qemu.Frame{}, errors.New("partial capture")
+				}
+				return qemu.Frame{Path: path, StdDev: tc.frames[i]}, nil
+			}
+
+			result, err := host.runner().Run(spec, nil)
+			if got := ExitCodeOf(result); got != tc.wantExit || (err == nil) != (tc.wantExit == ExitOK) {
+				t.Fatalf("exit = %d, err = %v; want exit %d", got, err, tc.wantExit)
+			}
+			if !slices.Equal(capturedAt, tc.wantAt) {
+				t.Errorf("capture times after readiness = %v, want %v", capturedAt, tc.wantAt)
+			}
+			if note := fmt.Sprintf("ready screenshot capture attempts: %d", len(tc.wantAt)); !slices.Contains(result.Notes, note) {
+				t.Errorf("notes = %v, want %q", result.Notes, note)
+			}
+			path := filepath.Join(spec.Artifacts, "ready.png")
+			wantFrame := qemu.Frame{Path: path, StdDev: tc.frames[tc.wantLast]}
+			if result.FinalFrame == nil || *result.FinalFrame != wantFrame {
+				t.Errorf("final frame = %+v, want %+v", result.FinalFrame, wantFrame)
+			}
+			data, err := os.ReadFile(path)
+			if want := fmt.Sprintf("frame %d", tc.wantLast); err != nil || string(data) != want {
+				t.Errorf("ready.png = %q, err = %v; want %q", data, err, want)
 			}
 		})
 	}
