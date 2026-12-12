@@ -164,9 +164,13 @@ const cpuManagerLabel = "cpumanager"
 // cheaper than a VM that sits in Scheduling, or a 20-minute bootc build whose
 // final VM never starts.
 func CheckDedicatedCPUs(node string) error {
-	r := getPackageRunner()
+	return Kube{}.CheckDedicatedCPUs(node)
+}
+
+// CheckDedicatedCPUs is the context-bound form of the package-level helper.
+func (k Kube) CheckDedicatedCPUs(node string) error {
 	if node != "" {
-		out, err := r.Run("kubectl", "get", "node", node, "-o", "jsonpath={.metadata.labels."+cpuManagerLabel+"}")
+		out, err := k.runPkg("kubectl", "get", "node", node, "-o", "jsonpath={.metadata.labels."+cpuManagerLabel+"}")
 		if err != nil {
 			return fmt.Errorf("--dedicated-cpus: cannot read node %s: %s", node, commandOutputOrErr(out, err))
 		}
@@ -175,7 +179,7 @@ func CheckDedicatedCPUs(node string) error {
 		}
 		return nil
 	}
-	out, err := r.Run("kubectl", "get", "nodes", "-o", "json")
+	out, err := k.runPkg("kubectl", "get", "nodes", "-o", "json")
 	if err != nil {
 		return fmt.Errorf("--dedicated-cpus: cannot list nodes: %s", commandOutputOrErr(out, err))
 	}

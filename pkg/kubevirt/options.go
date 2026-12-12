@@ -113,7 +113,7 @@ func (c *Client) SetVMOptions(name string, opts VMOptions) error {
 		}
 	}
 
-	return Apply(m)
+	return c.kube().Apply(m)
 }
 
 // applyBootOrder sets/clears "bootOrder" on each device in list (a

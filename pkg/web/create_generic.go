@@ -68,7 +68,8 @@ func createGenericInContext(req createRequest, ns, context string) error {
 		StorageClass:   req.StorageClass,
 	}
 	done := taskBegin(req.user, "create", ns+"/"+req.Name)
-	password, err := kubevirt.CreateVMInContext(opts, context)
+	k := kubevirt.InContext(context)
+	password, err := k.CreateVM(opts)
 	if err != nil {
 		done(err)
 		return err
@@ -83,7 +84,7 @@ func createGenericInContext(req createRequest, ns, context string) error {
 	// minute on transient RBAC flakes, which must not block the create response.
 	go func() {
 		dp := taskBegin(req.user, "tailnet expose", ns+"/"+req.Name)
-		dp(kubevirt.WithContext(context, func() error { return kubevirt.ApplyProxy(req.Name, ns, kubevirt.ConsolePorts) }))
+		dp(k.ApplyProxy(req.Name, ns, kubevirt.ConsolePorts))
 	}()
 	return nil
 }

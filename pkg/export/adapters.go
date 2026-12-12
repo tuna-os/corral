@@ -4,10 +4,12 @@ import (
 	"archive/tar"
 	"context"
 	"encoding/json"
+	"encoding/xml"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"github.com/tuna-os/corral/pkg/incus"
@@ -58,7 +60,7 @@ func (k KubeVirt) Export(ctx context.Context, req Request, progress ProgressFunc
 			return Result{}, err
 		}
 		progress.report("converting to qcow2", 0, 0)
-		if out, err := runner.Run(qemuImg(), "convert", "-O", "qcow2", "-c", raw, req.Dest); err != nil {
+		if out, err := runner.Run(qemuImg(), "convert", "-f", "raw", "-O", "qcow2", "-c", raw, req.Dest); err != nil {
 			return Result{}, fmt.Errorf("qemu-img convert: %s", commandError(out, err))
 		}
 	} else if _, err := client.Export(req.Ref.Name, "", req.Dest); err != nil {
@@ -107,7 +109,7 @@ func (q QEMU) Export(ctx context.Context, req Request, progress ProgressFunc) (R
 	// qemu-img reports no incremental progress, but it can say how large the
 	// uncompressed disk is — enough for a caller to show a meaningful total
 	// rather than a spinner with no scale.
-	progress.report("converting disk", 0, virtualSize(disk))
+	progress.report("converting disk", 0, virtualSize(disk, ""))
 	args := []string{"convert", "-O", "qcow2", "-c", disk, req.Dest}
 	if format == RawGz {
 		// qemu-img has no gzip output, so raw first and compress after.
@@ -181,6 +183,10 @@ func (l Libvirt) Export(ctx context.Context, req Request, progress ProgressFunc)
 	if err != nil {
 		return Result{}, err
 	}
+	diskFormat, err := l.diskFormat(req.Ref, disk)
+	if err != nil {
+		return Result{}, err
+	}
 	consistency := snapshot.Offline
 	if out, err := l.virsh(req.Ref, "domstate", req.Ref.Name); err == nil &&
 		strings.Contains(strings.ToLower(string(out)), "running") {
@@ -194,14 +200,14 @@ func (l Libvirt) Export(ctx context.Context, req Request, progress ProgressFunc)
 		return Result{}, err
 	}
 
-	progress.report("converting disk", 0, virtualSize(disk))
+	progress.report("converting disk", 0, virtualSize(disk, diskFormat))
 	target := "qcow2"
 	out := req.Dest
 	if format == RawGz {
 		target, out = "raw", req.Dest+".raw"
 		defer os.Remove(out)
 	}
-	args := []string{"convert", "-O", target}
+	args := []string{"convert", "-f", diskFormat, "-O", target}
 	if target == "qcow2" {
 		args = append(args, "-c")
 	}
@@ -235,6 +241,44 @@ func (l Libvirt) diskPath(ref types.InstanceRef) (string, error) {
 	return "", unsupported("libvirt",
 		fmt.Sprintf("%s has no file-backed disk to export", ref.Name),
 		"network- or volume-backed disks must be exported through their storage system")
+}
+
+// diskFormatPattern is what an image format name in a domain XML may look
+// like. The name becomes an argument of qemu-img.
+var diskFormatPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
+
+// diskFormat returns the image format libvirt runs the disk at path with: the
+// type of its <driver> element in the domain XML. qemu-img must get it with
+// -f. Without -f it takes the format from the first bytes of the file, and
+// the guest wrote those bytes when the disk is raw: a qcow2 header there can
+// name a file of this host as its backing file, and the export would hold
+// that file's content.
+func (l Libvirt) diskFormat(ref types.InstanceRef, path string) (string, error) {
+	out, err := l.virsh(ref, "dumpxml", ref.Name)
+	if err != nil {
+		return "", fmt.Errorf("virsh dumpxml: %s", commandError(out, err))
+	}
+	var domain struct {
+		Disks []struct {
+			Driver struct {
+				Type string `xml:"type,attr"`
+			} `xml:"driver"`
+			Source struct {
+				File string `xml:"file,attr"`
+			} `xml:"source"`
+		} `xml:"devices>disk"`
+	}
+	if err := xml.Unmarshal(out, &domain); err != nil {
+		return "", fmt.Errorf("virsh dumpxml: %w", err)
+	}
+	for _, disk := range domain.Disks {
+		if disk.Source.File == path && diskFormatPattern.MatchString(disk.Driver.Type) {
+			return disk.Driver.Type, nil
+		}
+	}
+	return "", unsupported("libvirt",
+		fmt.Sprintf("the domain XML of %s does not name the image format of %s", ref.Name, path),
+		"set the type of the disk's <driver> element in the domain XML")
 }
 
 // isRemoteURI reports whether a libvirt URI names another host, whose disk
@@ -341,8 +385,8 @@ func (i Incus) exportDisk(ctx context.Context, req Request, remote string, consi
 		return Result{}, err
 	}
 
-	progress.report("converting disk", 0, virtualSize(raw))
-	if out, err := runner.Run(qemuImg(), "convert", "-O", "qcow2", "-c", raw, req.Dest); err != nil {
+	progress.report("converting disk", 0, virtualSize(raw, "raw"))
+	if out, err := runner.Run(qemuImg(), "convert", "-f", "raw", "-O", "qcow2", "-c", raw, req.Dest); err != nil {
 		return Result{}, fmt.Errorf("qemu-img convert: %s", commandError(out, err))
 	}
 	return finish(req.Dest, Qcow2, consistency)
@@ -498,8 +542,8 @@ func (p PVE) Export(ctx context.Context, req Request, progress ProgressFunc) (Re
 		defer os.Remove(dest)
 	}
 
-	progress.report("converting disk", 0, virtualSize(raw))
-	args := []string{"convert", "-O", target}
+	progress.report("converting disk", 0, virtualSize(raw, "raw"))
+	args := []string{"convert", "-f", "raw", "-O", target}
 	if target == "qcow2" {
 		args = append(args, "-c")
 	}
@@ -636,8 +680,14 @@ type diskInfo struct {
 }
 
 // virtualSize reports a disk's uncompressed size, or 0 when qemu-img won't say.
-func virtualSize(path string) int64 {
-	out, err := runner.Run(qemuImg(), "info", "--output=json", path)
+// format names the image format when the caller knows it, so qemu-img does
+// not guess it from the file's content.
+func virtualSize(path, format string) int64 {
+	args := []string{"info", "--output=json"}
+	if format != "" {
+		args = append(args, "-f", format)
+	}
+	out, err := runner.Run(qemuImg(), append(args, path)...)
 	if err != nil {
 		return 0
 	}
@@ -807,7 +857,7 @@ func (v VSphere) Export(ctx context.Context, req Request, progress ProgressFunc)
 		return Result{}, err
 	}
 
-	progress.report("converting disk", 0, virtualSize(vmdk))
+	progress.report("converting disk", 0, virtualSize(vmdk, ""))
 	if format == RawGz {
 		raw := req.Dest + ".raw"
 		defer func() { _ = os.Remove(raw) }()

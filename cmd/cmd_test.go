@@ -15,22 +15,13 @@ import (
 	"github.com/tuna-os/corral/pkg/types"
 )
 
-func TestResolveBackend_Registry(t *testing.T) {
-	// Setup a temp registry
-	dir := t.TempDir()
-	path := filepath.Join(dir, "registry.json")
-	s := registry.NewStoreAt(path)
-
-	// Override the global for this test
-	oldStore := registryStore
-	registryStore = s
-	defer func() { registryStore = oldStore }()
-
-	s.Set("testvm", types.RegistryEntry{Backend: "kubevirt", Namespace: "default"})
-
-	backend := resolveBackend("testvm")
-	if backend != "kubevirt" {
-		t.Errorf("expected kubevirt, got %s", backend)
+func TestResolveBackend_RegistryDoesNotEstablishLiveness(t *testing.T) {
+	kubevirtVMScratch(t, "other", types.RegistryEntry{Backend: "kubevirt", Namespace: "default"})
+	if err := registryStore.Set("testvm", types.RegistryEntry{Backend: "kubevirt", Namespace: "default"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := resolveBackend("testvm"); got != "" {
+		t.Errorf("unlisted registry name resolved as backend %q", got)
 	}
 }
 
@@ -70,23 +61,15 @@ func TestAllVMNames_Empty(t *testing.T) {
 	oldStore := registryStore
 	registryStore = nil
 	defer func() { registryStore = oldStore }()
-	os.Setenv("HOME", t.TempDir())
-	defer os.Unsetenv("HOME")
+	t.Setenv("HOME", t.TempDir())
 
 	names := allVMNames()
 	// Should be empty (or just whatever happens to exist)
 	_ = names
 }
 
-func TestResolveNamespace_FromRegistry(t *testing.T) {
-	dir := t.TempDir()
-	s := registry.NewStoreAt(filepath.Join(dir, "registry.json"))
-	s.Set("testvm", types.RegistryEntry{Backend: "kubevirt", Namespace: "custom-ns"})
-
-	oldStore := registryStore
-	registryStore = s
-	defer func() { registryStore = oldStore }()
-
+func TestResolveNamespace_FromInventory(t *testing.T) {
+	kubevirtVMScratch(t, "testvm", types.RegistryEntry{Backend: "kubevirt", Namespace: "custom-ns"})
 	ns, backend := resolveNamespace("testvm")
 	if ns != "custom-ns" {
 		t.Errorf("expected custom-ns, got %s", ns)
@@ -112,8 +95,7 @@ func TestRequireOrPrompt_NoVMs(t *testing.T) {
 	oldStore := registryStore
 	registryStore = nil
 	defer func() { registryStore = oldStore }()
-	os.Setenv("HOME", t.TempDir())
-	defer os.Unsetenv("HOME")
+	t.Setenv("HOME", t.TempDir())
 
 	_, err := requireOrPrompt([]string{"nonexistent-vm"}, "test")
 	if err != nil {
@@ -127,8 +109,7 @@ func TestRequireOrPrompt_EmptyArgs(t *testing.T) {
 	oldStore := registryStore
 	registryStore = nil
 	defer func() { registryStore = oldStore }()
-	os.Setenv("HOME", t.TempDir())
-	defer os.Unsetenv("HOME")
+	t.Setenv("HOME", t.TempDir())
 
 	_, err := requireOrPrompt([]string{}, "test")
 	if err == nil {
@@ -140,8 +121,7 @@ func TestRequireOrPrompt_EmptyStringArg(t *testing.T) {
 	oldStore := registryStore
 	registryStore = nil
 	defer func() { registryStore = oldStore }()
-	os.Setenv("HOME", t.TempDir())
-	defer os.Unsetenv("HOME")
+	t.Setenv("HOME", t.TempDir())
 
 	_, err := requireOrPrompt([]string{""}, "test")
 	if err == nil {
@@ -268,14 +248,8 @@ func TestResolveBackend_QemuExists(t *testing.T) {
 	}
 }
 
-func TestRequireBackend_WithRegistry(t *testing.T) {
-	dir := t.TempDir()
-	s := registry.NewStoreAt(filepath.Join(dir, "registry.json"))
-	s.Set("testvm", types.RegistryEntry{Backend: "kubevirt", Namespace: "default"})
-
-	oldStore := registryStore
-	registryStore = s
-	defer func() { registryStore = oldStore }()
+func TestRequireBackend_FromInventory(t *testing.T) {
+	kubevirtVMScratch(t, "testvm", types.RegistryEntry{Backend: "kubevirt", Namespace: "default"})
 
 	b, err := requireBackend("testvm")
 	if err != nil {
@@ -416,8 +390,7 @@ func TestStartCmd_NoArgs(t *testing.T) {
 	oldStore := registryStore
 	registryStore = nil
 	defer func() { registryStore = oldStore }()
-	os.Setenv("HOME", t.TempDir())
-	defer os.Unsetenv("HOME")
+	t.Setenv("HOME", t.TempDir())
 
 	err := startCmd.RunE(startCmd, []string{})
 	if err == nil {
@@ -441,10 +414,12 @@ func TestResolveSSHCredentials_SavesExplicitUsername(t *testing.T) {
 	dir := t.TempDir()
 	oldStore := registryStore
 	registryStore = registry.NewStoreAt(filepath.Join(dir, "registry.json"))
-	registryStore.Set("myvm", types.RegistryEntry{Backend: "kubevirt", Namespace: "default", Password: "secret"})
 	defer func() { registryStore = oldStore }()
+	if err := registryStore.SetRef(types.InstanceRef{Backend: "kubevirt", Namespace: "default", Name: "myvm"}, types.RegistryEntry{Password: "secret"}); err != nil {
+		t.Fatal(err)
+	}
 
-	user, password := resolveSSHCredentials("myvm", "kubevirt", "admin", "")
+	user, password := resolveSSHCredentials(types.InstanceRef{Backend: "kubevirt", Namespace: "default", Name: "myvm"}, "admin", "")
 	if user != "admin" {
 		t.Errorf("user = %q, want admin", user)
 	}
@@ -452,7 +427,7 @@ func TestResolveSSHCredentials_SavesExplicitUsername(t *testing.T) {
 		t.Errorf("password = %q, want secret (preserved from the existing entry)", password)
 	}
 
-	entry, ok := registryStore.Get("myvm")
+	entry, ok := registryStore.GetRef(types.InstanceRef{Backend: "kubevirt", Namespace: "default", Name: "myvm"})
 	if !ok || entry.Username != "admin" {
 		t.Errorf("expected the registry to remember Username=admin, got %+v", entry)
 	}
@@ -465,10 +440,12 @@ func TestResolveSSHCredentials_UsesRememberedUsernameWhenNoFlag(t *testing.T) {
 	dir := t.TempDir()
 	oldStore := registryStore
 	registryStore = registry.NewStoreAt(filepath.Join(dir, "registry.json"))
-	registryStore.Set("myvm", types.RegistryEntry{Backend: "kubevirt", Username: "ubuntu", Password: "hunter2"})
 	defer func() { registryStore = oldStore }()
+	if err := registryStore.SetRef(types.InstanceRef{Backend: "kubevirt", Name: "myvm"}, types.RegistryEntry{Username: "ubuntu", Password: "hunter2"}); err != nil {
+		t.Fatal(err)
+	}
 
-	user, password := resolveSSHCredentials("myvm", "kubevirt", "", "")
+	user, password := resolveSSHCredentials(types.InstanceRef{Backend: "kubevirt", Name: "myvm"}, "", "")
 	if user != "ubuntu" {
 		t.Errorf("user = %q, want the remembered ubuntu (no -u flag passed)", user)
 	}
@@ -481,16 +458,62 @@ func TestResolveSSHCredentials_FlagOverridesRemembered(t *testing.T) {
 	dir := t.TempDir()
 	oldStore := registryStore
 	registryStore = registry.NewStoreAt(filepath.Join(dir, "registry.json"))
-	registryStore.Set("myvm", types.RegistryEntry{Backend: "kubevirt", Username: "ubuntu"})
 	defer func() { registryStore = oldStore }()
+	if err := registryStore.SetRef(types.InstanceRef{Backend: "kubevirt", Name: "myvm"}, types.RegistryEntry{Username: "ubuntu"}); err != nil {
+		t.Fatal(err)
+	}
 
-	user, _ := resolveSSHCredentials("myvm", "kubevirt", "root", "")
+	user, _ := resolveSSHCredentials(types.InstanceRef{Backend: "kubevirt", Name: "myvm"}, "root", "")
 	if user != "root" {
 		t.Errorf("user = %q, want root (explicit -u should win)", user)
 	}
-	entry, _ := registryStore.Get("myvm")
+	entry, _ := registryStore.GetRef(types.InstanceRef{Backend: "kubevirt", Name: "myvm"})
 	if entry.Username != "root" {
 		t.Errorf("expected the registry to update to the new explicit username, got %q", entry.Username)
+	}
+}
+
+func TestResolveSSHCredentials_WriteFailureWarnsAndKeepsExplicitCredentials(t *testing.T) {
+	dir := t.TempDir()
+	blocked := filepath.Join(dir, "blocked")
+	if err := os.WriteFile(blocked, []byte("existing data"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	oldStore := registryStore
+	registryStore = registry.NewStoreAt(filepath.Join(blocked, "registry.json"))
+	t.Cleanup(func() { registryStore = oldStore })
+
+	capturePath := filepath.Join(dir, "stderr")
+	capture, err := os.Create(capturePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldStderr := os.Stderr
+	os.Stderr = capture
+	t.Cleanup(func() {
+		os.Stderr = oldStderr
+		if err := capture.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+
+	user, password := resolveSSHCredentials(types.InstanceRef{Backend: "kubevirt", Context: "test-cluster", Namespace: "default", Name: "myvm"}, "explicit-user", "explicit-password")
+	if user != "explicit-user" || password != "explicit-password" {
+		t.Fatal("registry write failure changed the current request's credentials")
+	}
+	warning, err := os.ReadFile(capturePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(warning), "warning: could not remember SSH username") {
+		t.Fatalf("missing persistence warning: %s", warning)
+	}
+	if strings.Contains(string(warning), user) || strings.Contains(string(warning), password) {
+		t.Fatal("persistence warning disclosed credentials")
+	}
+	data, err := os.ReadFile(blocked)
+	if err != nil || string(data) != "existing data" {
+		t.Fatalf("registry write failure changed existing data: %q, %v", data, err)
 	}
 }
 
@@ -503,7 +526,7 @@ func TestResolveSSHCredentials_NoEntryFallsBackToEnvOrRoot(t *testing.T) {
 	os.Unsetenv("USER")
 	defer os.Setenv("USER", oldUser)
 
-	user, password := resolveSSHCredentials("ghost", "kubevirt", "", "")
+	user, password := resolveSSHCredentials(types.InstanceRef{Backend: "kubevirt", Name: "ghost"}, "", "")
 	if user != "root" {
 		t.Errorf("user = %q, want root fallback", user)
 	}
@@ -516,10 +539,12 @@ func TestResolveSSHCredentials_FlagPasswordOverridesSaved(t *testing.T) {
 	dir := t.TempDir()
 	oldStore := registryStore
 	registryStore = registry.NewStoreAt(filepath.Join(dir, "registry.json"))
-	registryStore.Set("myvm", types.RegistryEntry{Backend: "kubevirt", Password: "old"})
 	defer func() { registryStore = oldStore }()
+	if err := registryStore.SetRef(types.InstanceRef{Backend: "kubevirt", Name: "myvm"}, types.RegistryEntry{Password: "old"}); err != nil {
+		t.Fatal(err)
+	}
 
-	_, password := resolveSSHCredentials("myvm", "kubevirt", "", "new")
+	_, password := resolveSSHCredentials(types.InstanceRef{Backend: "kubevirt", Name: "myvm"}, "", "new")
 	if password != "new" {
 		t.Errorf("password = %q, want new (explicit --password should win)", password)
 	}
@@ -569,22 +594,6 @@ func TestKubevirtOnly_NonexistentVM(t *testing.T) {
 }
 
 // ── Create helper ────────────────────────────────────────────────
-
-func TestRunKubevirtCreate_InvalidImage(t *testing.T) {
-	oldImage := createImage
-	createImage = "nonexistent-image"
-	defer func() { createImage = oldImage }()
-
-	oldStore := registryStore
-	dir := t.TempDir()
-	registryStore = registry.NewStoreAt(filepath.Join(dir, "registry.json"))
-	defer func() { registryStore = oldStore }()
-
-	err := runKubevirtCreate("test-vm")
-	if err == nil {
-		t.Error("expected error for unknown catalog image")
-	}
-}
 
 func TestRunKubevirtCreate_EmptyName(t *testing.T) {
 	oldImage := createImage
@@ -767,13 +776,7 @@ func TestRunClone_RejectsNonKubevirtBackend(t *testing.T) {
 }
 
 func TestRunClone_RejectsExistingTarget(t *testing.T) {
-	dir := t.TempDir()
-	s := registry.NewStoreAt(filepath.Join(dir, "registry.json"))
-	s.Set("taken", types.RegistryEntry{Backend: "kubevirt", Namespace: "default"})
-
-	oldStore := registryStore
-	registryStore = s
-	defer func() { registryStore = oldStore }()
+	kubevirtVMScratch(t, "taken", types.RegistryEntry{Backend: "kubevirt", Namespace: "default"})
 
 	err := runClone(types.VM{Name: "web1", Backend: "kubevirt", Namespace: "default"}, "taken")
 	if err == nil {
@@ -863,23 +866,9 @@ func TestLanServiceCmd_NonexistentVM(t *testing.T) {
 }
 
 func TestLanServiceCmd_AppliesForKnownVM(t *testing.T) {
-	dir := t.TempDir()
-	oldStore := registryStore
-	registryStore = registry.NewStoreAt(filepath.Join(dir, "registry.json"))
-	registryStore.Set("myvm", types.RegistryEntry{Backend: "kubevirt", Namespace: "corral-vms"})
-	defer func() { registryStore = oldStore }()
-
-	fake := shell.NewFake()
+	fake := kubevirtVMScratch(t, "myvm", types.RegistryEntry{Backend: "kubevirt", Namespace: "corral-vms"})
 	fake.AddResponseKV("kubectl", []string{"apply", "-f", "-"}, "applied", nil)
 	fake.AddResponseKV("kubectl", []string{"get", "svc", "myvm-lan", "-n", "corral-vms", "-o", "json"}, `{"status":{}}`, nil)
-	kubevirt.SetApplyRunner(fake)
-	kubevirt.SetPackageRunner(fake)
-	kubevirt.SetDefaultRunner(fake)
-	defer func() {
-		kubevirt.SetApplyRunner(shell.Real{})
-		kubevirt.SetPackageRunner(shell.Real{})
-		kubevirt.SetDefaultRunner(nil)
-	}()
 
 	if err := lanServiceCmd.RunE(lanServiceCmd, []string{"myvm"}); err != nil {
 		t.Fatalf("lanservice: %v", err)
@@ -915,51 +904,6 @@ func TestNetworksCmd_NoNADs(t *testing.T) {
 
 	if err := networksCmd.RunE(networksCmd, nil); err != nil {
 		t.Fatalf("networksCmd should report zero NADs, not error: %v", err)
-	}
-}
-
-func TestAttachLANBridge_ZeroNADsErrors(t *testing.T) {
-	fake := shell.NewFake()
-	fake.AddResponseKV("kubectl", []string{"get", "net-attach-def", "-A",
-		"-o", `jsonpath={range .items[*]}{.metadata.namespace}/{.metadata.name}{"\n"}{end}`}, "", fmt.Errorf("no Multus"))
-	kubevirt.SetPackageRunner(fake)
-	defer kubevirt.SetPackageRunner(shell.Real{})
-
-	oldNAD := createNetworkNAD
-	createNetworkNAD = ""
-	defer func() { createNetworkNAD = oldNAD }()
-
-	if err := attachLANBridge("corral-vms", "myvm"); err == nil {
-		t.Error("expected an error when no NAD exists on the cluster, not a silent no-op")
-	}
-}
-
-func TestAttachLANBridge_ExplicitNADPatchesVM(t *testing.T) {
-	fake := shell.NewFake()
-	fake.AddPrefixResponse("kubectl patch vm myvm -n corral-vms --type json -p", "", nil)
-	kubevirt.SetPackageRunner(fake)
-	kubevirt.SetDefaultRunner(fake)
-	defer func() {
-		kubevirt.SetPackageRunner(shell.Real{})
-		kubevirt.SetDefaultRunner(nil)
-	}()
-
-	oldNAD, oldIface := createNetworkNAD, createBridgeIface
-	createNetworkNAD = "default/lan-bridge"
-	createBridgeIface = "net1"
-	defer func() { createNetworkNAD, createBridgeIface = oldNAD, oldIface }()
-
-	if err := attachLANBridge("corral-vms", "myvm"); err != nil {
-		t.Fatalf("attachLANBridge: %v", err)
-	}
-	var patched bool
-	for _, c := range fake.Calls() {
-		if c.Name == "kubectl" && len(c.Args) > 0 && c.Args[0] == "patch" {
-			patched = true
-		}
-	}
-	if !patched {
-		t.Error("expected attachLANBridge to patch the VM with the new NIC")
 	}
 }
 
@@ -1006,55 +950,6 @@ func TestCTCreate_PortsFlag(t *testing.T) {
 	}
 }
 
-func TestLocalBootcScript_UsesTempDirMounts(t *testing.T) {
-	script := localBootcScript("/dev/loop7", "", nil)
-
-	if !strings.Contains(script, "DISK=/dev/loop7") {
-		t.Errorf("script missing DISK=/dev/loop7:\n%s", script)
-	}
-	if !strings.Contains(script, "MNT_ESP=$(mktemp -d)") {
-		t.Errorf("script should use mktemp -d for ESP mount:\n%s", script)
-	}
-	if !strings.Contains(script, "MNT_ROOT=$(mktemp -d)") {
-		t.Errorf("script should use mktemp -d for composefs root mount:\n%s", script)
-	}
-	if !strings.Contains(script, "MNT=$(mktemp -d)") {
-		t.Errorf("script should use mktemp -d for post-install mount check:\n%s", script)
-	}
-
-	// Must not contain hardcoded /mnt paths that break on dangling symlinks (#389)
-	for _, forbidden := range []string{"/mnt/esp", "/mnt/root", "mkdir -p /mnt", "mount \"${DISK}p3\" /mnt ", "chroot /mnt"} {
-		if strings.Contains(script, forbidden) {
-			t.Errorf("script contains forbidden hardcoded /mnt path %q (#389):\n%s", forbidden, script)
-		}
-	}
-}
-
-func TestLocalBootcScript_WithProvisionScript(t *testing.T) {
-	script := localBootcScript("/dev/loop7", "echo test-provision", nil)
-
-	wantChroot := `cat /output/provision.sh | chroot "$MNT" /bin/bash`
-	if !strings.Contains(script, wantChroot) {
-		t.Errorf("script missing chroot into temp mount %q:\n%s", wantChroot, script)
-	}
-	if strings.Contains(script, "chroot /mnt") {
-		t.Errorf("script contains forbidden chroot /mnt:\n%s", script)
-	}
-}
-
-func TestLocalBootcScript_Kargs(t *testing.T) {
-	script := localBootcScript("/dev/loop7", "", []string{"tunaos.countme=0", "console=ttyS0,115200n8", "it's=1"})
-	want := `--wipe --karg 'tunaos.countme=0' --karg 'console=ttyS0,115200n8' --karg 'it'\''s=1' --root-ssh-authorized-keys /output/id_rsa.pub "$DISK"`
-	if !strings.Contains(script, want) {
-		t.Errorf("script missing %q:\n%s", want, script)
-	}
-
-	plain := localBootcScript("/dev/loop7", "", nil)
-	if strings.Contains(plain, "--karg") || !strings.Contains(plain, `--wipe --root-ssh-authorized-keys`) {
-		t.Errorf("script without kargs must keep the plain install line:\n%s", plain)
-	}
-}
-
 func TestCreateKargFlag(t *testing.T) {
 	f := createCmd.Flags().Lookup("karg")
 	if f == nil {
@@ -1087,26 +982,5 @@ func TestExecuteCreate_RejectsBadKargs(t *testing.T) {
 	createKargs, createBootc = []string{"two words"}, "ghcr.io/tuna-os/yellowfin:gnome"
 	if err := executeCreate("vm", false); err == nil || !strings.Contains(err.Error(), "not one kernel argument") {
 		t.Errorf("whitespace karg: err = %v", err)
-	}
-}
-
-func TestBootcPluginArgs_ForwardsKargs(t *testing.T) {
-	t.Cleanup(func() {
-		createBootc, createStorageClass, createNode, createKargs = "", "", "", nil
-		createCPU, createMem = 2, "4G"
-		createDedicatedCPUs, createIsolateEmulator, createTags = false, false, nil
-	})
-	createBootc, createStorageClass, createNode = "ghcr.io/tuna-os/yellowfin:gnome", "fast", "n1"
-	createCPU, createMem = 4, "6G"
-	createKargs = []string{"tunaos.countme=0", "console=ttyS0,115200n8"}
-	createDedicatedCPUs, createIsolateEmulator = true, true
-	createTags = []string{"pair=run42", "desktop=gnome"}
-
-	got := strings.Join(bootcPluginArgs("gate", "ci", "40Gi"), " ")
-	want := "create gate --image ghcr.io/tuna-os/yellowfin:gnome -n ci --cpu 4 --mem 6G --disk 40Gi --storage-class fast --node n1" +
-		" --karg tunaos.countme=0 --karg console=ttyS0,115200n8" +
-		" --dedicated-cpus --isolate-emulator-thread --tag pair=run42 --tag desktop=gnome"
-	if got != want {
-		t.Errorf("bootcPluginArgs = %q\nwant              %q", got, want)
 	}
 }

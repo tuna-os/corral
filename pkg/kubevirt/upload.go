@@ -3,6 +3,8 @@ package kubevirt
 import (
 	"io"
 	"os/exec"
+
+	"github.com/tuna-os/corral/pkg/shell"
 )
 
 // UploadDataVolume uploads a local disk image (already staged on this
@@ -20,6 +22,14 @@ import (
 // traffic (the tailnet + K8s RBAC are the actual auth boundary, not TLS
 // chain validation here).
 func UploadDataVolume(name, namespace, imagePath, size, storageClass string, progress io.Writer) error {
+	return UploadDataVolumeTo("", name, namespace, imagePath, size, storageClass, progress)
+}
+
+// UploadDataVolumeTo is UploadDataVolume for one kubeconfig context. An empty
+// context means the one Corral selected (CORRAL_KUBE_CONTEXT), as for every
+// other kubectl and virtctl call: an upload that goes to the kubeconfig's
+// current context puts the disk in one cluster and its VM in another.
+func UploadDataVolumeTo(context, name, namespace, imagePath, size, storageClass string, progress io.Writer) error {
 	if namespace == "" {
 		namespace = DefaultNamespace
 	}
@@ -33,8 +43,17 @@ func UploadDataVolume(name, namespace, imagePath, size, storageClass string, pro
 	if storageClass != "" {
 		args = append(args, "--storage-class", storageClass)
 	}
-	cmd := exec.Command(virtctl, args...)
+	cmd := uploadCommand(context, virtctl, args...)
 	cmd.Stdout = progress
 	cmd.Stderr = progress
 	return cmd.Run()
+}
+
+// uploadCommand builds the virtctl call. It is not a Runner call because the
+// upload reports progress as it goes, so the context is bound here.
+func uploadCommand(context, virtctl string, args ...string) *exec.Cmd {
+	if context != "" {
+		return shell.CommandForContext(context, virtctl, args...)
+	}
+	return shell.Command(virtctl, args...)
 }

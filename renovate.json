@@ -1,7 +1,43 @@
 {
   "$schema": "https://docs.renovatebot.com/renovate-schema.json",
   "extends": [
-    "local>tuna-os/.github",
-    "helpers:pinGitHubActionDigests"
+    "local>tuna-os/.github"
+  ],
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Track curated default containerdisk release tags",
+      "managerFilePatterns": ["/^pkg\\/catalog\\/catalog\\.go$/"],
+      "matchStrings": [
+        "// renovate: datasource=(?<datasource>docker) depName=(?<depName>quay\\.io/containerdisks/[a-z0-9-]+)\\s+[A-Za-z][A-Za-z0-9]*\\s*=\\s*\"(?<currentValue>[0-9]+(?:\\.[0-9]+)?)\""
+      ],
+      "versioningTemplate": "regex:^(?<major>\\d+)(?:\\.(?<minor>\\d+))?$"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "Catalog changes require review; tags are not digests",
+      "matchManagers": ["custom.regex"],
+      "matchPackageNames": ["quay.io/containerdisks/**"],
+      "automerge": false,
+      "pinDigests": false
+    },
+    {
+      "description": "Ubuntu's default is an even-year April LTS release",
+      "matchManagers": ["custom.regex"],
+      "matchPackageNames": ["quay.io/containerdisks/ubuntu"],
+      "allowedVersions": "/^[0-9]*[02468]\\.04$/"
+    },
+    {
+      "description": "CI and the release build install exactly the Go version the go directive names, so the directive follows Go releases",
+      "matchDatasources": ["golang-version"],
+      "rangeStrategy": "bump"
+    },
+    {
+      "description": "A new Go minor changes the language version; a person reviews it",
+      "matchDatasources": ["golang-version"],
+      "matchUpdateTypes": ["minor"],
+      "automerge": false
+    }
   ]
 }

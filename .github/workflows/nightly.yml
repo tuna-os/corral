@@ -23,9 +23,11 @@ jobs:
   fuzz:
     runs-on: ubuntu-26.04
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
 
-      - uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7
+      - uses: actions/setup-go@v7.1.0
         with:
           go-version-file: go.mod
 
@@ -54,7 +56,7 @@ jobs:
 
       # A crasher is written to testdata/fuzz/<target>/ next to the test. It is
       # the reproduction, so it has to leave the runner.
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      - uses: actions/upload-artifact@v7.0.2
         if: failure()
         with:
           name: fuzz-crashers
@@ -68,7 +70,9 @@ jobs:
     # because a red X for "no lab configured" teaches people to ignore red Xs.
     runs-on: ubuntu-26.04
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Check the lab is configured
         id: lab
@@ -82,10 +86,10 @@ jobs:
             echo "configured=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7
+      - uses: actions/setup-node@v7.2.0
         if: steps.lab.outputs.configured == 'true'
         with:
-          node-version: 24
+          node-version: 26
 
       - name: Install Playwright
         if: steps.lab.outputs.configured == 'true'
@@ -102,7 +106,7 @@ jobs:
           CORRAL_NS: ${{ vars.CORRAL_E2E_NAMESPACE || 'corral-e2e' }}
         run: npx playwright test --grep "@live-only" --reporter=line
 
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+      - uses: actions/upload-artifact@v7.0.2
         if: failure() && steps.lab.outputs.configured == 'true'
         with:
           name: live-e2e-artifacts
@@ -111,3 +115,29 @@ jobs:
           # there is no report directory to collect.
           path: e2e/test-results/
           if-no-files-found: ignore
+
+  govulncheck:
+    # Known-vulnerability scan of the module's dependencies and the Go standard
+    # library, reporting only vulnerabilities the code can reach. Both tag
+    # sets, as the build has two (plain and -tags bootc). Installed from source
+    # rather than through the marketplace action: the binary must be built with
+    # a Go at least as new as go.mod's directive, and this way the toolchain
+    # already set up above is the one used. Nightly (#708) so a new advisory in
+    # a transitive dependency surfaces without waiting for a push.
+    runs-on: ubuntu-26.04
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+
+      - name: Install govulncheck
+        run: go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
+
+      - name: Vulnerability scan
+        run: |
+          govulncheck ./...
+          govulncheck -tags bootc ./...

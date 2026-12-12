@@ -76,7 +76,8 @@ type ContextConfig struct {
 type ProxmoxContextConfig struct {
 	// Token is a PVE API token, "USER@REALM!TOKENID=UUID".
 	Token string `yaml:"token,omitempty" json:"-"`
-	// Fingerprint pins the server certificate (SHA-256 hex). Self-signed certs
+	// Fingerprint pins the server's own (leaf) certificate, not a CA, as a
+	// SHA-256 hex digest; the host must be https. Self-signed certs
 	// are the norm on PVE, and pinning trusts one specifically rather than
 	// trusting anything presented.
 	Fingerprint string `yaml:"fingerprint,omitempty" json:"fingerprint,omitempty"`
@@ -92,7 +93,8 @@ type ProxmoxContextConfig struct {
 type VsphereContextConfig struct {
 	// Username is the vSphere user, e.g. "administrator@vsphere.local".
 	Username string `yaml:"username,omitempty" json:"username,omitempty"`
-	// Fingerprint pins the server certificate (SHA-256 hex). Self-signed
+	// Fingerprint pins the server's own (leaf) certificate, not a CA, as a
+	// SHA-256 hex digest; the host must be https. Self-signed
 	// certs are common on vCenter, and pinning trusts one specifically
 	// rather than trusting anything presented.
 	Fingerprint string `yaml:"fingerprint,omitempty" json:"fingerprint,omitempty"`
@@ -105,7 +107,8 @@ type VsphereContextConfig struct {
 type XenContextConfig struct {
 	// Username is the XenAPI user, usually "root".
 	Username string `yaml:"username,omitempty" json:"username,omitempty"`
-	// Fingerprint pins the server certificate (SHA-256 hex). Self-signed
+	// Fingerprint pins the server's own (leaf) certificate, not a CA, as a
+	// SHA-256 hex digest; the host must be https. Self-signed
 	// certs are the norm on XenServer, and pinning trusts one specifically
 	// rather than trusting anything presented.
 	Fingerprint string `yaml:"fingerprint,omitempty" json:"fingerprint,omitempty"`
@@ -118,7 +121,8 @@ type XenContextConfig struct {
 type NutanixContextConfig struct {
 	// Username is the Prism Central user, usually "admin".
 	Username string `yaml:"username,omitempty" json:"username,omitempty"`
-	// Fingerprint pins the server certificate (SHA-256 hex). Self-signed
+	// Fingerprint pins the server's own (leaf) certificate, not a CA, as a
+	// SHA-256 hex digest; the host must be https. Self-signed
 	// certs are the norm on Prism Central, and pinning trusts one
 	// specifically rather than trusting anything presented.
 	Fingerprint string `yaml:"fingerprint,omitempty" json:"fingerprint,omitempty"`
@@ -161,7 +165,7 @@ func Contexts() []ContextConfig {
 	// ubiquitous client default, so those require opt-in below.
 	if cfg.Kubevirt.Context != "" || cfg.Default.Backend == "kubevirt" ||
 		os.Getenv("CORRAL_KUBE_CONTEXT") != "" || forceKubevirt.Load() || KubeconfigPresent() {
-		legacy = append(legacy, ContextConfig{Name: "kubevirt", Backend: "kubevirt", Context: cfg.Kubevirt.Context})
+		legacy = append(legacy, ContextConfig{Name: "kubevirt", Backend: "kubevirt", Context: KubeContext()})
 	}
 	if cfg.Incus.Remote != "" || cfg.Default.Backend == "incus" || os.Getenv("CORRAL_INCUS_REMOTE") != "" {
 		legacy = append(legacy, ContextConfig{Name: "incus", Backend: "incus", Context: IncusRemote()})
@@ -520,21 +524,37 @@ type TailscaleConfig struct {
 
 // ConfigDir returns the directory containing config.yaml.
 // If XDG_CONFIG_HOME is set, it returns $XDG_CONFIG_HOME/corral.
-// Otherwise it defaults to ~/.config/corral.
+// Otherwise it defaults to ~/.config/corral. It returns "" when the home
+// directory is unknown; LocateConfigDir reports why.
 func ConfigDir() string {
+	dir, _ := LocateConfigDir()
+	return dir
+}
+
+// LocateConfigDir is ConfigDir with the failure reported. There is no
+// fallback when XDG_CONFIG_HOME is unset and the home directory is unknown:
+// the only other place is the shared temp directory, where another local
+// user can create the directory first and choose the configuration Corral
+// reads.
+func LocateConfigDir() (string, error) {
 	if d := os.Getenv("XDG_CONFIG_HOME"); d != "" {
-		return filepath.Join(d, "corral")
+		return filepath.Join(d, "corral"), nil
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
-		home = os.TempDir()
+		return "", fmt.Errorf("locate the config directory: %w; set XDG_CONFIG_HOME to name one", err)
 	}
-	return filepath.Join(home, ".config", "corral")
+	return filepath.Join(home, ".config", "corral"), nil
 }
 
-// DefaultPath returns the default config file path.
+// DefaultPath returns the default config file path, or "" when ConfigDir
+// does.
 func DefaultPath() string {
-	return filepath.Join(ConfigDir(), "config.yaml")
+	dir := ConfigDir()
+	if dir == "" {
+		return ""
+	}
+	return filepath.Join(dir, "config.yaml")
 }
 
 // Load reads the config file from path. Returns empty config if file doesn't

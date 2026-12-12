@@ -72,6 +72,11 @@ func planFor(r *http.Request, body moveRequest) (move.Plan, types.VM, error) {
 	if err != nil {
 		return move.Plan{}, types.VM{}, err
 	}
+	// The destination's name and namespace reach the command lines that
+	// create it (virtctl image-upload, incus launch, kubectl create ns).
+	if optionValue(body.Name, body.ToNamespace) {
+		return move.Plan{}, types.VM{}, errOptionValue
+	}
 	vm, err := moveResolver(r, ref)
 	if err != nil {
 		return move.Plan{}, types.VM{}, err

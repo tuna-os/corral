@@ -2,15 +2,18 @@ package vdi
 
 import (
 	"encoding/json"
+	"errors"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/tuna-os/corral/pkg/shell"
 )
 
 // Characterization tests for the #226 claim primitive (per-member Lease).
 // They pin the observable contract that CT-backed pools (#230) reuse:
-// first-writer-wins creation, idempotent re-claim by the holder, and
-// resource-versioned takeover of an expired claim only.
+// first-writer-wins creation, idempotent re-claim by the holder, and a
+// resource-versioned renewal of an expired claim by its holder only.
 
 const leaseGetArgs = "get lease corral-vdi-devpool-1 -n corral-vms -o json"
 
@@ -87,10 +90,30 @@ func TestAcquireLease_SameHolderIsIdempotent(t *testing.T) {
 	}
 }
 
-func TestAcquireLease_ExpiredIsReplacedWithResourceVersion(t *testing.T) {
+// An expired claim still protects the member. Nothing stopped or recreated
+// it, so it still holds the session and the disks of the identity that
+// claimed it. Only a release ends the claim.
+func TestAcquireLease_ExpiredClaimOfAnotherIdentityIsNotTakenOver(t *testing.T) {
 	fake := withFake(t)
 	fake.AddResponseKV("kubectl", []string{"create", "-f", "-"}, "", &fakeErr{"AlreadyExists"})
 	fake.AddResponse("kubectl "+leaseGetArgs, leaseJSON("bob", "2000-01-01T00:00:00Z", "7"), nil)
+	fake.AddResponseKV("kubectl", []string{"replace", "-f", "-"}, "", nil)
+
+	ok, err := acquireLease("corral-vms", "devpool", "devpool-1", "alice")
+	if err != nil || ok {
+		t.Fatalf("acquireLease = %v, %v; want false, nil", ok, err)
+	}
+	for _, c := range fake.Calls() {
+		if c.Args[0] == "replace" {
+			t.Fatalf("an expired claim of another identity must not be replaced: %+v", c)
+		}
+	}
+}
+
+func TestAcquireLease_HolderRenewsItsExpiredClaimWithResourceVersion(t *testing.T) {
+	fake := withFake(t)
+	fake.AddResponseKV("kubectl", []string{"create", "-f", "-"}, "", &fakeErr{"AlreadyExists"})
+	fake.AddResponse("kubectl "+leaseGetArgs, leaseJSON("alice", "2000-01-01T00:00:00Z", "7"), nil)
 	fake.AddResponseKV("kubectl", []string{"replace", "-f", "-"}, "", nil)
 
 	ok, err := acquireLease("corral-vms", "devpool", "devpool-1", "alice")
@@ -110,14 +133,45 @@ func TestAcquireLease_ExpiredIsReplacedWithResourceVersion(t *testing.T) {
 		t.Fatal("expected the expired lease to be replaced")
 	}
 	if replaced.Metadata.ResourceVersion != "7" || replaced.Spec.HolderIdentity != "alice" {
-		t.Errorf("takeover must be a compare-and-swap on resourceVersion 7 for alice, got %+v", replaced)
+		t.Errorf("renewal must be a compare-and-swap on resourceVersion 7 for alice, got %+v", replaced)
+	}
+	if len(replaced.Metadata.Annotations) != 0 {
+		t.Errorf("a renewal of a Lease with no golden mark must write no annotation, got %+v", replaced.Metadata.Annotations)
+	}
+}
+
+// A release that failed after it began to recreate an ephemeral member
+// leaves the golden VM on the Lease. A renewal must keep it: the new clone
+// has no ephemeral mark, so the Lease is all that says to recreate it.
+func TestAcquireLease_RenewalKeepsTheGoldenMark(t *testing.T) {
+	fake := withFake(t)
+	fake.AddResponseKV("kubectl", []string{"create", "-f", "-"}, "", &fakeErr{"AlreadyExists"})
+	fake.AddResponse("kubectl "+leaseGetArgs, `{"metadata":{"name":"corral-vdi-devpool-1","resourceVersion":"7",`+
+		`"annotations":{"`+annoGolden+`":"golden","corral.dev/vdi-disconnected-at":"2000-01-01T00:00:00Z"}},`+
+		`"spec":{"holderIdentity":"alice","renewTime":"2000-01-01T00:00:00Z","leaseDurationSeconds":3600}}`, nil)
+	fake.AddResponseKV("kubectl", []string{"replace", "-f", "-"}, "", nil)
+
+	ok, err := acquireLease("corral-vms", "devpool", "devpool-1", "alice")
+	if err != nil || !ok {
+		t.Fatalf("acquireLease = %v, %v; want true, nil", ok, err)
+	}
+	var replaced lease
+	for _, c := range fake.Calls() {
+		if c.Args[0] == "replace" {
+			if err := json.Unmarshal([]byte(c.Stdin), &replaced); err != nil {
+				t.Fatalf("replace manifest is not JSON: %v", err)
+			}
+		}
+	}
+	if got := replaced.Metadata.Annotations; len(got) != 1 || got[annoGolden] != "golden" {
+		t.Errorf("the renewed Lease must carry the golden mark and nothing else, got %+v", got)
 	}
 }
 
 func TestAcquireLease_ReplaceConflictLoses(t *testing.T) {
 	fake := withFake(t)
 	fake.AddResponseKV("kubectl", []string{"create", "-f", "-"}, "", &fakeErr{"AlreadyExists"})
-	fake.AddResponse("kubectl "+leaseGetArgs, leaseJSON("bob", "2000-01-01T00:00:00Z", "7"), nil)
+	fake.AddResponse("kubectl "+leaseGetArgs, leaseJSON("alice", "2000-01-01T00:00:00Z", "7"), nil)
 	fake.AddResponseKV("kubectl", []string{"replace", "-f", "-"}, "", &fakeErr{"Conflict"})
 
 	ok, err := acquireLease("corral-vms", "devpool", "devpool-1", "alice")
@@ -179,7 +233,9 @@ func TestClaim_LegacyLabelOnlyAssignmentIsNotStolen(t *testing.T) {
 	}
 }
 
-func TestClaim_ExpiredLeaseIsRecovered(t *testing.T) {
+// bob's desktop still runs when his claim expires. A claim by alice must not
+// get it: she would hold the console of a VM with bob's session and disks.
+func TestClaim_ExpiredClaimOfAnotherIdentityIsNotHandedOver(t *testing.T) {
 	fake := withFake(t)
 	fake.AddResponseKV("kubectl", []string{"get", "vm", "-n", "corral-vms", "-o", "json", "-l", labelPool + "=devpool"}, `{"items":[
 		{"metadata":{"name":"devpool-1","namespace":"corral-vms","labels":{"corral.dev/vdi-pool":"devpool","corral.dev/vdi-assigned-to":"bob"}},"status":{"printableStatus":"Running"}}
@@ -191,8 +247,126 @@ func TestClaim_ExpiredLeaseIsRecovered(t *testing.T) {
 	fake.AddPrefixResponse("kubectl annotate vm devpool-1 -n corral-vms "+annoClaimedAt+"=", "", nil)
 
 	got, err := Claim("corral-vms", "devpool", "alice")
+	if !errors.Is(err, ErrPoolExhausted) || got != "" {
+		t.Fatalf("Claim = %q, %v; want no member and ErrPoolExhausted", got, err)
+	}
+	for _, c := range fake.Calls() {
+		if c.Args[0] == "create" || c.Args[0] == "replace" || c.Args[0] == "label" || c.Args[0] == "annotate" {
+			t.Fatalf("claim changed a member that bob holds: %+v", c)
+		}
+	}
+}
+
+// leaseByMember answers `kubectl create` and `kubectl get lease` from the
+// Leases that exist, so a pool can have a held member and a free one. The
+// plain fake matches on the command line only, and every create has the
+// same one.
+type leaseByMember struct {
+	*shell.Fake
+	held map[string]string // Lease name -> its JSON
+}
+
+func (r leaseByMember) Run(name string, args ...string) ([]byte, error) {
+	if len(args) > 2 && args[0] == "get" && args[1] == "lease" {
+		if l, ok := r.held[args[2]]; ok {
+			return []byte(l), nil
+		}
+		return nil, &fakeErr{"NotFound"}
+	}
+	return r.Fake.Run(name, args...)
+}
+
+func (r leaseByMember) RunStdin(stdin, name string, args ...string) ([]byte, error) {
+	if len(args) > 0 && args[0] == "create" {
+		var l lease
+		if err := json.Unmarshal([]byte(stdin), &l); err != nil {
+			return nil, err
+		}
+		if _, ok := r.held[l.Metadata.Name]; ok {
+			_, _ = r.Fake.RunStdin(stdin, name, args...) // record the call
+			return nil, &fakeErr{"AlreadyExists"}
+		}
+	}
+	return r.Fake.RunStdin(stdin, name, args...)
+}
+
+// A pool with a free member must give that one. On the old code alice got
+// devpool-1, the first member in the list, with bob's session in it.
+func TestClaim_AFreeMemberIsGivenNotAnExpiredClaim(t *testing.T) {
+	fake := withFake(t)
+	SetRunner(leaseByMember{Fake: fake, held: map[string]string{
+		leaseName("devpool-1"): leaseJSON("bob", "2000-01-01T00:00:00Z", "7"),
+	}})
+	fake.AddResponseKV("kubectl", []string{"get", "vm", "-n", "corral-vms", "-o", "json", "-l", labelPool + "=devpool"}, `{"items":[
+		{"metadata":{"name":"devpool-1","namespace":"corral-vms","labels":{"corral.dev/vdi-pool":"devpool","corral.dev/vdi-assigned-to":"bob"}},"status":{"printableStatus":"Running"}},
+		{"metadata":{"name":"devpool-2","namespace":"corral-vms","labels":{"corral.dev/vdi-pool":"devpool"}},"status":{"printableStatus":"Running"}}
+	]}`, nil)
+	fake.AddResponseKV("kubectl", []string{"create", "-f", "-"}, "", nil)
+	fake.AddResponseKV("kubectl", []string{"replace", "-f", "-"}, "", nil)
+	for _, member := range []string{"devpool-1", "devpool-2"} {
+		fake.AddResponseKV("kubectl", []string{"label", "vm", member, "-n", "corral-vms", labelPool + "=devpool", labelAssignedTo + "=alice", "--overwrite"}, "", nil)
+		fake.AddPrefixResponse("kubectl annotate vm "+member+" -n corral-vms "+annoClaimedAt+"=", "", nil)
+	}
+
+	got, err := Claim("corral-vms", "devpool", "alice")
+	if err != nil || got != "devpool-2" {
+		t.Fatalf("Claim = %q, %v; want the free member devpool-2", got, err)
+	}
+	for _, c := range fake.Calls() {
+		if c.Args[0] == "replace" || strings.Contains(strings.Join(c.Args, " "), "devpool-1") {
+			t.Fatalf("claim touched the member that bob holds: %+v", c)
+		}
+	}
+}
+
+// The same claim, when the member carries no assignment label: a release
+// that failed after it cleared the labels, or a new clone that a failed
+// recreate left. The Lease alone must protect the member.
+func TestClaim_ExpiredClaimProtectsAMemberWithNoLabel(t *testing.T) {
+	fake := withFake(t)
+	fake.AddResponseKV("kubectl", []string{"get", "vm", "-n", "corral-vms", "-o", "json", "-l", labelPool + "=devpool"}, `{"items":[
+		{"metadata":{"name":"devpool-1","namespace":"corral-vms","labels":{"corral.dev/vdi-pool":"devpool"}},"status":{"printableStatus":"Running"}}
+	]}`, nil)
+	fake.AddResponse("kubectl "+leaseGetArgs, leaseJSON("bob", "2000-01-01T00:00:00Z", "7"), nil)
+	fake.AddResponseKV("kubectl", []string{"create", "-f", "-"}, "", &fakeErr{"AlreadyExists"})
+	fake.AddResponseKV("kubectl", []string{"replace", "-f", "-"}, "", nil)
+	fake.AddResponseKV("kubectl", []string{"label", "vm", "devpool-1", "-n", "corral-vms", labelPool + "=devpool", labelAssignedTo + "=alice", "--overwrite"}, "", nil)
+	fake.AddPrefixResponse("kubectl annotate vm devpool-1 -n corral-vms "+annoClaimedAt+"=", "", nil)
+
+	got, err := Claim("corral-vms", "devpool", "alice")
+	if !errors.Is(err, ErrPoolExhausted) || got != "" {
+		t.Fatalf("Claim = %q, %v; want no member and ErrPoolExhausted", got, err)
+	}
+	for _, c := range fake.Calls() {
+		if c.Args[0] == "replace" || c.Args[0] == "label" || c.Args[0] == "annotate" {
+			t.Fatalf("claim changed a member that bob holds: %+v", c)
+		}
+	}
+}
+
+// The holder gets its own desktop back after the claim expired, as the
+// 409 of an expired claim tells it to do.
+func TestClaim_HolderRenewsItsExpiredClaim(t *testing.T) {
+	fake := withFake(t)
+	fake.AddResponseKV("kubectl", []string{"get", "vm", "-n", "corral-vms", "-o", "json", "-l", labelPool + "=devpool"}, `{"items":[
+		{"metadata":{"name":"devpool-1","namespace":"corral-vms","labels":{"corral.dev/vdi-pool":"devpool","corral.dev/vdi-assigned-to":"alice"}},"status":{"printableStatus":"Running"}}
+	]}`, nil)
+	fake.AddResponse("kubectl "+leaseGetArgs, leaseJSON("alice", "2000-01-01T00:00:00Z", "7"), nil)
+	fake.AddResponseKV("kubectl", []string{"create", "-f", "-"}, "", &fakeErr{"AlreadyExists"})
+	fake.AddResponseKV("kubectl", []string{"replace", "-f", "-"}, "", nil)
+	fake.AddResponseKV("kubectl", []string{"label", "vm", "devpool-1", "-n", "corral-vms", labelPool + "=devpool", labelAssignedTo + "=alice", "--overwrite"}, "", nil)
+	fake.AddPrefixResponse("kubectl annotate vm devpool-1 -n corral-vms "+annoClaimedAt+"=", "", nil)
+
+	got, err := Claim("corral-vms", "devpool", "alice")
 	if err != nil || got != "devpool-1" {
 		t.Fatalf("Claim = %q, %v; want devpool-1", got, err)
+	}
+	var renewed bool
+	for _, c := range fake.Calls() {
+		renewed = renewed || c.Args[0] == "replace"
+	}
+	if !renewed {
+		t.Fatal("the holder's claim must be renewed")
 	}
 }
 

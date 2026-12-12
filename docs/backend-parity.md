@@ -8,6 +8,9 @@ it there**. Not every feature every backend has — parity across backends for t
 features Corral has. Where a backend genuinely cannot do a thing, the matrix
 records that with a reason instead of silence.
 
+For the decision not to add an nspawn or NSL backend yet, see the
+[nspawn / NSL evaluation](research/nspawn-nsl-backend.md).
+
 ## How this document is kept honest
 
 The table below is **generated from `pkg/backend.Matrix`**, which is the single
@@ -312,7 +315,7 @@ Three layers, and each one catches what the others cannot:
   native command with the right arguments for each operation. "Does Incus LXC
   work at all" gets its answer here: the tests assert the commands, not the
   daemon's behaviour.
-- **Real-backend e2e** — `.github/workflows/e2e.yml` runs kind with emulated
+- **Real-backend e2e** — the `e2e-kind` job of `.github/workflows/ci.yml` runs kind with emulated
   KubeVirt. `.github/workflows/e2e-incus.yml` runs a real Incus daemon, a real
   libvirt, and local QEMU on one runner. It checks a triple-backend aggregate
   inventory and the snapshot/export/device adapters against the real tools. It
