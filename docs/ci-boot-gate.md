@@ -556,68 +556,71 @@ field notes, not speculation.
 
 ### Publication boundary and evidence receipts
 
-`--artifacts` is operational storage. It contains SSH keys, account access,
-credential-bearing layer inputs, raw guest logs and `result.json`. Keep it
-private. Upload **only `publication/`**, which is created exclusively at the
-end of the existing lifecycle. Use a fresh artifact root for every invocation
-(for Actions, include both `github.run_id` and `github.run_attempt`). Reusing
-an existing publication directory fails with exit 10; it is never swept into
-or overwritten by a new export. Upload consumers must require the current run's
-receipt and successful gate, rather than treating the directory's existence as
-success.
+Keep the `--artifacts` directory private. It contains raw guest logs and
+`result.json`. Corral keeps SSH keys and layer inputs in separate temporary
+directories. Upload only `publication/`. Corral creates it at the end of the
+run and returns exit 10 if it already exists and no earlier step failed.
 
-The allowlist is `receipt.json` and, only when a YAML spec explicitly sets
-`screenshots.publishFinal: true`, `final.png`. That opt-in declares the final
-screen safe for publication: never enable it for a secret-entry checkpoint.
-Intermediate frames, videos, raw logs, recipes, configuration, SSH state and
-disks are excluded. Opaque text is sanitized by omission, including guest
-output, commands, image references, account names and error messages. The
-receipt retains fixed assertion reasons, numbered guest checks, the first
-failure's exit code and warnings that detailed diagnostics remain local.
-Capture publication is limited to 16 MiB, 16 million decoded pixels; receipts
-to 256 KiB and 256 guest checks. The exporter uses rooted filesystem access,
-exclusive files and no recursive copies. Capture paths must be regular files
-inside the exclusive capture directory; symlinks and escapes fail validation.
+Use a new artifact directory for each run. In GitHub Actions, include both
+`github.run_id` and `github.run_attempt` in its path. Before you accept a
+run as successful, check its exit code and its own receipt. The directory
+alone does not show success.
 
-`corral.vmtest.evidence/v1` is a local adapter to the visual checkpoint
-acceptance vocabulary in **tuna-os/tunaOS#3475 (2026-10-29 extension)**. That
-owner has not published a finalized visual receipt schema or canonical corpus;
-this identifier does not assert compatibility with a future shared schema.
-Changes to this local shape require a new version or an additive compatible
-field and updated fixtures (`go test ./pkg/vmtest`). No shared library or
-second runner is introduced. Product state, branding and behavioral assertions
-remain the responsibility of product adapters.
+Corral exports `receipt.json`. It exports `final.png` only if you set
+`screenshots.publishFinal: true` in the YAML spec. Set this option only if
+the final screen is safe to share. Never use it at a checkpoint with secrets.
 
-The receipt records source revision (explicitly `unknown` for unstamped test
-binaries), harness/schema/environment versions, a random invocation identity,
-its attempt and boot identity, original resolved OCI digest, the actual tested
-image's immutable local ID, modification counts, assertion outcomes, capture
-hash and capture-call timestamps, warnings and cleanup disposition. Each CLI
-invocation is one attempt and one boot; rerunning creates a new invocation.
-Images are inspected locally and the disk build receives the immutable tested
-ID. Missing original provenance is explicitly `unknown`. All runs are
-conservatively **modified-canary** evidence, even without an OCI layer: the
-harness injects an SSH key and serial-console kernel arguments. None qualifies
-an untouched shipped-image claim.
+Corral does not export other frames, videos, logs, recipes, configuration,
+SSH data or disks. It leaves out guest output, commands, image references,
+account names and error text from the receipt. The receipt gives reasons for outcomes,
+numbered guest checks and the exit code of the first failure. It also tells
+you if local diagnostics include warnings.
 
-Required paint succeeds only after the current capture call returns a readable,
-bounded, nonblank PNG from its new directory. Metadata supplied by the transport
-is not a substitute for decoding the captured bytes. Missing/error, empty,
-unreadable, blank, stale and wrong-run captures fail with exit 9 and a specific
-paint assertion reason. Optional unavailable capture is `unsupported` with a
-reason and `required: false`; an unattempted capture is `not-run`. A nonblank
-frame establishes paint only, not desktop readiness or product correctness.
-The receipt hashes the same byte snapshot used for validation and publication.
-Fresh directory ownership and timestamps bind transport output to the capture
-call; hashes are integrity checks, not producer authentication or an in-guest
-boot-ID attestation. File timestamp checks allow filesystem rounding within a
-second; the exclusive capture directory supplies the run boundary.
+The limits are 16 MiB and 16 million pixels per capture, 256 KiB per
+receipt and 256 guest checks. Corral creates new files under the export
+directory and does not copy directory trees. It accepts only regular files
+inside the capture directory. It rejects symlinks and paths outside it.
 
-Finalization follows frame-recorder shutdown and the existing VM cleanup
-policy. Failed/early runs may intentionally retain the VM for diagnosis;
-`cleanup` distinguishes not-created, retained-on-failure, kept, deleted and
-failed. Required evidence or receipt failures cannot turn an earlier failure
-into success or overwrite its cause. Exit 10 reports publication/result-write
-failure when no earlier failure already determines the exit code. Unit fixtures
-exercise this boundary without pulling images or starting privileged guests;
-they do not constitute exact-image runtime qualification.
+`corral.vmtest.evidence/v1` uses terms from the visual checkpoints in
+**tuna-os/tunaOS#3475 (2026-10-29 extension)**. It does not claim compatibility
+with a future shared schema. To change the format, use a new version or add
+a compatible field. Update the fixtures and run `go test ./pkg/vmtest`.
+Product adapters check the product's state, brand and behavior.
+
+The receipt gives the revision of the source or `unknown` for unstamped
+test binaries. It gives versions for the harness, schema and environment.
+Each call has a random ID, one try and one boot. A new call gets a new ID.
+
+Corral inspects the images locally and uses the immutable ID to build the disk.
+The receipt gives that ID, the OCI digest of the base or `unknown`, the
+number of changes and the outcomes of assertions. It also gives the hash
+and times for the capture, warnings and the outcome of cleanup.
+
+All runs produce **modified-canary** evidence. Even without a new OCI layer,
+the harness adds an SSH key and kernel arguments for the serial console.
+This does not show how an unmodified image boots.
+
+For required paint, the current capture must return a readable, nonblank
+PNG within the size limits from its new directory. Corral decodes the bytes;
+metadata alone does not suffice. If the capture is absent, unreadable,
+blank, too old or from a different run, Corral reports the reason.
+Required paint failures give exit 9 if no earlier assertion failed.
+
+An unavailable optional capture gives `unsupported` with a reason and
+`required: false`. If Corral did not try, it gives `not-run`. A frame that
+is not blank only shows paint. It does not show that the desktop is ready
+or that the product works.
+
+Corral checks, hashes and exports the same bytes. It uses a private directory
+for each capture and accepts timestamps within one second of the call.
+The hash lets you check the bytes, not who made them or which guest boot
+produced them.
+
+Corral stops the frame recorder and applies the VM cleanup policy before
+it exports the receipt. A failed run can leave the VM for diagnosis.
+The `cleanup` field gives `not-created`, `retained-on-failure`, `kept`,
+`deleted` or `failed`.
+
+Corral keeps the first failure as the cause. It uses exit 10 for a result
+or export failure if there is no earlier cause. Unit tests do not pull
+images or start guests. They do not qualify an exact image.
