@@ -82,29 +82,37 @@ func (m *tuiModel) snapshotsCmd(label string, op snapshotOp) tea.Cmd {
 	ref := m.snapshots.ref
 	m.busyWith(label)
 	return func() tea.Msg {
-		adapter, err := snapshot.For(ref)
-		if err != nil {
-			if op != nil {
-				return snapshotsMsg{opErr: err.Error()}
-			}
-			return snapshotsMsg{listErr: err.Error()}
-		}
 		var res snapshotsMsg
-		if op != nil {
-			notice, err := op(adapter, ref)
-			if err != nil {
-				return snapshotsMsg{opErr: err.Error()}
-			}
-			res.notice = notice
-		}
-		snaps, err := adapter.List(ref)
-		if err != nil {
-			res.listErr = err.Error()
-			return res
-		}
-		res.snaps = snaps
+		inSessionContext(func() { res = runSnapshotOp(ref, op) })
 		return res
 	}
+}
+
+// runSnapshotOp runs op (nil only lists) against ref's snapshot adapter, then
+// lists its captures again.
+func runSnapshotOp(ref types.InstanceRef, op snapshotOp) snapshotsMsg {
+	adapter, err := snapshot.For(ref)
+	if err != nil {
+		if op != nil {
+			return snapshotsMsg{opErr: err.Error()}
+		}
+		return snapshotsMsg{listErr: err.Error()}
+	}
+	var res snapshotsMsg
+	if op != nil {
+		notice, err := op(adapter, ref)
+		if err != nil {
+			return snapshotsMsg{opErr: err.Error()}
+		}
+		res.notice = notice
+	}
+	snaps, err := adapter.List(ref)
+	if err != nil {
+		res.listErr = err.Error()
+		return res
+	}
+	res.snaps = snaps
+	return res
 }
 
 // apply shows a snapshotsCmd result.
@@ -349,7 +357,11 @@ type eventsMsg struct{ state eventsState }
 func (m *tuiModel) eventsCmd() tea.Cmd {
 	vm := m.selected
 	m.busyWith("Loading events")
-	return func() tea.Msg { return eventsMsg{state: loadEvents(vm)} }
+	return func() tea.Msg {
+		var state eventsState
+		inSessionContext(func() { state = loadEvents(vm) })
+		return eventsMsg{state: state}
+	}
 }
 
 // loadEvents fetches recent events for vm and its virt-launcher pod.
