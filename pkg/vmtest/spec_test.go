@@ -4,6 +4,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/tuna-os/corral/pkg/image/build"
 )
 
 // The whole spec, in the shape a CI job would actually write it.
@@ -122,7 +124,7 @@ func TestWithDefaults(t *testing.T) {
 	if spec.Timeout.Duration() != DefaultTimeout || spec.SSHUser != DefaultSSHUser {
 		t.Errorf("timeout/user = %s/%s", spec.Timeout.Duration(), spec.SSHUser)
 	}
-	if spec.Artifacts != DefaultArtifactDir || spec.LayerEngine != EngineAuto {
+	if spec.Artifacts != DefaultArtifactDir || spec.LayerEngine != build.EngineAuto {
 		t.Errorf("artifacts/engine = %s/%s", spec.Artifacts, spec.LayerEngine)
 	}
 	if spec.Screenshots.Interval.Duration() != DefaultFrameInterval {

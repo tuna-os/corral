@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/tuna-os/corral/pkg/bootc"
+	"github.com/tuna-os/corral/pkg/image/build"
 	"github.com/tuna-os/corral/pkg/qemu"
 	"github.com/tuna-os/corral/pkg/registry"
 	"github.com/tuna-os/corral/pkg/types"
@@ -290,7 +291,7 @@ func Preflight(spec *Spec) (notes []string, err error) {
 }
 
 // buildAndImport turns the image into this VM's disk.
-func buildAndImport(spec *Spec, layered Layered, keys Keypair, progress func(string)) error {
+func buildAndImport(spec *Spec, layered build.Layered, keys Keypair, progress func(string)) error {
 	builder := bootc.LocalBuilder{Sudo: spec.Sudo}
 	workDir := filepath.Join(qemu.VMHome(), "cache", "vmtest")
 	dest := filepath.Join(workDir, spec.Name+".raw")

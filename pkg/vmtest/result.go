@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/tuna-os/corral/pkg/image/build"
 	"github.com/tuna-os/corral/pkg/qemu"
 )
 
@@ -44,10 +45,10 @@ const (
 
 // Result is the whole run, written to result.json.
 type Result struct {
-	Name    string  `json:"name"`
-	Image   string  `json:"image"`
-	Layer   Layered `json:"layer"`
-	Backend string  `json:"backend"`
+	Name    string        `json:"name"`
+	Image   string        `json:"image"`
+	Layer   build.Layered `json:"layer"`
+	Backend string        `json:"backend"`
 
 	Started  time.Time `json:"started"`
 	Finished time.Time `json:"finished"`

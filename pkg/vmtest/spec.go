@@ -41,6 +41,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tuna-os/corral/pkg/image/build"
 	"gopkg.in/yaml.v3"
 )
 
@@ -298,7 +299,7 @@ func (s *Spec) WithDefaults() {
 		s.Screenshots.Interval = Duration(DefaultFrameInterval)
 	}
 	if s.LayerEngine == "" {
-		s.LayerEngine = EngineAuto
+		s.LayerEngine = build.EngineAuto
 	}
 }
 
@@ -358,7 +359,7 @@ func (s *Spec) Validate() error {
 		}
 	}
 	switch s.LayerEngine {
-	case EngineAuto, EngineRemora, EngineBuiltin:
+	case build.EngineAuto, build.EngineRemora, build.EngineBuiltin:
 	default:
 		problems = append(problems, fmt.Sprintf("layerEngine %q is not one of auto, remora, builtin", s.LayerEngine))
 	}
@@ -414,9 +415,7 @@ func (s *Spec) scriptsFor(image bool) []string {
 // needsLayer reports whether anything asked for would change the image. When
 // nothing does, the image under test is booted exactly as published.
 func (s *Spec) needsLayer() bool {
-	return len(s.Users) > 0 || s.RootPassword != "" || len(s.Packages) > 0 ||
-		len(s.ExtraRun) > 0 || len(s.Files) > 0 ||
-		len(s.imageScripts()) > 0 || len(s.bootScripts()) > 0
+	return build.NeedsLayer(s.layerConfig())
 }
 
 // normalizeSize turns Lima's sizes into the ones pkg/qemu and bootc use:

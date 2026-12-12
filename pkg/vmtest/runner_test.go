@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/tuna-os/corral/pkg/fleet"
+	"github.com/tuna-os/corral/pkg/image/build"
 	"github.com/tuna-os/corral/pkg/qemu"
 	"github.com/tuna-os/corral/pkg/registry"
 	"github.com/tuna-os/corral/pkg/types"
@@ -55,12 +56,12 @@ func (f *fakeHost) Keypair(dir string) (Keypair, error) {
 	f.keyDir = dir
 	return Keypair{PrivatePath: "/keys/id", PublicKey: "ssh-ed25519 AAAA"}, f.keyErr
 }
-func (f *fakeHost) Layer(spec *Spec, _, dir string, _ func(string)) (Layered, error) {
+func (f *fakeHost) Layer(spec *Spec, _, dir string, _ func(string)) (build.Layered, error) {
 	f.call("layer")
 	f.layerDir = dir
-	return Layered{Image: spec.Bootc, Base: spec.Bootc, Derived: f.derived, ContextDir: dir}, f.layerErr
+	return build.Layered{Image: spec.Bootc, Base: spec.Bootc, Derived: f.derived, ContextDir: dir}, f.layerErr
 }
-func (f *fakeHost) BuildAndImport(*Spec, Layered, Keypair, func(string)) error {
+func (f *fakeHost) BuildAndImport(*Spec, build.Layered, Keypair, func(string)) error {
 	f.call("import")
 	return f.importErr
 }
