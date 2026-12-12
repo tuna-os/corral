@@ -549,7 +549,7 @@ that matter in practice:
 | `vmtest` exits 7 | the first-boot hook failed. Its own output is in `result.json` under `hook.log`, and on the console between the `CORRAL_POSTBOOT_FAIL` and `CORRAL_VM_READY` markers |
 | `vmtest` exits 7 and the console shows the hook starting and nothing after | the hook waits for something that waits for the hook. `systemctl is-system-running --wait` is the usual one. Assert a unit's state instead of waiting for the boot |
 | `vmtest` exits 9 | required capture was missing, invalid, stale or blank. The paint assertion gives the reason; local captures are under `capture-*/` |
-| `vmtest` exits 10 | result or publication could not be written; require a fresh artifact root and inspect local diagnostics |
+| `vmtest` exits 10 | result or publication could not be written. Make sure `publication` in the artifact root is a directory or absent, and inspect local diagnostics |
 
 Every row above was hit for real while gating TunaOS images — this table is
 field notes, not speculation.
@@ -559,7 +559,8 @@ field notes, not speculation.
 Keep the `--artifacts` directory private. It contains raw guest logs and
 `result.json`. Corral keeps SSH keys and layer inputs in separate temporary
 directories. Upload only `publication/`. Corral creates it at the end of the
-run and returns exit 10 if it already exists and no earlier step failed.
+run and removes an old `publication/` directory first. A symlink or a file
+at that path gives exit 10 when no earlier step failed.
 
 Use a new artifact directory for each run. In GitHub Actions, include both
 `github.run_id` and `github.run_attempt` in its path. Before you accept a

@@ -5,9 +5,11 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"image/png"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -254,7 +256,20 @@ func exportEvidence(dir string, spec *Spec, result *Result) error {
 		return err
 	}
 	defer func() { _ = root.Close() }()
-	// Exclusive publication directory: never retain files from an older export.
+	// Fresh publication directory: never retain files from an older export.
+	// A stale directory from an earlier run into the same artifacts root is
+	// removed inside the root, so nested links are unlinked, never followed.
+	// Anything else at that name, including a symlink, is rejected.
+	if info, err := root.Lstat("publication"); err == nil {
+		if !info.IsDir() {
+			return fmt.Errorf("publication path is not a directory")
+		}
+		if err := root.RemoveAll("publication"); err != nil {
+			return err
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
 	if err := root.Mkdir("publication", 0o755); err != nil {
 		return err
 	}

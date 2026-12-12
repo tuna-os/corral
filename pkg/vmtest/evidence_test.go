@@ -167,11 +167,49 @@ func TestOptionalCaptureAndPublicationBoundary(t *testing.T) {
 	}
 }
 
+func TestEvidenceRerunReplacesStalePublication(t *testing.T) {
+	dir := t.TempDir()
+	outside := t.TempDir()
+	stale := filepath.Join(dir, "publication")
+	if err := os.Mkdir(stale, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stale, "final.png"), []byte("stale"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	keep := filepath.Join(outside, "keep")
+	if err := os.WriteFile(keep, []byte("keep"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// A link inside the stale tree must be unlinked, not followed.
+	if err := os.Symlink(outside, filepath.Join(stale, "escape")); err != nil {
+		t.Fatal(err)
+	}
+	for run := 1; run <= 2; run++ {
+		host := &fakeHost{readyBy: readyBySSH, now: time.Now()}
+		result, err := host.runner().Run(&Spec{Name: "fixture", Bootc: "fixture", Artifacts: dir}, nil)
+		if err != nil || result.ExitCode != ExitOK {
+			t.Fatalf("run %d into a reused artifacts directory: exit %d, error %v", run, result.ExitCode, err)
+		}
+		entries, err := os.ReadDir(stale)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 1 || entries[0].Name() != "receipt.json" {
+			t.Fatalf("run %d kept stale exports: %v", run, entries)
+		}
+	}
+	if _, err := os.Stat(keep); err != nil {
+		t.Fatalf("stale cleanup followed a link out of the artifacts root: %v", err)
+	}
+}
+
 func TestEvidenceFailureAndFirstFailure(t *testing.T) {
 	for _, failed := range []bool{false, true} {
 		t.Run(map[bool]string{false: "passed-run", true: "failed-run"}[failed], func(t *testing.T) {
 			dir := t.TempDir()
-			if err := os.Mkdir(filepath.Join(dir, "publication"), 0o755); err != nil {
+			// A non-directory at the publication path cannot be replaced safely.
+			if err := os.WriteFile(filepath.Join(dir, "publication"), nil, 0o644); err != nil {
 				t.Fatal(err)
 			}
 			host := &fakeHost{readyBy: readyBySSH, now: time.Now()}
@@ -195,10 +233,11 @@ func TestEvidenceFailureAndFirstFailure(t *testing.T) {
 
 func TestResultUpdateFailurePreservesFirstFailure(t *testing.T) {
 	dir := t.TempDir()
-	for _, name := range []string{ResultFile, "publication"} {
-		if err := os.Mkdir(filepath.Join(dir, name), 0o755); err != nil {
-			t.Fatal(err)
-		}
+	if err := os.Mkdir(filepath.Join(dir, ResultFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "publication"), nil, 0o644); err != nil {
+		t.Fatal(err)
 	}
 	first := errors.New("preflight failed")
 	host := &fakeHost{preflightErr: first, now: time.Now()}
