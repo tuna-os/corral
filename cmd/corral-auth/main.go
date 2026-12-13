@@ -132,18 +132,19 @@ func (g *gateway) isRevoked(sid string) bool {
 type failures struct {
 	mu    sync.Mutex
 	count map[string]int
+	ones  int // keys at exactly one failure: the only ones a full table may drop
 	reset time.Time
 }
 
 const (
 	failureLimit  = 10
 	failureWindow = 5 * time.Minute
-	failureKeys   = 10000 // beyond this many distinct keys in a window, new keys are refused
+	failureKeys   = 10000 // bound on tracked keys; a full table drops a key with one failure
 )
 
 func (f *failures) rollLocked() {
 	if now := time.Now(); f.count == nil || now.After(f.reset) {
-		f.count, f.reset = map[string]int{}, now.Add(failureWindow)
+		f.count, f.ones, f.reset = map[string]int{}, 0, now.Add(failureWindow)
 	}
 }
 
@@ -152,16 +153,50 @@ func (f *failures) blocked(key string) bool {
 	defer f.mu.Unlock()
 	f.rollLocked()
 	n, seen := f.count[key]
-	return n >= failureLimit || (!seen && len(f.count) >= failureKeys)
+	if !seen && len(f.count) >= failureKeys && f.ones == 0 {
+		// Nothing can be dropped to count this key, so refuse it rather
+		// than let it be guessed uncounted.
+		return true
+	}
+	return n >= failureLimit
 }
 
 func (f *failures) fail(key string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.rollLocked()
-	if _, seen := f.count[key]; seen || len(f.count) < failureKeys {
-		f.count[key]++
+	n, seen := f.count[key]
+	if !seen && len(f.count) >= failureKeys {
+		// Make room by dropping a key with a single failure. A key with more
+		// is never dropped, so a flood of distinct keys cannot reset a
+		// counter that is being guessed; with nothing to drop, blocked
+		// refuses new keys until the window ends.
+		if !f.dropOneLocked(key) {
+			return
+		}
 	}
+	switch n + 1 {
+	case 1:
+		f.ones++
+	case 2:
+		f.ones--
+	}
+	f.count[key] = n + 1
+}
+
+// dropOneLocked removes one key, other than keep, that has a single failure.
+func (f *failures) dropOneLocked(keep string) bool {
+	if f.ones == 0 {
+		return false
+	}
+	for k, n := range f.count {
+		if n == 1 && k != keep {
+			delete(f.count, k)
+			f.ones--
+			return true
+		}
+	}
+	return false
 }
 
 type identityKey struct{}

@@ -458,15 +458,21 @@ func TestEnrollTokenGuessesAreThrottled(t *testing.T) {
 	}
 }
 
-func TestPasskeyCeremonies_AreCapped(t *testing.T) {
+func TestPasskeyCeremonies_CapEvictsOldest(t *testing.T) {
 	p := newPasskeyGateway(t)
 	p.pm.mu.Lock()
 	for range maxCeremonies {
 		p.pm.ceremonies[randomToken()] = passkeyCeremony{Kind: "login", Expires: time.Now().Add(time.Minute)}
 	}
 	p.pm.mu.Unlock()
-	if resp, _ := p.post(t, "/auth/passkey/login/begin", nil, nil); resp.StatusCode != http.StatusTooManyRequests {
-		t.Fatalf("login/begin with the ceremony map full = %d, want 429", resp.StatusCode)
+	if resp, _ := p.post(t, "/auth/passkey/login/begin", nil, nil); resp.StatusCode != http.StatusOK {
+		t.Fatalf("login/begin with the ceremony map full = %d, want 200 (oldest entry evicted)", resp.StatusCode)
+	}
+	p.pm.mu.Lock()
+	n := len(p.pm.ceremonies)
+	p.pm.mu.Unlock()
+	if n > maxCeremonies {
+		t.Fatalf("ceremony map grew past its cap: %d", n)
 	}
 }
 
