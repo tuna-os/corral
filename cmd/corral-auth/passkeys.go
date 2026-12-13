@@ -142,13 +142,19 @@ func (p *passkeyManager) ceremonyFor(c passkeyCeremony, data *wa.SessionData) st
 		}
 	}
 	if len(p.ceremonies) >= maxCeremonies {
-		// Evict the entry closest to expiry rather than refusing the newest.
+		// Make room by dropping the anonymous login ceremony closest to
+		// expiry; anyone can start those. Enrolment ceremonies need a session
+		// or the enrolment token and are never dropped, and with only those
+		// pending the newest is refused.
 		var oldest string
 		var at time.Time
 		for k, v := range p.ceremonies {
-			if oldest == "" || v.Expires.Before(at) {
+			if v.Kind == "login" && v.User == "" && (oldest == "" || v.Expires.Before(at)) {
 				oldest, at = k, v.Expires
 			}
+		}
+		if oldest == "" {
+			return ""
 		}
 		delete(p.ceremonies, oldest)
 	}

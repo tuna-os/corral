@@ -253,10 +253,11 @@ func Create(opts types.CreateOpts) error {
 			return fmt.Errorf("ExistingDisk set but %s is missing: %w", diskPath, err)
 		}
 	case opts.QCOW != "":
-		if err := checkStandaloneImage(qemuImgPath, opts.QCOW); err != nil {
+		format, err := checkStandaloneImage(qemuImgPath, opts.QCOW)
+		if err != nil {
 			return err
 		}
-		if out, err := exec.Command(qemuImgPath, "convert", "-O", "qcow2", opts.QCOW, diskPath).CombinedOutput(); err != nil {
+		if out, err := exec.Command(qemuImgPath, "convert", "-f", format, "-O", "qcow2", opts.QCOW, diskPath).CombinedOutput(); err != nil {
 			return fmt.Errorf("copying template %s: %s: %w", opts.QCOW, string(out), err)
 		}
 		if opts.Disk != "" {
@@ -1043,33 +1044,44 @@ WantedBy=default.target
 `, opts.Name, opts.QemuPath, strings.Join(qemuArgs(opts), " "))
 }
 
+// standaloneFormats are the template formats accepted: raw cannot name
+// another file, and qcow2 is checked for a backing file and a data file.
+// Other formats (vmdk extents, vhdx parents, ...) can point at other files
+// in shapes this check does not read, so they are refused.
+var standaloneFormats = map[string]bool{"qcow2": true, "raw": true}
+
 // checkStandaloneImage refuses an image that points at another file (a backing
-// file or an external data file) before it is converted.
-func checkStandaloneImage(qemuImgPath, image string) error {
+// file or an external data file) before it is converted, and returns its
+// format so the conversion does not probe it again.
+func checkStandaloneImage(qemuImgPath, image string) (string, error) {
 	out, err := exec.Command(qemuImgPath, "info", "--output=json", image).Output()
 	if err != nil {
-		return fmt.Errorf("inspecting template %s: %w", image, err)
+		return "", fmt.Errorf("inspecting template %s: %w", image, err)
 	}
 	return refuseLinkedImage(image, out)
 }
 
-func refuseLinkedImage(image string, info []byte) error {
+func refuseLinkedImage(image string, info []byte) (string, error) {
 	var m map[string]any
 	if err := json.Unmarshal(info, &m); err != nil {
-		return fmt.Errorf("inspecting template %s: %w", image, err)
+		return "", fmt.Errorf("inspecting template %s: %w", image, err)
+	}
+	format, _ := m["format"].(string)
+	if !standaloneFormats[format] {
+		return "", fmt.Errorf("template %s is %q; convert it to qcow2 or raw first", image, format)
 	}
 	if _, ok := m["backing-filename"]; ok {
-		return fmt.Errorf("template %s has a backing file; flatten it first", image)
+		return "", fmt.Errorf("template %s has a backing file; flatten it first", image)
 	}
 	if _, ok := m["full-backing-filename"]; ok {
-		return fmt.Errorf("template %s has a backing file; flatten it first", image)
+		return "", fmt.Errorf("template %s has a backing file; flatten it first", image)
 	}
 	if fs, ok := m["format-specific"].(map[string]any); ok {
 		if d, ok := fs["data"].(map[string]any); ok {
 			if _, ok := d["data-file"]; ok {
-				return fmt.Errorf("template %s has an external data file; flatten it first", image)
+				return "", fmt.Errorf("template %s has an external data file; flatten it first", image)
 			}
 		}
 	}
-	return nil
+	return format, nil
 }
