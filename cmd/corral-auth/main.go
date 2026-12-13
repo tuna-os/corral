@@ -138,7 +138,7 @@ type failures struct {
 const (
 	failureLimit  = 10
 	failureWindow = 5 * time.Minute
-	failureKeys   = 10000 // beyond this many distinct keys in a window, new keys are refused
+	failureKeys   = 10000 // bound on tracked keys; a full table drops an unblocked key
 )
 
 func (f *failures) rollLocked() {
@@ -151,17 +151,25 @@ func (f *failures) blocked(key string) bool {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.rollLocked()
-	n, seen := f.count[key]
-	return n >= failureLimit || (!seen && len(f.count) >= failureKeys)
+	n := f.count[key]
+	return n >= failureLimit
 }
 
 func (f *failures) fail(key string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.rollLocked()
-	if _, seen := f.count[key]; seen || len(f.count) < failureKeys {
-		f.count[key]++
+	if _, seen := f.count[key]; !seen && len(f.count) >= failureKeys {
+		// Make room by dropping one key that is not itself blocked, so a flood
+		// of distinct keys cannot refuse everyone else.
+		for k, n := range f.count {
+			if n < failureLimit {
+				delete(f.count, k)
+				break
+			}
+		}
 	}
+	f.count[key]++
 }
 
 type identityKey struct{}

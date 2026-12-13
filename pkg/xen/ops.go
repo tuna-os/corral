@@ -21,6 +21,7 @@ package xen
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -200,6 +201,11 @@ func (c *Client) Export(ctx context.Context, name string) (io.ReadCloser, error)
 	download := &http.Client{Transport: c.http.Transport}
 	resp, err := download.Do(req)
 	if err != nil {
+		// A *url.Error carries the request URL; keep only the cause.
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err
+		}
 		return nil, fmt.Errorf("xen: export %q: %w", name, err)
 	}
 	if resp.StatusCode != http.StatusOK {

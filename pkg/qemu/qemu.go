@@ -253,6 +253,9 @@ func Create(opts types.CreateOpts) error {
 			return fmt.Errorf("ExistingDisk set but %s is missing: %w", diskPath, err)
 		}
 	case opts.QCOW != "":
+		if err := checkStandaloneImage(qemuImgPath, opts.QCOW); err != nil {
+			return err
+		}
 		if out, err := exec.Command(qemuImgPath, "convert", "-O", "qcow2", opts.QCOW, diskPath).CombinedOutput(); err != nil {
 			return fmt.Errorf("copying template %s: %s: %w", opts.QCOW, string(out), err)
 		}
@@ -1038,4 +1041,35 @@ StandardError=journal
 [Install]
 WantedBy=default.target
 `, opts.Name, opts.QemuPath, strings.Join(qemuArgs(opts), " "))
+}
+
+// checkStandaloneImage refuses an image that points at another file (a backing
+// file or an external data file) before it is converted.
+func checkStandaloneImage(qemuImgPath, image string) error {
+	out, err := exec.Command(qemuImgPath, "info", "--output=json", image).Output()
+	if err != nil {
+		return fmt.Errorf("inspecting template %s: %w", image, err)
+	}
+	return refuseLinkedImage(image, out)
+}
+
+func refuseLinkedImage(image string, info []byte) error {
+	var m map[string]any
+	if err := json.Unmarshal(info, &m); err != nil {
+		return fmt.Errorf("inspecting template %s: %w", image, err)
+	}
+	if _, ok := m["backing-filename"]; ok {
+		return fmt.Errorf("template %s has a backing file; flatten it first", image)
+	}
+	if _, ok := m["full-backing-filename"]; ok {
+		return fmt.Errorf("template %s has a backing file; flatten it first", image)
+	}
+	if fs, ok := m["format-specific"].(map[string]any); ok {
+		if d, ok := fs["data"].(map[string]any); ok {
+			if _, ok := d["data-file"]; ok {
+				return fmt.Errorf("template %s has an external data file; flatten it first", image)
+			}
+		}
+	}
+	return nil
 }

@@ -657,6 +657,7 @@ echo "$@" >> "$(dirname "$0")/qemu-img.log"
 cmd="$1"
 case "$cmd" in
 create) touch "$3" ;;
+info) echo '{"format":"qcow2"}' ;;
 convert) cp "$3" "$4" 2>/dev/null || touch "$4" ;;
 esac
 exit 0

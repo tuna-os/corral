@@ -142,7 +142,15 @@ func (p *passkeyManager) ceremonyFor(c passkeyCeremony, data *wa.SessionData) st
 		}
 	}
 	if len(p.ceremonies) >= maxCeremonies {
-		return ""
+		// Evict the entry closest to expiry rather than refusing the newest.
+		var oldest string
+		var at time.Time
+		for k, v := range p.ceremonies {
+			if oldest == "" || v.Expires.Before(at) {
+				oldest, at = k, v.Expires
+			}
+		}
+		delete(p.ceremonies, oldest)
 	}
 	id := base64.RawURLEncoding.EncodeToString(randomID(24))
 	c.Data, c.Expires = *data, now.Add(5*time.Minute)
