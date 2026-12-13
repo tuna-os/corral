@@ -112,8 +112,11 @@ jobs:
           cat "$GITHUB_OUTPUT"
 
   native-qemu-lifecycle:
-    # Four runners, two of them macOS: the costliest lane, and not a required
-    # check. A PR runs it when the change touches the QEMU backend.
+    # Three runners, one of them macOS: the costliest lane, and not a required
+    # check. A PR runs it when the change touches the QEMU backend. There is no
+    # macos-15-intel leg: Homebrew no longer builds bottles for Intel macOS, so
+    # `brew install qemu` compiles its whole dependency chain and cannot finish
+    # inside the job timeout.
     needs: changes
     if: needs.changes.outputs.qemu == 'true'
     name: Native QEMU lifecycle (${{ matrix.os }} / ${{ matrix.arch }})
@@ -127,8 +130,6 @@ jobs:
             arch: amd64
           - os: ubuntu-24.04-arm
             arch: arm64
-          - os: macos-15-intel
-            arch: amd64
           - os: macos-15
             arch: arm64
     steps:
