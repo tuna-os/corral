@@ -360,10 +360,11 @@ The CLI also creates and starts an empty disk.
 It waits for firmware pixels with `qemu//local/NAME`, then stops and deletes
 the VM. CI keeps the frame and checks that Corral removed its own files.
 
-All four hosts retain the amd64-guest UEFI case.
-The Intel macOS job also runs an empty ARM64 guest with Homebrew firmware.
-It checks QMP's guest architecture, live TCG translation state and attached firmware files.
-Both cases keep runtime and owned-cleanup receipts with the firmware frame.
+All three hosts run the amd64-guest UEFI case.
+This case keeps runtime and owned-cleanup receipts with the firmware frame.
+CI does not run an ARM64 guest with Homebrew firmware.
+That case ran only on macOS on Intel hardware. CI removed that job (#836).
+Homebrew does not supply a built QEMU for Intel macOS, so that job timed out.
 
 These checks qualify backend/CLI behavior, not a Tuna guest or the desktop
 launcher. They do not prove firstboot, login, or a browser session.
