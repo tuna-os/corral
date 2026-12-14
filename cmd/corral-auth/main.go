@@ -139,7 +139,7 @@ type failures struct {
 const (
 	failureLimit  = 10
 	failureWindow = 5 * time.Minute
-	failureKeys   = 10000 // bound on tracked keys; a full table drops a key with one failure
+	failureKeys   = 10000 // bound on tracked keys; a full table drops a key with one failure, once
 )
 
 func (f *failures) rollLocked() {
@@ -174,6 +174,12 @@ func (f *failures) fail(key string) {
 		if !f.dropOneLocked(key) {
 			return
 		}
+		// The key that takes the place may be one that was dropped earlier
+		// in this window, and the table cannot tell. Count it as two, so it
+		// is never dropped itself: a key then loses at most one failure in
+		// a window, however the other keys are arranged around it.
+		f.count[key] = 2
+		return
 	}
 	switch n + 1 {
 	case 1:
