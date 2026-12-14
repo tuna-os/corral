@@ -19,8 +19,37 @@ func TestFailures_FullTableDoesNotLockOutNewKeys(t *testing.T) {
 	if len(f.count) > failureKeys {
 		t.Fatalf("table grew past its bound: %d", len(f.count))
 	}
-	if f.count["fresh-key"] != 1 {
-		t.Fatalf("fresh key not counted: %d", f.count["fresh-key"])
+	if f.count["fresh-key"] == 0 {
+		t.Fatal("fresh key not counted")
+	}
+}
+
+// A key with one failure is the only kind a full table drops, so the keys
+// around it decide whether it is dropped. Whatever they are, one key gets no
+// more than failureLimit guesses in a window.
+func TestFailures_FullTableDoesNotResetAKeyWithOneFailure(t *testing.T) {
+	for name, perKey := range map[string]int{"others failed once": 1, "others failed twice": 2} {
+		f := &failures{}
+		for i := 0; i < failureKeys-1; i++ {
+			for range perKey {
+				f.fail("fill" + strconv.Itoa(i))
+			}
+		}
+		guesses := 0
+		for i := 0; i < 5*failureLimit && !f.blocked("basic|alice"); i++ {
+			f.fail("basic|alice")
+			guesses++
+			f.fail("spare" + strconv.Itoa(i)) // a key not seen before, after each guess
+		}
+		if guesses > failureLimit {
+			t.Errorf("%s: %d guesses went through for one key, want at most %d", name, guesses, failureLimit)
+		}
+		if !f.blocked("basic|alice") {
+			t.Errorf("%s: key not blocked after %d guesses", name, guesses)
+		}
+		if len(f.count) > failureKeys {
+			t.Errorf("%s: table grew past its bound: %d", name, len(f.count))
+		}
 	}
 }
 
