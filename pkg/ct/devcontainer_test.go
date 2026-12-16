@@ -377,3 +377,108 @@ func writeTempConfig(t *testing.T, content string) string {
 	}
 	return path
 }
+
+func TestParseMount_BindUsesHostPath(t *testing.T) {
+	m, err := parseMount("source=/home/me/src,target=/workspace,type=bind")
+	if err != nil {
+		t.Fatalf("parseMount: %v", err)
+	}
+	if m.HostPath != "/home/me/src" || m.PVCName != "" {
+		t.Errorf("bind mount: HostPath=%q PVCName=%q, want HostPath set and PVCName empty", m.HostPath, m.PVCName)
+	}
+	if m.MountPath != "/workspace" {
+		t.Errorf("MountPath = %q, want /workspace", m.MountPath)
+	}
+	if m.Name != "mount-home-me-src" {
+		t.Errorf("Name = %q, want mount-home-me-src", m.Name)
+	}
+}
+
+func TestParseMount_VolumeAndDefaultTypeUsePVC(t *testing.T) {
+	for _, in := range []string{
+		"source=cache,target=/cache,type=volume",
+		"source=cache,target=/cache",
+	} {
+		m, err := parseMount(in)
+		if err != nil {
+			t.Fatalf("parseMount(%q): %v", in, err)
+		}
+		if m.PVCName != "mount-cache" || m.HostPath != "" {
+			t.Errorf("parseMount(%q): PVCName=%q HostPath=%q, want PVCName=mount-cache and no HostPath", in, m.PVCName, m.HostPath)
+		}
+	}
+}
+
+func TestParseMount_TrimsSpacesAndIgnoresUnknownParts(t *testing.T) {
+	m, err := parseMount(" source = /data , target = /mnt , type = bind ,consistency=cached,noequals")
+	if err != nil {
+		t.Fatalf("parseMount: %v", err)
+	}
+	if m.HostPath != "/data" || m.MountPath != "/mnt" {
+		t.Errorf("got HostPath=%q MountPath=%q, want /data and /mnt", m.HostPath, m.MountPath)
+	}
+}
+
+func TestParseMount_Errors(t *testing.T) {
+	cases := []struct{ name, in, want string }{
+		{"no target", "source=/a,type=bind", "no target"},
+		{"no source", "target=/a,type=bind", "no source"},
+		{"unsupported type", "source=/a,target=/b,type=tmpfs", "unsupported mount type"},
+		{"empty", "", "no target"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			m, err := parseMount(tc.in)
+			if err == nil {
+				t.Fatalf("parseMount(%q) = %+v, want error", tc.in, m)
+			}
+			if !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("error = %q, want it to contain %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestSanitizeVolumeName(t *testing.T) {
+	cases := map[string]string{
+		"/home/Me/Src":   "home-me-src",
+		"my_vol.name":    "my-vol-name",
+		"/":              "",
+		"already-ok-123": "already-ok-123",
+	}
+	for in, want := range cases {
+		if got := sanitizeVolumeName(in); got != want {
+			t.Errorf("sanitizeVolumeName(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestResolveMounts(t *testing.T) {
+	cfg := &DevContainerConfig{Mounts: []string{
+		"source=/a,target=/x,type=bind",
+		"source=data,target=/y,type=volume",
+	}}
+	got, err := cfg.ResolveMounts()
+	if err != nil {
+		t.Fatalf("ResolveMounts: %v", err)
+	}
+	if len(got) != 2 || got[0].HostPath != "/a" || got[1].PVCName != "mount-data" {
+		t.Errorf("ResolveMounts = %+v, want a bind then a volume mount", got)
+	}
+
+	empty, err := (&DevContainerConfig{}).ResolveMounts()
+	if err != nil || len(empty) != 0 {
+		t.Errorf("no mounts: got %+v, %v; want none, nil", empty, err)
+	}
+}
+
+func TestResolveMounts_StopsAtFirstBadMount(t *testing.T) {
+	cfg := &DevContainerConfig{Mounts: []string{
+		"source=/a,target=/x,type=bind",
+		"source=/b,type=bind",
+	}}
+	got, err := cfg.ResolveMounts()
+	if err == nil || got != nil {
+		t.Fatalf("ResolveMounts = %+v, %v; want nil and an error", got, err)
+	}
+}
