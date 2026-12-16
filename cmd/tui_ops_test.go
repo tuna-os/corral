@@ -1,11 +1,16 @@
 package cmd
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/tuna-os/corral/pkg/backend"
+	"github.com/tuna-os/corral/pkg/config"
 	"github.com/tuna-os/corral/pkg/ct"
+	"github.com/tuna-os/corral/pkg/move"
 	"github.com/tuna-os/corral/pkg/kubevirt"
 	"github.com/tuna-os/corral/pkg/types"
 )
@@ -257,5 +262,58 @@ func TestTUIOps_SnapshotsAndEventsLoadThroughCommands(t *testing.T) {
 		if !calledWith(f, "delete", "web-snap") || m.snapshots.notice != "deleted web-snap" {
 			t.Errorf("delete: notice %q, calls %v", m.snapshots.notice, f.Calls())
 		}
+	}
+}
+
+// An operation on another cluster must not move the session's default context:
+// a create or move exports that cluster's context for the helpers it calls,
+// and before #824 the TUI kept it for the rest of the session, so the default
+// cluster's VMs dropped out of the next reload.
+func TestTUIOps_OperationKeepsTheSessionDefaultContext(t *testing.T) {
+	m := demoModel(t)
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "corral"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := "kubevirt:\n  context: home\ncontexts:\n- name: lab\n  backend: kubevirt\n  context: lab-ctx\n"
+	if err := os.WriteFile(filepath.Join(dir, "corral", "config.yaml"), []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("CORRAL_KUBE_CONTEXT", "home")
+	t.Setenv("CORRAL_INCUS_REMOTE", "")
+	_ = os.Unsetenv("CORRAL_INCUS_REMOTE")
+
+	var during string
+	previous := executeMove
+	executeMove = func(move.Plan) (move.Result, error) {
+		backend.ActivateContext(types.InstanceRef{Backend: "kubevirt", Context: "lab-ctx"})
+		backend.ActivateContext(types.InstanceRef{Backend: "incus", Context: "lab"})
+		during = os.Getenv("CORRAL_KUBE_CONTEXT")
+		return move.Result{Destination: types.InstanceRef{Backend: "kubevirt", Name: "web-1"}}, nil
+	}
+	t.Cleanup(func() { executeMove = previous })
+
+	m.pools.vm = types.VM{Name: "web-1", Backend: "kubevirt", Context: "lab-ctx"}
+	cmd := m.moveCmd()
+	settle(m, cmd)
+
+	if during != "lab-ctx" {
+		t.Fatalf("the operation ran with CORRAL_KUBE_CONTEXT=%q, want its own context", during)
+	}
+	if got := os.Getenv("CORRAL_KUBE_CONTEXT"); got != "home" {
+		t.Errorf("after the operation CORRAL_KUBE_CONTEXT = %q, want the session default %q", got, "home")
+	}
+	if got, set := os.LookupEnv("CORRAL_INCUS_REMOTE"); set {
+		t.Errorf("after the operation CORRAL_INCUS_REMOTE = %q, want it unset again", got)
+	}
+	found := false
+	for _, c := range config.Contexts() {
+		if c.Name == "kubevirt" && c.Backend == "kubevirt" && c.Context == "home" {
+			found = true
+		}
+	}
+	if !found {
+		t.Errorf("config.Contexts() lost the default kubevirt/home row: %+v", config.Contexts())
 	}
 }
