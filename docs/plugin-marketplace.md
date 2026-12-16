@@ -163,8 +163,8 @@ SHA-256 check:
    predicate must be an SPDX document.
 3. It compares the name in the attestation with `corral-NAME-OS-ARCH` for the
    plugin and the platform of the install.
-4. If the same signer signed the installed build, Corral compares the two
-   signing times. It refuses a build that is older than the installed build.
+4. If the same signer signed the installed build, Corral compares the
+   signature times of the two builds. It refuses a build that is older than the installed build.
    To go back to an older build, remove the plugin first with
    `corral plugin remove NAME`.
 
