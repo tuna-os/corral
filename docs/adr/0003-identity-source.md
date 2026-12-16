@@ -45,10 +45,13 @@ build or demand OIDC for this slice.
 ### Trust boundary
 
 The server trusts the headers **only** because of a guarantee in the deployment.
-All traffic arrives via the Tailscale operator proxy (no other Ingress/Service
-path to the pod). If corral-web is ever reachable by a second path, this assumption breaks
-and the gate must move behind a proxy that does authentication. Documented as a risk on
-the deployment manifest.
+All traffic must arrive via the Tailscale proxy. The Service is also reachable from
+other pods and guests on the cluster network, so `deploy/corral-web.yaml` ships the
+NetworkPolicy `corral-web-only-from-proxy`, which admits only the proxy pods. It takes
+effect only with a CNI that enforces NetworkPolicy (Flannel does not). If corral-web is
+reachable by any other path, this assumption breaks and the gate must move behind a
+proxy that does authentication. Set `CORRAL_ADMINS` as well, so that a request without
+the headers is not an admin.
 
 ## Alternatives considered
 

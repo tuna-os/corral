@@ -177,7 +177,11 @@ pool namespace:
 ### Networking
 
 - A member has the pod network of the cluster. Corral does not add a
-  NetworkPolicy. Add one if members must not reach each other.
+  NetworkPolicy for members. Without one, a member can reach the other
+  members and every Service in the cluster, corral-web included. Add a
+  policy if members must not reach each other, and keep the
+  `corral-web-only-from-proxy` policy from `deploy/corral-web.yaml` on a
+  CNI that enforces it.
 - `corral ct console <member>` opens a terminal through `kubectl exec`. A CT
   member has no VNC framebuffer. Browser desktop streams (WebRTC/Selkies) are
   a separate RFC-0001 phase.
