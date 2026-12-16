@@ -13,6 +13,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sigstore/sigstore-go/pkg/root"
 	"github.com/sigstore/sigstore-go/pkg/testing/ca"
@@ -88,12 +89,28 @@ func (s *signedServer) signArtifact(identity string, blob []byte) {
 	s.serve("/corral-demo"+signatureBundleSuffix, "sig", e)
 }
 
-// attestSBOM publishes an in-toto attestation naming subject as the artifact's.
+// signArtifactAt is signArtifact with the transparency log entry dated at.
+// The virtual Sigstore's certificates are valid for ten minutes from now.
+func (s *signedServer) signArtifactAt(identity string, blob []byte, at time.Time) {
+	e, err := s.vs.SignAtTime(identity, testIssuer, blob, at)
+	if err != nil {
+		s.t.Fatal(err)
+	}
+	s.serve("/corral-demo"+signatureBundleSuffix, "sig", e)
+}
+
+// attestSBOM publishes an in-toto attestation naming subject as the artifact's,
+// under the file name the demo plugin's build has on this platform.
 func (s *signedServer) attestSBOM(identity string, subject []byte, predicateType string) {
+	s.attestSBOMAs(artifactName("demo"), identity, subject, predicateType)
+}
+
+// attestSBOMAs is attestSBOM with the artifact name the attestation gives.
+func (s *signedServer) attestSBOMAs(name, identity string, subject []byte, predicateType string) {
 	sum := sha256.Sum256(subject)
 	stmt, err := json.Marshal(map[string]any{
 		"_type":         "https://in-toto.io/Statement/v1",
-		"subject":       []any{map[string]any{"name": "corral-demo", "digest": map[string]string{"sha256": hex.EncodeToString(sum[:])}}},
+		"subject":       []any{map[string]any{"name": name, "digest": map[string]string{"sha256": hex.EncodeToString(sum[:])}}},
 		"predicateType": predicateType,
 		"predicate":     map[string]any{"spdxVersion": "SPDX-2.3", "name": "corral-demo"},
 	})
@@ -190,6 +207,14 @@ func TestInstall_SigstoreRefusals(t *testing.T) {
 			s.signArtifact(testIdentity, artifact)
 			s.attestSBOM(testIdentity, artifact, "https://slsa.dev/provenance/v1")
 		}, "predicate type"},
+		{"build the signer published as another plugin", func(s *signedServer) {
+			s.signArtifact(testIdentity, artifact)
+			s.attestSBOMAs(artifactName("other"), testIdentity, artifact, spdxPredicateType)
+		}, "another plugin or platform"},
+		{"build the signer published for another platform", func(s *signedServer) {
+			s.signArtifact(testIdentity, artifact)
+			s.attestSBOMAs("corral-demo-plan9-mips", testIdentity, artifact, spdxPredicateType)
+		}, "another plugin or platform"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -208,6 +233,53 @@ func TestInstall_SigstoreRefusals(t *testing.T) {
 				t.Errorf("refused plugin left install state (stat err %v)", err)
 			}
 		})
+	}
+}
+
+// TestInstall_RefusesOlderSignedBuild: an update from the same signer must not
+// be signed before the installed build.
+func TestInstall_RefusesOlderSignedBuild(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CORRAL_PLUGIN_DIR", dir)
+	newBuild := []byte("#!/bin/sh\necho new\n")
+	oldBuild := []byte("#!/bin/sh\necho old\n")
+	now := time.Now()
+
+	s := newSignedServer(t, newBuild)
+	s.signArtifactAt(testIdentity, newBuild, now.Add(8*time.Minute))
+	s.attestSBOM(testIdentity, newBuild, spdxPredicateType)
+	if err := s.entry().Install(); err != nil {
+		t.Fatalf("Install: %v", err)
+	}
+	state, err := ReadState("demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.SignedAt.IsZero() {
+		t.Fatal("install recorded no signing time")
+	}
+
+	s.artifact = oldBuild
+	s.signArtifactAt(testIdentity, oldBuild, now.Add(2*time.Minute))
+	s.attestSBOM(testIdentity, oldBuild, spdxPredicateType)
+	older := s.entry()
+	if !older.Supersedes(state) {
+		t.Fatal("the index does not offer the older build as an update, so this test proves nothing")
+	}
+	err = older.Install()
+	if err == nil || !strings.Contains(err.Error(), "before the installed one") {
+		t.Fatalf("Install of an older build = %v, want a refusal", err)
+	}
+	if got, _ := os.ReadFile(filepath.Join(dir, "corral-demo")); string(got) != string(newBuild) {
+		t.Errorf("installed plugin is now %q, want it unchanged", got)
+	}
+
+	// Going back stays possible, as the operator's own act.
+	if err := Remove("demo"); err != nil {
+		t.Fatal(err)
+	}
+	if err := older.Install(); err != nil {
+		t.Fatalf("Install of the older build after Remove: %v", err)
 	}
 }
 

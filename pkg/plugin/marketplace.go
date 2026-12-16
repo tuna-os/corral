@@ -138,6 +138,9 @@ type InstalledState struct {
 	// SBOM itself is kept at sbomPath(name).
 	Signer     *Signer `json:"signer,omitempty"`
 	SBOMSHA256 string  `json:"sbomSha256,omitempty"`
+	// SignedAt is when the signer signed the installed build. An update from
+	// the same signer is never older (checkSignedBuild).
+	SignedAt time.Time `json:"signedAt,omitzero"`
 }
 
 var validName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,62}$`)
@@ -574,6 +577,29 @@ func (e *Entry) Supersedes(state InstalledState) bool {
 	return ok && len(b.SHA256) == 64 && state.SHA256 != "" && !strings.EqualFold(b.SHA256, state.SHA256)
 }
 
+// artifactName is the file name a plugin's build is published under for this
+// platform, which is the name its SBOM attestation gives it.
+func artifactName(plugin string) string {
+	return "corral-" + plugin + "-" + runtime.GOOS + "-" + runtime.GOARCH
+}
+
+// checkSignedBuild compares the entry with what the signer attested about the
+// build: the artifact name, and the signing time relative to the installed one.
+func (e *Entry) checkSignedBuild(build signedBuild) error {
+	if want := artifactName(e.Name); build.Subject != want {
+		return fmt.Errorf("SBOM attestation names the artifact %q, want %q: the signer published this build as another plugin or platform", build.Subject, want)
+	}
+	state, err := ReadState(e.Name)
+	if err != nil || state.Signer == nil || *state.Signer != *e.Signer {
+		return nil
+	}
+	if build.SignedAt.Before(state.SignedAt) {
+		return fmt.Errorf("this build was signed at %s, before the installed one (%s): an update does not go back to an older build; to install it anyway, remove the plugin first",
+			build.SignedAt.UTC().Format(time.RFC3339), state.SignedAt.UTC().Format(time.RFC3339))
+	}
+	return nil
+}
+
 func (e *Entry) Install() error { return e.InstallPinned(false) }
 func (e *Entry) InstallPinned(pin bool) error {
 	installMu.Lock()
@@ -631,15 +657,20 @@ func (e *Entry) InstallPinned(pin bool) error {
 		tmp.Close()
 		return fmt.Errorf("checksum mismatch for %s (got %s)", e.Name, sum)
 	}
-	var sbom []byte
+	var build signedBuild
 	if e.Signer != nil {
 		// Verify the digest of the bytes on disk, not the index's claim:
 		// they are equal here unless the index declared none.
-		if sbom, err = verifySigstore(client, b.URL, sum, *e.Signer); err != nil {
+		if build, err = verifySigstore(client, b.URL, sum, *e.Signer); err != nil {
+			_ = tmp.Close()
+			return fmt.Errorf("refusing %s: %w", e.Name, err)
+		}
+		if err := e.checkSignedBuild(build); err != nil {
 			_ = tmp.Close()
 			return fmt.Errorf("refusing %s: %w", e.Name, err)
 		}
 	}
+	sbom := build.SBOM
 	if err := tmp.Chmod(0755); err != nil {
 		tmp.Close()
 		return err
@@ -663,7 +694,7 @@ func (e *Entry) InstallPinned(pin bool) error {
 		_ = os.Rename(backup, dst)
 		return fmt.Errorf("installing %s: %w", e.Name, err)
 	}
-	state := InstalledState{Name: e.Name, Version: e.Version, Source: e.Source, SourceURL: e.SourceURL, SHA256: sum, InstalledAt: time.Now().UTC(), Pinned: pin, PluginAPI: e.PluginAPI, Capabilities: e.Capabilities, Permissions: e.Permissions, SupportedBackends: e.SupportedBackends, Publisher: e.Publisher, Signer: e.Signer}
+	state := InstalledState{Name: e.Name, Version: e.Version, Source: e.Source, SourceURL: e.SourceURL, SHA256: sum, InstalledAt: time.Now().UTC(), Pinned: pin, PluginAPI: e.PluginAPI, Capabilities: e.Capabilities, Permissions: e.Permissions, SupportedBackends: e.SupportedBackends, Publisher: e.Publisher, Signer: e.Signer, SignedAt: build.SignedAt}
 	if sbom != nil {
 		sbomSum := sha256.Sum256(sbom)
 		state.SBOMSHA256 = hex.EncodeToString(sbomSum[:])
