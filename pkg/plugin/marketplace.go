@@ -661,11 +661,11 @@ func (e *Entry) InstallPinned(pin bool) error {
 	if e.Signer != nil {
 		// Verify the digest of the bytes on disk, not the index's claim:
 		// they are equal here unless the index declared none.
-		if build, err = verifySigstore(client, b.URL, sum, *e.Signer); err != nil {
-			_ = tmp.Close()
-			return fmt.Errorf("refusing %s: %w", e.Name, err)
+		build, err = verifySigstore(client, b.URL, sum, *e.Signer)
+		if err == nil {
+			err = e.checkSignedBuild(build)
 		}
-		if err := e.checkSignedBuild(build); err != nil {
+		if err != nil {
 			_ = tmp.Close()
 			return fmt.Errorf("refusing %s: %w", e.Name, err)
 		}
