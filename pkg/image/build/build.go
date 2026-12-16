@@ -1,4 +1,8 @@
-package vmtest
+// Package build turns a layer.LayerConfig into a derived bootc image: it
+// fetches the base, probes its package manager, renders the Containerfile with
+// remora or the built-in generator and runs podman build. It does not import
+// the VM test harness; pkg/vmtest translates its manifest into a Request.
+package build
 
 import (
 	"fmt"
@@ -13,6 +17,13 @@ import (
 )
 
 type packageManager = layer.PackageManager
+
+// Layer engines.
+const (
+	EngineAuto    = "auto"
+	EngineRemora  = "remora"
+	EngineBuiltin = "builtin"
+)
 
 // packageManagers are probed in this order. dnf before yum, apt before apk:
 // only the first match is used, so a base with both is treated as the newer.
@@ -77,16 +88,38 @@ type Layered struct {
 	ContextDir string `json:"contextDir,omitempty"`
 }
 
-// BuildLayer builds the derived image for spec, or reports that none is
+// Request is what to build: the image under test and the layer to put on it.
+type Request struct {
+	// Name names the derived tag (see DerivedTag).
+	Name string
+	// Base is the reference under test.
+	Base string
+	// Sudo runs podman under sudo.
+	Sudo bool
+	// Engine is EngineAuto, EngineRemora or EngineBuiltin.
+	Engine string
+	// Config is the content of the layer.
+	Config *layer.LayerConfig
+}
+
+// NeedsLayer reports whether anything in config would change the image. When
+// nothing does, the image under test is booted exactly as published.
+func NeedsLayer(config *layer.LayerConfig) bool {
+	return config != nil && (len(config.Users) > 0 || config.RootPassword != "" ||
+		len(config.Packages) > 0 || len(config.ExtraRun) > 0 || len(config.Files) > 0 ||
+		len(config.ImageScripts) > 0 || len(config.BootScripts) > 0)
+}
+
+// BuildLayer builds the derived image for req, or reports that none is
 // needed. contextDir is caller-owned and holds the temporary build context.
-func BuildLayer(spec *Spec, authorizedKey, contextDir string, progress func(string)) (Layered, error) {
-	result := Layered{Image: spec.Bootc, Base: spec.Bootc}
-	if !spec.needsLayer() {
-		report(progress, "no users, packages or hooks requested — testing %s exactly as published", spec.Bootc)
+func BuildLayer(req Request, authorizedKey, contextDir string, progress func(string)) (Layered, error) {
+	result := Layered{Image: req.Base, Base: req.Base}
+	if !NeedsLayer(req.Config) {
+		report(progress, "no users, packages or hooks requested — testing %s exactly as published", req.Base)
 		return result, nil
 	}
 
-	ctx, err := layer.NewBuildContext(spec.layerConfig(), spec.Bootc, authorizedKey)
+	ctx, err := layer.NewBuildContext(req.Config, req.Base, authorizedKey)
 	if err != nil {
 		return result, err
 	}
@@ -97,17 +130,17 @@ func BuildLayer(spec *Spec, authorizedKey, contextDir string, progress func(stri
 	result.Derived = true
 
 	// The base image has to be local before anything can be read out of it.
-	if err := fetchBase(spec.Bootc, spec.Sudo, progress); err != nil {
+	if err := FetchBase(req.Base, req.Sudo, progress); err != nil {
 		return result, err
 	}
 
-	pm, err := DetectPackageManager(spec.Bootc, spec.Sudo)
-	if err != nil && len(spec.Packages) > 0 {
+	pm, err := DetectPackageManager(req.Base, req.Sudo)
+	if err != nil && len(req.Config.Packages) > 0 {
 		return result, fmt.Errorf("%w — set packages: [] or name the manager the base uses", err)
 	}
 	result.PackageManager = pm.Name
 
-	engine := spec.LayerEngine
+	engine := req.Engine
 	if engine == EngineAuto {
 		engine = EngineBuiltin
 		if _, err := lookPath("remora"); err == nil && pm.Name != "" {
@@ -131,9 +164,9 @@ func BuildLayer(spec *Spec, authorizedKey, contextDir string, progress func(stri
 	}
 	result.Engine = engine
 
-	tag := DerivedTag(spec.Name)
-	report(progress, "building %s from %s (%s engine)", tag, spec.Bootc, engine)
-	name, args := podmanCmd(spec.Sudo, "build", "--tag", tag, "--file",
+	tag := DerivedTag(req.Name)
+	report(progress, "building %s from %s (%s engine)", tag, req.Base, engine)
+	name, args := podmanCmd(req.Sudo, "build", "--tag", tag, "--file",
 		filepath.Join(contextDir, "Containerfile"), contextDir)
 	if out, err := runner.Run(name, args...); err != nil {
 		return result, fmt.Errorf("building the derived image: %s", commandOutput(out, err))
@@ -179,7 +212,7 @@ func generateWithRemora(ctx *layer.BuildContext, pm packageManager, contextDir s
 // container from such an image without one.
 var probeCommand = []string{"/corral-probe-does-not-execute"}
 
-// fetchBase makes sure the base image is in local storage, without insisting
+// FetchBase makes sure the base image is in local storage, without insisting
 // it come from a registry.
 //
 // A `localhost/` reference already is local, and pulling it is the one way to
@@ -189,7 +222,7 @@ var probeCommand = []string{"/corral-probe-does-not-execute"}
 // builder in pkg/bootc has always done this; this is the same guard, applied
 // where a spec that asks for users, packages or a hook would otherwise die
 // with a network error.
-func fetchBase(image string, sudo bool, progress func(string)) error {
+func FetchBase(image string, sudo bool, progress func(string)) error {
 	if bootc.IsLocalRef(image) {
 		if !imageExists(image, sudo) {
 			// Worth its own message: a mistyped local tag otherwise surfaces

@@ -4,6 +4,7 @@ import (
 	"io"
 	"time"
 
+	"github.com/tuna-os/corral/pkg/image/build"
 	"github.com/tuna-os/corral/pkg/qemu"
 )
 
@@ -18,10 +19,10 @@ import (
 type ImagePreparer interface {
 	Preflight(spec *Spec) (notes []string, err error)
 	Keypair(dir string) (Keypair, error)
-	Layer(spec *Spec, authorizedKeys, dir string, progress func(string)) (Layered, error)
+	Layer(spec *Spec, authorizedKeys, dir string, progress func(string)) (build.Layered, error)
 	// BuildAndImport creates the VM. An error that contains "creating the
 	// VM" is reported as ExitStart; any other as ExitBuild.
-	BuildAndImport(spec *Spec, layered Layered, keys Keypair, progress func(string)) error
+	BuildAndImport(spec *Spec, layered build.Layered, keys Keypair, progress func(string)) error
 }
 
 // VMLifecycle starts, reaches and deletes the VM under test.
@@ -98,10 +99,10 @@ type hostImage struct{}
 
 func (hostImage) Preflight(spec *Spec) ([]string, error) { return Preflight(spec) }
 func (hostImage) Keypair(dir string) (Keypair, error)    { return EnsureKeypair(dir, operatorKey()) }
-func (hostImage) Layer(spec *Spec, authorizedKeys, dir string, progress func(string)) (Layered, error) {
-	return BuildLayer(spec, authorizedKeys, dir, progress)
+func (hostImage) Layer(spec *Spec, authorizedKeys, dir string, progress func(string)) (build.Layered, error) {
+	return build.BuildLayer(spec.buildRequest(), authorizedKeys, dir, progress)
 }
-func (hostImage) BuildAndImport(spec *Spec, layered Layered, keys Keypair, progress func(string)) error {
+func (hostImage) BuildAndImport(spec *Spec, layered build.Layered, keys Keypair, progress func(string)) error {
 	return buildAndImport(spec, layered, keys, progress)
 }
 

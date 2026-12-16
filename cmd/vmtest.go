@@ -8,6 +8,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/tuna-os/corral/pkg/catalog"
+	"github.com/tuna-os/corral/pkg/image/build"
 	"github.com/tuna-os/corral/pkg/vmtest"
 )
 
@@ -302,7 +303,7 @@ func (o *vmtestOptions) bind(cmd *cobra.Command) {
 	f.BoolVar(&o.paint, "require-paint", false, "Fail when the guest never painted anything — for desktop images")
 	f.BoolVar(&o.rm, "rm", false, "Delete the VM when the run finishes (default: leave it running to test)")
 	f.BoolVar(&o.sudo, "sudo", false, "Run podman under sudo — bootc install needs root")
-	f.StringVar(&o.engine, "layer-engine", vmtest.EngineAuto, "What generates the layer's Containerfile: auto, remora, or builtin")
+	f.StringVar(&o.engine, "layer-engine", build.EngineAuto, "What generates the layer's Containerfile: auto, remora, or builtin")
 }
 
 func init() {
