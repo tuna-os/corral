@@ -161,6 +161,12 @@ SHA-256 check:
 2. It verifies the `.sbom.sigstore.json` attestation. The signer must be the
    same. The attestation must name the digest of the binary, and its
    predicate must be an SPDX document.
+3. It compares the name in the attestation with `corral-NAME-OS-ARCH` for the
+   plugin and the platform of the install.
+4. If the same signer signed the installed build, Corral compares the
+   signature times of the two builds. It refuses a build that is older than the installed build.
+   To go back to an older build, remove the plugin first with
+   `corral plugin remove NAME`.
 
 If a check fails, or if a bundle is missing, Corral does not install the
 plugin. If the checks pass, Corral writes the signer and the SBOM digest to
@@ -185,7 +191,9 @@ corral marketplace add acme https://plugins.example.com/index.json \
 ```
 
 Publish the two bundles next to each artifact URL, with the suffixes in the
-table above. The `publish-plugins` job in `.github/workflows/ci.yml` shows
+table above. Sign and attest each artifact with the file name
+`corral-NAME-OS-ARCH`, because Corral compares that name with the name in the
+attestation. The `publish-plugins` job in `.github/workflows/ci.yml` shows
 the `cosign` commands. `corral marketplace list` shows a source with a
 signer as `signed`. The identity in the index has no effect. Only the
 operator and the code of Corral can set the signer.

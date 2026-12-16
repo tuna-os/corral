@@ -35,12 +35,20 @@ func TestVerifySigstore_RealCIBundles(t *testing.T) {
 	defer srv.Close()
 	url := srv.URL + "/" + fixtureArtifact
 
-	sbom, err := verifySigstore(srv.Client(), url, fixtureDigest, FirstPartySigner)
+	build, err := verifySigstore(srv.Client(), url, fixtureDigest, FirstPartySigner)
 	if err != nil {
 		t.Fatalf("CI-published bundles do not verify: %v", err)
 	}
-	if !strings.Contains(string(sbom), `"spdxVersion"`) {
-		t.Errorf("attested SBOM is not an SPDX document: %.200s", sbom)
+	if !strings.Contains(string(build.SBOM), `"spdxVersion"`) {
+		t.Errorf("attested SBOM is not an SPDX document: %.200s", build.SBOM)
+	}
+	// What Install compares with the index entry: the name CI attested the
+	// build under, and when CI signed it.
+	if build.Subject != fixtureArtifact {
+		t.Errorf("attested subject = %q, want %q", build.Subject, fixtureArtifact)
+	}
+	if got := build.SignedAt.UTC().Format("2006-01-02"); got != "2026-10-15" {
+		t.Errorf("signed at %s, want the day of the fixture release, 2026-10-15", build.SignedAt.UTC())
 	}
 
 	fork := Signer{Issuer: FirstPartySigner.Issuer, Identity: strings.Replace(FirstPartySigner.Identity, "tuna-os/corral", "attacker/corral", 1)}
