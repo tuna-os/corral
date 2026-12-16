@@ -42,17 +42,18 @@ Add `--rm` for a pure gate, where nothing runs after it.
 ### What it writes
 
 Every run fills an artifact directory (`--artifacts`, default
-`corral-vmtest-out/`). Upload it from CI; a failure is diagnosable without a
-second run. The generated SSH identity is kept in a private temporary directory
-outside the artifact directory. With the default `--keep`, use the SSH command
-printed in the summary.
+`corral-vmtest-out/`). Keep this operational directory private. CI uploads
+only its `publication/` child (see the publication boundary below). The
+generated SSH identity stays in a private temporary directory outside the
+artifact directory. With the default `--keep`, use the SSH command printed
+in the summary.
 
 | File | What it tells you |
 |---|---|
 | `result.json` | the whole run: verdict, boot time, each check, each frame |
 | `serial.log` | the guest console, from the firmware to the readiness marker |
 | `frames/f*.png` | one screenshot per `--screenshot-interval` during the boot |
-| `ready.png` / `failure.png` | the screen at the moment the run ended |
+| `capture-*/ready.png` / `capture-*/failure.png` | the screen at the moment the run ended |
 | `timelapse.webm` | the boot as a video (`--video`, needs ffmpeg) |
 | `diagnostics/` | failed units, `bootc status`, journal warnings |
 
@@ -71,7 +72,8 @@ One code per failure class, so a pipeline can branch on the answer:
 | 6 | the guest never became ready |
 | 7 | the post-boot hook failed |
 | 8 | a check failed |
-| 9 | the guest painted nothing, and `--require-paint` was set |
+| 9 | required paint capture failed |
+| 10 | result or publication failed |
 
 Code 2 is the important one. It separates a broken runner from a broken image,
 which is the distinction a red pipeline usually hides.
@@ -80,8 +82,9 @@ which is the distinction a red pipeline usually hides.
 
 Anything the spec asks for goes into a thin image layer built **on top of** the
 reference under test. The published image is never modified. With no
-customisation asked for, corral builds no layer at all and boots the image
-exactly as published.
+customisation asked for, corral builds no OCI layer. The disk harness still
+injects an SSH key and kernel arguments, so receipts label the run as a
+modified canary.
 
 The layer adds:
 
@@ -353,6 +356,7 @@ jobs:
         run: |
           sudo -E "$(which corral)" vmtest gate --bootc "$IMAGE" \
             --check 'systemctl --failed --no-legend' \
+            --artifacts "corral-vmtest-out/${{ github.run_id }}-${{ github.run_attempt }}" \
             --video --rm
 
       - name: Upload the evidence
@@ -360,7 +364,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: boot-gate
-          path: corral-vmtest-out/
+          path: corral-vmtest-out/${{ github.run_id }}-${{ github.run_attempt }}/publication/
 ```
 
 `sudo` is not optional: `bootc install` partitions a disk and installs a
@@ -544,7 +548,80 @@ that matter in practice:
 | `vmtest` exits 6 and the console stops in dracut | the root filesystem or the boot files are wrong for the image's backend. A composefs image needs a filesystem with fs-verity (ext4, else btrfs), and its kernel and initrd restored on the ESP after the install. The local builder does both — check the build log for `composefs: restoring the kernel and initrd`. An image that needs another filesystem takes `--filesystem` |
 | `vmtest` exits 7 | the first-boot hook failed. Its own output is in `result.json` under `hook.log`, and on the console between the `CORRAL_POSTBOOT_FAIL` and `CORRAL_VM_READY` markers |
 | `vmtest` exits 7 and the console shows the hook starting and nothing after | the hook waits for something that waits for the hook. `systemctl is-system-running --wait` is the usual one. Assert a unit's state instead of waiting for the boot |
-| `vmtest` exits 9 | the guest booted and painted nothing. Look at `ready.png` and the last frames: a greeter that crashed looks exactly like this |
+| `vmtest` exits 9 | required capture was missing, invalid, stale or blank. The paint assertion gives the reason; local captures are under `capture-*/` |
+| `vmtest` exits 10 | result or publication could not be written. Make sure `publication` in the artifact root is a directory or absent, and inspect local diagnostics |
 
 Every row above was hit for real while gating TunaOS images — this table is
 field notes, not speculation.
+
+### Publication boundary and evidence receipts
+
+Keep the `--artifacts` directory private. It contains raw guest logs and
+`result.json`. Corral keeps SSH keys and layer inputs in separate temporary
+directories. Upload only `publication/`. Corral creates it at the end of the
+run and removes an old `publication/` directory first. A symlink or a file
+at that path gives exit 10 when no earlier step failed.
+
+Use a new artifact directory for each run. In GitHub Actions, include both
+`github.run_id` and `github.run_attempt` in its path. Before you accept a
+run as successful, check its exit code and its own receipt. The directory
+alone does not show success.
+
+Corral exports `receipt.json`. It exports `final.png` only if you set
+`screenshots.publishFinal: true` in the YAML spec. Set this option only if
+the final screen is safe to share. Never use it at a checkpoint with secrets.
+
+Corral does not export other frames, videos, logs, recipes, configuration,
+SSH data or disks. It leaves out guest output, commands, image references,
+account names and error text from the receipt. The receipt gives reasons for outcomes,
+numbered guest checks and the exit code of the first failure. It also tells
+you if local diagnostics include warnings.
+
+The limits are 16 MiB and 16 million pixels per capture, 256 KiB per
+receipt and 256 guest checks. Corral creates new files under the export
+directory and does not copy directory trees. It accepts only regular files
+inside the capture directory. It rejects symlinks and paths outside it.
+
+`corral.vmtest.evidence/v1` uses terms from the visual checkpoints in
+**tuna-os/tunaOS#3475 (2026-10-29 extension)**. It does not claim compatibility
+with a future shared schema. To change the format, use a new version or add
+a compatible field. Update the fixtures and run `go test ./pkg/vmtest`.
+Product adapters check the product's state, brand and behavior.
+
+The receipt gives the revision of the source or `unknown` for unstamped
+test binaries. It gives versions for the harness, schema and environment.
+Each call has a random ID, one try and one boot. A new call gets a new ID.
+
+Corral inspects the images locally and uses the immutable ID to build the disk.
+The receipt gives that ID, the OCI digest of the base or `unknown`, the
+number of changes and the outcomes of assertions. It also gives the hash
+and times for the capture, warnings and the outcome of cleanup.
+
+All runs produce **modified-canary** evidence. Even without a new OCI layer,
+the harness adds an SSH key and kernel arguments for the serial console.
+This does not show how an unmodified image boots.
+
+For required paint, the current capture must return a readable, nonblank
+PNG within the size limits from its new directory. Corral decodes the bytes;
+metadata alone does not suffice. If the capture is absent, unreadable,
+blank, too old or from a different run, Corral reports the reason.
+Required paint failures give exit 9 if no earlier assertion failed.
+
+An unavailable optional capture gives `unsupported` with a reason and
+`required: false`. If Corral did not try, it gives `not-run`. A frame that
+is not blank only shows paint. It does not show that the desktop is ready
+or that the product works.
+
+Corral checks, hashes and exports the same bytes. It uses a private directory
+for each capture and accepts timestamps within one second of the call.
+The hash lets you check the bytes, not who made them or which guest boot
+produced them.
+
+Corral stops the frame recorder and applies the VM cleanup policy before
+it exports the receipt. A failed run can leave the VM for diagnosis.
+The `cleanup` field gives `not-created`, `retained-on-failure`, `kept`,
+`deleted` or `failed`.
+
+Corral keeps the first failure as the cause. It uses exit 10 for a result
+or export failure if there is no earlier cause. Unit tests do not pull
+images or start guests. They do not qualify an exact image.
