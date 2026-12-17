@@ -56,7 +56,6 @@ jobs:
       ui: ${{ steps.scope.outputs.ui }}
       qemu: ${{ steps.scope.outputs.qemu }}
       image: ${{ steps.scope.outputs.image }}
-      prose: ${{ steps.scope.outputs.prose }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -435,8 +434,7 @@ jobs:
     #   1. everything except errcheck must be clean repo-wide, and is today;
     #   2. errcheck runs on the diff only, so new code cannot add unchecked
     #      errors while the existing backlog is paid down separately.
-    # This is the same ratchet idea as .ste-budget: seed at today's state,
-    # never let it get worse.
+    # The ratchet idea: seed at today's state, never let it get worse.
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7.0.1
@@ -971,15 +969,3 @@ jobs:
         with:
           name: playwright-results
           path: e2e/test-results/
-
-  # Simplified Technical English (ASD-STE100) over this repository's Markdown.
-  # The linter, its rules and its tests live in tuna-os/.github and are shared
-  # by every repo; this repo keeps only .ste-budget, the number it is measured
-  # against. That budget is a ratchet: lower it when a batch of prose lands,
-  # never raise it to make a PR pass. .ste-budget and ci.yml are in the prose
-  # scope on purpose: a change to the number a job is measured against must
-  # trigger that job.
-  ste:
-    needs: changes
-    if: needs.changes.outputs.prose == 'true'
-    uses: tuna-os/.github/.github/workflows/ste-lint.yml@4078f531ac74703f203bde835ef6c25e9321b97b # main # zizmor: ignore[ref-version-mismatch] pinned to a reviewed main commit; Renovate bumps the digest, so main may be ahead

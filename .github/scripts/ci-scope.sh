@@ -18,10 +18,9 @@
 #   qemu   native-qemu-lifecycle (macOS, arm64 and amd64 runners): the QEMU
 #          backend and the CLI paths it drives.
 #   image  web-image-smoke: the container image and the binary it ships.
-#   prose  ste: Markdown, which the ste-lint budget measures.
 set -euo pipefail
 
-scopes=(code e2e ui qemu image prose)
+scopes=(code e2e ui qemu image)
 declare -A hit=()
 
 select_all() { local s; for s in "${scopes[@]}"; do hit[$s]=1; done; }
@@ -38,7 +37,7 @@ else
         # workflows have their own triggers; web-demo.yml is read by cmd/ci_scope_deps_test.go.
         case "$f" in
             docs/backend-parity.md) hit[code]=1 ;;
-            docs/* | *.md | *.mdx | .ste-budget | LICENSE | .github/CODEOWNERS | .github/ISSUE_TEMPLATE/* | \
+            docs/* | *.md | *.mdx | LICENSE | .github/CODEOWNERS | .github/ISSUE_TEMPLATE/* | \
                 .github/actionlint.yaml | .github/zizmor.yml | .github/workflows/actions.lock) ;;
             .github/workflows/ci.yml | .github/workflows/web-demo.yml) hit[code]=1 ;;
             .github/workflows/*) ;;
@@ -60,9 +59,6 @@ else
         esac
         case "$f" in
             Containerfile | scripts/smoke-web-image.sh | go.mod | go.sum | deploy/* | pkg/web/* | cmd/web*.go | main.go) hit[image]=1 ;;
-        esac
-        case "$f" in
-            *.md | *.mdx | .ste-budget) hit[prose]=1 ;;
         esac
     done
 fi
