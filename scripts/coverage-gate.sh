@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Coverage ratchet, the same shape as .ste-budget: a number seeded from the
-# repo's own coverage at adoption, which only ever goes up.
+# Coverage ratchet: a number seeded from the repo's own coverage at adoption,
+# which only ever goes up.
 #
 # A gate that demands a round number nobody hit gets disabled the week it
 # lands. A gate that says "not worse than yesterday" survives, and every PR
