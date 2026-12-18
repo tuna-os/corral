@@ -1,4 +1,4 @@
-package vmtest
+package build
 
 import (
 	"errors"
@@ -7,8 +7,33 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/tuna-os/corral/pkg/image/layer"
 	"github.com/tuna-os/corral/pkg/shell"
 )
+
+// testSpec builds a build spec with a layer that needs deriving.
+func testSpec() *Spec {
+	return &Spec{
+		Name:   "gate",
+		Base:   "quay.io/fedora/fedora-bootc:41",
+		Engine: EngineAuto,
+		Layer: &layer.LayerConfig{
+			RootPassword: "rootpw",
+			Users: []layer.User{{
+				Name:              "tester",
+				Password:          "hunter2",
+				Sudo:              true,
+				Groups:            []string{"video"},
+				SSHAuthorizedKeys: []string{"ssh-ed25519 AAAAtester tester@example"},
+			}},
+			Packages:     []string{"jq", "htop"},
+			ExtraRun:     []string{"dnf config-manager --set-enabled crb"},
+			Files:        []layer.File{{Path: "/etc/corral-test.conf", Content: "hello\n", Mode: "0600"}},
+			ImageScripts: []string{"echo built-at-build-time"},
+			BootScripts:  []string{"systemctl is-active sshd"},
+		},
+	}
+}
 
 // fakeRunner installs a scriptable runner and restores the real one after.
 func fakeRunner(t *testing.T) *shell.Fake {
@@ -42,8 +67,7 @@ func TestBuildLayer_NothingToLayer(t *testing.T) {
 	// The published image must be tested exactly as published when the spec
 	// asks for no customisation — no derived image, no podman at all.
 	fake := fakeRunner(t)
-	spec := &Spec{Bootc: "quay.io/fedora/fedora-bootc:41"}
-	spec.WithDefaults()
+	spec := &Spec{Base: "quay.io/fedora/fedora-bootc:41"}
 
 	layered, err := BuildLayer(spec, "ssh-ed25519 AAAA", t.TempDir(), nil)
 	if err != nil {
@@ -52,8 +76,25 @@ func TestBuildLayer_NothingToLayer(t *testing.T) {
 	if layered.Derived {
 		t.Error("nothing was asked for, so nothing should be derived")
 	}
-	if layered.Image != spec.Bootc {
+	if layered.Image != spec.Base {
 		t.Errorf("image = %q, want the reference under test", layered.Image)
+	}
+	if len(fake.Calls()) != 0 {
+		t.Errorf("expected no commands, ran %d", len(fake.Calls()))
+	}
+}
+
+func TestBuildLayer_NoLayerContent(t *testing.T) {
+	// A nil layer is the standalone form of "nothing to derive": the caller
+	// gets the base reference back without touching podman.
+	fake := fakeRunner(t)
+	spec := &Spec{Name: "gate", Base: "example.com/base:1", Engine: EngineAuto}
+	layered, err := BuildLayer(spec, "", t.TempDir(), nil)
+	if err != nil {
+		t.Fatalf("BuildLayer: %v", err)
+	}
+	if layered.Derived || layered.Image != spec.Base {
+		t.Errorf("layered = %+v, want the base untouched", layered)
 	}
 	if len(fake.Calls()) != 0 {
 		t.Errorf("expected no commands, ran %d", len(fake.Calls()))
@@ -72,7 +113,7 @@ func TestBuildLayer_BuiltinEngine(t *testing.T) {
 
 	spec := testSpec()
 	spec.Name = "gate"
-	spec.LayerEngine = EngineAuto
+	spec.Engine = EngineAuto
 	dir := t.TempDir()
 
 	layered, err := BuildLayer(spec, "ssh-ed25519 AAAA", dir, nil)
@@ -94,7 +135,7 @@ func TestBuildLayer_BuiltinEngine(t *testing.T) {
 	if err != nil {
 		t.Fatalf("reading the generated Containerfile: %v", err)
 	}
-	if !strings.Contains(string(data), "FROM "+spec.Bootc) {
+	if !strings.Contains(string(data), "FROM "+spec.Base) {
 		t.Errorf("the Containerfile does not build on the image under test:\n%s", data)
 	}
 
@@ -161,7 +202,7 @@ func TestBuildLayer_RemoraEngine(t *testing.T) {
 	fake.AddPrefixResponse("remora generate", "generated", nil)
 
 	spec := testSpec()
-	spec.LayerEngine = EngineRemora
+	spec.Engine = EngineRemora
 
 	// First: remora ran but produced nothing, so the run falls back rather
 	// than failing — remora is the richer generator, not a required one.
@@ -191,8 +232,11 @@ func TestBuildLayer_PackagesNeedAPackageManager(t *testing.T) {
 	fake.AddPrefixResponse("podman cp", "", errors.New("no such file"))
 	fake.AddPrefixResponse("podman rm", "", nil)
 
-	spec := &Spec{Bootc: "example.com/mystery:1", Packages: []string{"jq"}}
-	spec.WithDefaults()
+	spec := &Spec{
+		Base:   "example.com/mystery:1",
+		Engine: EngineAuto,
+		Layer:  &layer.LayerConfig{Packages: []string{"jq"}},
+	}
 	_, err := BuildLayer(spec, "", t.TempDir(), nil)
 	if err == nil {
 		t.Fatal("expected an error: packages were requested and nothing can install them")
@@ -213,8 +257,11 @@ func TestBuildLayer_NoPackagesSurvivesUnknownBase(t *testing.T) {
 	fake.AddPrefixResponse("podman rm", "", nil)
 	fake.AddPrefixResponse("podman build", "", nil)
 
-	spec := &Spec{Bootc: "example.com/mystery:1", Users: []User{{Name: "tester"}}}
-	spec.WithDefaults()
+	spec := &Spec{
+		Base:   "example.com/mystery:1",
+		Engine: EngineAuto,
+		Layer:  &layer.LayerConfig{Users: []layer.User{{Name: "tester"}}},
+	}
 	layered, err := BuildLayer(spec, "", t.TempDir(), nil)
 	if err != nil {
 		t.Fatalf("BuildLayer: %v", err)
@@ -342,7 +389,7 @@ func TestBuildLayer_DoesNotPullALocalReference(t *testing.T) {
 			`pinging container registry localhost: dial tcp [::1]:443: connect: connection refused`))
 
 		spec := testSpec()
-		spec.Bootc = ref
+		spec.Base = ref
 		if _, err := BuildLayer(spec, "ssh-ed25519 AAAA", t.TempDir(), nil); err != nil {
 			t.Fatalf("%s: BuildLayer: %v", ref, err)
 		}
@@ -363,7 +410,7 @@ func TestBuildLayer_LocalReferenceMustExist(t *testing.T) {
 	fake.AddPrefixResponse("podman image exists", "", errors.New("exit status 1"))
 
 	spec := testSpec()
-	spec.Bootc = "localhost/typo:ci"
+	spec.Base = "localhost/typo:ci"
 	_, err := BuildLayer(spec, "ssh-ed25519 AAAA", t.TempDir(), nil)
 	if err == nil {
 		t.Fatal("expected an error for a local reference that is not in storage")
