@@ -122,6 +122,32 @@ func decodePPM(path string) (image.Image, error) {
 	return decodePPMReader(f)
 }
 
+// A screendump is a QEMU-written file, but a truncated or hand-edited one is
+// untrusted input: its header must not be able to drive a huge allocation.
+// 16384 per side covers any real guest framebuffer, and 16M pixels (64 MB of
+// RGBA) keeps a header-only file from exhausting memory before the first row
+// read reports EOF.
+const (
+	maxPPMDimension = 16384
+	maxPPMPixels    = 16 << 20
+)
+
+// validatePPMSize rejects dimensions that cannot describe a real screendump,
+// before decodePPMReader uses them to size a row buffer or an image.
+func validatePPMSize(width, height int) error {
+	if width <= 0 || height <= 0 {
+		return fmt.Errorf("invalid PPM dimensions %dx%d (must be positive)", width, height)
+	}
+	if width > maxPPMDimension || height > maxPPMDimension {
+		return fmt.Errorf("invalid PPM dimensions %dx%d (each dimension must be <= %d)", width, height, maxPPMDimension)
+	}
+	// Divide rather than multiply: even MaxInt * MaxInt must not overflow.
+	if width > maxPPMPixels/height {
+		return fmt.Errorf("invalid PPM dimensions %dx%d (at most %d pixels)", width, height, maxPPMPixels)
+	}
+	return nil
+}
+
 func decodePPMReader(f io.Reader) (image.Image, error) {
 	r := bufio.NewReader(f)
 
@@ -146,6 +172,9 @@ func decodePPMReader(f io.Reader) (image.Image, error) {
 	}
 	if maxVal != 255 {
 		return nil, fmt.Errorf("unsupported PPM maxval %d (expected 255)", maxVal)
+	}
+	if err := validatePPMSize(width, height); err != nil {
+		return nil, err
 	}
 
 	img := image.NewRGBA(image.Rect(0, 0, width, height))

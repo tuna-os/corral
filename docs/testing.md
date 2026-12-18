@@ -34,8 +34,9 @@
   the guest over SSH. Weekly and on demand, never on a push — it pulls
   gigabytes and boots a VM. Build tag `e2evmtest`, as `pkg/bootc` uses
   `e2ebootc`.
-- **Fuzz targets** (6): each seed corpus runs with the normal suite. The
-  nightly workflow gives each target two minutes. See [Fuzz targets](#fuzz-targets).
+- **Fuzz targets** (7): each seed corpus runs with the normal suite. The
+  nightly workflow fuzzes its explicitly listed targets for two minutes each.
+  See [Fuzz targets](#fuzz-targets).
 - **Matrix conformance** (`pkg/backend/matrix_test.go`): the 9-backend parity
   matrix stays in sync with the code and the docs. See
   [Backend matrix conformance](#backend-matrix-conformance).
@@ -79,7 +80,8 @@ with `-tags bootc`. The bootc plugin compiles only under its tag, so one set
 alone cannot cover it.
 
 Fuzz targets run their seed corpus with the normal suite. The nightly workflow
-gives each target two minutes. That workflow also runs the `@live-only`
+fuzzes only the targets explicitly listed in `.github/workflows/nightly.yml`,
+for two minutes each — add new targets there. That workflow also runs the `@live-only`
 Playwright tier when `CORRAL_E2E_URL` points at the isolated e2e instance.
 
 Known gaps: `config/` and `catalog/` remain thin. The adapter tests do not
@@ -133,8 +135,9 @@ dashboard. Neither needs production.
 
 ## Fuzz targets
 
-Six targets, each beside the code it exercises:
+Seven targets, each beside the code it exercises:
 
+- `FuzzDecodePPM` in `pkg/qemu/qmp_fuzz_test.go`
 - `FuzzFind` and `FuzzResolveBootc` in `pkg/catalog/catalog_fuzz_test.go`
 - `FuzzLoad` in `pkg/config/config_fuzz_test.go`
 - `FuzzMemoryMiB` in `pkg/proxmoxbe/ops_fuzz_test.go`
