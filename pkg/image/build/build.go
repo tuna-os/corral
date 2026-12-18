@@ -36,7 +36,7 @@ type Spec struct {
 	// Sudo runs podman under sudo.
 	Sudo bool
 	// Engine picks what generates the Containerfile: "auto", "remora", or
-	// "builtin".
+	// "builtin". Empty means "auto"; other values are an error.
 	Engine string
 	// Layer is the content to compose into the derived image. Nil means there
 	// is nothing to derive, so Base is returned untouched.
@@ -117,6 +117,20 @@ func BuildLayer(spec *Spec, authorizedKey, contextDir string, progress func(stri
 		return result, nil
 	}
 
+	// The zero value means "auto", so callers that build a Spec directly
+	// don't have to know the engine names. Anything else unknown would skip
+	// both generators and fail later in podman with a missing Containerfile.
+	requested := spec.Engine
+	if requested == "" {
+		requested = EngineAuto
+	}
+	switch requested {
+	case EngineAuto, EngineRemora, EngineBuiltin:
+	default:
+		return result, fmt.Errorf("unknown layer engine %q: use %q, %q or %q",
+			spec.Engine, EngineAuto, EngineRemora, EngineBuiltin)
+	}
+
 	ctx, err := layer.NewBuildContext(spec.Layer, spec.Base, authorizedKey)
 	if err != nil {
 		return result, err
@@ -138,7 +152,7 @@ func BuildLayer(spec *Spec, authorizedKey, contextDir string, progress func(stri
 	}
 	result.PackageManager = pm.Name
 
-	engine := spec.Engine
+	engine := requested
 	if engine == EngineAuto {
 		engine = EngineBuiltin
 		if _, err := lookPath("remora"); err == nil && pm.Name != "" {

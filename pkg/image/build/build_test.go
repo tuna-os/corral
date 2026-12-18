@@ -101,6 +101,49 @@ func TestBuildLayer_NoLayerContent(t *testing.T) {
 	}
 }
 
+func TestBuildLayer_EmptyEngineDefaultsToAuto(t *testing.T) {
+	// Callers outside vmtest build a Spec without going through
+	// WithDefaults, so the zero Engine has to behave as "auto".
+	fake := fakeRunner(t)
+	noRemora(t)
+	fake.AddPrefixResponse("podman pull", "", nil)
+	fake.AddPrefixResponse("podman create", "cafef00d\n", nil)
+	fake.AddPrefixResponse("podman cp cafef00d:/usr/bin/dnf", "", nil)
+	fake.AddPrefixResponse("podman cp", "", errors.New("no such file"))
+	fake.AddPrefixResponse("podman rm", "", nil)
+	fake.AddPrefixResponse("podman build", "", nil)
+
+	spec := testSpec()
+	spec.Engine = ""
+	dir := t.TempDir()
+
+	layered, err := BuildLayer(spec, "ssh-ed25519 AAAA", dir, nil)
+	if err != nil {
+		t.Fatalf("BuildLayer: %v", err)
+	}
+	if layered.Engine != EngineBuiltin {
+		t.Errorf("engine = %q, want %q", layered.Engine, EngineBuiltin)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "Containerfile")); err != nil {
+		t.Errorf("no Containerfile written for an unset engine: %v", err)
+	}
+}
+
+func TestBuildLayer_UnknownEngine(t *testing.T) {
+	fake := fakeRunner(t)
+	spec := testSpec()
+	spec.Engine = "remroa"
+	dir := t.TempDir()
+
+	_, err := BuildLayer(spec, "ssh-ed25519 AAAA", dir, nil)
+	if err == nil || !strings.Contains(err.Error(), "remroa") {
+		t.Fatalf("err = %v, want an error naming the unknown engine", err)
+	}
+	if len(fake.Calls()) != 0 {
+		t.Errorf("expected no commands, ran %d", len(fake.Calls()))
+	}
+}
+
 func TestBuildLayer_BuiltinEngine(t *testing.T) {
 	fake := fakeRunner(t)
 	noRemora(t)
