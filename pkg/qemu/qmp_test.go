@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"image/color"
+	"math"
 	"net"
 	"os"
 	"path/filepath"
@@ -85,6 +86,52 @@ func TestDecodePPM_MissingFile(t *testing.T) {
 	_, err := decodePPM(filepath.Join(t.TempDir(), "does-not-exist.ppm"))
 	if err == nil {
 		t.Error("expected error for missing file")
+	}
+}
+
+// A screendump is a file QEMU wrote, so a corrupt or truncated header is
+// ordinary input, not a programmer error. The dimensions must be checked
+// before they reach image.NewRGBA or make([]byte, width*3).
+func TestDecodePPM_InvalidDimensions(t *testing.T) {
+	tests := []struct {
+		name   string
+		header string
+	}{
+		{"negative width", "P6\n-1 1\n255\n"},
+		{"negative height", "P6\n1 -1\n255\n"},
+		{"zero width", "P6\n0 1\n255\n"},
+		{"zero height", "P6\n1 0\n255\n"},
+		{"oversized width", "P6\n20000 1\n255\n"},
+		{"oversized height", "P6\n1 20000\n255\n"},
+		{"oversized area", "P6\n4097 4097\n255\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			img, err := decodePPMReader(strings.NewReader(tt.header))
+			if err == nil {
+				t.Fatalf("decodePPMReader(%q) succeeded with %v, want a dimension error", tt.header, img)
+			}
+			if !strings.Contains(err.Error(), "invalid PPM dimensions") {
+				t.Fatalf("decodePPMReader(%q) error = %q, want a dimension error", tt.header, err)
+			}
+		})
+	}
+}
+
+// The original failure mode was a multi-gigabyte allocation straight from
+// the header. Rejection has to happen before the image buffer is allocated.
+func TestDecodePPM_AbsurdDimensions(t *testing.T) {
+	for _, header := range []string{
+		"P6\n100000 100000\n255\n",
+		fmt.Sprintf("P6\n%d %d\n255\n", math.MaxInt, math.MaxInt),
+	} {
+		img, err := decodePPMReader(strings.NewReader(header))
+		if err == nil {
+			t.Fatalf("decodePPMReader(%q) succeeded with %v, want a dimension error", header, img)
+		}
+		if !strings.Contains(err.Error(), "invalid PPM dimensions") {
+			t.Fatalf("decodePPMReader(%q) error = %q, want a dimension error", header, err)
+		}
 	}
 }
 
