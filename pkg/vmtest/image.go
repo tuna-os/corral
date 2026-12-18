@@ -44,11 +44,6 @@ func DetectPackageManager(image string, sudo bool) (packageManager, error) {
 	return build.DetectPackageManager(image, sudo)
 }
 
-// fetchBase makes sure the base image is in local podman storage.
-func fetchBase(image string, sudo bool, progress func(string)) error {
-	return build.FetchBase(image, sudo, progress)
-}
-
 // BuildLayer builds the derived image for spec, or reports that none is
 // needed. contextDir is caller-owned and holds the temporary build context.
 func BuildLayer(spec *Spec, authorizedKey, contextDir string, progress func(string)) (Layered, error) {

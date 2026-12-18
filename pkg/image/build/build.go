@@ -128,7 +128,7 @@ func BuildLayer(spec *Spec, authorizedKey, contextDir string, progress func(stri
 	result.Derived = true
 
 	// The base image has to be local before anything can be read out of it.
-	if err := fetchBase(spec.Base, spec.Sudo, progress); err != nil {
+	if err := FetchBase(spec.Base, spec.Sudo, progress); err != nil {
 		return result, err
 	}
 
@@ -210,7 +210,7 @@ func generateWithRemora(ctx *layer.BuildContext, pm packageManager, contextDir s
 // container from such an image without one.
 var probeCommand = []string{"/corral-probe-does-not-execute"}
 
-// fetchBase makes sure the base image is in local storage, without insisting
+// FetchBase makes sure the base image is in local storage, without insisting
 // it come from a registry.
 //
 // A `localhost/` reference already is local, and pulling it is the one way to
@@ -220,13 +220,7 @@ var probeCommand = []string{"/corral-probe-does-not-execute"}
 // builder in pkg/bootc has always done this; this is the same guard, applied
 // where a spec that asks for users, packages or a hook would otherwise die
 // with a network error.
-// FetchBase makes sure an image is in local podman storage, without insisting
-// it come from a registry.
 func FetchBase(image string, sudo bool, progress func(string)) error {
-	return fetchBase(image, sudo, progress)
-}
-
-func fetchBase(image string, sudo bool, progress func(string)) error {
 	if isLocalRef(image) {
 		if !imageExists(image, sudo) {
 			// Worth its own message: a mistyped local tag otherwise surfaces

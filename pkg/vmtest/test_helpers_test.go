@@ -28,9 +28,3 @@ func fakeLookPath(t *testing.T, found map[string]bool) {
 		return "", errors.New("not installed: " + name)
 	})
 }
-
-// noRemora makes every binary lookup fail, so the builtin engine is chosen.
-func noRemora(t *testing.T) {
-	t.Helper()
-	fakeLookPath(t, nil)
-}
