@@ -38,7 +38,8 @@ pkg/              Library code (importable)
 ├── create/       request-based create orchestration, backend dispatch, bootc and post-create lifecycle
 ├── lima/         Lima YAML parsing, source translation and provisioning cloud-init
 ├── image/layer/  Spec-free derived-image context composition (accounts, files, scripts, Containerfile/remora rendering)
-├── vmtest/       VM test manifest, image builds and local QEMU test orchestration
+├── image/build/  Derived-image OCI building (base pull, package-manager detection, podman/remora)
+├── vmtest/       VM test manifest and local QEMU test orchestration
 ├── catalog/      curated OS image catalog (containerdisks)
 ├── config/       ~/.config/corral/config.yaml reader
 ├── cronops/      shared CronJob/RBAC manifest builders for scheduled-op plugins (backup, snapsched, schedule)
@@ -331,6 +332,8 @@ context for the two layer engines. The caller must validate the names of
 accounts and the file paths before composition.
 
 `pkg/vmtest` translates its manifest users, files and provision modes into
-`LayerConfig`. It still chooses the engine, probes the base image, invokes
-podman/remora and orchestrates the VM. Guest hook markers and paths remain
-available through the existing vmtest constants.
+`LayerConfig` and passes them to `pkg/image/build`, which chooses the engine,
+probes the base image, and invokes podman/remora. Neither package depends on
+the other's internals: build sees only a `LayerConfig` plus base/tag/sudo
+settings, and vmtest calls build through a small compatibility facade. Guest
+hook markers and paths remain available through the existing vmtest constants.

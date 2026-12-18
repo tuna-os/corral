@@ -10,6 +10,8 @@
 /corral-schedule
 /corral-gpu
 build/
+# pkg/image/build is source, not a build artifact.
+!pkg/image/build/
 dist/
 
 # Compiled Python. Python can load a file from __pycache__ in place of the

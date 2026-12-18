@@ -2,13 +2,6 @@ package vmtest
 
 import "github.com/tuna-os/corral/pkg/image/layer"
 
-// Layer engines.
-const (
-	EngineAuto    = "auto"
-	EngineRemora  = "remora"
-	EngineBuiltin = "builtin"
-)
-
 // PostBootUnit is the systemd unit the derived image runs once the guest is up.
 const PostBootUnit = layer.PostBootUnit
 

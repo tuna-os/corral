@@ -29,6 +29,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tuna-os/corral/pkg/image/build"
 	"github.com/tuna-os/corral/pkg/image/layer"
 )
 
@@ -282,8 +283,8 @@ func TestE2ELayer_ProbesACommandlessLocalImage(t *testing.T) {
 		t.Fatal(err)
 	}
 	tag := "localhost/corral-probe-nocmd:test"
-	build := exec.Command(engine, "build", "--tag", tag, "--file", filepath.Join(dir, "Containerfile"), dir)
-	if out, err := build.CombinedOutput(); err != nil {
+	buildCmd := exec.Command(engine, "build", "--tag", tag, "--file", filepath.Join(dir, "Containerfile"), dir)
+	if out, err := buildCmd.CombinedOutput(); err != nil {
 		t.Fatalf("building the probe image: %v\n%s", err, out)
 	}
 	t.Cleanup(func() { _ = exec.Command(engine, "rmi", "-f", tag).Run() })
@@ -309,12 +310,12 @@ func TestE2ELayer_ProbesACommandlessLocalImage(t *testing.T) {
 		t.Errorf("the probe failed before it read the filesystem: %v", err)
 	}
 
-	// And fetchBase must not try to pull the local tag.
-	if err := fetchBase(tag, false, nil); err != nil {
-		t.Errorf("fetchBase on a locally built image: %v", err)
+	// And FetchBase must not try to pull the local tag.
+	if err := build.FetchBase(tag, false, nil); err != nil {
+		t.Errorf("FetchBase on a locally built image: %v", err)
 	}
 	// A local tag that is genuinely absent still has to be reported.
-	if err := fetchBase("localhost/corral-probe-absent:test", false, nil); err == nil {
+	if err := build.FetchBase("localhost/corral-probe-absent:test", false, nil); err == nil {
 		t.Error("an absent local tag should be an error")
 	} else if !strings.Contains(err.Error(), "not in local podman storage") {
 		t.Errorf("wrong error for an absent local tag: %v", err)
