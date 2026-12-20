@@ -54,3 +54,38 @@ jobs:
           version: v1.32.0
           advanced-security: false
           annotations: true
+
+  # Report-only (org policy, gtk-office-suite#2297): a run-time install names
+  # an exact version, or comes from a lockfile (`npm ci`). Prints a warning
+  # annotation per unpinned install and never fails the run.
+  pinned-installs:
+    runs-on: ubuntu-slim
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Report unpinned installs
+        run: |
+          report() {
+            while IFS=: read -r file line text; do
+              [ -n "$file" ] || continue
+              echo "::warning file=${file},line=${line}::unpinned install: ${text# }"
+            done
+          }
+          # this file only names the patterns; skip it
+          wf=$(ls .github/workflows/*.yml | grep -v actions-security.yml)
+          # npm install/i/add <pkg> with no @exact-version (bare `npm install` uses the lockfile).
+          # shellcheck disable=SC2086
+          grep -nE 'npm (install|i|add) +[^-@ ]+( |$)' $wf \
+            | grep -vE 'npm (install|i|add) .*@[0-9]+\.[0-9]+\.[0-9]+' | report || true
+          # pip install without == pin (requirement files are allowed)
+          # shellcheck disable=SC2086
+          grep -nE 'pip3? install' $wf | grep -vE '==|-r |--requirement' | report || true
+          # go install / cargo install without an exact version
+          # shellcheck disable=SC2086
+          grep -nE 'go install ' $wf | grep -vE '@v[0-9]+\.[0-9]+\.[0-9]+' | report || true
+          # shellcheck disable=SC2086
+          grep -nE 'cargo install ' $wf | grep -vE -- '--version +=?[0-9]|--locked +--path|--path' | report || true
+          echo "pinned-installs: reporting only; see warnings above"
