@@ -43,13 +43,14 @@ const healthyKubeVirtJSON = `{"items":[{
     "configuration": {
       "vmRolloutStrategy": "LiveUpdate",
       "developerConfiguration": {
-        "featureGates": ["Snapshot", "HotplugVolumes", "VMExport"]
+        "featureGates": []
       }
     },
     "workloadUpdateStrategy": {
       "workloadUpdateMethods": ["LiveMigrate"]
     }
-  }
+  },
+  "status": {"observedKubeVirtVersion": "v1.9.0"}
 }]}`
 
 const healthySCJSON = `{
@@ -124,8 +125,7 @@ func TestRun_ExpectedCheckNames(t *testing.T) {
 		"LiveUpdate rollout strategy",
 		"LiveMigrate workload updates",
 		"Feature gate: Snapshot",
-		"Feature gate: HotplugVolumes",
-		"Feature gate: VMExport",
+		"Feature gate: DeclarativeHotplugVolumes",
 		"Default StorageClass",
 		"Expandable StorageClass",
 		"VolumeSnapshotClass",
@@ -133,6 +133,13 @@ func TestRun_ExpectedCheckNames(t *testing.T) {
 		"metrics-server",
 	} {
 		checkByName(t, checks, want)
+	}
+	for _, gone := range []string{"Feature gate: HotplugVolumes", "Feature gate: VMExport"} {
+		for _, c := range checks {
+			if c.Name == gone {
+				t.Errorf("obsolete feature-gate check %q should be absent", gone)
+			}
+		}
 	}
 }
 
@@ -246,22 +253,46 @@ func TestRun_MisconfiguredKubeVirt_FlagsFixable(t *testing.T) {
 	fake := withFake(t)
 	scriptHealthyCluster(fake)
 	// KubeVirt installed but with default (unconfigured) spec.
-	fake.AddResponse("kubectl get kubevirt -A -o json", `{"items":[{"metadata":{"name":"kubevirt","namespace":"kubevirt"},"spec":{}}]}`, nil)
+	fake.AddResponse("kubectl get kubevirt -A -o json", `{"items":[{
+		"metadata":{"name":"kubevirt","namespace":"kubevirt"},
+		"spec":{},
+		"status":{"observedKubeVirtVersion":"v1.9.0"}
+	}]}`, nil)
 
 	checks := Run()
-	for _, name := range []string{
-		"LiveUpdate rollout strategy",
-		"LiveMigrate workload updates",
-		"Feature gate: Snapshot",
-		"Feature gate: HotplugVolumes",
-		"Feature gate: VMExport",
-	} {
+	for _, name := range []string{"LiveUpdate rollout strategy", "LiveMigrate workload updates"} {
 		c := checkByName(t, checks, name)
 		if c.OK {
 			t.Errorf("%q OK on an unconfigured KubeVirt", name)
 		}
 		if !c.Fixable {
 			t.Errorf("%q should be fixable when KubeVirt is installed", name)
+		}
+	}
+	for _, name := range []string{"Feature gate: Snapshot", "Feature gate: DeclarativeHotplugVolumes"} {
+		c := checkByName(t, checks, name)
+		if !c.OK || c.Fixable {
+			t.Errorf("%q should pass by default and not be fixable: %+v", name, c)
+		}
+	}
+}
+
+func TestKubeVirtChecks_DisabledFeatureGates(t *testing.T) {
+	fake := withFake(t)
+	scriptHealthyCluster(fake)
+	fake.AddResponse("kubectl get kubevirt -A -o json", `{"items":[{
+		"metadata":{"name":"kubevirt","namespace":"kubevirt"},
+		"spec":{"configuration":{"developerConfiguration":{
+			"disabledFeatureGates":["Snapshot","DeclarativeHotplugVolumes","OtherGate"]
+		}}}},
+		"status":{"observedKubeVirtVersion":"v1.9.0"}
+	}]}`, nil)
+
+	checks := Run()
+	for _, name := range []string{"Feature gate: Snapshot", "Feature gate: DeclarativeHotplugVolumes"} {
+		c := checkByName(t, checks, name)
+		if c.OK || !c.Fixable {
+			t.Errorf("%q should fail and be fixable when explicitly disabled: %+v", name, c)
 		}
 	}
 }
@@ -330,7 +361,7 @@ func TestRun_GPUPassthrough_PermittedButNotAllocatable_Fails(t *testing.T) {
 		"metadata":{"name":"kubevirt","namespace":"kubevirt"},
 		"spec":{"configuration":{
 			"vmRolloutStrategy":"LiveUpdate",
-			"developerConfiguration":{"featureGates":["Snapshot","HotplugVolumes","VMExport"]},
+			"developerConfiguration":{"featureGates":[]},
 			"permittedHostDevices":{"pciHostDevices":[{"resourceName":"amd.com/gpu","pciVendorSelector":"1002:744c"}]}
 		},"workloadUpdateStrategy":{"workloadUpdateMethods":["LiveMigrate"]}}}]}`, nil)
 	fake.AddResponse("kubectl get nodes -o json", `{"items":[{"status":{"allocatable":{"cpu":"8"}}}]}`, nil)
@@ -352,7 +383,7 @@ func TestRun_GPUPassthrough_Allocatable_OK(t *testing.T) {
 		"metadata":{"name":"kubevirt","namespace":"kubevirt"},
 		"spec":{"configuration":{
 			"vmRolloutStrategy":"LiveUpdate",
-			"developerConfiguration":{"featureGates":["Snapshot","HotplugVolumes","VMExport"]},
+			"developerConfiguration":{"featureGates":[]},
 			"permittedHostDevices":{"pciHostDevices":[{"resourceName":"amd.com/gpu","pciVendorSelector":"1002:744c"}]}
 		},"workloadUpdateStrategy":{"workloadUpdateMethods":["LiveMigrate"]}}}]}`, nil)
 	fake.AddResponse("kubectl get nodes -o json", `{"items":[{"status":{"allocatable":{"amd.com/gpu":"1"}}}]}`, nil)
@@ -369,15 +400,19 @@ func TestFix_PatchesKubeVirtOnce(t *testing.T) {
 	scriptHealthyCluster(fake)
 	// Misconfigured KubeVirt with one pre-existing custom gate to preserve.
 	fake.AddResponse("kubectl get kubevirt -A -o json",
-		`{"items":[{"metadata":{"name":"kubevirt","namespace":"kubevirt"},"spec":{"configuration":{"developerConfiguration":{"featureGates":["ExpandDisks"]}}}}]}`, nil)
+		`{"items":[{
+			"metadata":{"name":"kubevirt","namespace":"kubevirt"},
+			"spec":{"configuration":{"developerConfiguration":{"featureGates":["ExpandDisks"]}}},
+			"status":{"observedKubeVirtVersion":"v1.9.0"}
+		}]}`, nil)
 	fake.AddPrefixResponse("kubectl patch kubevirt kubevirt -n kubevirt --type merge -p", "patched", nil)
 
 	fixed, err := Fix()
 	if err != nil {
 		t.Fatalf("Fix() error: %v", err)
 	}
-	if len(fixed) != 5 { // LiveUpdate, LiveMigrate, 3 gates
-		t.Errorf("Fix() fixed %d checks, want 5: %v", len(fixed), fixed)
+	if len(fixed) != 2 { // LiveUpdate and LiveMigrate
+		t.Errorf("Fix() fixed %d checks, want 2: %v", len(fixed), fixed)
 	}
 
 	var patches []shell.Call
@@ -390,10 +425,73 @@ func TestFix_PatchesKubeVirtOnce(t *testing.T) {
 		t.Fatalf("expected exactly 1 kubectl patch (shared fix deduped), got %d", len(patches))
 	}
 	patch := strings.Join(patches[0].Args, " ")
-	for _, want := range []string{"LiveUpdate", "LiveMigrate", "Snapshot", "HotplugVolumes", "VMExport", "ExpandDisks"} {
+	for _, want := range []string{"LiveUpdate", "LiveMigrate"} {
 		if !strings.Contains(patch, want) {
 			t.Errorf("patch missing %q: %s", want, patch)
 		}
+	}
+	for _, unwanted := range []string{"featureGates", "Snapshot", "DeclarativeHotplugVolumes", "HotplugVolumes", "VMExport"} {
+		if strings.Contains(patch, unwanted) {
+			t.Errorf("patch unexpectedly adds obsolete/default gate %q: %s", unwanted, patch)
+		}
+	}
+}
+
+func TestFix_RemovesDisabledDefaultFeatureGates(t *testing.T) {
+	fake := withFake(t)
+	scriptHealthyCluster(fake)
+	fake.AddResponse("kubectl get kubevirt -A -o json", `{"items":[{
+		"metadata":{"name":"kubevirt","namespace":"kubevirt"},
+		"spec":{"configuration":{"developerConfiguration":{
+			"disabledFeatureGates":["Snapshot","DeclarativeHotplugVolumes","OtherGate"]
+		}}},
+		"status":{"observedKubeVirtVersion":"v1.9.0"}
+	}]}`, nil)
+	fake.AddPrefixResponse("kubectl patch kubevirt kubevirt -n kubevirt --type merge -p", "patched", nil)
+
+	if _, err := Fix(); err != nil {
+		t.Fatalf("Fix(): %v", err)
+	}
+	var patch string
+	for _, call := range fake.Calls() {
+		if len(call.Args) > 0 && call.Args[0] == "patch" {
+			patch = strings.Join(call.Args, " ")
+		}
+	}
+	if strings.Contains(patch, `"Snapshot"`) || strings.Contains(patch, `"DeclarativeHotplugVolumes"`) {
+		t.Errorf("patch should remove disabled default gates: %s", patch)
+	}
+	if !strings.Contains(patch, `"OtherGate"`) {
+		t.Errorf("patch should preserve unrelated disabled gates: %s", patch)
+	}
+}
+
+func TestFix_EnablesPreV19FeatureGates(t *testing.T) {
+	fake := withFake(t)
+	scriptHealthyCluster(fake)
+	fake.AddResponse("kubectl get kubevirt -A -o json", `{"items":[{
+		"metadata":{"name":"kubevirt","namespace":"kubevirt"},
+		"spec":{"configuration":{"developerConfiguration":{"featureGates":["OtherGate"]}}},
+		"status":{"observedKubeVirtVersion":"v1.8.4"}
+	}]}`, nil)
+	fake.AddPrefixResponse("kubectl patch kubevirt kubevirt -n kubevirt --type merge -p", "patched", nil)
+
+	if _, err := Fix(); err != nil {
+		t.Fatalf("Fix(): %v", err)
+	}
+	var patch string
+	for _, call := range fake.Calls() {
+		if len(call.Args) > 0 && call.Args[0] == "patch" {
+			patch = strings.Join(call.Args, " ")
+		}
+	}
+	for _, want := range []string{`"featureGates"`, `"Snapshot"`, `"DeclarativeHotplugVolumes"`, `"OtherGate"`} {
+		if !strings.Contains(patch, want) {
+			t.Errorf("patch missing %q: %s", want, patch)
+		}
+	}
+	if strings.Contains(patch, `"disabledFeatureGates"`) {
+		t.Errorf("pre-v1.9 patch should use featureGates: %s", patch)
 	}
 }
 
@@ -431,7 +529,7 @@ func TestKubevirtConfig_InvalidJSON(t *testing.T) {
 	fake.AddResponse("kubectl get kubevirt -A -o json", "not json", nil)
 
 	_, cfg := kubevirtState()
-	if cfg.RolloutStrategy != "" || len(cfg.FeatureGates) != 0 || len(cfg.WorkloadUpdateMethods) != 0 {
+	if cfg.RolloutStrategy != "" || len(cfg.DisabledFeatureGates) != 0 || len(cfg.WorkloadUpdateMethods) != 0 {
 		t.Errorf("invalid JSON should yield zero config, got %+v", cfg)
 	}
 }
@@ -502,10 +600,11 @@ func TestDetailIf(t *testing.T) {
 
 func TestGateDetail(t *testing.T) {
 	tests := map[string]string{
-		"Snapshot":       "VM snapshots / restore",
-		"HotplugVolumes": "add/remove disks on running VMs",
-		"VMExport":       "backup/export of VM disks",
-		"UnknownGate":    "",
+		"Snapshot":                  "VM snapshots / restore",
+		"DeclarativeHotplugVolumes": "add/remove disks on running VMs",
+		"HotplugVolumes":            "",
+		"VMExport":                  "",
+		"UnknownGate":               "",
 	}
 	for gate, want := range tests {
 		if got := gateDetail(gate); got != want {
@@ -661,7 +760,7 @@ func TestInstallRefusesToDuplicateAnExistingOperator(t *testing.T) {
 // HCO names the CR after itself and puts it in its own namespace, so the old
 // `get kubevirt kubevirt -n kubevirt` lookup found nothing. The values here are
 // the ones the reporter pasted from a live HCO v1.18.1 / KubeVirt v1.8.4
-// cluster: everything corral reported as missing was in fact enabled.
+// cluster. LiveUpdate and LiveMigrate are set, but the beta gates are omitted.
 const hcoKubeVirtJSON = `{"items":[{
   "metadata": {
     "name": "kubevirt-kubevirt-hyperconverged",
@@ -673,17 +772,19 @@ const hcoKubeVirtJSON = `{"items":[{
     "configuration": {
       "vmRolloutStrategy": "LiveUpdate",
       "developerConfiguration": {
-        "featureGates": ["CPUManager", "Snapshot", "ExpandDisks", "HostDevices",
-          "VMExport", "KubevirtSeccompProfile", "LiveUpdateNADRef", "WithHostModelCPU",
-          "HypervStrictCheck", "VideoConfig", "DecentralizedLiveMigration", "HotplugVolumes"]
+        "featureGates": ["CPUManager", "ExpandDisks", "HostDevices",
+        "KubevirtSeccompProfile", "LiveUpdateNADRef", "WithHostModelCPU",
+        "HypervStrictCheck", "VideoConfig", "DecentralizedLiveMigration"]
       }
     },
     "workloadUpdateStrategy": {"workloadUpdateMethods": ["LiveMigrate"]}
-  }
+  },
+  "status": {"observedKubeVirtVersion": "v1.8.4"}
 }]}`
 
-// The bug: five rows read as disabled on a cluster that had them all enabled.
-func TestKubeVirtChecks_DetectedUnderHCO(t *testing.T) {
+// KubeVirt v1.8.4 does not enable these beta gates by default. An HCO-managed
+// CR that omits them from featureGates must report them as disabled.
+func TestKubeVirtChecks_PreV19GatesUnderHCO(t *testing.T) {
 	fake := withFake(t)
 	scriptReachable(fake)
 	fake.AddResponse("kubectl get kubevirt -A -o name",
@@ -695,12 +796,34 @@ func TestKubeVirtChecks_DetectedUnderHCO(t *testing.T) {
 		"LiveUpdate rollout strategy",
 		"LiveMigrate workload updates",
 		"Feature gate: Snapshot",
-		"Feature gate: HotplugVolumes",
-		"Feature gate: VMExport",
+		"Feature gate: DeclarativeHotplugVolumes",
 	} {
 		c := checkByName(t, checks, name)
-		if !c.OK {
-			t.Errorf("%q reported as disabled, but HCO has it enabled: %s", name, c.Detail)
+		if name == "LiveUpdate rollout strategy" || name == "LiveMigrate workload updates" {
+			if !c.OK {
+				t.Errorf("%q reported as disabled, but HCO has it enabled: %s", name, c.Detail)
+			}
+		} else if c.OK || c.Fixable {
+			t.Errorf("%q should be disabled and non-fixable under HCO: %+v", name, c)
+		}
+	}
+}
+
+func TestKubeVirtChecks_PreV19ExplicitFeatureGates(t *testing.T) {
+	fake := withFake(t)
+	scriptHealthyCluster(fake)
+	fake.AddResponse("kubectl get kubevirt -A -o json", `{"items":[{
+		"metadata":{"name":"kubevirt","namespace":"kubevirt"},
+		"spec":{"configuration":{"developerConfiguration":{
+			"featureGates":["Snapshot","DeclarativeHotplugVolumes"]
+		}}},
+		"status":{"observedKubeVirtVersion":"v1.8.4"}
+	}]}`, nil)
+
+	checks := Run()
+	for _, name := range []string{"Feature gate: Snapshot", "Feature gate: DeclarativeHotplugVolumes"} {
+		if c := checkByName(t, checks, name); !c.OK {
+			t.Errorf("%q should pass when explicitly enabled on v1.8.4: %+v", name, c)
 		}
 	}
 }
@@ -718,7 +841,9 @@ func TestKubeVirtChecks_NotFixableUnderHCO(t *testing.T) {
 	fake.AddResponse("kubectl get kubevirt -A -o json", `{"items":[{
 		"metadata":{"name":"kubevirt-kubevirt-hyperconverged","namespace":"kubevirt-hyperconverged",
 			"ownerReferences":[{"kind":"HyperConverged"}]},
-		"spec":{}}]}`, nil)
+		"spec":{"configuration":{"developerConfiguration":{
+			"disabledFeatureGates":["Snapshot","DeclarativeHotplugVolumes"]
+		}}}}]}`, nil)
 
 	checks := Run()
 	c := checkByName(t, checks, "Feature gate: Snapshot")

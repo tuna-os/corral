@@ -10,8 +10,11 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/Masterminds/semver/v3"
 	"github.com/tuna-os/corral/pkg/shell"
 )
+
+var minKubeVirtVersionWithDefaultBetaGates = semver.MustParse("1.9.0")
 
 // Check is one diagnostic result.
 type Check struct {
@@ -146,8 +149,8 @@ func clusterChecks() []Check {
 		Fixable: kvFixable && !liveMig,
 		fix:     reconcileKubeVirt,
 	})
-	for _, gate := range []string{"Snapshot", "HotplugVolumes", "VMExport"} {
-		has := contains(cfg.FeatureGates, gate)
+	for _, gate := range []string{"Snapshot", "DeclarativeHotplugVolumes"} {
+		has := kvCR.Found() && cfg.featureGateEnabled(gate)
 		checks = append(checks, Check{
 			Name:    "Feature gate: " + gate,
 			OK:      has,
@@ -228,7 +231,7 @@ func clusterChecks() []Check {
 	checks = append(checks, Check{
 		Name:   "Export proxy",
 		OK:     expProxy,
-		Detail: "deployed by the VMExport gate — powers backup/export",
+		Detail: "powers VM backup/export",
 	})
 	metrics := ok("kubectl", "get", "apiservices", "v1beta1.metrics.k8s.io")
 	checks = append(checks, Check{
@@ -384,7 +387,7 @@ func Fix() ([]string, error) {
 
 // Pinned upstream versions the installer applies on a bare cluster.
 const (
-	KubeVirtVersion = "v1.8.3"
+	KubeVirtVersion = "v1.9.0"
 	CDIVersion      = "v1.65.0"
 )
 
@@ -463,6 +466,20 @@ type kvConfig struct {
 	RolloutStrategy       string
 	WorkloadUpdateMethods []string
 	FeatureGates          []string
+	DisabledFeatureGates  []string
+	ObservedVersion       string
+}
+
+func (cfg kvConfig) featureGateEnabled(gate string) bool {
+	if !cfg.betaFeatureGatesDefaulted() {
+		return contains(cfg.FeatureGates, gate)
+	}
+	return !contains(cfg.DisabledFeatureGates, gate)
+}
+
+func (cfg kvConfig) betaFeatureGatesDefaulted() bool {
+	version, err := semver.NewVersion(cfg.ObservedVersion)
+	return err == nil && !version.LessThan(minKubeVirtVersionWithDefaultBetaGates)
 }
 
 // kvRef is where the KubeVirt CR actually is, and who owns it.
@@ -506,13 +523,17 @@ func kubevirtState() (kvRef, kvConfig) {
 				Configuration struct {
 					VMRolloutStrategy      string `json:"vmRolloutStrategy"`
 					DeveloperConfiguration struct {
-						FeatureGates []string `json:"featureGates"`
+						FeatureGates         []string `json:"featureGates"`
+						DisabledFeatureGates []string `json:"disabledFeatureGates"`
 					} `json:"developerConfiguration"`
 				} `json:"configuration"`
 				WorkloadUpdateStrategy struct {
 					WorkloadUpdateMethods []string `json:"workloadUpdateMethods"`
 				} `json:"workloadUpdateStrategy"`
 			} `json:"spec"`
+			Status struct {
+				ObservedVersion string `json:"observedKubeVirtVersion"`
+			} `json:"status"`
 		} `json:"items"`
 	}
 	if json.Unmarshal(out, &list) != nil || len(list.Items) == 0 {
@@ -539,11 +560,13 @@ func kubevirtState() (kvRef, kvConfig) {
 		RolloutStrategy:       item.Spec.Configuration.VMRolloutStrategy,
 		WorkloadUpdateMethods: item.Spec.WorkloadUpdateStrategy.WorkloadUpdateMethods,
 		FeatureGates:          item.Spec.Configuration.DeveloperConfiguration.FeatureGates,
+		DisabledFeatureGates:  item.Spec.Configuration.DeveloperConfiguration.DisabledFeatureGates,
+		ObservedVersion:       item.Status.ObservedVersion,
 	}
 }
 
-// reconcileKubeVirt enables LiveUpdate + LiveMigrate + the Snapshot/
-// HotplugVolumes/VMExport gates, preserving any other gates already set.
+// reconcileKubeVirt enables LiveUpdate + LiveMigrate and enables the snapshot
+// and declarative hotplug gates using the mechanism for the observed version.
 func reconcileKubeVirt() error {
 	ref, cfg := kubevirtState()
 	if !ref.Found() {
@@ -563,13 +586,24 @@ func reconcileKubeVirt() error {
 			"see https://github.com/kubevirt/hyperconverged-cluster-operator/blob/main/docs/cluster-configuration.md",
 			ref.Namespace, ref.Name, ref.ManagedBy)
 	}
-	gates := union(cfg.FeatureGates, []string{"Snapshot", "HotplugVolumes", "VMExport"})
+	developerConfig := map[string]any{}
+	if cfg.betaFeatureGatesDefaulted() {
+		disabledGates := make([]string, 0, len(cfg.DisabledFeatureGates))
+		for _, gate := range cfg.DisabledFeatureGates {
+			if gate != "Snapshot" && gate != "DeclarativeHotplugVolumes" {
+				disabledGates = append(disabledGates, gate)
+			}
+		}
+		developerConfig["disabledFeatureGates"] = disabledGates
+	} else {
+		developerConfig["featureGates"] = union(cfg.FeatureGates, []string{"Snapshot", "DeclarativeHotplugVolumes"})
+	}
 	methods := union(cfg.WorkloadUpdateMethods, []string{"LiveMigrate"})
 	patch := map[string]any{
 		"spec": map[string]any{
 			"configuration": map[string]any{
 				"vmRolloutStrategy":      "LiveUpdate",
-				"developerConfiguration": map[string]any{"featureGates": gates},
+				"developerConfiguration": developerConfig,
 			},
 			"workloadUpdateStrategy": map[string]any{"workloadUpdateMethods": methods},
 		},
@@ -721,10 +755,8 @@ func gateDetail(gate string) string {
 	switch gate {
 	case "Snapshot":
 		return "VM snapshots / restore"
-	case "HotplugVolumes":
+	case "DeclarativeHotplugVolumes":
 		return "add/remove disks on running VMs"
-	case "VMExport":
-		return "backup/export of VM disks"
 	}
 	return ""
 }

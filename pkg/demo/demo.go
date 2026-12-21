@@ -708,7 +708,8 @@ func (d *demoCluster) ctPodsJSON() []byte {
 
 // demoKubeVirtCRJSON makes `corral doctor` (and the Cluster health page)
 // report a healthy, fully-featured cluster — every gate the UI can render
-// as green is on, so the healthy state is exercisable too.
+// as green is on, so the healthy state is exercisable too. The reported
+// KubeVirt version is v1.9, where the beta gates are enabled by default.
 // Served as a list, because that is how doctor asks: it locates the CR with
 // `get kubevirt -A -o json` rather than by name, so that a cluster where the
 // Hyperconverged Cluster Operator named it something else still resolves (#383).
@@ -717,11 +718,11 @@ var demoKubeVirtCRJSON = []byte(`{"items": [{
   "spec": {
     "configuration": {
       "vmRolloutStrategy": "LiveUpdate",
-      "developerConfiguration": {"featureGates": ["Snapshot", "HotplugVolumes", "VMExport", "ExpandDisks"]}
+      "developerConfiguration": {"featureGates": ["ExpandDisks"], "disabledFeatureGates": []}
     },
     "workloadUpdateStrategy": {"workloadUpdateMethods": ["LiveMigrate"]}
   },
-  "status": {"phase": "Deployed"}
+  "status": {"phase": "Deployed", "observedKubeVirtVersion": "v1.9.0"}
 }]}`)
 
 var demoStorageClassJSON = []byte(`{"items": [{
