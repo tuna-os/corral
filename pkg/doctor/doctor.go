@@ -10,8 +10,11 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/Masterminds/semver/v3"
 	"github.com/tuna-os/corral/pkg/shell"
 )
+
+var minKubeVirtVersionWithDefaultBetaGates = semver.MustParse("1.9.0")
 
 // Check is one diagnostic result.
 type Check struct {
@@ -147,7 +150,7 @@ func clusterChecks() []Check {
 		fix:     reconcileKubeVirt,
 	})
 	for _, gate := range []string{"Snapshot", "DeclarativeHotplugVolumes"} {
-		has := kvCR.Found() && !contains(cfg.DisabledFeatureGates, gate)
+		has := kvCR.Found() && cfg.featureGateEnabled(gate)
 		checks = append(checks, Check{
 			Name:    "Feature gate: " + gate,
 			OK:      has,
@@ -462,7 +465,21 @@ func installCDI() error {
 type kvConfig struct {
 	RolloutStrategy       string
 	WorkloadUpdateMethods []string
+	FeatureGates          []string
 	DisabledFeatureGates  []string
+	ObservedVersion       string
+}
+
+func (cfg kvConfig) featureGateEnabled(gate string) bool {
+	if !cfg.betaFeatureGatesDefaulted() {
+		return contains(cfg.FeatureGates, gate)
+	}
+	return !contains(cfg.DisabledFeatureGates, gate)
+}
+
+func (cfg kvConfig) betaFeatureGatesDefaulted() bool {
+	version, err := semver.NewVersion(cfg.ObservedVersion)
+	return err == nil && !version.LessThan(minKubeVirtVersionWithDefaultBetaGates)
 }
 
 // kvRef is where the KubeVirt CR actually is, and who owns it.
@@ -506,6 +523,7 @@ func kubevirtState() (kvRef, kvConfig) {
 				Configuration struct {
 					VMRolloutStrategy      string `json:"vmRolloutStrategy"`
 					DeveloperConfiguration struct {
+						FeatureGates         []string `json:"featureGates"`
 						DisabledFeatureGates []string `json:"disabledFeatureGates"`
 					} `json:"developerConfiguration"`
 				} `json:"configuration"`
@@ -513,6 +531,9 @@ func kubevirtState() (kvRef, kvConfig) {
 					WorkloadUpdateMethods []string `json:"workloadUpdateMethods"`
 				} `json:"workloadUpdateStrategy"`
 			} `json:"spec"`
+			Status struct {
+				ObservedVersion string `json:"observedKubeVirtVersion"`
+			} `json:"status"`
 		} `json:"items"`
 	}
 	if json.Unmarshal(out, &list) != nil || len(list.Items) == 0 {
@@ -538,12 +559,14 @@ func kubevirtState() (kvRef, kvConfig) {
 	return ref, kvConfig{
 		RolloutStrategy:       item.Spec.Configuration.VMRolloutStrategy,
 		WorkloadUpdateMethods: item.Spec.WorkloadUpdateStrategy.WorkloadUpdateMethods,
+		FeatureGates:          item.Spec.Configuration.DeveloperConfiguration.FeatureGates,
 		DisabledFeatureGates:  item.Spec.Configuration.DeveloperConfiguration.DisabledFeatureGates,
+		ObservedVersion:       item.Status.ObservedVersion,
 	}
 }
 
-// reconcileKubeVirt enables LiveUpdate + LiveMigrate and removes KubeVirt's
-// default feature gates from disabledFeatureGates, preserving other settings.
+// reconcileKubeVirt enables LiveUpdate + LiveMigrate and enables the snapshot
+// and declarative hotplug gates using the mechanism for the observed version.
 func reconcileKubeVirt() error {
 	ref, cfg := kubevirtState()
 	if !ref.Found() {
@@ -563,20 +586,24 @@ func reconcileKubeVirt() error {
 			"see https://github.com/kubevirt/hyperconverged-cluster-operator/blob/main/docs/cluster-configuration.md",
 			ref.Namespace, ref.Name, ref.ManagedBy)
 	}
-	disabledGates := make([]string, 0, len(cfg.DisabledFeatureGates))
-	for _, gate := range cfg.DisabledFeatureGates {
-		if gate != "Snapshot" && gate != "DeclarativeHotplugVolumes" {
-			disabledGates = append(disabledGates, gate)
+	developerConfig := map[string]any{}
+	if cfg.betaFeatureGatesDefaulted() {
+		disabledGates := make([]string, 0, len(cfg.DisabledFeatureGates))
+		for _, gate := range cfg.DisabledFeatureGates {
+			if gate != "Snapshot" && gate != "DeclarativeHotplugVolumes" {
+				disabledGates = append(disabledGates, gate)
+			}
 		}
+		developerConfig["disabledFeatureGates"] = disabledGates
+	} else {
+		developerConfig["featureGates"] = union(cfg.FeatureGates, []string{"Snapshot", "DeclarativeHotplugVolumes"})
 	}
 	methods := union(cfg.WorkloadUpdateMethods, []string{"LiveMigrate"})
 	patch := map[string]any{
 		"spec": map[string]any{
 			"configuration": map[string]any{
-				"vmRolloutStrategy": "LiveUpdate",
-				"developerConfiguration": map[string]any{
-					"disabledFeatureGates": disabledGates,
-				},
+				"vmRolloutStrategy":      "LiveUpdate",
+				"developerConfiguration": developerConfig,
 			},
 			"workloadUpdateStrategy": map[string]any{"workloadUpdateMethods": methods},
 		},
