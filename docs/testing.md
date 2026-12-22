@@ -34,7 +34,7 @@
   the guest over SSH. Weekly and on demand, never on a push — it pulls
   gigabytes and boots a VM. Build tag `e2evmtest`, as `pkg/bootc` uses
   `e2ebootc`.
-- **Fuzz targets** (7): each seed corpus runs with the normal suite. The
+- **Fuzz targets** (8): each seed corpus runs with the normal suite. The
   nightly workflow fuzzes its explicitly listed targets for two minutes each.
   See [Fuzz targets](#fuzz-targets).
 - **Matrix conformance** (`pkg/backend/matrix_test.go`): the 9-backend parity
@@ -135,7 +135,7 @@ dashboard. Neither needs production.
 
 ## Fuzz targets
 
-Seven targets, each beside the code it exercises:
+Eight targets, each beside the code it exercises:
 
 - `FuzzDecodePPM` in `pkg/qemu/qmp_fuzz_test.go`
 - `FuzzFind` and `FuzzResolveBootc` in `pkg/catalog/catalog_fuzz_test.go`
@@ -143,6 +143,7 @@ Seven targets, each beside the code it exercises:
 - `FuzzMemoryMiB` in `pkg/proxmoxbe/ops_fuzz_test.go`
 - `FuzzInstanceRef` in `pkg/types/instance_fuzz_test.go`
 - `FuzzParseQuantity` in `pkg/web/prometheus_fuzz_test.go`
+- `FuzzReadMessage` in `pkg/rfb/rfb_fuzz_test.go`
 
 `go test ./...` runs every seed corpus. `.github/workflows/nightly.yml`
 fuzzes each target for 120 seconds, one target at a time. It uploads any
