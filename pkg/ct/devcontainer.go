@@ -328,6 +328,17 @@ type DevContainerMount struct {
 	PVCName   string // PVC claim name for type=volume (empty for type=bind)
 }
 
+// AllowHostMountsFlag is the `ct create` flag that lets a CT mount host paths.
+const AllowHostMountsFlag = "--allow-host-mounts"
+
+// hostMountError reports a mount of a host path that nobody allowed. mount is
+// the entry as the user wrote it, or a description of it.
+func hostMountError(mount string) error {
+	return fmt.Errorf("mount %q uses a path on the host (type=bind). "+
+		"Corral mounts host paths only with %s: use a type=volume mount, or pass the flag if you trust the project",
+		mount, AllowHostMountsFlag)
+}
+
 // parseMount parses a single devcontainer mount string:
 // "source=/host/path,target=/container/path,type=bind"
 func parseMount(s string) (*DevContainerMount, error) {
@@ -376,12 +387,17 @@ func sanitizeVolumeName(s string) string {
 }
 
 // ResolveMounts parses the Mounts field into K8s-compatible volume configs.
-func (c *DevContainerConfig) ResolveMounts() ([]DevContainerMount, error) {
+// A bind mount is an error unless allowHostMounts is set. Its path is on the
+// cluster node, and the file comes from the project, not from the user.
+func (c *DevContainerConfig) ResolveMounts(allowHostMounts bool) ([]DevContainerMount, error) {
 	var mounts []DevContainerMount
 	for _, s := range c.Mounts {
 		m, err := parseMount(s)
 		if err != nil {
 			return nil, err
+		}
+		if m.HostPath != "" && !allowHostMounts {
+			return nil, hostMountError(s)
 		}
 		mounts = append(mounts, *m)
 	}

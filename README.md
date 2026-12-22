@@ -589,7 +589,7 @@ never touches a VM without `--ephemeral`.
 
 `corral ct create --devcontainer <path>` reads a project's
 `.devcontainer/devcontainer.json` and provisions a Container (CT) from it. It
-reads `image`, `postCreateCommand`, `remoteUser`, and `forwardPorts`. If the
+reads `image`, `postCreateCommand`, `remoteUser`, `mounts`, and `forwardPorts`. If the
 file uses `build.dockerfile` in place of `image`, you get an error that points
 you at `--image`:
 
@@ -604,6 +604,11 @@ privileged (persistent rootfs) by default, because that's the whole point of
 a dev container. Pass `--privileged=false` to turn that off. Any of
 `--image`, `--cpu`, `--mem`, etc. still override what the json would
 otherwise set.
+
+In `mounts`, a `type=volume` entry gets its own volume. A `type=bind` entry is
+a path on the cluster node, not on your machine, and Corral refuses it unless
+you pass `--allow-host-mounts`. Read the project's devcontainer.json before
+you pass this flag. The web UI and its API have no such option.
 
 This is a scoped MVP, not full devcontainer-spec/VS Code support. Corral
 does not support **Features**, `build.dockerfile`, or `postCreateCommand`'s
@@ -709,6 +714,7 @@ corral delete <name>…   [-f] [--wait [--timeout 5m]] [--json] removes each VM
 corral ct create <name>  --image … [--cpu 1] [--mem 512Mi] [--disk 5Gi]
                           [--privileged]  (distrobox-style persistent rootfs)
                           --devcontainer <path>  (scoped MVP — see below)
+                          [--allow-host-mounts]  (let it mount node paths)
 corral ct list|start|stop|delete|console <name>
 
 corral vdi pool create <name> --from <golden-vm> --size N   (plugin, desktop pools)
