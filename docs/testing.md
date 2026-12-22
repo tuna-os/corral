@@ -34,7 +34,7 @@
   the guest over SSH. Weekly and on demand, never on a push — it pulls
   gigabytes and boots a VM. Build tag `e2evmtest`, as `pkg/bootc` uses
   `e2ebootc`.
-- **Fuzz targets** (7): each seed corpus runs with the normal suite. The
+- **Fuzz targets** (8): each seed corpus runs with the normal suite. The
   nightly workflow fuzzes its explicitly listed targets for two minutes each.
   See [Fuzz targets](#fuzz-targets).
 - **Matrix conformance** (`pkg/backend/matrix_test.go`): the 9-backend parity
