@@ -299,7 +299,12 @@ func TestSourceTrustAnchor(t *testing.T) {
 // TestFetchSource_SetsSignerFromSourceNotIndex: the anchor comes from the
 // source; an index cannot name its own signer.
 func TestFetchSource_SetsSignerFromSourceNotIndex(t *testing.T) {
+	isolateSources(t)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, signatureBundleSuffix) {
+			http.NotFound(w, r)
+			return
+		}
 		_, _ = w.Write([]byte(v2Index("demo", "https://example.com/corral-demo", strings.Repeat("a", 64))))
 	}))
 	defer srv.Close()
@@ -355,6 +360,9 @@ func TestFirstPartySignerMatchesWorkflow(t *testing.T) {
 		"cosign sign-blob --bundle \"$bin" + signatureBundleSuffix + "\"",
 		"--bundle \"$bin" + sbomBundleSuffix + "\"",
 		"--type spdxjson",
+		"cosign sign-blob --bundle \"$index" + signatureBundleSuffix + "\"",
+		"cosign verify-blob --bundle \"$index" + signatureBundleSuffix + "\"",
+		"gh release upload plugins plugins-dist/marketplace-index.json plugins-dist/marketplace-index.json" + signatureBundleSuffix,
 	} {
 		if !strings.Contains(job, want) {
 			t.Errorf("publish-plugins job does not contain %q", want)

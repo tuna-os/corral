@@ -4,14 +4,17 @@ package plugin
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/sigstore/sigstore-go/pkg/bundle"
 	"github.com/sigstore/sigstore-go/pkg/root"
@@ -57,30 +60,78 @@ var loadBundle = func(data []byte) (verify.SignedEntity, error) {
 	return &b, nil
 }
 
+// verifierFor returns the verifier, and the policy that an artifact with the
+// given SHA-256 digest is signed by signer.
+func verifierFor(digest []byte, signer Signer) (*verify.Verifier, verify.PolicyBuilder, error) {
+	var policy verify.PolicyBuilder
+	if !signer.Valid() {
+		return nil, policy, fmt.Errorf("signer identity and issuer are both required")
+	}
+	material, err := trustedMaterial()
+	if err != nil {
+		return nil, policy, fmt.Errorf("loading Sigstore trusted root (set CORRAL_SIGSTORE_TRUSTED_ROOT when offline): %w", err)
+	}
+	verifier, err := verify.NewVerifier(material, append([]verify.VerifierOption{verify.WithoutStatementPredicate()}, verifierOptions...)...)
+	if err != nil {
+		return nil, policy, err
+	}
+	identity, err := verify.NewShortCertificateIdentity(signer.Issuer, "", signer.Identity, "")
+	if err != nil {
+		return nil, policy, err
+	}
+	return verifier, verify.NewPolicy(verify.WithArtifactDigest("sha256", digest), verify.WithCertificateIdentity(identity)), nil
+}
+
+// signingTime is the latest verified timestamp of a signature.
+func signingTime(signed *verify.VerificationResult) time.Time {
+	var at time.Time
+	for _, ts := range signed.VerifiedTimestamps {
+		if ts.Timestamp.After(at) {
+			at = ts.Timestamp
+		}
+	}
+	return at
+}
+
+// verifyIndexSignature checks the signature bundle published next to the
+// marketplace index at indexURL, and returns when signer signed it. The error
+// is errNoIndexSignature when there is no bundle.
+func verifyIndexSignature(client *http.Client, indexURL string, index []byte, signer Signer) (time.Time, error) {
+	bundleURL, err := indexBundleURL(indexURL)
+	if err != nil {
+		return time.Time{}, err
+	}
+	sig, err := fetchBundle(client, bundleURL)
+	if errors.Is(err, errBundleNotFound) {
+		return time.Time{}, fmt.Errorf("%w: %w", errNoIndexSignature, err)
+	}
+	if err != nil {
+		return time.Time{}, fmt.Errorf("signature: %w", err)
+	}
+	digest := sha256.Sum256(index)
+	verifier, policy, err := verifierFor(digest[:], signer)
+	if err != nil {
+		return time.Time{}, err
+	}
+	signed, err := verifier.Verify(sig, policy)
+	if err != nil {
+		return time.Time{}, fmt.Errorf("signature: %w", err)
+	}
+	return signingTime(signed), nil
+}
+
 // verifySigstore checks that the artifact with the given SHA-256 digest is
 // signed by signer and carries an SPDX SBOM attested by the same signer. The
 // bundles are read from artifactURL plus the sidecar suffixes.
 func verifySigstore(client *http.Client, artifactURL, digestHex string, signer Signer) (signedBuild, error) {
-	if !signer.Valid() {
-		return signedBuild{}, fmt.Errorf("signer identity and issuer are both required")
-	}
 	digest, err := hex.DecodeString(digestHex)
 	if err != nil || len(digest) != 32 {
 		return signedBuild{}, fmt.Errorf("invalid artifact digest %q", digestHex)
 	}
-	material, err := trustedMaterial()
-	if err != nil {
-		return signedBuild{}, fmt.Errorf("loading Sigstore trusted root (set CORRAL_SIGSTORE_TRUSTED_ROOT when offline): %w", err)
-	}
-	verifier, err := verify.NewVerifier(material, append([]verify.VerifierOption{verify.WithoutStatementPredicate()}, verifierOptions...)...)
+	verifier, policy, err := verifierFor(digest, signer)
 	if err != nil {
 		return signedBuild{}, err
 	}
-	identity, err := verify.NewShortCertificateIdentity(signer.Issuer, "", signer.Identity, "")
-	if err != nil {
-		return signedBuild{}, err
-	}
-	policy := verify.NewPolicy(verify.WithArtifactDigest("sha256", digest), verify.WithCertificateIdentity(identity))
 
 	sig, err := fetchBundle(client, artifactURL+signatureBundleSuffix)
 	if err != nil {
@@ -90,12 +141,7 @@ func verifySigstore(client *http.Client, artifactURL, digestHex string, signer S
 	if err != nil {
 		return signedBuild{}, fmt.Errorf("signature: %w", err)
 	}
-	var build signedBuild
-	for _, ts := range signed.VerifiedTimestamps {
-		if ts.Timestamp.After(build.SignedAt) {
-			build.SignedAt = ts.Timestamp
-		}
-	}
+	build := signedBuild{SignedAt: signingTime(signed)}
 
 	att, err := fetchBundle(client, artifactURL+sbomBundleSuffix)
 	if err != nil {
@@ -112,12 +158,20 @@ func verifySigstore(client *http.Client, artifactURL, digestHex string, signer S
 	return build, nil
 }
 
+// errBundleNotFound reports a bundle URL with nothing to download.
+var errBundleNotFound = errors.New("no bundle")
+
 func fetchBundle(client *http.Client, url string) (verify.SignedEntity, error) {
 	resp, err := client.Get(url)
 	if err != nil {
 		return nil, fmt.Errorf("downloading %s: %w", url, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
+	switch resp.StatusCode {
+	case http.StatusNotFound, http.StatusForbidden, http.StatusGone:
+		// Object stores answer 403 for an object that does not exist.
+		return nil, fmt.Errorf("%w: downloading %s: %s", errBundleNotFound, url, resp.Status)
+	}
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("downloading %s: %s", url, resp.Status)
 	}

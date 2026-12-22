@@ -149,6 +149,20 @@ binary:
 | `corral-NAME-linux-ARCH.spdx.json` | SPDX JSON SBOM |
 | `corral-NAME-linux-ARCH.sbom.sigstore.json` | Signed attestation of the SBOM |
 
+CI also signs the index. The rolling `plugins` release holds
+`marketplace-index.json` and its bundle, `marketplace-index.json.sigstore.json`.
+
+### What Corral checks when it reads the index
+
+For the built-in marketplace, Corral verifies the bundle of the index with the
+same signer identity as the plugins. It refuses an index with no bundle, an
+index that does not agree with its bundle, and an index that is older than the
+last one that it accepted. Corral keeps the signing time of that index in
+`marketplace-signatures.json`, in its config directory.
+
+Releases of Corral up to 0.7 do not read the bundle, and they continue to
+operate.
+
 ### What Corral checks at install time
 
 Corral has the first-party signer identity in its code. When you install a
@@ -194,7 +208,14 @@ Publish the two bundles next to each artifact URL, with the suffixes in the
 table above. Sign and attest each artifact with the file name
 `corral-NAME-OS-ARCH`, because Corral compares that name with the name in the
 attestation. The `publish-plugins` job in `.github/workflows/ci.yml` shows
-the `cosign` commands. `corral marketplace list` shows a source with a
+the `cosign` commands.
+
+Sign the index too, and publish the bundle at the URL of the index with the
+suffix `.sigstore.json`. If there is no bundle, Corral prints a warning and
+accepts the index. After Corral reads one signed index from a source, it
+refuses an index without a signature from that source.
+
+`corral marketplace list` shows a source with a
 signer as `signed`. The identity in the index has no effect. Only the
 operator and the code of Corral can set the signer.
 
