@@ -15,7 +15,7 @@ func TestRefuseLinkedImage(t *testing.T) {
 		`not json`: true,
 	}
 	for in, wantErr := range cases {
-		if _, err := refuseLinkedImage("t.qcow2", []byte(in)); (err != nil) != wantErr {
+		if _, err := RefuseLinkedImage("t.qcow2", []byte(in)); (err != nil) != wantErr {
 			t.Errorf("%s: err=%v wantErr=%v", in, err, wantErr)
 		}
 	}

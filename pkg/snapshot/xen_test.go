@@ -20,7 +20,7 @@ func fakeXenPool(t *testing.T) *xen.Client {
 		"VM.get_by_uuid":              xenFailure("UUID_INVALID", "VM", "web-1"),
 		"VM.get_by_name_label":        xenSuccess(xenArr(xenVal(xenStr("OpaqueRef:vm-1")))),
 		"VM.get_record": xenSuccess(`<struct>` +
-			`<member><name>name_label</name><value><string>web-1</string></value></member>` +
+			`<member><name>name_label</name><value><string>nightly</string></value></member>` +
 			`<member><name>power_state</name><value><string>Running</string></value></member>` +
 			`</struct>`),
 		"VM.snapshot":      xenSuccess(`<string>OpaqueRef:snap-1</string>`),

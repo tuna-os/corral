@@ -114,13 +114,26 @@ func (c *Client) Snapshot(vmName, name string) (string, error) {
 	return snap, nil
 }
 
-// Revert rolls the VM back to the named snapshot. XenAPI addresses the
-// snapshot by its own reference: the argument is resolved by name first,
-// and a VM name that is itself the snapshot works unchanged.
-func (c *Client) Revert(snapshot string) error {
-	ref, err := c.VMRef(snapshot)
+// Revert rolls the VM back to its snapshot with the given name. The snapshot
+// is looked up among the VM's own snapshots: two VMs can each have a snapshot
+// with that name, and VM.revert acts on the VM that owns the one it is given.
+func (c *Client) Revert(vmName, snapshot string) error {
+	snaps, err := c.Snapshots(vmName)
 	if err != nil {
 		return err
+	}
+	ref := ""
+	for _, s := range snaps {
+		if s.Name != snapshot {
+			continue
+		}
+		if ref != "" {
+			return fmt.Errorf("xen: %q has more than one snapshot named %q", vmName, snapshot)
+		}
+		ref = s.Ref
+	}
+	if ref == "" {
+		return fmt.Errorf("xen: %q has no snapshot named %q", vmName, snapshot)
 	}
 	_, err = c.call("VM.revert", ref)
 	return err

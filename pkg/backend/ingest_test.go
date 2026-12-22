@@ -278,6 +278,7 @@ func TestKubevirtIngest_RunsInTheDestinationContext(t *testing.T) {
 func TestLibvirtIngest_KeepsTheDiskOutOfScratch(t *testing.T) {
 	fake := shell.NewFake()
 	fake.AddPrefixResponse("/fake/bin/qemu-img", "", nil)
+	fake.AddPrefixResponse("/fake/bin/qemu-img info", `{"format":"raw"}`, nil)
 	fake.AddPrefixResponse("virsh", "", nil)
 	bootc.SetRunner(fake)
 	t.Cleanup(func() { bootc.SetRunner(shell.Real{}) })

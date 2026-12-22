@@ -32,6 +32,25 @@ func qemuImg() string {
 	return "qemu-img"
 }
 
+// convertToQcow2 copies disk to target as qcow2. A disk that names another
+// file (a backing file or an external data file) is refused, and the format
+// found by that check is the one the copy uses, so qemu-img does not guess it
+// a second time.
+func convertToQcow2(disk, target string) error {
+	info, err := runner.Run(qemuImg(), "info", "--output=json", disk)
+	if err != nil {
+		return fmt.Errorf("qemu-img info: %s", commandError(info, err))
+	}
+	format, err := qemu.RefuseLinkedImage(disk, info)
+	if err != nil {
+		return err
+	}
+	if out, err := runner.Run(qemuImg(), "convert", "-f", format, "-O", "qcow2", disk, target); err != nil {
+		return fmt.Errorf("qemu-img convert: %s", commandError(out, err))
+	}
+	return nil
+}
+
 func xmlEscape(s string) string {
 	var b strings.Builder
 	xml.EscapeText(&b, []byte(s))

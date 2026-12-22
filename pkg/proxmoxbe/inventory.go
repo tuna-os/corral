@@ -214,31 +214,39 @@ func (g Guest) path() string {
 	return fmt.Sprintf("/nodes/%s/%s/%d", g.Node, g.Kind, g.VMID)
 }
 
+// vmidPrefix marks a guest reference as a vmid and not a name.
+const vmidPrefix = "vmid:"
+
 // Resolve finds a guest by name or by vmid. Both are accepted because PVE users
 // think in vmids and Corral users think in names, and refusing one of them would
 // make the backend feel foreign from whichever side you arrive.
+//
+// A name can be digits only, so a number can mean one guest by name and another
+// by vmid. That is refused like a duplicate name. "vmid:101" always means the
+// vmid: PVE does not allow a colon in a name.
 func (c *Client) Resolve(nameOrVMID string) (Guest, error) {
 	guests, err := c.Resources()
 	if err != nil {
 		return Guest{}, err
 	}
-	if id, convErr := strconv.Atoi(nameOrVMID); convErr == nil {
-		for _, r := range guests {
-			if r.VMID == id {
-				return Guest{VMID: r.VMID, Name: displayName(r), Node: r.Node, Kind: r.Kind()}, nil
-			}
-		}
-		return Guest{}, fmt.Errorf("proxmox: no guest with vmid %d", id)
+	idText, idOnly := strings.CutPrefix(nameOrVMID, vmidPrefix)
+	id, convErr := strconv.Atoi(idText)
+	isID := convErr == nil
+	if idOnly && !isID {
+		return Guest{}, fmt.Errorf("proxmox: %q is not a vmid", nameOrVMID)
 	}
 
 	var matches []Resource
 	for _, r := range guests {
-		if displayName(r) == nameOrVMID {
+		if (isID && r.VMID == id) || (!idOnly && displayName(r) == nameOrVMID) {
 			matches = append(matches, r)
 		}
 	}
 	switch len(matches) {
 	case 0:
+		if isID {
+			return Guest{}, fmt.Errorf("proxmox: no guest with vmid %d", id)
+		}
 		return Guest{}, fmt.Errorf("proxmox: no guest named %q", nameOrVMID)
 	case 1:
 		r := matches[0]
@@ -250,8 +258,8 @@ func (c *Client) Resolve(nameOrVMID string) (Guest, error) {
 		for _, r := range matches {
 			ids = append(ids, fmt.Sprintf("%d on %s", r.VMID, r.Node))
 		}
-		return Guest{}, fmt.Errorf("proxmox: %q is ambiguous (%s); select it by vmid",
-			nameOrVMID, strings.Join(ids, ", "))
+		return Guest{}, fmt.Errorf("proxmox: %q is ambiguous (%s); select it by vmid, as %s%d",
+			nameOrVMID, strings.Join(ids, ", "), vmidPrefix, matches[0].VMID)
 	}
 }
 

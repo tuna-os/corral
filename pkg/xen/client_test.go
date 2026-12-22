@@ -575,7 +575,11 @@ func TestSnapshotCloneRevert(t *testing.T) {
 	if clone != "OpaqueRef:clone-new" {
 		t.Fatalf("clone ref = %q", clone)
 	}
-	if err := c.Revert(snap); err != nil {
+	f.handlers["VM.get_snapshots"] = func(string) string { return success(arr(val(str(snap)))) }
+	f.handlers["VM.get_record"] = func(string) string {
+		return success(`<struct><member><name>name_label</name><value><string>web-1-snap</string></value></member></struct>`)
+	}
+	if err := c.Revert("web-1", "web-1-snap"); err != nil {
 		t.Fatal(err)
 	}
 	// Exact wire contract per the VM class reference:
@@ -824,4 +828,70 @@ func TestSnapshotsListAndDelete(t *testing.T) {
 	// goes out via destroy(session, VM) like any VM object.
 	assertWire(t, f, "VM.get_snapshots", testSession, "OpaqueRef:vm-running")
 	assertWire(t, f, "VM.destroy", testSession, "OpaqueRef:snap-1")
+}
+
+// A VM name is free text, so it can be the UUID or the reference of another
+// VM. Neither may be chosen silently.
+func TestVMRefRefusesAnIdentifierThatIsAnotherName(t *testing.T) {
+	const uuid = "8f2a3e1c-0000-4000-8000-000000000001"
+	for _, text := range []string{uuid, "OpaqueRef:vm-1"} {
+		for named, wantErr := range map[string]bool{"": false, "OpaqueRef:vm-1": false, "OpaqueRef:vm-2": true} {
+			f := newFakePool(t)
+			f.handlers["session.login_with_password"] = loginHandler(testSession)
+			f.handlers["VM.get_by_uuid"] = func(string) string { return success(str("OpaqueRef:vm-1")) }
+			f.handlers["VM.get_by_name_label"] = func(string) string {
+				if named == "" {
+					return success(arr())
+				}
+				return success(arr(val(str(named))))
+			}
+			ref, err := testClient(t, f).VMRef(text)
+			if (err != nil) != wantErr || (!wantErr && ref != "OpaqueRef:vm-1") {
+				t.Errorf("VMRef(%q) with a VM %q of that name = %q, %v", text, named, ref, err)
+			}
+		}
+	}
+}
+
+// Revert must act on a snapshot of the VM it is given, not on another VM's
+// snapshot with the same name.
+func TestRevertStaysWithTheVM(t *testing.T) {
+	for _, tc := range []struct {
+		snapshots []string
+		wantErr   bool
+	}{
+		{[]string{"OpaqueRef:mine"}, false},
+		{nil, true},
+		{[]string{"OpaqueRef:mine", "OpaqueRef:mine-2"}, true},
+	} {
+		f := newFakePool(t)
+		f.handlers["session.login_with_password"] = loginHandler(testSession)
+		f.handlers["VM.get_by_uuid"] = func(string) string { return failure("UUID_INVALID", "VM", "x") }
+		f.handlers["VM.get_by_name_label"] = func(body string) string {
+			if strings.Contains(body, "pre-upgrade") {
+				return success(arr(val(str("OpaqueRef:other-vm-snapshot"))))
+			}
+			return success(arr(val(str("OpaqueRef:vm-1"))))
+		}
+		f.handlers["VM.get_snapshots"] = func(string) string {
+			var refs []string
+			for _, r := range tc.snapshots {
+				refs = append(refs, val(str(r)))
+			}
+			return success(arr(refs...))
+		}
+		f.handlers["VM.get_record"] = func(string) string {
+			return success(`<struct><member><name>name_label</name><value><string>pre-upgrade</string></value></member></struct>`)
+		}
+		f.handlers["VM.revert"] = func(string) string { return success(`<string></string>`) }
+		err := testClient(t, f).Revert("web-1", "pre-upgrade")
+		if (err != nil) != tc.wantErr {
+			t.Errorf("snapshots %v: err = %v, wantErr %v", tc.snapshots, err, tc.wantErr)
+		}
+		if !tc.wantErr {
+			assertWire(t, f, "VM.revert", testSession, "OpaqueRef:mine")
+		} else if _, called := f.lastArgs("VM.revert"); called {
+			t.Errorf("snapshots %v: VM.revert ran", tc.snapshots)
+		}
+	}
 }

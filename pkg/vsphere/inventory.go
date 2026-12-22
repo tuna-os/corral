@@ -14,7 +14,9 @@ import (
 	"context"
 	"fmt"
 	"sort"
+	"strings"
 
+	"github.com/vmware/govmomi/find"
 	"github.com/vmware/govmomi/object"
 	"github.com/vmware/govmomi/property"
 	"github.com/vmware/govmomi/view"
@@ -48,21 +50,37 @@ func (c *Client) describeAll(ctx context.Context) ([]mo.VirtualMachine, error) {
 	return vms, nil
 }
 
-// describe resolves one VM by name. Both the display name and an unambiguous
-// match are accepted the way PVE users think in vmids and Corral users in
-// names; refusing one of them would make the backend feel foreign from
-// whichever side you arrive.
+// describe resolves one VM by name. vSphere keeps names unique in one folder
+// only, so a name that two folders use is refused, with the paths, instead of
+// acting on whichever VM the server listed first.
 func (c *Client) describe(ctx context.Context, name string) (mo.VirtualMachine, error) {
 	vms, err := c.describeAll(ctx)
 	if err != nil {
 		return mo.VirtualMachine{}, err
 	}
+	var matches []mo.VirtualMachine
 	for _, vm := range vms {
 		if vm.Name == name {
-			return vm, nil
+			matches = append(matches, vm)
 		}
 	}
-	return mo.VirtualMachine{}, fmt.Errorf("vsphere: no VM named %q", name)
+	switch len(matches) {
+	case 0:
+		return mo.VirtualMachine{}, fmt.Errorf("vsphere: no VM named %q", name)
+	case 1:
+		return matches[0], nil
+	}
+	paths := make([]string, 0, len(matches))
+	for _, vm := range matches {
+		path, err := find.InventoryPath(ctx, c.vim, vm.Reference())
+		if err != nil {
+			path = vm.Reference().Value
+		}
+		paths = append(paths, path)
+	}
+	sort.Strings(paths)
+	return mo.VirtualMachine{}, fmt.Errorf("vsphere: %q is ambiguous (%s); rename all but one of them",
+		name, strings.Join(paths, ", "))
 }
 
 // vm returns the object handle for a described VM, for the operations that

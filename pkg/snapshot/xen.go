@@ -101,7 +101,7 @@ func (x Xen) Restore(ref types.InstanceRef, name string) error {
 	if err != nil {
 		return err
 	}
-	return client.Revert(name)
+	return client.Revert(ref.Name, name)
 }
 
 func (x Xen) Delete(ref types.InstanceRef, name string) error {

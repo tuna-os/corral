@@ -1383,3 +1383,31 @@ func TestFindLatestBackup_MatchesStoragePrefixedVolumeIDs(t *testing.T) {
 		t.Errorf("latest = %q, want %q (the full id the download needs)", got, want)
 	}
 }
+
+// A PVE name can be digits only. "101" is then the name of one guest and the
+// vmid of another, and a delete must not pick one of them.
+func TestResolveRefusesANameThatIsAnotherVMID(t *testing.T) {
+	f := newFakePVE(t)
+	f.on("GET /cluster/resources", []map[string]any{
+		{"vmid": 101, "name": "db", "node": "pve1", "type": "qemu", "status": "running"},
+		{"vmid": 205, "name": "101", "node": "pve2", "type": "qemu", "status": "running"},
+		{"vmid": 300, "name": "300", "node": "pve2", "type": "qemu", "status": "running"},
+	})
+	client := f.client()
+	if guest, err := client.Resolve("101"); err == nil {
+		t.Fatalf("101 resolved to %+v, want a refusal", guest)
+	} else if !strings.Contains(err.Error(), "205 on pve2") || !strings.Contains(err.Error(), "vmid:101") {
+		t.Errorf("error %q does not say how to select a guest", err)
+	}
+	for text, want := range map[string]int{"vmid:101": 101, "vmid:205": 205, "205": 205, "db": 101, "300": 300} {
+		guest, err := client.Resolve(text)
+		if err != nil || guest.VMID != want {
+			t.Errorf("Resolve(%q) = %+v, %v; want vmid %d", text, guest, err, want)
+		}
+	}
+	for _, text := range []string{"vmid:", "vmid:db", "vmid:999"} {
+		if guest, err := client.Resolve(text); err == nil {
+			t.Errorf("Resolve(%q) = %+v, want an error", text, guest)
+		}
+	}
+}

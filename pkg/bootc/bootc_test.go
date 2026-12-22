@@ -352,6 +352,7 @@ func TestParseSize(t *testing.T) {
 func TestQEMUTarget_AdoptsRatherThanRecreates(t *testing.T) {
 	fake := withFake(t)
 	fake.AddPrefixResponse("/fake/bin/qemu-img", "", nil)
+	fake.AddPrefixResponse("/fake/bin/qemu-img info", `{"format":"raw"}`, nil)
 
 	home := t.TempDir()
 	restoreHome, restoreCreate := vmHome, createLocalVM
@@ -479,6 +480,7 @@ func TestLibvirtTarget_ImportKeepsTheDiskWhereTheCallerSays(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			fake := withFake(t)
 			fake.AddPrefixResponse("/fake/bin/qemu-img", "", nil)
+			fake.AddPrefixResponse("/fake/bin/qemu-img info", `{"format":"raw"}`, nil)
 			fake.AddPrefixResponse("virsh", "", nil)
 
 			ref := types.InstanceRef{Backend: "libvirt", Name: "dev"}
@@ -804,6 +806,7 @@ func TestDetectBackend_RejectsUnknownImage(t *testing.T) {
 func TestQEMUTarget_ForcesUEFI(t *testing.T) {
 	fake := withFake(t)
 	fake.AddPrefixResponse("/fake/bin/qemu-img", "", nil)
+	fake.AddPrefixResponse("/fake/bin/qemu-img info", `{"format":"raw"}`, nil)
 
 	home := t.TempDir()
 	restoreHome, restoreCreate := vmHome, createLocalVM
