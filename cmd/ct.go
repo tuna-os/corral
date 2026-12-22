@@ -26,6 +26,7 @@ var (
 	ctInit         bool
 	ctDevcontainer string
 	ctReadyTimeout time.Duration
+	ctHostMounts   bool
 	ctBackend      string
 )
 
@@ -53,13 +54,17 @@ var ctCreateCmd = &cobra.Command{
 	Short: "Create a Container (CT) — optionally from a project's devcontainer.json",
 	Long: `Create a Container (CT).
 
---devcontainer <path> reads image, postCreateCommand, remoteUser, and
+--devcontainer <path> reads image, postCreateCommand, remoteUser, mounts, and
 forwardPorts from a project's devcontainer.json (the path itself, or a
 directory containing .devcontainer/devcontainer.json or .devcontainer.json).
 This is a scoped MVP, not full devcontainer-spec/VS Code support: Features,
 build.dockerfile, and postCreateCommand's parallel-named-commands object
 form aren't implemented (see the tracking issue). --image/--privileged etc.
-still override anything --devcontainer would otherwise set.`,
+still override anything --devcontainer would otherwise set.
+
+A type=volume mount gets its own volume. A type=bind mount is a path on the
+cluster node, so Corral refuses it unless you pass --allow-host-mounts. Pass
+that flag only for a project that you trust.`,
 	Example: `  corral ct create tools --image fedora:40
   corral ct create devbox --image debian:12 --privileged --cpu 2 --mem 2Gi --disk 10Gi
   corral ct create web --image nginx:alpine --ports 80,8080   # published on the tailnet Service
@@ -76,6 +81,7 @@ still override anything --devcontainer would otherwise set.`,
 		image := ctImage
 		privileged := ctPrivileged
 		var devcfg *ct.DevContainerConfig
+		var mounts []ct.DevContainerMount
 		var err error
 		if ctDevcontainer != "" {
 			jsonPath, e := ct.FindDevContainerJSON(ctDevcontainer)
@@ -85,6 +91,11 @@ still override anything --devcontainer would otherwise set.`,
 			devcfg, err = ct.LoadDevContainerConfig(jsonPath)
 			if err != nil {
 				return err
+			}
+			// Before the image build: a refused mount must not start one.
+			mounts, err = devcfg.ResolveMounts(ctHostMounts)
+			if err != nil {
+				return fmt.Errorf("%s: %w", jsonPath, err)
 			}
 			if devcfg.Build != nil && image == "" {
 				df := devcfg.Build.Dockerfile
@@ -138,19 +149,11 @@ still override anything --devcontainer would otherwise set.`,
 			return fmt.Errorf("--image is required (or --devcontainer pointing at a devcontainer.json with one)")
 		}
 
-		var mounts []ct.DevContainerMount
-		if devcfg != nil {
-			mounts, err = devcfg.ResolveMounts()
-			if err != nil {
-				return err
-			}
-		}
-
 		if err := ct.Create(ct.CreateOpts{
 			Name: name, Namespace: ns, Image: image,
 			CPU: ctCPU, Mem: ctMem, Disk: ctDisk,
 			StorageClass: ctStorageClass, Privileged: privileged,
-			Init: ctInit, Mounts: mounts, Backend: ctBackend,
+			Init: ctInit, Mounts: mounts, AllowHostMounts: ctHostMounts, Backend: ctBackend,
 		}); err != nil {
 			return err
 		}
@@ -300,6 +303,7 @@ func init() {
 	ctCreateCmd.Flags().StringVarP(&ctStorageClass, "storage-class", "s", "", "StorageClass (default: cluster preference)")
 	ctCreateCmd.Flags().BoolVar(&ctPrivileged, "privileged", false, "Persistent full rootfs (distrobox-style) — needs a real OS image")
 	ctCreateCmd.Flags().StringVar(&ctDevcontainer, "devcontainer", "", "Path to a devcontainer.json, or a directory containing one")
+	ctCreateCmd.Flags().BoolVar(&ctHostMounts, "allow-host-mounts", false, "Let --devcontainer mount paths of the cluster node (type=bind). Only for a project that you trust")
 	ctCreateCmd.Flags().IntSliceVar(&ctPorts, "ports", nil, "Extra ports to publish on the CT's tailnet Service, e.g. --ports 8080,3000")
 	ctCreateCmd.Flags().BoolVar(&ctInit, "init", false, "Run the image's own entrypoint instead of corral's sleep — for curated CT images (ghcr.io/tuna-os/ct-debian) whose init starts sshd")
 	ctCreateCmd.Flags().DurationVar(&ctReadyTimeout, "devcontainer-ready-timeout", 2*time.Minute, "How long to wait for the CT before running postCreateCommand")

@@ -28,7 +28,7 @@ func TestCtCreateCmd_RequiresImage(t *testing.T) {
 }
 
 func TestCtCreateCmd_Flags(t *testing.T) {
-	for _, name := range []string{"image", "cpu", "mem", "disk", "storage-class", "privileged", "devcontainer", "devcontainer-ready-timeout"} {
+	for _, name := range []string{"image", "cpu", "mem", "disk", "storage-class", "privileged", "devcontainer", "devcontainer-ready-timeout", "allow-host-mounts"} {
 		if ctCreateCmd.Flags().Lookup(name) == nil {
 			t.Errorf("ct create: missing --%s flag", name)
 		}
@@ -80,10 +80,10 @@ func TestCtListCmd_Empty(t *testing.T) {
 func resetCtCreateFlags(t *testing.T) {
 	t.Helper()
 	ctImage, ctNamespace, ctDevcontainer = "", "", ""
-	ctCPU, ctPrivileged = 0, false
+	ctCPU, ctPrivileged, ctHostMounts = 0, false, false
 	t.Cleanup(func() {
 		ctImage, ctNamespace, ctDevcontainer = "", "", ""
-		ctCPU, ctPrivileged = 0, false
+		ctCPU, ctPrivileged, ctHostMounts = 0, false, false
 	})
 }
 
@@ -167,6 +167,57 @@ func TestCtCreateCmd_DevcontainerExplicitImageOverridesJSON(t *testing.T) {
 			t.Error("explicit --image should override the devcontainer.json's image")
 		}
 	}
+}
+
+func TestCtCreateCmd_DevcontainerHostMountNeedsFlag(t *testing.T) {
+	const mount = "source=/srv/cache,target=/cache,type=bind"
+	// build.dockerfile, not image: the refusal must come before the build.
+	for _, config := range []string{
+		`{"image": "debian:12", "mounts": ["` + mount + `"]}`,
+		`{"build": {"dockerfile": "Dockerfile"}, "mounts": ["` + mount + `"]}`,
+	} {
+		resetCtCreateFlags(t)
+		fake := shell.NewFake()
+		ct.SetRunner(fake)
+		t.Cleanup(func() { ct.SetRunner(shell.Real{}) })
+		ctNamespace = "corral-ct"
+		ctDevcontainer = writeDevcontainerJSON(t, config)
+
+		err := ctCreateCmd.RunE(ctCreateCmd, []string{"myproj"})
+		if err == nil {
+			t.Fatalf("%s: expected an error without --allow-host-mounts", config)
+		}
+		for _, want := range []string{mount, "--allow-host-mounts"} {
+			if !strings.Contains(err.Error(), want) {
+				t.Errorf("error should name %q, got: %v", want, err)
+			}
+		}
+		if calls := fake.Calls(); len(calls) != 0 {
+			t.Errorf("nothing should run before the refusal, got %v", calls)
+		}
+	}
+}
+
+func TestCtCreateCmd_AllowHostMounts(t *testing.T) {
+	resetCtCreateFlags(t)
+	fake := shell.NewFake()
+	fake.AddResponseKV("kubectl", []string{"apply", "-f", "-"}, "applied", nil)
+	ct.SetRunner(fake)
+	defer ct.SetRunner(shell.Real{})
+
+	ctNamespace, ctHostMounts = "corral-ct", true
+	ctDevcontainer = writeDevcontainerJSON(t,
+		`{"image": "debian:12", "mounts": ["source=/srv/cache,target=/cache,type=bind"]}`)
+
+	if err := ctCreateCmd.RunE(ctCreateCmd, []string{"myproj"}); err != nil {
+		t.Fatalf("ct create --allow-host-mounts: %v", err)
+	}
+	for _, c := range fake.Calls() {
+		if strings.Contains(c.Stdin, `"hostPath":{"path":"/srv/cache"}`) {
+			return
+		}
+	}
+	t.Error("expected the allowed host path in the applied pod")
 }
 
 func TestCtCreateCmd_DevcontainerNotFoundErrors(t *testing.T) {

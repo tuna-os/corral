@@ -40,6 +40,38 @@ func TestHandleCreateCT_Success(t *testing.T) {
 	}
 }
 
+// Host mounts are a CLI option only. A request must not turn them on, whoever
+// sends it, so no field of the body may add a mount to the CT.
+func TestHandleCreateCT_IgnoresMounts(t *testing.T) {
+	fx := NewTestFixture()
+	defer fx.Server.Close()
+
+	fx.Runner.AddResponseKV("kubectl", []string{"apply", "-f", "-"}, "applied", nil)
+
+	body := strings.NewReader(`{"name":"web1","namespace":"corral-ct","image":"debian:bookworm",
+		"allowHostMounts":true,"AllowHostMounts":true,"allow-host-mounts":true,
+		"mounts":[{"Name":"m","MountPath":"/cache","HostPath":"/srv/cache"}],
+		"Mounts":["source=/srv/cache,target=/cache,type=bind"]}`)
+	resp, err := http.Post(fx.Server.URL+"/api/cts", "application/json", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("expected 201, got %d", resp.StatusCode)
+	}
+	applied := false
+	for _, c := range fx.Runner.Calls() {
+		applied = applied || strings.Contains(c.Stdin, `"kind":"Pod"`)
+		if strings.Contains(c.Stdin, "hostPath") || strings.Contains(c.Stdin, "/srv/cache") {
+			t.Errorf("a request added a mount: %s", c.Stdin)
+		}
+	}
+	if !applied {
+		t.Error("expected a pod to be applied")
+	}
+}
+
 func TestHandleCreateCT_MissingFields(t *testing.T) {
 	fx := NewTestFixture()
 	defer fx.Server.Close()

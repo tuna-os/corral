@@ -32,6 +32,9 @@ type CreateOpts struct {
 	Init         bool                // run the image's own entrypoint
 	Backend      string              // "kubevirt" (default) or "incus"
 	Mounts       []DevContainerMount // additional volume mounts
+	// AllowHostMounts lets Mounts contain host paths. Only the CLI sets it
+	// (--allow-host-mounts). The web API must not take it from a request.
+	AllowHostMounts bool
 	// Labels are extra labels for the data PVC and the pod. They are kept
 	// in the spec annotation, so a pod recreated by Start carries them too.
 	// They cannot override Corral's own CT labels.
@@ -341,6 +344,11 @@ func ApplyProxy(name, namespace string, ports []int) error {
 
 // Create provisions a CT: the PVC (annotated with its spec) and the pod.
 func Create(opts CreateOpts) error {
+	for _, m := range opts.Mounts {
+		if m.HostPath != "" && !opts.AllowHostMounts {
+			return hostMountError(fmt.Sprintf("source=%s,target=%s,type=bind", m.HostPath, m.MountPath))
+		}
+	}
 	if opts.Backend == "incus" {
 		return createIncus(opts)
 	}

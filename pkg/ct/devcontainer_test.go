@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/tuna-os/corral/pkg/shell"
 )
 
 func TestStripJSONComments_LineComment(t *testing.T) {
@@ -376,4 +378,66 @@ func writeTempConfig(t *testing.T, content string) string {
 		t.Fatalf("writing temp devcontainer.json: %v", err)
 	}
 	return path
+}
+
+func TestResolveMounts_HostPathNeedsPermission(t *testing.T) {
+	const bind = "source=/srv/cache,target=/cache,type=bind"
+	cfg := &DevContainerConfig{Mounts: []string{"source=deps,target=/deps,type=volume", bind}}
+
+	_, err := cfg.ResolveMounts(false)
+	if err == nil {
+		t.Fatal("expected an error for a bind mount that is not allowed")
+	}
+	for _, want := range []string{bind, AllowHostMountsFlag} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error should name %q, got: %v", want, err)
+		}
+	}
+
+	mounts, err := cfg.ResolveMounts(true)
+	if err != nil {
+		t.Fatalf("ResolveMounts(true): %v", err)
+	}
+	if len(mounts) != 2 || mounts[0].PVCName == "" || mounts[1].HostPath != "/srv/cache" {
+		t.Errorf("unexpected mounts: %+v", mounts)
+	}
+}
+
+func TestResolveMounts_VolumesNeverUseHostPath(t *testing.T) {
+	for _, s := range []string{
+		"source=deps,target=/deps,type=volume",
+		"source=/srv/cache,target=/cache", // no type: a volume
+	} {
+		mounts, err := (&DevContainerConfig{Mounts: []string{s}}).ResolveMounts(false)
+		if err != nil {
+			t.Fatalf("%q: %v", s, err)
+		}
+		if mounts[0].HostPath != "" || mounts[0].PVCName == "" {
+			t.Errorf("%q should be a volume, got %+v", s, mounts[0])
+		}
+	}
+	for _, s := range []string{
+		"source=/srv/cache,target=/cache,type=Bind",
+		"source=/srv/cache,target=/cache,type=tmpfs",
+	} {
+		if _, err := (&DevContainerConfig{Mounts: []string{s}}).ResolveMounts(true); err == nil {
+			t.Errorf("%q: expected an unsupported type error", s)
+		}
+	}
+}
+
+func TestCreate_HostMountNeedsPermission(t *testing.T) {
+	for _, backend := range []string{"", "incus"} {
+		fake := shell.NewFake()
+		SetRunner(fake)
+		t.Cleanup(func() { SetRunner(shell.Real{}) })
+		err := Create(CreateOpts{Name: "x", Namespace: "ns", Image: "debian:12", Backend: backend,
+			Mounts: []DevContainerMount{{Name: "m", MountPath: "/cache", HostPath: "/srv/cache"}}})
+		if err == nil || !strings.Contains(err.Error(), AllowHostMountsFlag) {
+			t.Errorf("backend %q: expected a refusal that names the flag, got: %v", backend, err)
+		}
+		if calls := fake.Calls(); len(calls) != 0 {
+			t.Errorf("backend %q: nothing should be created, got %v", backend, calls)
+		}
+	}
 }
