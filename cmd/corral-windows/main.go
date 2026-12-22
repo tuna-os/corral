@@ -6,7 +6,7 @@
 // Three backends, three different ways of getting there (#132):
 //
 //   - **KubeVirt** — the original path, unchanged: the installer ISO imported
-//     via CDI, the drivers as a containerdisk, the answer file as a ConfigMap
+//     via CDI, the drivers as a containerdisk, the answer file as a Secret
 //     CD-ROM. The cluster supplies UEFI and the TPM.
 //   - **libvirt** — a q35 domain with UEFI firmware and an emulated TPM, the
 //     drivers as a second CD-ROM, and the answer file on a small ISO Corral

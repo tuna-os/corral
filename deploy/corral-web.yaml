@@ -73,12 +73,14 @@ rules:
     resources: ["volumesnapshotclasses", "volumesnapshots"]
     verbs: ["get", "list"]
   # Export download: virtctl vmexport --port-forward needs the token secret +
-  # a port-forward to the exporter pod.
+  # a port-forward to the exporter pod. Cloud-init data and Windows answer files
+  # (<vm>-autounattend) are Secrets too; patch replaces one that exists.
   - apiGroups: [""]
     resources: ["secrets"]
-    verbs: ["get", "create", "delete"]
+    verbs: ["get", "create", "patch", "delete"]
   # User-defined custom image/ISO sources persist in a ConfigMap. VM delete
-  # removes a Windows VM's answer-file ConfigMap (<vm>-autounattend).
+  # removes the answer-file ConfigMap (<vm>-autounattend) that corral up to 0.7
+  # made for a Windows VM.
   - apiGroups: [""]
     resources: ["configmaps"]
     verbs: ["get", "list", "create", "update", "patch", "delete"]

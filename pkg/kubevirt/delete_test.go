@@ -45,7 +45,7 @@ func TestPurgeVM_DeletesEverythingCorralCreated(t *testing.T) {
 		"kubectl delete vmi web web-bootc-builder" + delFlags,
 		"kubectl delete datavolume web-bootc-disk web-disk web-data web-iso" + delFlags,
 		"kubectl delete pvc web-bootc-disk web-disk web-data web-iso" + delFlags,
-		"kubectl delete secret web-cloudinit web-bootc-builder-cloudinit corral-backup-rclone-web" + delFlags,
+		"kubectl delete secret web-cloudinit web-bootc-builder-cloudinit corral-backup-rclone-web web-autounattend" + delFlags,
 		"kubectl delete configmap web-autounattend" + delFlags,
 		"kubectl delete pod web-sizecheck" + delFlags,
 		"kubectl delete deployment web-proxy" + delFlags,
@@ -223,8 +223,8 @@ func TestVMLabelOnCreatedObjects(t *testing.T) {
 	if l := labels(labelForVM(GenerateDataVolume("web-iso", "ns", "http://x/iso", ""), "web")); l[VMLabel] != "web" {
 		t.Errorf("DataVolume labels = %v", l)
 	}
-	if l := labels(GenerateAutounattendConfigMap("web", "ns", "<xml/>")); l[VMLabel] != "web" {
-		t.Errorf("ConfigMap labels = %v", l)
+	if l := labels(GenerateAutounattendSecret("web", "ns", "<xml/>")); l[VMLabel] != "web" {
+		t.Errorf("answer-file Secret labels = %v", l)
 	}
 	for _, obj := range []map[string]any{GenerateProxyService("web", "ns", []int{22}), GenerateProxyDeployment("web", "ns", []int{22}), GenerateLANService("web", "ns", []int{22})} {
 		if l, _ := obj["metadata"].(map[string]any)["labels"].(map[string]string); l[VMLabel] != "web" {
