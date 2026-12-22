@@ -3,6 +3,7 @@ package libvirt
 
 import (
 	"context"
+	"encoding/xml"
 	"fmt"
 	"io"
 	"net"
@@ -14,6 +15,7 @@ import (
 	"time"
 
 	"github.com/tuna-os/corral/pkg/config"
+	"github.com/tuna-os/corral/pkg/qemu"
 	"github.com/tuna-os/corral/pkg/shell"
 	"github.com/tuna-os/corral/pkg/types"
 )
@@ -198,11 +200,25 @@ func (c Client) Create(opts types.CreateOpts) error {
 	}
 	args := []string{"--connect", c.URI, "--name", opts.Name, "--vcpus", strconv.Itoa(cpu), "--memory", memoryMiB(opts.Mem), "--noautoconsole"}
 	if opts.QCOW != "" {
-		args = append(args, "--import", "--disk", "path="+opts.QCOW)
+		// virt-install splits the --disk value on commas and unquotes it, so a
+		// path with these characters would become other disk options.
+		if strings.ContainsAny(opts.QCOW, ",\"'\\") {
+			return fmt.Errorf("disk image path %q has a comma, a quote or a backslash; rename the file", opts.QCOW)
+		}
+		format, err := c.imageFormat(opts.QCOW)
+		if err != nil {
+			return err
+		}
+		// driver.type and not format: for an existing image virt-install
+		// ignores format when libvirt detected another one.
+		args = append(args, "--import", "--disk", "path="+opts.QCOW+",driver.type="+format)
 	} else if opts.ISO != "" {
 		disk := strings.TrimSuffix(opts.Disk, "G")
 		if disk == "" {
 			disk = "20"
+		}
+		if _, err := strconv.ParseUint(disk, 10, 32); err != nil {
+			return fmt.Errorf("disk size %q is not a whole number of GiB, for example 20G", opts.Disk)
 		}
 		args = append(args, "--cdrom", opts.ISO, "--disk", "size="+disk)
 	} else {
@@ -217,6 +233,71 @@ func (c Client) Create(opts types.CreateOpts) error {
 	}
 	return nil
 }
+
+// imageFormat returns the format of the disk image at path, which the domain
+// then uses instead of a guess. It refuses an image that names another file (a
+// backing file or an external data file), because the guest would read that
+// file of the hypervisor.
+//
+// qemu-img reads the image when it is on this host and readable. Otherwise the
+// libvirt daemon answers, for an image in one of its storage pools: that is the
+// case for a remote hypervisor and for files only the daemon can read.
+func (c Client) imageFormat(path string) (string, error) {
+	if c.localDaemon() {
+		img := "qemu-img"
+		if bin, err := c.runner().LookPath(img); err == nil {
+			img = bin
+		}
+		if out, err := c.runner().Run(img, "info", "--output=json", path); err == nil {
+			return qemu.RefuseLinkedImage(path, out)
+		}
+	}
+	out, err := c.run("vol-dumpxml", "--vol", path)
+	if err != nil {
+		return "", fmt.Errorf("cannot inspect disk image %s: qemu-img cannot read it here and it is in no storage pool of %s; "+
+			"make a pool for its directory (virsh pool-create-as NAME dir --target DIR) and try again: %s",
+			path, c.URI, strings.TrimSpace(string(out)))
+	}
+	return volumeFormat(path, out)
+}
+
+// localDaemon reports whether the connection is to a daemon on this host, so
+// that a path here and a path there are the same file.
+func (c Client) localDaemon() bool {
+	return c.URI == "" || strings.HasPrefix(c.URI, "qemu:///")
+}
+
+// volumeFormat reads the format of a volume from `virsh vol-dumpxml`, with the
+// same rules as qemu.RefuseLinkedImage.
+func volumeFormat(path string, doc []byte) (string, error) {
+	var vol struct {
+		Target struct {
+			Format struct {
+				Type string `xml:"type,attr"`
+			} `xml:"format"`
+			DataFile *struct{} `xml:"features>data_file"`
+		} `xml:"target"`
+		BackingStore *struct {
+			Path string `xml:"path"`
+		} `xml:"backingStore"`
+		DataStore *struct{} `xml:"dataStore"`
+	}
+	if err := xml.Unmarshal(doc, &vol); err != nil {
+		return "", fmt.Errorf("reading the volume of %s: %w", path, err)
+	}
+	if vol.BackingStore != nil && vol.BackingStore.Path != "" {
+		return "", fmt.Errorf("disk image %s has a backing file; flatten it first", path)
+	}
+	if vol.DataStore != nil || vol.Target.DataFile != nil {
+		return "", fmt.Errorf("disk image %s has an external data file; flatten it first", path)
+	}
+	switch vol.Target.Format.Type {
+	case "qcow2", "raw":
+		return vol.Target.Format.Type, nil
+	}
+	return "", fmt.Errorf("disk image %s is %q; convert it to qcow2 or raw first", path, vol.Target.Format.Type)
+}
+
 func memoryMiB(s string) string {
 	s = strings.TrimSpace(s)
 	if s == "" {

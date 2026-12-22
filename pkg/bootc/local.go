@@ -584,8 +584,8 @@ func (QEMUTarget) Import(ref types.InstanceRef, disk string, opts CreateOpts) er
 	// qcow2 rather than the raw bootc output: sparse on disk, snapshot-capable
 	// (pkg/snapshot's local adapter needs qcow2), and what pkg/qemu expects.
 	target := filepath.Join(vmDir, "disk.qcow2")
-	if out, err := runner.Run(qemuImg(), "convert", "-O", "qcow2", disk, target); err != nil {
-		return fmt.Errorf("qemu-img convert: %s", commandError(out, err))
+	if err := convertToQcow2(disk, target); err != nil {
+		return err
 	}
 	return createLocalVM(types.CreateOpts{
 		Name: ref.Name, Backend: "qemu",
@@ -730,8 +730,8 @@ func (l LibvirtTarget) Import(ref types.InstanceRef, disk string, opts CreateOpt
 		}
 	}
 	target := filepath.Join(diskDir, ref.Name+".qcow2")
-	if out, err := runner.Run(qemuImg(), "convert", "-O", "qcow2", disk, target); err != nil {
-		return fmt.Errorf("qemu-img convert: %s", commandError(out, err))
+	if err := convertToQcow2(disk, target); err != nil {
+		return err
 	}
 	uri := ref.Context
 	if uri == "" {

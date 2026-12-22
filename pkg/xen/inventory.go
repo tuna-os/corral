@@ -47,13 +47,16 @@ type HostRecord struct {
 // VMRef returns the opaque reference for a VM by name or UUID, using the
 // pool's own indexes (VM.get_by_name_label / VM.get_by_uuid) rather than a
 // List scan, so power operations stay one round trip past login.
+//
+// A name is free text, so one VM can carry the UUID or the reference of
+// another as its name. Such a text is refused: it does not say which is meant.
 func (c *Client) VMRef(nameOrUUID string) (string, error) {
 	if strings.HasPrefix(nameOrUUID, "OpaqueRef:") {
-		return nameOrUUID, nil
+		return c.unlessNameOfAnother(nameOrUUID, nameOrUUID)
 	}
 	if v, err := c.call("VM.get_by_uuid", nameOrUUID); err == nil {
 		if s, ok := v.(string); ok && s != "" {
-			return s, nil
+			return c.unlessNameOfAnother(nameOrUUID, s)
 		}
 	} else if apiErr, ok := err.(*APIError); !ok || (apiErr.Code != "UUID_INVALID" && apiErr.Code != "HANDLE_INVALID") {
 		return "", err
@@ -70,6 +73,21 @@ func (c *Client) VMRef(nameOrUUID string) (string, error) {
 		return "", fmt.Errorf("xen: %q matches %d VMs; use a UUID", nameOrUUID, len(refs))
 	}
 	return refs[0], nil
+}
+
+// unlessNameOfAnother returns ref, which text identifies, unless text is also
+// the name of a different VM.
+func (c *Client) unlessNameOfAnother(text, ref string) (string, error) {
+	v, err := c.call("VM.get_by_name_label", text)
+	if err != nil {
+		return "", err
+	}
+	for _, named := range asStrings(v) {
+		if named != ref {
+			return "", fmt.Errorf("xen: %q identifies one VM and is the name of another; rename the second one", text)
+		}
+	}
+	return ref, nil
 }
 
 // VMRecord fetches one VM's record by reference.

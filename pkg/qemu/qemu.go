@@ -1058,10 +1058,13 @@ func checkStandaloneImage(qemuImgPath, image string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("inspecting template %s: %w", image, err)
 	}
-	return refuseLinkedImage(image, out)
+	return RefuseLinkedImage(image, out)
 }
 
-func refuseLinkedImage(image string, info []byte) (string, error) {
+// RefuseLinkedImage reads the output of `qemu-img info --output=json` for
+// image. It returns the image's format, or an error when the image is not a
+// self-contained qcow2 or raw file.
+func RefuseLinkedImage(image string, info []byte) (string, error) {
 	var m map[string]any
 	if err := json.Unmarshal(info, &m); err != nil {
 		return "", fmt.Errorf("inspecting template %s: %w", image, err)
