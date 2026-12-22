@@ -334,7 +334,7 @@ made for it:
 
 - The VM and its VMI.
 - The disks: the DataVolumes and the PVCs.
-- The cloud-init Secret and the Windows answer-file ConfigMap.
+- The cloud-init Secret and the Windows answer-file Secret.
 - The tailnet proxy and the LAN Service.
 - The snapshots, the restores and the clones of the VM.
 - The CronJobs of `corral schedule`, `corral snapsched` and `corral backup`.

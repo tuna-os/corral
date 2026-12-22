@@ -50,7 +50,7 @@ func bootcBuilderOf(name string) string { return name + "-bootc-builder" }
 //   - the disks: <name>-disk, -data, -iso, -bootc-disk DataVolumes and PVCs,
 //     plus labelled ones that no other VM mounts (a clone's disks inherit the
 //     source's labels, so a mounted disk is never collected);
-//   - the cloud-init Secret, the Windows answer-file ConfigMap, the tailnet
+//   - the cloud-init Secret, the Windows answer file, the tailnet
 //     and LAN proxy objects, the scheduled start/stop, snapshot and backup
 //     CronJobs with the backup's rclone Secret;
 //   - labelled VirtualMachineSnapshots, VirtualMachineRestores and
@@ -81,8 +81,9 @@ func (c *Client) PurgeVM(name string) ([]string, error) {
 	p.delete("pvc", disks...)
 	p.deleteUnmountedDisks(name, selector, disks)
 
-	p.delete("secret", name+"-cloudinit", builder+"-cloudinit", "corral-backup-rclone-"+name)
-	p.delete("configmap", AutounattendConfigMapName(name))
+	p.delete("secret", name+"-cloudinit", builder+"-cloudinit", "corral-backup-rclone-"+name, AutounattendName(name))
+	// Releases up to 0.7 kept the Windows answer file in a ConfigMap.
+	p.delete("configmap", AutounattendName(name))
 	p.delete("pod", name+"-sizecheck")
 	p.delete("deployment", name+"-proxy")
 	p.delete("service", name+"-proxy", name+"-lan")

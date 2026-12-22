@@ -29,8 +29,8 @@ const VirtioWinImage = "quay.io/kubevirt/virtio-container-disk:20260702_54ce361f
 // GenerateWindowsVM builds the Windows-tuned VirtualMachine manifest. Boot
 // order is disk(1) → installer ISO(2): the empty disk falls through to the ISO
 // on first boot, and Windows boots from disk directly once installed.
-// When unattended is true, a fourth CD-ROM (the ConfigMap-backed
-// autounattend.xml ISO — see autounattend.go) is attached so Windows
+// When unattended is true, a fourth CD-ROM (the Secret-backed
+// autounattend.xml ISO — see autounattend_secret.go) is attached so Windows
 // Setup runs with zero interactive prompts.
 func GenerateWindowsVM(name, ns, mem string, cpu int, unattended bool) map[string]any {
 	disks := []map[string]any{
@@ -45,7 +45,7 @@ func GenerateWindowsVM(name, ns, mem string, cpu int, unattended bool) map[strin
 	}
 	if unattended {
 		disks = append(disks, map[string]any{"name": "autounattend", "cdrom": map[string]any{"bus": "sata"}})
-		volumes = append(volumes, map[string]any{"name": "autounattend", "configMap": map[string]any{"name": AutounattendConfigMapName(name)}})
+		volumes = append(volumes, map[string]any{"name": "autounattend", "secret": map[string]any{"secretName": AutounattendName(name)}})
 	}
 	return map[string]any{
 		"apiVersion": "kubevirt.io/v1",
@@ -132,8 +132,8 @@ func GenerateWindowsVM(name, ns, mem string, cpu int, unattended bool) map[strin
 //
 // When unattended is true (the recommended default), also generates a
 // random Administrator password meeting Windows' complexity policy,
-// applies an autounattend.xml ConfigMap/CD-ROM built from it (see
-// autounattend.go), and returns the password — the caller (CLI/web) is
+// applies an autounattend.xml Secret/CD-ROM built from it (see
+// autounattend_secret.go), and returns the password — the caller (CLI/web) is
 // responsible for surfacing/saving it, the same way cloud-init VM
 // passwords are handled. Returns "" when unattended is false, since
 // there's then no way for corral to know what account/password ends up
@@ -171,8 +171,8 @@ func (k Kube) CreateWindowsVM(name, ns, iso, disk, mem string, cpu int, unattend
 	if unattended {
 		password = windows.RandomPassword()
 		xml := windows.AutounattendXML(name, password)
-		if err := k.Apply(GenerateAutounattendConfigMap(name, ns, xml)); err != nil {
-			return "", fmt.Errorf("creating autounattend ConfigMap: %w", err)
+		if err := k.Apply(GenerateAutounattendSecret(name, ns, xml)); err != nil {
+			return "", fmt.Errorf("creating autounattend Secret: %w", err)
 		}
 	}
 	if err := k.Apply(GenerateWindowsVM(name, ns, mem, cpu, unattended)); err != nil {

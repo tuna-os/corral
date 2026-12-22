@@ -89,7 +89,7 @@ func TestCreateWindowsVM_AppliesAllManifests(t *testing.T) {
 	}
 }
 
-func TestCreateWindowsVM_UnattendedAppliesConfigMapAndReturnsPassword(t *testing.T) {
+func TestCreateWindowsVM_UnattendedAppliesSecretAndReturnsPassword(t *testing.T) {
 	fake := shell.NewFake()
 	fake.AddResponseKV("kubectl", []string{"apply", "-f", "-"}, "applied", nil)
 	fake.AddResponseKV("kubectl", []string{"get", "sc", "-o", "json"}, `{"items":[]}`, nil)
@@ -105,21 +105,21 @@ func TestCreateWindowsVM_UnattendedAppliesConfigMapAndReturnsPassword(t *testing
 		"64Gi", "8Gi", 4, true); err != nil {
 		t.Fatalf("createWindowsVM: %v", err)
 	}
-	applies, sawConfigMap := 0, false
+	applies, sawSecret := 0, false
 	for _, c := range fake.Calls() {
 		if len(c.Args) > 0 && c.Args[0] == "apply" {
 			applies++
 			if strings.Contains(c.Stdin, "autounattend.xml") {
-				sawConfigMap = true
+				sawSecret = true
 			}
 		}
 	}
-	// ISO DV + boot PVC + autounattend ConfigMap + VM.
+	// ISO DV + boot PVC + autounattend Secret + VM.
 	if applies != 4 {
-		t.Errorf("applied %d manifests, want 4 (unattended adds the ConfigMap)", applies)
+		t.Errorf("applied %d manifests, want 4 (unattended adds the Secret)", applies)
 	}
-	if !sawConfigMap {
-		t.Error("expected an autounattend.xml ConfigMap to be applied")
+	if !sawSecret {
+		t.Error("expected an autounattend.xml Secret to be applied")
 	}
 }
 
