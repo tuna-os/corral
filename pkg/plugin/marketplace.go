@@ -1,6 +1,7 @@
 package plugin
 
 import (
+	"bytes"
 	"crypto/ed25519"
 	"crypto/sha256"
 	"encoding/base64"
@@ -30,6 +31,7 @@ const (
 	MarketplaceAPIV2      = "corral.marketplace/v2"
 	PluginAPIV1           = "corral.plugin/v1"
 	maxArtifactBytes      = 512 << 20
+	maxIndexBytes         = 8 << 20
 )
 
 // CurrentVersion is set by the root command at startup. Development builds
@@ -345,20 +347,40 @@ func FetchAll() (*Index, []error) {
 	sort.Slice(merged.Plugins, func(i, j int) bool { return merged.Plugins[i].Name < merged.Plugins[j].Name })
 	return merged, errs
 }
+
+// fetchIndexBytes downloads a marketplace index.
+func fetchIndexBytes(client *http.Client, url string) ([]byte, error) {
+	resp, err := client.Get(url)
+	if err != nil {
+		return nil, fmt.Errorf("fetching marketplace: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("marketplace returned %s", resp.Status)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxIndexBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("fetching marketplace: %w", err)
+	}
+	if len(data) > maxIndexBytes {
+		return nil, fmt.Errorf("marketplace index exceeds %d MiB", maxIndexBytes>>20)
+	}
+	return data, nil
+}
+
 func fetchSource(source Source) (*Index, error) {
 	if err := validateSourceURL(source.URL); err != nil {
 		return nil, err
 	}
 	client := &http.Client{Timeout: 15 * time.Second}
-	resp, err := client.Get(source.URL)
+	data, err := fetchIndexBytes(client, source.URL)
 	if err != nil {
-		return nil, fmt.Errorf("fetching marketplace: %w", err)
+		return nil, err
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != 200 {
-		return nil, fmt.Errorf("marketplace returned %s", resp.Status)
+	if data, err = verifiedIndex(client, source, data); err != nil {
+		return nil, err
 	}
-	dec := json.NewDecoder(io.LimitReader(resp.Body, 8<<20))
+	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	var idx Index
 	if err := dec.Decode(&idx); err != nil {

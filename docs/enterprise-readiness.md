@@ -140,6 +140,7 @@ Rules:
 | Corral refuses an index that is not `corral.marketplace/v2` | `pkg/plugin` | Enforced. The operator can opt out for each source with `--allow-unverified`. |
 | Core binaries have a `SHA256SUMS` file | `release-binaries` job | Enforced |
 | Signed plugin artifacts and SBOMs, verified at install time | `publish-plugins` job, `pkg/plugin` (#505) | Enforced |
+| Signed marketplace index, verified each time that Corral reads it | `publish-plugins` job, `pkg/plugin` | Enforced for the built-in marketplace |
 | Signed core binaries and container image, with SBOMs | `release-binaries` and `publish-image` jobs, [release.yml](../.github/workflows/release.yml), `scripts/install.sh` (#584) | Enforced |
 
 ### Requirements
@@ -160,7 +161,8 @@ it:
   install fails when the signature or the SBOM attestation is missing or not
   valid.
 - **Immutable targets.** CI signs digests and immutable release assets, not
-  mutable tags or channels that change.
+  mutable tags or channels that change. The marketplace index is the exception:
+  it is the channel, so Corral also refuses one older than the last it read.
 
 The existing Ed25519 `signature` field in the marketplace index does not
 meet these requirements. The public key comes from the same index as the

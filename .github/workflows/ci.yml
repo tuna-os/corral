@@ -888,7 +888,8 @@ jobs:
               --certificate-oidc-issuer "$SIGNER_ISSUER" "$bin"
           done
 
-          # The index too: it decides which build is current.
+          # The index too: it decides which build is current. Corral requires
+          # this bundle for the built-in marketplace (pkg/plugin).
           index=plugins-dist/marketplace-index.json
           cosign sign-blob --bundle "$index.sigstore.json" "$index"
           cosign verify-blob --bundle "$index.sigstore.json" \
