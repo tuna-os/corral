@@ -53,6 +53,7 @@ jobs:
           fuzz ./pkg/catalog/ FuzzResolveBootc
           fuzz ./pkg/config/ FuzzLoad
           fuzz ./pkg/qemu/ FuzzDecodePPM
+          fuzz ./pkg/rfb/ FuzzReadMessage
           exit $fail
 
       # A crasher is written to testdata/fuzz/<target>/ next to the test. It is

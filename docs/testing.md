@@ -135,7 +135,7 @@ dashboard. Neither needs production.
 
 ## Fuzz targets
 
-Seven targets, each beside the code it exercises:
+Eight targets, each beside the code it exercises:
 
 - `FuzzDecodePPM` in `pkg/qemu/qmp_fuzz_test.go`
 - `FuzzFind` and `FuzzResolveBootc` in `pkg/catalog/catalog_fuzz_test.go`
@@ -143,6 +143,7 @@ Seven targets, each beside the code it exercises:
 - `FuzzMemoryMiB` in `pkg/proxmoxbe/ops_fuzz_test.go`
 - `FuzzInstanceRef` in `pkg/types/instance_fuzz_test.go`
 - `FuzzParseQuantity` in `pkg/web/prometheus_fuzz_test.go`
+- `FuzzReadMessage` in `pkg/rfb/rfb_fuzz_test.go`
 
 `go test ./...` runs every seed corpus. `.github/workflows/nightly.yml`
 fuzzes each target for 120 seconds, one target at a time. It uploads any
