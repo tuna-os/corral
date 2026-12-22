@@ -819,6 +819,7 @@ jobs:
     #   .sigstore.json       signature bundle over the binary
     #   .spdx.json           the SBOM itself, for humans
     #   .sbom.sigstore.json  signed in-toto attestation: SBOM -> binary digest
+    # The rolling "plugins" release holds the index and its signature bundle.
     # The signer identity is this workflow on refs/heads/main, so the job runs
     # only there: a dispatch from another branch would publish artifacts that
     # no verifier pinned to main accepts — and would move the rolling index.
@@ -865,7 +866,7 @@ jobs:
           scripts/generate-marketplace.sh plugins-dist "plugins-${GITHUB_SHA}" plugins-dist/marketplace-index.json
           ls -lh plugins-dist/
 
-      - name: SBOM, sign and attest every plugin artifact, then verify
+      - name: SBOM, sign and attest every plugin artifact, sign the index, then verify
         env:
           SYFT: ${{ steps.syft.outputs.cmd }}
           COSIGN_YES: "true"
@@ -887,6 +888,13 @@ jobs:
               --certificate-oidc-issuer "$SIGNER_ISSUER" "$bin"
           done
 
+          # The index too: it decides which build is current.
+          index=plugins-dist/marketplace-index.json
+          cosign sign-blob --bundle "$index.sigstore.json" "$index"
+          cosign verify-blob --bundle "$index.sigstore.json" \
+            --certificate-identity "$SIGNER_IDENTITY" \
+            --certificate-oidc-issuer "$SIGNER_ISSUER" "$index"
+
       - name: Publish immutable plugin release and rolling channel manifest
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -899,7 +907,7 @@ jobs:
           gh release view plugins >/dev/null 2>&1 \
             || gh release create plugins --title "Corral plugin channel" \
                  --notes "Rolling signed/checksummed marketplace manifest; artifacts are immutable releases." --latest=false
-          gh release upload plugins plugins-dist/marketplace-index.json --clobber
+          gh release upload plugins plugins-dist/marketplace-index.json plugins-dist/marketplace-index.json.sigstore.json --clobber
 
   # UI smoke: build corral, serve the dashboard against the built-in --demo
   # fake cluster, and drive it with headless Chromium (scripts/ui-smoke.mjs).
