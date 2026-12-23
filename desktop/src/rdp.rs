@@ -445,6 +445,28 @@ fn explain(e: ConnectorError) -> End {
     }
 }
 
+/// The library's side of the connection, with a channel for each thing that a
+/// person allowed.
+fn connector(target: &Target, clip: Clip) -> Result<ClientConnector, End> {
+    let address = std::net::SocketAddr::from(([127, 0, 0, 1], 0));
+    let resize = DrdynvcClient::new().with_dynamic_channel(DisplayControlClient::new(|_| Ok(Vec::new())));
+    let mut client =
+        ClientConnector::new(settings(&target.login, target.size), address).with_static_channel(resize);
+    // Only the clipboard has a limit of its own.
+    client.static_channels.set_max_message_size(MAX_MESSAGE);
+    client.attach_static_channel(CliprdrClient::new(Box::new(clip)));
+    #[cfg(feature = "sound")]
+    if target.login.sound {
+        let player = ironrdp_rdpsnd_native::cpal::RdpsndBackend::new();
+        client.attach_static_channel(ironrdp::rdpsnd::client::Rdpsnd::new(Box::new(player)));
+    }
+    // Windows sends sound only to a client that also has the channel for devices.
+    if target.login.sound || target.login.folder.is_some() {
+        client.attach_static_channel(devices(target.login.folder.as_deref())?);
+    }
+    Ok(client)
+}
+
 fn sign_in(
     target: &Target,
     rx: &Receiver<Vec<u8>>,
@@ -456,20 +478,7 @@ fn sign_in(
         at: 0,
         until: Some(Instant::now() + PATIENCE),
     };
-    let address = std::net::SocketAddr::from(([127, 0, 0, 1], 0));
-    let resize = DrdynvcClient::new().with_dynamic_channel(DisplayControlClient::new(|_| Ok(Vec::new())));
-    let mut client =
-        ClientConnector::new(settings(&target.login, target.size), address).with_static_channel(resize);
-    client.attach_static_channel(CliprdrClient::new(Box::new(clip)));
-    #[cfg(feature = "sound")]
-    if target.login.sound {
-        let player = ironrdp_rdpsnd_native::cpal::RdpsndBackend::new();
-        client.attach_static_channel(ironrdp::rdpsnd::client::Rdpsnd::new(Box::new(player)));
-    }
-    // Windows sends sound only to a client that also has the channel for devices.
-    if target.login.sound || target.login.folder.is_some() {
-        client.attach_static_channel(devices(target.login.folder.as_deref())?);
-    }
+    let mut client = connector(target, clip)?;
     let mut plain = Framed::new(pipe);
     let ready = ironrdp_blocking::connect_begin(&mut plain, &mut client).map_err(|e| match e.kind() {
         ConnectorErrorKind::Negotiation(_) => explain(e),
@@ -820,9 +829,10 @@ pub fn copy(screen: &mut Screen, image: &DecodedImage, rects: &[[usize; 4]]) -> 
 
 // ── The clipboard and folders ───────────────────────────────────
 
-/// The largest clipboard that the guest can send. A larger one ends the session,
-/// because the library reads all of it into memory.
-const MAX_CLIPBOARD: usize = 64 << 20;
+/// The largest message that the guest can send on one channel, such as its
+/// clipboard. A larger one ends the session, because the library reads all of it
+/// into memory.
+const MAX_MESSAGE: usize = 64 << 20;
 
 /// What the clipboard channel wants from the session.
 #[derive(Debug)]
@@ -851,7 +861,7 @@ impl Clip {
 
 impl CliprdrBackend for Clip {
     fn max_message_size(&self) -> Option<usize> {
-        Some(MAX_CLIPBOARD)
+        Some(MAX_MESSAGE)
     }
     fn temporary_directory(&self) -> &str {
         ""
@@ -1415,6 +1425,34 @@ mod tests {
                 }
             ]
         );
+    }
+
+    #[test]
+    fn no_channel_takes_a_message_without_end() {
+        let target = Target {
+            url: String::new(),
+            token: None,
+            guest: String::new(),
+            login: Login {
+                sound: true,
+                folder: FOLDERS.then_some(std::env::temp_dir()),
+                ..Login::default()
+            },
+            trusted: None,
+            size: (800, 600),
+        };
+        let mut client = connector(&target, Clip(std::sync::mpsc::channel().0)).unwrap();
+        assert_eq!(
+            client.static_channels.len(),
+            3 + usize::from(cfg!(feature = "sound"))
+        );
+        // The first part of a longer message: its whole length, a flag and some bytes.
+        let part = |length: usize| [&(length as u32).to_le_bytes()[..], &[1, 0, 0, 0], &[0; 100]].concat();
+        for (_, channel, _) in client.static_channels.iter_mut() {
+            let name = channel.channel_name();
+            assert!(channel.process(&part(MAX_MESSAGE + 1)).is_err(), "{name:?}");
+            assert!(channel.process(&part(MAX_MESSAGE)).is_ok(), "{name:?}");
+        }
     }
 
     #[test]
