@@ -54,6 +54,8 @@ type fakeHost struct {
 
 	framesStopped int
 	now           time.Time
+	// captureBudget is how long the last CaptureFinal was allowed to retry.
+	captureBudget time.Duration
 }
 
 func (f *fakeHost) call(name string) { f.calls = append(f.calls, name) }
@@ -116,8 +118,9 @@ func (f *fakeHost) StartFrames(*Spec, string) FrameSource {
 	return &fakeFrames{host: f}
 }
 func (f *fakeHost) CopySerialLog(string, string) (string, error) { return "", errors.New("no log") }
-func (f *fakeHost) CaptureFinal(_ *Spec, artifacts, label string) (*qemu.Frame, error) {
+func (f *fakeHost) CaptureFinal(_ *Spec, artifacts, label string, budget time.Duration, _ *Result, _ func(string)) (*qemu.Frame, error) {
 	f.call("capture-" + label)
+	f.captureBudget = budget
 	if f.capture != nil {
 		return f.capture(filepath.Join(artifacts, label+".png"))
 	}
@@ -363,6 +366,31 @@ func TestRunner_Order(t *testing.T) {
 	}
 	if result.SSH.Port != 2222 || !strings.Contains(result.SSH.Command, "-p 2222") {
 		t.Errorf("SSH endpoint not recorded: %+v", result.SSH)
+	}
+}
+
+// TestRunner_CaptureBudget pins which capture may retry: ready.png gets what
+// the boot left of the timeout, and failure.png is a single shot.
+func TestRunner_CaptureBudget(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		readyErr error
+		want     time.Duration
+	}{
+		{name: "ready", want: 18 * time.Second}, // the fake boot takes 42s
+		{name: "failure", readyErr: errors.New("timed out"), want: 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			host := &fakeHost{readyBy: readyBySSH, readyErr: tc.readyErr, now: time.Unix(0, 0), captureBudget: -1}
+			spec := &Spec{Name: "vt", Bootc: "img", Artifacts: t.TempDir(), Timeout: Duration(time.Minute)}
+			_, _ = host.runner().Run(spec, nil)
+			if !slices.Contains(host.calls, "capture-"+tc.name) {
+				t.Fatalf("no %s capture; calls %v", tc.name, host.calls)
+			}
+			if host.captureBudget != tc.want {
+				t.Errorf("capture budget = %s, want %s", host.captureBudget, tc.want)
+			}
+		})
 	}
 }
 

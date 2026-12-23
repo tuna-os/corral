@@ -2,10 +2,13 @@ package vmtest
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/tuna-os/corral/pkg/qemu"
@@ -587,6 +590,172 @@ func TestVerdict(t *testing.T) {
 			}
 			if tc.result.Status != tc.wantStatus {
 				t.Errorf("result.Status = %q, want %q", tc.result.Status, tc.wantStatus)
+			}
+		})
+	}
+}
+
+// TestRunner_CaptureFinal covers the wait for a guest that is ready before its
+// compositor has painted. synctest makes the one-second retries instant.
+func TestRunner_CaptureFinal(t *testing.T) {
+	const blank, painted = false, true
+	failed := errors.New("screendump failed")
+	for _, tc := range []struct {
+		name   string
+		budget time.Duration
+		// takes is how long each capture runs.
+		takes time.Duration
+		// shots are the captures in order (whether it painted, or an error); the
+		// last one repeats.
+		shots        []any
+		wantAttempts int
+		wantElapsed  time.Duration
+		// wantShot is the capture, counted from 1, that ready.png and the
+		// result must both hold. 0 is no frame.
+		wantShot int
+		wantExit int
+		wantNote string
+	}{
+		{"painted at once", time.Minute, 0, []any{painted}, 1, 0, 1, ExitOK, ""},
+		{"blank then painted", time.Minute, 0, []any{blank, blank, painted}, 3, 2 * time.Second, 3, ExitOK, ""},
+		{"blank until the budget runs out", 2500 * time.Millisecond, 0, []any{blank}, 3, 2500 * time.Millisecond, 3, ExitBlank, "after 3 attempt(s)"},
+		{"no capture starts at the deadline", 2 * time.Second, 0, []any{blank, blank, painted}, 2, 2 * time.Second, 2, ExitBlank, "after 2 attempt(s)"},
+		{"a slow capture uses up the budget", 5 * time.Second, 2 * time.Second, []any{blank, blank, painted}, 2, 5 * time.Second, 2, ExitBlank, "after 2 attempt(s)"},
+		{"no budget is a single shot", 0, 0, []any{blank, painted}, 1, 0, 1, ExitBlank, "after 1 attempt(s)"},
+		{"an overspent budget is a single shot", -time.Second, 0, []any{blank, painted}, 1, 0, 1, ExitBlank, "after 1 attempt(s)"},
+		{"a failed retry does not end the wait", time.Minute, 0, []any{blank, failed, painted}, 3, 2 * time.Second, 3, ExitOK, ""},
+		{"failed retries keep the last good frame", 3 * time.Second, 0, []any{blank, failed}, 3, 3 * time.Second, 1, ExitBlank, "the last retry failed: screendump failed"},
+		{"no frame at all is not retried", time.Minute, 0, []any{failed}, 1, 0, 0, ExitBlank, "capture-error"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				artifacts := t.TempDir()
+				ready := filepath.Join(artifacts, "ready.png")
+				original := captureFrame
+				defer func() { captureFrame = original }()
+				calls := 0
+				// Like qemu.Capture, this truncates its destination before it
+				// can fail.
+				captureFrame = func(name, path string) (qemu.Frame, error) {
+					if name != "gate" {
+						t.Errorf("captured %s", name)
+					}
+					time.Sleep(tc.takes)
+					shot := tc.shots[min(calls, len(tc.shots)-1)]
+					calls++
+					err, isErr := shot.(error)
+					if isErr {
+						if err := os.WriteFile(path, nil, 0o644); err != nil {
+							t.Error(err)
+						}
+						return qemu.Frame{}, err
+					}
+					writeFrame(t, path, shot.(bool))
+					// A PNG reader ignores what follows the image, so this
+					// tells the shots apart.
+					data, err := os.ReadFile(path)
+					if err != nil {
+						t.Error(err)
+					}
+					if err := os.WriteFile(path, fmt.Appendf(data, "shot %d", calls), 0o644); err != nil {
+						t.Error(err)
+					}
+					return qemu.AnalyzePNG(path)
+				}
+
+				spec := &Spec{Name: "gate", Screenshots: Screenshots{RequirePaint: true}}
+				result := &Result{}
+				started := time.Now()
+				runner := &Runner{Evidence: hostEvidence{}, Clock: systemClock{}}
+				runner.capture(spec, artifacts, labelReady, tc.budget, result, nil, func() string { return "boot" })
+
+				if elapsed := time.Since(started); elapsed != tc.wantElapsed {
+					t.Errorf("took %s, want %s", elapsed, tc.wantElapsed)
+				}
+				if at := result.Capture.CapturedAt.Sub(started); at != tc.wantElapsed {
+					t.Errorf("capturedAt is %s into the wait, want %s", at, tc.wantElapsed)
+				}
+				if calls != tc.wantAttempts || result.FinalFrameAttempts != tc.wantAttempts {
+					t.Errorf("captured %d times, recorded %d, want %d", calls, result.FinalFrameAttempts, tc.wantAttempts)
+				}
+				var wantFiles []string
+				if tc.wantShot == 0 {
+					if result.FinalFrame != nil {
+						t.Errorf("frame = %+v, want none", result.FinalFrame)
+					}
+				} else {
+					wantFiles = []string{"ready.png"}
+					wantPaint := tc.shots[min(tc.wantShot, len(tc.shots))-1].(bool)
+					if f := result.FinalFrame; f == nil || f.Path != ready || f.Blank() == wantPaint {
+						t.Errorf("frame = %+v, want %s with painted = %t", f, ready, wantPaint)
+					}
+					data, err := os.ReadFile(ready)
+					if err != nil || !strings.HasSuffix(string(data), fmt.Sprintf("shot %d", tc.wantShot)) {
+						t.Errorf("ready.png is not shot %d (%v)", tc.wantShot, err)
+					}
+					if result.Capture.SHA256 != sha256Of(data) {
+						t.Errorf("capture hash = %s, want that of ready.png", result.Capture.SHA256)
+					}
+				}
+				entries, err := os.ReadDir(artifacts)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var files []string
+				for _, entry := range entries {
+					files = append(files, entry.Name())
+				}
+				if !slices.Equal(files, wantFiles) {
+					t.Errorf("artifacts = %v, want %v", files, wantFiles)
+				}
+				if notes := strings.Join(result.Notes, "\n"); !strings.Contains(notes, tc.wantNote) || (tc.wantNote == "" && notes != "") {
+					t.Errorf("notes = %q, want %q", notes, tc.wantNote)
+				}
+				_ = verdict(spec, result, true)
+				if result.ExitCode != tc.wantExit {
+					t.Errorf("exit code = %d, want %d", result.ExitCode, tc.wantExit)
+				}
+			})
+		})
+	}
+}
+
+// TestRunner_CaptureReplacingCleanup pins what a failed capture says about the
+// partial file: nothing when there is none, and an error when it stays behind.
+func TestRunner_CaptureReplacingCleanup(t *testing.T) {
+	failed := errors.New("screendump failed")
+	for _, tc := range []struct {
+		name string
+		// leave is what the capture does to its destination before it fails.
+		leave         func(path string) error
+		wantRemoveErr bool
+	}{
+		{"nothing was written", func(string) error { return nil }, false},
+		{"the partial file is removed", func(path string) error { return os.WriteFile(path, nil, 0o644) }, false},
+		// A directory with something in it is a path os.Remove refuses, also
+		// when the tests run as root.
+		{"the partial file cannot be removed", func(path string) error {
+			return os.MkdirAll(filepath.Join(path, "child"), 0o755)
+		}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			original := captureFrame
+			defer func() { captureFrame = original }()
+			captureFrame = func(_, path string) (qemu.Frame, error) {
+				if err := tc.leave(path); err != nil {
+					t.Error(err)
+				}
+				return qemu.Frame{}, failed
+			}
+
+			_, err := captureReplacing("gate", filepath.Join(t.TempDir(), "ready.png"))
+
+			if !errors.Is(err, failed) {
+				t.Errorf("error = %v, want it to wrap %v", err, failed)
+			}
+			var removeErr *os.PathError
+			if got := errors.As(err, &removeErr); got != tc.wantRemoveErr {
+				t.Errorf("error = %v, reports the cleanup: %t, want %t", err, got, tc.wantRemoveErr)
 			}
 		})
 	}

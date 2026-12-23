@@ -60,9 +60,11 @@ type FrameSource interface {
 type EvidenceCollector interface {
 	StartFrames(spec *Spec, artifacts string) FrameSource
 	CopySerialLog(name, artifacts string) (string, error)
-	// CaptureFinal writes <artifacts>/<label>.png. It returns
+	// CaptureFinal saves the closing frame as <artifacts>/<label>.png and
+	// records the attempts on result. It retries a blank frame for as long as
+	// budget allows; a budget of 0 or less is a single shot. It returns
 	// ErrCaptureUnsupported when the transport has no screen to capture.
-	CaptureFinal(spec *Spec, artifacts, label string) (*qemu.Frame, error)
+	CaptureFinal(spec *Spec, artifacts, label string, budget time.Duration, result *Result, progress func(string)) (*qemu.Frame, error)
 	AssembleVideo(spec *Spec, artifacts string) (string, error)
 }
 
@@ -153,8 +155,8 @@ func (hostEvidence) StartFrames(spec *Spec, artifacts string) FrameSource {
 func (hostEvidence) CopySerialLog(name, artifacts string) (string, error) {
 	return copySerialLog(name, artifacts)
 }
-func (hostEvidence) CaptureFinal(spec *Spec, artifacts, label string) (*qemu.Frame, error) {
-	return captureFinal(spec, artifacts, label)
+func (hostEvidence) CaptureFinal(spec *Spec, artifacts, label string, budget time.Duration, result *Result, progress func(string)) (*qemu.Frame, error) {
+	return captureFinal(spec, artifacts, label, budget, result, progress)
 }
 func (hostEvidence) AssembleVideo(spec *Spec, artifacts string) (string, error) {
 	return assembleVideo(spec, artifacts)

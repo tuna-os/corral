@@ -67,9 +67,10 @@ type Capture struct {
 // mtimeSlack absorbs the coarse clock a filesystem stamps files with.
 const mtimeSlack = 2 * time.Second
 
-// capture takes the final frame and records whether it is evidence. bootID
-// reads the guest's boot ID, or returns "" when nothing can.
-func (r *Runner) capture(spec *Spec, artifacts, label string, result *Result, bootID func() string) {
+// capture takes the final frame and records whether it is evidence. budget is
+// how long a blank screen may take to paint. bootID reads the guest's boot ID,
+// or returns "" when nothing can.
+func (r *Runner) capture(spec *Spec, artifacts, label string, budget time.Duration, result *Result, progress func(string), bootID func() string) {
 	record := &Capture{Label: label, RunID: result.RunID, CapturedAt: r.Clock.Now()}
 	result.Capture = record
 	refuse := func(status CaptureStatus, format string, args ...any) {
@@ -85,7 +86,9 @@ func (r *Runner) capture(spec *Spec, artifacts, label string, result *Result, bo
 		return
 	}
 	before, started := bootID(), time.Now()
-	frame, err := r.Evidence.CaptureFinal(spec, artifacts, label)
+	frame, err := r.Evidence.CaptureFinal(spec, artifacts, label, budget, result, progress)
+	// Not when the wait for a first paint began, which can be minutes earlier.
+	record.CapturedAt = r.Clock.Now()
 	result.FinalFrame = frame
 	switch {
 	case errors.Is(err, ErrCaptureUnsupported):

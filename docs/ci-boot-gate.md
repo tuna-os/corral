@@ -192,6 +192,12 @@ for example `--user tester`. The layer enables the image's sshd, and the
 receipt then names a derived image. With `--ready-marker`, corral takes the last
 screen after SSH answers, or after it waits 60 seconds for SSH.
 
+A guest can be ready before its desktop has painted. While the screen is blank,
+corral captures `ready.png` again every second, until something shows or the
+rest of `--timeout` runs out. It does this with or without `--require-paint`.
+A capture that fails leaves the previous `ready.png` in place.
+`finalFrameAttempts` in `result.json` is the number of captures.
+
 Paint is a point-in-time measurement, not proof of guest initialization or
 that a later screenshot will remain painted. QEMU's initial host-rendered
 “Guest has not initialized the display (yet).” message is nonuniform too.
