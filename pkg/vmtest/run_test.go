@@ -453,6 +453,30 @@ func TestWaitReady_FailMarkerWatchesAnSSHGate(t *testing.T) {
 	}
 }
 
+// With a failure marker the SSH probe is one attempt per round, and a client
+// that hangs must not hold the run past its timeout.
+func TestWaitReady_FailMarkerBoundsAHungSSH(t *testing.T) {
+	dir := vmState(t, "gate")
+	mustWrite(t, filepath.Join(dir, "metadata.json"), `{"name":"gate","ssh_port":2242}`)
+	mustWrite(t, filepath.Join(dir, "serial.log"), "booting\n")
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte("#!/bin/sh\nexec sleep 8\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	spec := &Spec{Name: "gate", FailMarker: "emergency mode", Timeout: Duration(200 * time.Millisecond)}
+	spec.WithDefaults()
+	started := time.Now()
+	err := waitReady(spec, Keypair{}, &Result{}, func(string) {})
+	if err == nil || !strings.Contains(err.Error(), "not SSH-reachable within 200ms") {
+		t.Errorf("err = %v, want the SSH timeout", err)
+	}
+	if took := time.Since(started); took > 4*time.Second {
+		t.Errorf("a timeout of 200ms took %s", took)
+	}
+}
+
 func TestOperatorKey(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

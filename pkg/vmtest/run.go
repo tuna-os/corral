@@ -281,16 +281,21 @@ const sshGrace = time.Minute
 // not prove that it does, and "ready but unreachable" is worth reporting as
 // itself.
 //
-// Only a run that asked for something that needs SSH waits for it, within what
-// remains of the timeout. Any other run makes one attempt: an image with no sshd
-// is not held up, and one that answers still gives its boot ID and diagnostics.
+// Only a run that asked for something that needs SSH tries it, within what
+// remains of the timeout. One attempt against an image with no sshd can take
+// many seconds, so any other run makes none, and has no boot ID or diagnostics.
 func (r *Runner) reachSSH(spec *Spec, keys Keypair, result *Result, remaining time.Duration) bool {
 	if result.ReadyBy == readyBySSH {
 		return true
 	}
-	var wait time.Duration // 0 is a single attempt
-	if len(spec.Checks) > 0 || spec.Screenshots.RequirePaint || result.Layer.Derived {
-		wait = max(0, min(sshGrace, remaining))
+	if len(spec.Checks) == 0 && !spec.Screenshots.RequirePaint && !result.Layer.Derived {
+		result.Note("SSH was not tried, because nothing in this run needs it: there is no boot ID and there are no diagnostics")
+		return false
+	}
+	wait := min(sshGrace, remaining)
+	if wait <= 0 {
+		result.Note("SSH was not tried: the guest reported ready on its console with none of the timeout left")
+		return false
 	}
 	if err := r.VM.WaitSSH(spec.Name, spec.SSHUser, keys.PrivatePath, wait); err != nil {
 		result.Note("the guest reported ready on its console but SSH did not answer: %v", err)
@@ -468,7 +473,7 @@ func waitReady(spec *Spec, keys Keypair, result *Result, progress func(string)) 
 // pollReady is the gate when a failure marker can end the wait early. The
 // console is read every round and the failure checked before readiness, so a
 // guest that printed both is not called ready. Without a ready marker, the
-// SSH probe gets one attempt per round.
+// SSH probe gets one attempt per round, and none outlasts the timeout.
 func pollReady(spec *Spec, keys Keypair, result *Result, ready, failed *regexp.Regexp, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	var lastSSH error
@@ -489,20 +494,22 @@ func pollReady(spec *Spec, keys Keypair, result *Result, ready, failed *regexp.R
 				result.ReadyEvidence = strings.TrimSpace(string(line))
 				return nil
 			}
-		} else if lastSSH = qemu.WaitSSHKey(spec.Name, spec.SSHUser, keys.PrivatePath, 0); lastSSH == nil {
-			result.ReadyBy = readyBySSH
-			return nil
+		} else if lastSSH == nil || time.Now().Before(deadline) {
+			if lastSSH = qemu.TrySSHKey(spec.Name, spec.SSHUser, keys.PrivatePath, deadline); lastSSH == nil {
+				result.ReadyBy = readyBySSH
+				return nil
+			}
 		}
-		if time.Now().After(deadline) {
+		if !time.Now().Before(deadline) {
 			if ready != nil {
 				if errors.Is(err, qemu.ErrNoSerialLog) {
 					return qemu.ErrNoSerialLog
 				}
 				return fmt.Errorf("%q did not appear on %s's console within %s", ready, spec.Name, timeout)
 			}
-			return fmt.Errorf("%w\n%s", lastSSH, consoleTail(spec.Name, 25))
+			return fmt.Errorf("%q not SSH-reachable within %s (last error: %w)\n%s", spec.Name, timeout, lastSSH, consoleTail(spec.Name, 25))
 		}
-		time.Sleep(pollInterval)
+		time.Sleep(min(pollInterval, time.Until(deadline)))
 	}
 }
 

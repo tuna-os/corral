@@ -204,7 +204,7 @@ func TestPublish_FailureKeepsDiagnosticsAndNoSecrets(t *testing.T) {
 	if err == nil || result.ExitCode != ExitCheck {
 		t.Fatalf("exit %d, err %v; the first failure must stay the verdict", result.ExitCode, err)
 	}
-	want := []string{"failed-units.txt", "journal-warnings.txt", "ready.png", ReceiptFile}
+	want := []string{"failed-units.txt", "journal-warnings.txt", ReceiptFile}
 	if got := publishedNames(t, spec.Publish); !slices.Equal(got, want) {
 		t.Fatalf("published %v, want %v", got, want)
 	}
@@ -231,6 +231,47 @@ func TestPublish_FailureKeepsDiagnosticsAndNoSecrets(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(spec.Artifacts, "ssh", "id_ed25519")); err != nil {
 		t.Errorf("publishing must not touch operational files: %v", err)
+	}
+}
+
+// Nothing can tell whether a screen shows somebody entering a secret, so no
+// screen is published, however good a capture it is. The receipt still has its
+// hash, and the frame stays in the artifact directory.
+func TestPublish_NoScreenIsPublished(t *testing.T) {
+	for _, tc := range []struct {
+		name, frame string
+		painted     bool
+		alter       func(*Spec, *fakeHost)
+		want        int
+	}{
+		{"required paint", "ready.png", true, func(s *Spec, _ *fakeHost) { s.Screenshots.RequirePaint = true }, ExitOK},
+		{"optional paint", "ready.png", true, func(*Spec, *fakeHost) {}, ExitOK},
+		{"a blank screen", "ready.png", false, func(*Spec, *fakeHost) {}, ExitOK},
+		{"a guest that stopped at a passphrase prompt", "failure.png", true,
+			func(_ *Spec, h *fakeHost) { h.readyErr = errors.New("timed out") }, ExitNotReady},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec, host := publishSpec(t), publishHost(t)
+			host.capture = func(path string) (*qemu.Frame, error) { return writeFrame(t, path, tc.painted), nil }
+			tc.alter(spec, host)
+			result, _ := host.runner().Run(spec, nil)
+			if result.ExitCode != tc.want {
+				t.Fatalf("exit %d, want %d", result.ExitCode, tc.want)
+			}
+			if got := publishedNames(t, spec.Publish); !slices.Equal(got, []string{ReceiptFile}) {
+				t.Errorf("published %v, want only the receipt", got)
+			}
+			if want := []string{filepath.Join(spec.Publish, ReceiptFile)}; !slices.Equal(result.Uploads, want) {
+				t.Errorf("uploads = %v, want %v", result.Uploads, want)
+			}
+			data, err := os.ReadFile(filepath.Join(spec.Artifacts, tc.frame))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if c := readReceipt(t, spec).Capture; c == nil || c.File != tc.frame || c.SHA256 != sha256Of(data) {
+				t.Errorf("capture = %+v, want the hash of %s", c, tc.frame)
+			}
+		})
 	}
 }
 
@@ -273,9 +314,6 @@ func TestPublish_ExportFailureFailsAPassingRun(t *testing.T) {
 			if err := os.Symlink(dir, filepath.Join(artifacts, "diagnostics")); err != nil {
 				t.Fatal(err)
 			}
-		}},
-		{"a frame replaced after its capture", func(t *testing.T, _ *Spec, artifacts string) {
-			mustWrite(t, filepath.Join(artifacts, "ready.png"), sentinelRaw)
 		}},
 		{"an unexpected file", func(t *testing.T, spec *Spec, _ string) {
 			mustWrite(t, filepath.Join(spec.Publish, "id_ed25519"), sentinelRaw)
@@ -517,9 +555,7 @@ func TestPublish_WorkflowUploadsOnlyWhatCorralWrote(t *testing.T) {
 		for _, text := range publishedText {
 			mustWrite(t, filepath.Join(dir, text.name), sentinelRaw)
 		}
-		for _, name := range append([]string{ReceiptFile}, publishedFrames...) {
-			mustWrite(t, filepath.Join(dir, name), sentinelRaw)
-		}
+		mustWrite(t, filepath.Join(dir, ReceiptFile), sentinelRaw)
 	}
 	for _, tc := range []struct {
 		name string
@@ -527,13 +563,13 @@ func TestPublish_WorkflowUploadsOnlyWhatCorralWrote(t *testing.T) {
 		before, during func(t *testing.T, s *Spec)
 		want           []string
 	}{
-		{name: "a clean run", want: []string{uploaded + "ready.png", uploaded + ReceiptFile}},
+		{name: "a clean run", want: []string{uploaded + ReceiptFile}},
 		{name: "a planted log that cannot be moved",
 			during: func(t *testing.T, s *Spec) { mustWrite(t, filepath.Join(s.Publish, "serial.log"), sentinelRaw) },
-			want:   []string{uploaded + "ready.png", uploaded + ReceiptFile}},
+			want:   []string{uploaded + ReceiptFile}},
 		{name: "a planted receipt that cannot be moved",
 			during: func(t *testing.T, s *Spec) { mustWrite(t, filepath.Join(s.Publish, ReceiptFile), sentinelRaw) },
-			want:   []string{uploaded + "ready.png"}},
+			want:   nil},
 		{name: "a replaced directory that cannot be moved",
 			during: func(t *testing.T, s *Spec) {
 				if err := os.Rename(s.Publish, s.Publish+".old"); err != nil {
@@ -608,13 +644,13 @@ func TestPublish_WorkflowUploadsNothingFromAnUnfinishedRun(t *testing.T) {
 	}
 	host.diagnose = func(string) {
 		// What the workflow would find if the second run stopped here.
-		mustWrite(t, filepath.Join(spec.Publish, "ready.png"), sentinelRaw)
+		mustWrite(t, filepath.Join(spec.Publish, "serial.log"), sentinelRaw)
 		if files, _ := uploadSet(t, workspace); len(files) != 0 {
 			t.Errorf("during the second run, the workflow uploads %v", files)
 		}
 	}
 	if _, err := host.runner().Run(spec, nil); err == nil {
-		t.Error("a planted frame did not fail the run")
+		t.Error("a planted log did not fail the run")
 	}
 }
 
@@ -623,9 +659,6 @@ func TestPublish_WorkflowUploadsOnlyTheAllowlist(t *testing.T) {
 	want := []string{"vmtest-upload/*/" + ReceiptFile}
 	for _, text := range publishedText {
 		want = append(want, "vmtest-upload/*/"+text.name)
-	}
-	for _, frame := range publishedFrames {
-		want = append(want, "vmtest-upload/*/"+frame)
 	}
 	got := strings.Fields(bootSteps(t)["Upload the evidence"].With["path"])
 	slices.Sort(got)
@@ -668,12 +701,12 @@ func TestPublish_ReusedDirectoriesCarryNothingOver(t *testing.T) {
 	spec, host := publishSpec(t), publishHost(t)
 	mustWrite(t, filepath.Join(spec.Artifacts, "serial.log"), "an earlier boot")
 	mustWrite(t, filepath.Join(spec.Artifacts, "diagnostics", "failed-units.txt"), "an earlier boot")
-	mustWrite(t, filepath.Join(spec.Publish, "failure.png"), "an earlier boot")
+	mustWrite(t, filepath.Join(spec.Publish, "serial.log"), "an earlier boot")
 	mustWrite(t, filepath.Join(spec.Publish, ReceiptFile), "an earlier boot")
 	if _, err := host.runner().Run(spec, nil); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := publishedNames(t, spec.Publish), []string{"ready.png", ReceiptFile}; !slices.Equal(got, want) {
+	if got, want := publishedNames(t, spec.Publish), []string{ReceiptFile}; !slices.Equal(got, want) {
 		t.Errorf("published %v, want %v", got, want)
 	}
 }

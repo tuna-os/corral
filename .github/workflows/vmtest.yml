@@ -237,11 +237,12 @@ jobs:
             done
           done
 
-      # Evidence on every run, especially the failed ones: the console log and
-      # the last screen are what turn "it did not boot" into a cause.
+      # Evidence on every run, especially the failed ones: the console log is
+      # what turns "it did not boot" into a cause. No screens: they can show a
+      # secret being entered, and pixels cannot be redacted.
       #
       # Only what the step above selected. vmtest-out/ and vmtest-guest-out/
-      # hold raw logs and host paths, and do not leave the runner. A test in
+      # hold raw logs, screens and host paths, and do not leave the runner. A test in
       # pkg/vmtest keeps this list of names the same as corral's own.
       - name: Upload the evidence
         if: always()
@@ -254,8 +255,6 @@ jobs:
             vmtest-upload/*/failed-units.txt
             vmtest-upload/*/bootc-status.json
             vmtest-upload/*/journal-warnings.txt
-            vmtest-upload/*/ready.png
-            vmtest-upload/*/failure.png
           retention-days: 14
 
       - name: Summarise

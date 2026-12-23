@@ -18,9 +18,10 @@ import (
 // is published too. So nothing is published by being there — a file leaves
 // this machine only if it is named below, and only after redaction.
 //
-// Boot frames and the timelapse are not on the list. Text can be redacted and
-// pixels cannot, and nothing here can tell which of two hundred frames shows
-// somebody typing a passphrase.
+// No screen is on the list: not the boot frames, not the timelapse, and not the
+// final frame. Text can be redacted and pixels cannot, and nothing here can tell
+// which frame shows somebody entering a passphrase. The receipt has the final
+// frame's hash and measurements instead.
 
 // publishedText maps each text file that may be published to its source in the
 // artifact directory.
@@ -31,13 +32,9 @@ var publishedText = []struct{ name, source string }{
 	{"journal-warnings.txt", "diagnostics/journal-warnings.txt"},
 }
 
-// publishedFrames are the frames that may be published.
-var publishedFrames = []string{labelReady + ".png", labelFailure + ".png"}
-
 // Bounds on what is published.
 const (
 	maxTextBytes    = 1 << 20
-	maxFrameBytes   = 32 << 20
 	maxReceiptBytes = 4 << 20
 )
 
@@ -50,17 +47,12 @@ func publishable(name string) bool {
 			return true
 		}
 	}
-	for _, frame := range publishedFrames {
-		if name == frame {
-			return true
-		}
-	}
 	return false
 }
 
-// clearEvidence removes the publishable evidence an earlier run left in the
-// artifact directory, so a step this run never reaches cannot pass off the
-// last run's log as its own. The earlier result goes first: it names files to
+// clearEvidence removes the evidence an earlier run left in the artifact
+// directory, so a step this run never reaches cannot pass off the last run's
+// log or final frame as its own. The earlier result goes first: it names files to
 // upload, and a run that is killed never replaces it.
 func clearEvidence(artifacts string) error {
 	root, err := os.OpenRoot(artifacts)
@@ -68,7 +60,7 @@ func clearEvidence(artifacts string) error {
 		return err
 	}
 	defer func() { _ = root.Close() }()
-	stale := append([]string{ResultFile}, publishedFrames...)
+	stale := []string{ResultFile, labelReady + ".png", labelFailure + ".png"}
 	for _, text := range publishedText {
 		stale = append(stale, filepath.FromSlash(text.source))
 	}
@@ -280,7 +272,7 @@ func (p *publication) export(spec *Spec, result *Result, artifacts string) error
 	}
 	defer func() { _ = source.Close() }()
 	for _, text := range publishedText {
-		data, err := readRegular(source, filepath.FromSlash(text.source), 0)
+		data, err := readRegular(source, filepath.FromSlash(text.source))
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
@@ -290,19 +282,6 @@ func (p *publication) export(spec *Spec, result *Result, artifacts string) error
 		}
 		clean, truncated := lastBytes(redact.text(string(data)), maxTextBytes)
 		add(text.name, []byte(clean), truncated)
-	}
-	// A capture with a hash was read back and decoded, blank or not. Anything
-	// else is not known to be an image.
-	if c := result.Capture; c != nil && c.SHA256 != "" {
-		data, err := readRegular(source, c.File, maxFrameBytes)
-		switch {
-		case err != nil:
-			problems = append(problems, err)
-		case sha256Of(data) != c.SHA256:
-			problems = append(problems, fmt.Errorf("%s changed after it was captured", c.File))
-		default:
-			add(c.File, data, false)
-		}
 	}
 
 	if err := p.sweep(files); err != nil {
@@ -362,8 +341,8 @@ func (p *publication) write(name string, data []byte) error {
 }
 
 // readRegular reads a file inside root, refusing symlinks and special files at
-// every level. A limit of 0 means none.
-func readRegular(root *os.Root, name string, limit int64) ([]byte, error) {
+// every level.
+func readRegular(root *os.Root, name string) ([]byte, error) {
 	for dir := filepath.Dir(name); dir != "."; dir = filepath.Dir(dir) {
 		if info, err := root.Lstat(dir); err != nil {
 			return nil, err
@@ -377,9 +356,6 @@ func readRegular(root *os.Root, name string, limit int64) ([]byte, error) {
 	}
 	if !info.Mode().IsRegular() {
 		return nil, fmt.Errorf("%s is not a regular file, so it is not published", name)
-	}
-	if limit > 0 && info.Size() > limit {
-		return nil, fmt.Errorf("%s is %d bytes, over the limit of %d", name, info.Size(), limit)
 	}
 	return root.ReadFile(name)
 }

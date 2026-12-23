@@ -454,10 +454,9 @@ func TestRecordInRegistryStoresLocalCredentialsWithoutOverwritingAnotherTarget(t
 	}
 }
 
-// Only an operation that needs SSH is worth waiting for it, and the wait is
-// part of --timeout. Otherwise SSH gets one attempt (a timeout of 0), so a
-// console-gated guest with no sshd is not held up, and one that has it still
-// gives its boot ID and diagnostics.
+// Only an operation that needs SSH is worth trying it, and the wait is part of
+// --timeout. Even one attempt can take many seconds, so there is none when
+// nothing needs SSH or when no time is left. A want of 0 is no attempt.
 func TestRunner_MarkerReadySSHWait(t *testing.T) {
 	const timeout = 5 * time.Minute
 	for _, tc := range []struct {
@@ -485,8 +484,12 @@ func TestRunner_MarkerReadySSHWait(t *testing.T) {
 
 			result, err := host.runner().Run(spec, nil)
 
-			if !slices.Equal(host.sshWaits, []time.Duration{tc.want}) {
-				t.Errorf("SSH waits = %v, want one of %v", host.sshWaits, tc.want)
+			var want []time.Duration
+			if tc.want > 0 {
+				want = []time.Duration{tc.want}
+			}
+			if !slices.Equal(host.sshWaits, want) {
+				t.Errorf("SSH waits = %v, want %v", host.sshWaits, want)
 			}
 			// What the boot and the SSH wait used is not there for the paint.
 			if want := timeout - cmp.Or(tc.bootTime, 42*time.Second) - tc.want; host.captureBudget != want {
@@ -499,11 +502,15 @@ func TestRunner_MarkerReadySSHWait(t *testing.T) {
 	}
 }
 
-func TestRunner_MarkerOnlyStillUsesAnSSHThatAnswers(t *testing.T) {
-	const boot = "11111111-1111-1111-1111-111111111111"
-	host := &fakeHost{readyBy: readyByMarker, bootIDs: []string{boot}}
+// A run that never tried SSH says so, instead of leaving the reader to guess
+// why there is no boot ID and there are no diagnostics.
+func TestRunner_MarkerOnlyNeverTouchesSSH(t *testing.T) {
+	host := &fakeHost{readyBy: readyByMarker, bootIDs: []string{"11111111-1111-1111-1111-111111111111"}}
 	result, err := host.runner().Run(&Spec{Name: "vt", Bootc: "img", Artifacts: t.TempDir()}, nil)
-	if err != nil || result.BootID != boot || !slices.Contains(host.calls, "diagnostics") {
+	if err != nil || result.BootID != "" || slices.Contains(host.calls, "wait-ssh") || slices.Contains(host.calls, "diagnostics") {
 		t.Errorf("err %v, boot %q, calls %v", err, result.BootID, host.calls)
+	}
+	if !strings.Contains(strings.Join(result.Notes, "\n"), "SSH was not tried") {
+		t.Errorf("notes = %q", result.Notes)
 	}
 }

@@ -1,6 +1,7 @@
 package qemu
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -24,8 +25,15 @@ import (
 // can drive the probe loops without a guest — and without an ssh binary, since
 // a fake runner never execs one.
 var (
-	realSSHRun = func(bin string, args ...string) ([]byte, error) {
-		return exec.Command(bin, args...).CombinedOutput()
+	realSSHRun = func(ctx context.Context, bin string, args ...string) ([]byte, error) {
+		cmd := exec.CommandContext(ctx, bin, args...)
+		// A child of the client can hold the output open after the client is gone.
+		cmd.WaitDelay = time.Second
+		out, err := cmd.CombinedOutput()
+		if err != nil && ctx.Err() != nil {
+			err = fmt.Errorf("stopped at the deadline: %w", err)
+		}
+		return out, err
 	}
 	sshRun       = realSSHRun
 	sshLookPath  = exec.LookPath
@@ -40,7 +48,8 @@ func SetSSHRunner(f func(bin string, args ...string) ([]byte, error)) {
 		sshRun, sshLookPath = realSSHRun, exec.LookPath
 		return
 	}
-	sshRun, sshLookPath = f, fakeSSHFound
+	sshRun = func(_ context.Context, bin string, args ...string) ([]byte, error) { return f(bin, args...) }
+	sshLookPath = fakeSSHFound
 }
 
 // Endpoint is where a VM answers SSH from this host.
@@ -84,6 +93,13 @@ type ExecOpts struct {
 // its combined output. The error is the ssh client's, so a command that exits
 // nonzero is an error here — which is what a check wants.
 func Exec(name, command string, opts ExecOpts) ([]byte, error) {
+	return execContext(context.Background(), name, command, opts)
+}
+
+// execContext is Exec with a hard end: the ssh client is killed when ctx is
+// done. ExecOpts.Timeout is only ssh's ConnectTimeout, which counts whole
+// seconds and stops counting once the guest has answered.
+func execContext(ctx context.Context, name, command string, opts ExecOpts) ([]byte, error) {
 	endpoint, err := SSHEndpoint(name)
 	if err != nil {
 		return nil, err
@@ -102,7 +118,7 @@ func Exec(name, command string, opts ExecOpts) ([]byte, error) {
 	}
 	args := probeArgs(user, opts.IdentityFile, endpoint, int(timeout.Seconds()))
 	args = append(args, command)
-	return sshRun(sshBin, args...)
+	return sshRun(ctx, sshBin, args...)
 }
 
 // ExecViaVsock runs one command in the guest over AF_VSOCK and returns its
@@ -152,7 +168,7 @@ func ExecViaVsock(name, command string, opts ExecOpts) ([]byte, error) {
 	vsockArgs = vsockArgs[:len(vsockArgs)-1]
 	args := append(base, vsockArgs...)
 	args = append(args, dest, command)
-	return sshRun(sshBin, args...)
+	return sshRun(context.Background(), sshBin, args...)
 }
 
 // WaitVsock polls until `ssh via vsock true` succeeds, or timeout elapses.
@@ -200,20 +216,36 @@ func probeArgs(user, identityFile string, endpoint Endpoint, connectTimeout int)
 // elapses. WaitSSH is the same loop without an identity file; both exist
 // because a harness that generated its own keypair must offer it explicitly,
 // and a key in the agent is not enough (see IdentitiesOnly above).
+//
+// timeout is the whole wait: an attempt still running at the end of it is
+// stopped, and a timeout of 0 or less makes no attempt.
 func WaitSSHKey(name, user, identityFile string, timeout time.Duration) error {
+	if timeout <= 0 {
+		return fmt.Errorf("VM %q was not tried over SSH: no time was left to wait for it", name)
+	}
 	deadline := time.Now().Add(timeout)
-	var lastErr error
 	for {
-		out, err := Exec(name, "true", ExecOpts{User: user, IdentityFile: identityFile, Timeout: 10 * time.Second})
-		if err == nil {
+		lastErr := TrySSHKey(name, user, identityFile, deadline)
+		if lastErr == nil {
 			return nil
 		}
-		lastErr = fmt.Errorf("%s: %w", strings.TrimSpace(string(out)), err)
-		if time.Now().After(deadline) {
-			return fmt.Errorf("VM %q not SSH-reachable within %s (last error: %v)", name, timeout, lastErr)
+		time.Sleep(min(3*time.Second, time.Until(deadline)))
+		if !time.Now().Before(deadline) {
+			return fmt.Errorf("VM %q not SSH-reachable within %s (last error: %w)", name, timeout, lastErr)
 		}
-		time.Sleep(3 * time.Second)
 	}
+}
+
+// TrySSHKey makes one attempt at `ssh -i key user@host true`, and stops it at
+// the deadline.
+func TrySSHKey(name, user, identityFile string, deadline time.Time) error {
+	ctx, cancel := context.WithDeadline(context.Background(), deadline)
+	defer cancel()
+	out, err := execContext(ctx, name, "true", ExecOpts{User: user, IdentityFile: identityFile, Timeout: 10 * time.Second})
+	if err != nil {
+		return fmt.Errorf("%s: %w", strings.TrimSpace(string(out)), err)
+	}
+	return nil
 }
 
 // ── serial console ────────────────────────────────────────────────

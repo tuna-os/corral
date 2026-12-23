@@ -56,7 +56,8 @@ type Capture struct {
 	BootID     string    `json:"bootId,omitempty"`
 	CapturedAt time.Time `json:"capturedAt"`
 
-	// File is the frame's name inside the artifact directory.
+	// File is the frame's name inside the artifact directory. The frame is never
+	// published, so in a receipt the hash is all that leaves the machine.
 	File   string  `json:"file,omitempty"`
 	SHA256 string  `json:"sha256,omitempty"`
 	Width  int     `json:"width,omitempty"`

@@ -67,11 +67,12 @@ files and keeps at most the last 1 MiB of each:
 |---|---|
 | `receipt.json` | what was tested, and what each assertion found |
 | `serial.log` | the guest console |
-| `ready.png` / `failure.png` | the last screen |
 | `failed-units.txt`, `bootc-status.json`, `journal-warnings.txt` | the diagnostics |
 
-corral does not publish the frames of the boot or the timelapse. It can redact
-text, but not pixels, and a frame can show a passphrase prompt in use. SSH
+corral does not publish any screen: not the last one, not the frames of the
+boot, and not the timelapse. It can redact text, but not pixels, and a frame can
+show a passphrase prompt in use. The receipt has the hash, size and deviation of
+the last screen, and `ready.png` or `failure.png` stays on the machine. SSH
 state, build contexts, disks and `result.json` also stay on the machine.
 
 Redaction removes the passwords and file contents in the spec, the values that
@@ -200,11 +201,12 @@ the frame is from. To require paint from an image with no sshd, add a layer,
 for example `--user tester`. The layer enables the image's sshd, and the
 receipt then names a derived image.
 
-With `--ready-marker`, corral tries SSH before it takes the last screen. It
-waits for SSH only when the run needs it: for `--check`, `--require-paint`,
-guest assertions or a derived image. That wait is at most 60 seconds, and at
-most the rest of `--timeout`. In all other runs corral tries SSH one time. When
-SSH does not answer, the run has no diagnostics and no boot ID, and can still pass.
+With `--ready-marker`, corral tries SSH only when the run needs it: for
+`--check`, `--require-paint`, guest assertions or a derived image. It does this
+before it takes the last screen. The wait is at most 60 seconds, and at most the
+rest of `--timeout`. In all other runs corral does not try SSH. Such a run has no
+diagnostics and no boot ID, and can still pass. The receipt lists `run.bootId`
+as missing.
 
 A guest can be ready before its desktop has painted. While the screen is blank,
 corral captures `ready.png` again every second, until something shows or the
