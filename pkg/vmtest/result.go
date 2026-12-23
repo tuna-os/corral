@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/tuna-os/corral/pkg/bootc"
+	"github.com/tuna-os/corral/pkg/image/build"
 	"github.com/tuna-os/corral/pkg/qemu"
 )
 
@@ -37,9 +39,12 @@ const (
 	ExitHook = 7
 	// ExitCheck is an assertion that failed in a guest that did boot.
 	ExitCheck = 8
-	// ExitBlank is a guest that booted and never painted anything, where the
-	// spec required paint.
+	// ExitBlank is a guest that booted with no proof that it painted anything,
+	// where the spec required paint: a blank frame, or no usable frame.
 	ExitBlank = 9
+	// ExitEvidence is a run that passed and could not publish the evidence for
+	// it, where the spec asked for a publication directory.
+	ExitEvidence = 10
 )
 
 // Result is the whole run, written to result.json.
@@ -48,6 +53,20 @@ type Result struct {
 	Image   string  `json:"image"`
 	Layer   Layered `json:"layer"`
 	Backend string  `json:"backend"`
+
+	// RunID is random per run, and binds the evidence to it.
+	RunID string `json:"runId,omitempty"`
+	// BootID is the guest kernel's ID for the boot under test, when SSH could
+	// read it.
+	BootID string `json:"bootId,omitempty"`
+	// Original and Tested identify the image that was asked for and the one
+	// that was installed. They differ when a layer was derived, and are empty
+	// when container storage could not say.
+	Original build.Identity `json:"original"`
+	Tested   build.Identity `json:"tested"`
+	// ImageSource is where the installed image came from. A registry reference
+	// is no proof: a pull that fails falls back to the copy on this host.
+	ImageSource bootc.ImageSource `json:"imageSource,omitempty"`
 
 	Started  time.Time `json:"started"`
 	Finished time.Time `json:"finished"`
@@ -75,6 +94,8 @@ type Result struct {
 	Frames []qemu.Frame `json:"frames,omitempty"`
 	// FinalFrame is the last capture, after the guest was ready.
 	FinalFrame *qemu.Frame `json:"finalFrame,omitempty"`
+	// Capture says whether FinalFrame is evidence for this run.
+	Capture *Capture `json:"capture,omitempty"`
 	// FinalFrameAttempts is how many captures FinalFrame took. More than one
 	// means the guest was ready before it had painted.
 	FinalFrameAttempts int `json:"finalFrameAttempts,omitempty"`
@@ -85,8 +106,17 @@ type Result struct {
 	// Artifacts is the directory holding all of the above.
 	Artifacts string `json:"artifacts"`
 
+	// Published is the directory of upload-safe evidence, once it is complete.
+	Published string `json:"published,omitempty"`
+	// Uploads are the files this run published, whether or not the run or the
+	// publication then failed. A caller uploads these and not the directory:
+	// corral may be unable to clear the directory of other content.
+	Uploads []Upload `json:"uploads,omitempty"`
+
 	// Kept reports whether the VM is still running.
 	Kept bool `json:"kept"`
+	// Cleanup is what became of the things the run created.
+	Cleanup Cleanup `json:"cleanup"`
 
 	// Status is "passed" or "failed", and Failure says what went wrong.
 	Status   string `json:"status"`
@@ -95,6 +125,28 @@ type Result struct {
 	// Notes are things a reader should know that are not failures: a skipped
 	// video, a fallback generator.
 	Notes []string `json:"notes,omitempty"`
+}
+
+// Upload is one published file. The file can change once corral has written it,
+// so a caller copies it without following a symlink, and uploads the copy only
+// when its hash is SHA256.
+type Upload struct {
+	Path   string `json:"path"`
+	SHA256 string `json:"sha256"`
+}
+
+// Cleanup outcomes. An empty one means the run never created the thing.
+const (
+	CleanupRemoved = "removed"
+	CleanupKept    = "kept"
+	CleanupFailed  = "failed"
+)
+
+// Cleanup is what became of the things the run created.
+type Cleanup struct {
+	VM           string `json:"vm,omitempty"`
+	SSHIdentity  string `json:"sshIdentity,omitempty"`
+	LayerContext string `json:"layerContext,omitempty"`
 }
 
 // SSHAccess is the guest's front door once the run is over.

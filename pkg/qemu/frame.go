@@ -1,6 +1,9 @@
 package qemu
 
 import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"image"
 	"image/png"
@@ -16,6 +19,9 @@ type Frame struct {
 	Width  int     `json:"width"`
 	Height int     `json:"height"`
 	StdDev float64 `json:"stddev"`
+	// SHA256 is the hash of the PNG that was measured, as "sha256:<hex>". A
+	// reader of Path compares it, because the file can change afterwards.
+	SHA256 string `json:"sha256,omitempty"`
 }
 
 // BlankStdDev is the standard deviation below which a frame counts as blank.
@@ -68,46 +74,51 @@ func Capture(name, outPath string) (Frame, error) {
 			return Frame{}, err
 		}
 	}
-	f, err := os.Create(outPath)
-	if err != nil {
-		return Frame{}, fmt.Errorf("creating %s: %w", outPath, err)
-	}
-	// Closed rather than deferred-and-ignored: the encode writes through a
-	// buffer, so a full disk shows up in Close and nowhere else. A truncated
-	// PNG that the result calls evidence is worse than no PNG.
-	if err := png.Encode(f, img); err != nil {
-		_ = f.Close()
+	// Encoded in memory, so that the hash is of what was captured and not of
+	// what the file holds by the time somebody reads it.
+	var data bytes.Buffer
+	if err := png.Encode(&data, img); err != nil {
 		return Frame{}, fmt.Errorf("encoding %s: %w", outPath, err)
 	}
-	if err := f.Close(); err != nil {
+	// WriteFile reports a failed close too. A truncated PNG that the result
+	// calls evidence is worse than no PNG.
+	if err := os.WriteFile(outPath, data.Bytes(), 0o644); err != nil {
 		return Frame{}, fmt.Errorf("writing %s: %w", outPath, err)
 	}
-	return frameOf(outPath, img), nil
+	return frameOf(outPath, data.Bytes(), img), nil
 }
 
 // AnalyzePNG reports what is in a PNG some other path already captured, such
 // as a KubeVirt VNC screenshot, with the same measurements and blank verdict
 // as Capture.
 func AnalyzePNG(path string) (Frame, error) {
-	f, err := os.Open(path)
+	data, err := os.ReadFile(path)
 	if err != nil {
 		return Frame{}, err
 	}
-	defer func() { _ = f.Close() }()
-	img, err := png.Decode(f)
+	return AnalyzePNGData(path, data)
+}
+
+// AnalyzePNGData is AnalyzePNG for a file the caller has already read. path is
+// only recorded, not read again.
+func AnalyzePNGData(path string, data []byte) (Frame, error) {
+	img, err := png.Decode(bytes.NewReader(data))
 	if err != nil {
 		return Frame{}, fmt.Errorf("decoding %s: %w", path, err)
 	}
-	return frameOf(path, img), nil
+	return frameOf(path, data, img), nil
 }
 
-func frameOf(path string, img image.Image) Frame {
+// frameOf describes img, which data is the PNG of.
+func frameOf(path string, data []byte, img image.Image) Frame {
 	bounds := img.Bounds()
+	sum := sha256.Sum256(data)
 	return Frame{
 		Path:   path,
 		Width:  bounds.Dx(),
 		Height: bounds.Dy(),
 		StdDev: stdDev(img),
+		SHA256: "sha256:" + hex.EncodeToString(sum[:]),
 	}
 }
 

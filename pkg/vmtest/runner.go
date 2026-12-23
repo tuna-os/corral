@@ -4,6 +4,8 @@ import (
 	"io"
 	"time"
 
+	"github.com/tuna-os/corral/pkg/bootc"
+	"github.com/tuna-os/corral/pkg/image/build"
 	"github.com/tuna-os/corral/pkg/qemu"
 )
 
@@ -19,9 +21,12 @@ type ImagePreparer interface {
 	Preflight(spec *Spec) (notes []string, err error)
 	Keypair(dir string) (Keypair, error)
 	Layer(spec *Spec, authorizedKeys, dir string, progress func(string)) (Layered, error)
-	// BuildAndImport creates the VM. An error that contains "creating the
+	// BuildAndImport creates the VM, and reports where the image it installed
+	// came from. An error that contains "creating the
 	// VM" is reported as ExitStart; any other as ExitBuild.
-	BuildAndImport(spec *Spec, layered Layered, keys Keypair, progress func(string)) error
+	BuildAndImport(spec *Spec, layered Layered, keys Keypair, progress func(string)) (bootc.ImageSource, error)
+	// Identity resolves an image already in local storage.
+	Identity(spec *Spec, image string) (build.Identity, error)
 }
 
 // VMLifecycle starts, reaches and deletes the VM under test.
@@ -40,6 +45,8 @@ type GuestProbes interface {
 	Hook(spec *Spec, keys Keypair, sshReachable bool, progress func(string)) *HookResult
 	Checks(spec *Spec, keys Keypair, progress func(string)) []CheckResult
 	Diagnostics(spec *Spec, keys Keypair, artifacts string)
+	// BootID is the guest kernel's ID for the current boot, or "".
+	BootID(spec *Spec, keys Keypair) string
 }
 
 // FrameSource is a running framebuffer capture. stop is idempotent and must
@@ -53,10 +60,12 @@ type FrameSource interface {
 type EvidenceCollector interface {
 	StartFrames(spec *Spec, artifacts string) FrameSource
 	CopySerialLog(name, artifacts string) (string, error)
-	// CaptureFinal saves the closing frame as <label>.png and records the
-	// attempts on result. It retries a blank frame for as long as budget
-	// allows; a budget of 0 or less is a single shot.
-	CaptureFinal(spec *Spec, artifacts, label string, budget time.Duration, result *Result, progress func(string)) *qemu.Frame
+	// CaptureFinal saves the closing frame as <artifacts>/<label>.png and
+	// records the attempts on result. It retries a blank frame for as long as
+	// budget allows; a budget of 0 or less is a single shot. The frame's SHA256
+	// must be that of the bytes captured, or the frame is not evidence. It
+	// returns ErrCaptureUnsupported when the transport has no screen to capture.
+	CaptureFinal(spec *Spec, artifacts, label string, budget time.Duration, result *Result, progress func(string)) (*qemu.Frame, error)
 	AssembleVideo(spec *Spec, artifacts string) (string, error)
 }
 
@@ -104,8 +113,12 @@ func (hostImage) Keypair(dir string) (Keypair, error)    { return EnsureKeypair(
 func (hostImage) Layer(spec *Spec, authorizedKeys, dir string, progress func(string)) (Layered, error) {
 	return BuildLayer(spec, authorizedKeys, dir, progress)
 }
-func (hostImage) BuildAndImport(spec *Spec, layered Layered, keys Keypair, progress func(string)) error {
+func (hostImage) BuildAndImport(spec *Spec, layered Layered, keys Keypair, progress func(string)) (bootc.ImageSource, error) {
 	return buildAndImport(spec, layered, keys, progress)
+}
+
+func (hostImage) Identity(spec *Spec, image string) (build.Identity, error) {
+	return build.Inspect(image, spec.Sudo)
 }
 
 type qemuLifecycle struct{}
@@ -131,6 +144,7 @@ func (sshProbes) Checks(spec *Spec, keys Keypair, progress func(string)) []Check
 func (sshProbes) Diagnostics(spec *Spec, keys Keypair, artifacts string) {
 	collectDiagnostics(spec, keys, artifacts)
 }
+func (sshProbes) BootID(spec *Spec, keys Keypair) string { return guestBootID(spec, keys) }
 
 type hostEvidence struct{}
 
@@ -142,7 +156,7 @@ func (hostEvidence) StartFrames(spec *Spec, artifacts string) FrameSource {
 func (hostEvidence) CopySerialLog(name, artifacts string) (string, error) {
 	return copySerialLog(name, artifacts)
 }
-func (hostEvidence) CaptureFinal(spec *Spec, artifacts, label string, budget time.Duration, result *Result, progress func(string)) *qemu.Frame {
+func (hostEvidence) CaptureFinal(spec *Spec, artifacts, label string, budget time.Duration, result *Result, progress func(string)) (*qemu.Frame, error) {
 	return captureFinal(spec, artifacts, label, budget, result, progress)
 }
 func (hostEvidence) AssembleVideo(spec *Spec, artifacts string) (string, error) {

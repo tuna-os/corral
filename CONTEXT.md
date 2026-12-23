@@ -246,8 +246,18 @@ frame is blank: the guest is up and nothing painted. `requirePaint` makes that
 a failure, which is the only way a desktop image's worst failure gets an exit
 code.
 
+**Required paint needs proof.** A frame counts only when this run captured it
+in this boot, and the file reads back as a painted image. A missing or stale
+frame, or a guest whose boot ID SSH cannot read, fails like a blank one (`pkg/vmtest/paint.go`).
+
+**Artifacts are operational; `publish` is the boundary.** Only an allowlist of
+redacted, bounded text files goes to the publication directory, and no screens
+(pixels cannot be redacted), with a versioned receipt that names the original
+image and the tested one (`pkg/vmtest/publish.go`, `receipt.go`). A derived
+image never qualifies as the shipped one.
+
 **One exit code per failure class** (2 host, 3 layer, 4 disk, 5 start, 6 not
-ready, 7 hook, 8 check, 9 blank). A gate that reports every failure as 1 gets
+ready, 7 hook, 8 check, 9 paint not proven, 10 evidence not published). A gate that reports every failure as 1 gets
 ignored, and "this runner has no KVM" is not the image's fault.
 
 ### Windows guests

@@ -81,7 +81,8 @@ func (b LocalBuilder) Build(req BuildRequest, progress func(string)) (BuildResul
 		}
 	}
 
-	if err := b.fetch(req.Image, report); err != nil {
+	source, err := b.fetch(req.Image, report)
+	if err != nil {
 		return BuildResult{}, err
 	}
 	// Customization happens on the image, before anything reads it: the
@@ -90,6 +91,9 @@ func (b LocalBuilder) Build(req BuildRequest, progress func(string)) (BuildResul
 	image, err := b.customizeImage(req, report)
 	if err != nil {
 		return BuildResult{}, err
+	}
+	if image != req.Image {
+		source = SourceLocal
 	}
 	req.Image = image
 
@@ -155,10 +159,11 @@ func (b LocalBuilder) Build(req BuildRequest, progress func(string)) (BuildResul
 		return BuildResult{}, fmt.Errorf("bootc reported success but %s is missing: %w", req.Dest, err)
 	}
 	report(fmt.Sprintf("built %s (%d bytes)", req.Dest, info.Size()))
-	return BuildResult{Path: req.Dest, Format: "raw", Bytes: info.Size(), Backend: backend.Kind}, nil
+	return BuildResult{Path: req.Dest, Format: "raw", Bytes: info.Size(), Backend: backend.Kind, Source: source}, nil
 }
 
-// fetch makes sure the image is in local storage, pulling it if it has to.
+// fetch makes sure the image is in local storage, pulling it if it has to, and
+// reports where the image came from.
 //
 // Its own method, like installArgs, so a test can exercise it on any host: the
 // decisions here are about references and storage, and none of them need the
@@ -167,7 +172,7 @@ func (b LocalBuilder) Build(req BuildRequest, progress func(string)) (BuildResul
 // Pulling is its own step because it is the slow part by far, and a failure
 // here means "bad reference or no network" — worth telling apart from a failure
 // during the install.
-func (b LocalBuilder) fetch(image string, progress func(string)) error {
+func (b LocalBuilder) fetch(image string, progress func(string)) (ImageSource, error) {
 	report := func(msg string) {
 		if progress != nil {
 			progress(msg)
@@ -179,23 +184,26 @@ func (b LocalBuilder) fetch(image string, progress func(string)) error {
 	// `podman build` then `bootc install`, so it must not be pulled.
 	if isLocalRef(image) {
 		report("using " + image + " from local storage")
-		return nil
+		return SourceLocal, nil
 	}
 	report("pulling " + image)
 	name, args := b.podman("pull", image)
 	out, err := runner.Run(name, args...)
 	if err == nil {
-		return nil
+		if isHostTransport(image) {
+			return SourceLocal, nil
+		}
+		return SourceRegistry, nil
 	}
 	// A pull that fails over an image already in storage is a network problem,
 	// not a missing image. Say so and carry on rather than discarding a usable
 	// local copy.
 	if !b.imageExists(image) {
-		return fmt.Errorf("podman pull %s: %s", image, commandError(out, err))
+		return "", fmt.Errorf("podman pull %s: %s", image, commandError(out, err))
 	}
 	report(fmt.Sprintf("could not pull %s (%s); using the copy in local storage",
 		image, firstLineOf(commandError(out, err))))
-	return nil
+	return SourceLocal, nil
 }
 
 // installError turns a failed `bootc install` into the error a reader can act
@@ -234,6 +242,17 @@ func IsLocalRef(image string) bool { return isLocalRef(image) }
 
 func isLocalRef(image string) bool {
 	return strings.HasPrefix(image, "localhost/") || strings.HasPrefix(image, "containers-storage:")
+}
+
+// isHostTransport reports whether podman reads the reference from this host's
+// files or its Docker daemon. "podman pull" succeeds on one without a registry.
+func isHostTransport(image string) bool {
+	for _, transport := range []string{"dir:", "docker-archive:", "docker-daemon:", "oci:", "oci-archive:", "ostree:", "sif:", "tarball:"} {
+		if strings.HasPrefix(image, transport) {
+			return true
+		}
+	}
+	return false
 }
 
 // imageExists reports whether podman already has the image.

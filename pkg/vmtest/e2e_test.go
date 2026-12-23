@@ -14,7 +14,8 @@
 //	CORRAL_VMTEST_SUDO=1 go test -tags e2evmtest -timeout 45m ./pkg/vmtest/
 //
 // Artifacts land in t.TempDir() unless CORRAL_VMTEST_ARTIFACTS names a persistent
-// directory. VMs are named per test and deleted at the end.
+// directory. CORRAL_VMTEST_PUBLISH names one for the evidence that is safe to
+// upload. VMs are named per test and deleted at the end.
 
 package vmtest
 
@@ -55,6 +56,9 @@ func e2eImageSpec(t *testing.T, name, image string) *Spec {
 		Artifacts: filepath.Join(artifacts, name),
 		Sudo:      os.Getenv("CORRAL_VMTEST_SUDO") != "",
 		Timeout:   Duration(20 * time.Minute),
+	}
+	if publish := os.Getenv("CORRAL_VMTEST_PUBLISH"); publish != "" {
+		spec.Publish = filepath.Join(publish, name)
 	}
 	spec.WithDefaults()
 	if _, err := Preflight(spec); err != nil {

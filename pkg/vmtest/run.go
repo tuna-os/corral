@@ -60,8 +60,13 @@ func (r *Runner) Run(spec *Spec, out io.Writer) (*Result, error) {
 	if err := os.MkdirAll(artifacts, 0o755); err != nil {
 		return nil, err
 	}
+	runID, err := newRunID()
+	if err != nil {
+		return nil, err
+	}
 
 	result := &Result{
+		RunID:     runID,
 		Name:      spec.Name,
 		Image:     spec.Bootc,
 		Backend:   "qemu",
@@ -78,9 +83,45 @@ func (r *Runner) Run(spec *Spec, out io.Writer) (*Result, error) {
 		}
 	}()
 
+	// First, so that a refusal below does not leave an earlier run's raw logs
+	// in a directory the caller may upload.
+	clearErr := clearEvidence(artifacts)
+	var published *publication
+	if spec.Publish != "" {
+		if published, err = openPublication(spec.Publish, artifacts); err != nil {
+			return result, result.fail(ExitSpec, err)
+		}
+		defer published.close()
+	}
+	if clearErr != nil {
+		return result, result.fail(ExitHost, clearErr)
+	}
+
+	// execute has cleaned up after itself by the time it returns, so the
+	// receipt states what cleanup did and not what it was going to do.
+	err = r.execute(spec, result, artifacts, out, progress)
+	if published != nil {
+		result.Finished = r.Clock.Now()
+		if exportErr := published.export(spec, result, artifacts); exportErr != nil {
+			result.Note("publishing the evidence: %v", exportErr)
+			// The first failure is the one worth reading; this one only
+			// stops a run that would otherwise have passed.
+			if err == nil {
+				err = result.fail(ExitEvidence, exportErr)
+			}
+		} else {
+			result.Published = published.dir
+			progress("published evidence: " + published.dir)
+		}
+	}
+	return result, err
+}
+
+// execute is the run between a checked spec and the published evidence.
+func (r *Runner) execute(spec *Spec, result *Result, artifacts string, out io.Writer, progress func(string)) error {
 	notes, err := r.Image.Preflight(spec)
 	if err != nil {
-		return result, result.fail(ExitHost, err)
+		return result.fail(ExitHost, err)
 	}
 	for _, note := range notes {
 		result.Note("%s", note)
@@ -89,29 +130,34 @@ func (r *Runner) Run(spec *Spec, out io.Writer) (*Result, error) {
 
 	keyDir, err := os.MkdirTemp("", "corral-vmtest-ssh-")
 	if err != nil {
-		return result, result.fail(ExitHost, fmt.Errorf("creating temporary SSH key directory: %w", err))
+		return result.fail(ExitHost, fmt.Errorf("creating temporary SSH key directory: %w", err))
 	}
 	keepKeyDir := false
 	defer func() {
 		if keepKeyDir {
+			result.Cleanup.SSHIdentity = CleanupKept
 			return
 		}
+		result.Cleanup.SSHIdentity = CleanupRemoved
 		if err := os.RemoveAll(keyDir); err != nil {
+			result.Cleanup.SSHIdentity = CleanupFailed
 			result.Note("could not remove temporary SSH identity: %v", err)
 		}
 	}()
 	keys, err := r.Image.Keypair(keyDir)
 	if err != nil {
-		return result, result.fail(ExitHost, err)
+		return result.fail(ExitHost, err)
 	}
 	result.SSH.IdentityFile = keys.PrivatePath
 
 	layerDir, err := os.MkdirTemp("", "corral-vmtest-layer-")
 	if err != nil {
-		return result, result.fail(ExitHost, fmt.Errorf("creating temporary layer context: %w", err))
+		return result.fail(ExitHost, fmt.Errorf("creating temporary layer context: %w", err))
 	}
 	defer func() {
+		result.Cleanup.LayerContext = CleanupRemoved
 		if err := os.RemoveAll(layerDir); err != nil {
+			result.Cleanup.LayerContext = CleanupFailed
 			result.Note("could not remove temporary layer context: %v", err)
 		}
 	}()
@@ -121,16 +167,18 @@ func (r *Runner) Run(spec *Spec, out io.Writer) (*Result, error) {
 	// Keep it out of the result and remove it after the build.
 	result.Layer.ContextDir = ""
 	if err != nil {
-		return result, result.fail(ExitLayer, err)
+		return result.fail(ExitLayer, err)
 	}
 
-	if err := r.Image.BuildAndImport(spec, layered, keys, progress); err != nil {
+	if result.ImageSource, err = r.Image.BuildAndImport(spec, layered, keys, progress); err != nil {
 		code := ExitBuild
 		if strings.Contains(err.Error(), "creating the VM") {
 			code = ExitStart
 		}
-		return result, result.fail(code, err)
+		return result.fail(code, err)
 	}
+	result.Cleanup.VM = CleanupKept
+	r.identify(spec, result)
 	r.Registry.Record(spec, out)
 
 	// Capture starts before the VM does, so the first frames show the firmware
@@ -144,7 +192,7 @@ func (r *Runner) Run(spec *Spec, out io.Writer) (*Result, error) {
 	bootStarted := r.Clock.Now()
 	progress("starting " + spec.Name)
 	if err := r.VM.Start(spec.Name); err != nil {
-		return result, result.fail(ExitStart, fmt.Errorf("starting the VM: %w", err))
+		return result.fail(ExitStart, fmt.Errorf("starting the VM: %w", err))
 	}
 
 	readyErr := r.VM.WaitReady(spec, keys, result, progress)
@@ -157,8 +205,8 @@ func (r *Runner) Run(spec *Spec, out io.Writer) (*Result, error) {
 	}
 	if readyErr != nil {
 		frames.stop()
-		result.FinalFrame = r.Evidence.CaptureFinal(spec, artifacts, "failure", 0, result, progress)
-		return result, result.fail(ExitNotReady, readyErr)
+		r.capture(spec, artifacts, labelFailure, 0, result, progress, func() string { return "" })
+		return result.fail(ExitNotReady, readyErr)
 	}
 	result.Ready = true
 	result.BootSeconds = r.Clock.Now().Sub(bootStarted).Seconds()
@@ -172,9 +220,19 @@ func (r *Runner) Run(spec *Spec, out io.Writer) (*Result, error) {
 	// is not worth the disk.
 	frames.stop()
 	result.Frames = frames.frames()
-	// The boot and the wait for a first paint share one timeout.
-	paintBudget := spec.Timeout.Duration() - r.Clock.Now().Sub(bootStarted)
-	result.FinalFrame = r.Evidence.CaptureFinal(spec, artifacts, "ready", paintBudget, result, progress)
+
+	// What is left of the timeout, which the boot, the SSH wait and the wait for
+	// a first paint share.
+	remaining := func() time.Duration { return spec.Timeout.Duration() - r.Clock.Now().Sub(bootStarted) }
+	sshReachable := r.reachSSH(spec, keys, result, remaining())
+	bootID := func() string {
+		if !sshReachable {
+			return ""
+		}
+		return r.Probes.BootID(spec, keys)
+	}
+	r.capture(spec, artifacts, labelReady, remaining(), result, progress, bootID)
+	result.BootID = result.Capture.BootID
 	if video, err := r.Evidence.AssembleVideo(spec, artifacts); err != nil {
 		result.Note("no timelapse: %v", err)
 	} else if video != "" {
@@ -186,22 +244,13 @@ func (r *Runner) Run(spec *Spec, out io.Writer) (*Result, error) {
 		result.SerialLog = path
 	}
 
-	sshReachable := result.ReadyBy == readyBySSH
-	if !sshReachable {
-		// The marker gate does not prove SSH works. Try it anyway, because
-		// everything below needs it and "ready but unreachable" is worth
-		// reporting as itself.
-		if err := r.VM.WaitSSH(spec.Name, spec.SSHUser, keys.PrivatePath, 60*time.Second); err == nil {
-			sshReachable = true
-		} else {
-			result.Note("the guest reported ready on its console but SSH did not answer: %v", err)
-		}
-	}
-
 	if layered.Derived {
 		result.Hook = r.Probes.Hook(spec, keys, sshReachable, progress)
 	}
 	if sshReachable {
+		if result.BootID == "" {
+			result.BootID = r.Probes.BootID(spec, keys)
+		}
 		r.Probes.Diagnostics(spec, keys, artifacts)
 		result.Checks = r.Probes.Checks(spec, keys, progress)
 	} else if len(spec.Checks) > 0 {
@@ -212,20 +261,53 @@ func (r *Runner) Run(spec *Spec, out io.Writer) (*Result, error) {
 	keepKeyDir = spec.Keep
 	if !spec.Keep {
 		progress("deleting " + spec.Name)
+		result.Cleanup.VM = CleanupRemoved
 		if err := r.VM.Delete(spec.Name); err != nil {
+			result.Cleanup.VM = CleanupFailed
 			result.Note("could not delete the VM: %v", err)
 		}
 	}
 
 	// verdict decides the run's outcome from what was already collected; it
 	// touches nothing on the host.
-	return result, verdict(spec, result, sshReachable)
+	return verdict(spec, result, sshReachable)
+}
+
+// sshGrace is the longest a guest that is ready by its console may take to
+// answer SSH.
+const sshGrace = time.Minute
+
+// reachSSH reports whether SSH answers in a ready guest. The marker gate does
+// not prove that it does, and "ready but unreachable" is worth reporting as
+// itself.
+//
+// Only a run that asked for something that needs SSH tries it, within what
+// remains of the timeout. One attempt against an image with no sshd can take
+// many seconds, so any other run makes none, and has no boot ID or diagnostics.
+func (r *Runner) reachSSH(spec *Spec, keys Keypair, result *Result, remaining time.Duration) bool {
+	if result.ReadyBy == readyBySSH {
+		return true
+	}
+	if len(spec.Checks) == 0 && !spec.Screenshots.RequirePaint && !result.Layer.Derived {
+		result.Note("SSH was not tried, because nothing in this run needs it: there is no boot ID and there are no diagnostics")
+		return false
+	}
+	wait := min(sshGrace, remaining)
+	if wait <= 0 {
+		result.Note("SSH was not tried: the guest reported ready on its console with none of the timeout left")
+		return false
+	}
+	if err := r.VM.WaitSSH(spec.Name, spec.SSHUser, keys.PrivatePath, wait); err != nil {
+		result.Note("the guest reported ready on its console but SSH did not answer: %v", err)
+		return false
+	}
+	return true
 }
 
 // verdict decides Run's outcome from the state already collected in result,
 // in the order a reader cares about them: a hook that never reported or
 // failed, checks that could not run at all, an individual failing check,
-// then a guest that booted but never painted anything. It performs no I/O and
+// then a guest that did not provably paint anything. It performs no I/O and
 // mutates only result's own status fields (via Result.fail/Result.pass), so
 // ordering and precedence between failure modes can be tested directly
 // without a VM, an SSH connection, or a host.
@@ -246,10 +328,10 @@ func verdict(spec *Spec, result *Result, sshReachable bool) error {
 			return result.fail(ExitCheck, fmt.Errorf("check failed: %s", check.Command))
 		}
 	}
-	if spec.Screenshots.RequirePaint && result.FinalFrame != nil && result.FinalFrame.Blank() {
-		return result.fail(ExitBlank, fmt.Errorf(
-			"the guest booted but never painted anything (framebuffer deviation %.4f, at or under %.2f) — see %s",
-			result.FinalFrame.StdDev, qemu.BlankStdDev, result.FinalFrame.Path))
+	if spec.Screenshots.RequirePaint {
+		if err := paintFailure(result); err != nil {
+			return result.fail(ExitBlank, err)
+		}
 	}
 	result.pass()
 	return nil
@@ -291,8 +373,9 @@ func Preflight(spec *Spec) (notes []string, err error) {
 	return notes, nil
 }
 
-// buildAndImport turns the image into this VM's disk.
-func buildAndImport(spec *Spec, layered Layered, keys Keypair, progress func(string)) error {
+// buildAndImport turns the image into this VM's disk, and says where the image
+// came from.
+func buildAndImport(spec *Spec, layered Layered, keys Keypair, progress func(string)) (bootc.ImageSource, error) {
 	builder := bootc.LocalBuilder{Sudo: spec.Sudo}
 	workDir := filepath.Join(qemu.VMHome(), "cache", "vmtest")
 	dest := filepath.Join(workDir, spec.Name+".raw")
@@ -307,7 +390,7 @@ func buildAndImport(spec *Spec, layered Layered, keys Keypair, progress func(str
 		Kargs: spec.kargs(),
 	}, progress)
 	if err != nil {
-		return err
+		return "", err
 	}
 	// The disk is consumed by Import, which converts it into the backend's own
 	// storage; what is left is a copy nothing reads again.
@@ -318,7 +401,7 @@ func buildAndImport(spec *Spec, layered Layered, keys Keypair, progress func(str
 	if qemu.Exists(spec.Name) {
 		report(progress, "replacing the existing VM named %s", spec.Name)
 		if err := qemu.Delete(spec.Name); err != nil {
-			return fmt.Errorf("creating the VM: replacing %s: %w", spec.Name, err)
+			return built.Source, fmt.Errorf("creating the VM: replacing %s: %w", spec.Name, err)
 		}
 	}
 	target := bootc.QEMUTarget{}
@@ -328,9 +411,9 @@ func buildAndImport(spec *Spec, layered Layered, keys Keypair, progress func(str
 		// BIOS one beside it, so UEFI is the firmware every image boots on.
 		UEFI: qemu.UEFIAvailable(),
 	}); err != nil {
-		return fmt.Errorf("creating the VM: %w", err)
+		return built.Source, fmt.Errorf("creating the VM: %w", err)
 	}
-	return nil
+	return built.Source, nil
 }
 
 // recordInRegistry retains scoped credentials for the actual local VM. Backend
@@ -390,7 +473,7 @@ func waitReady(spec *Spec, keys Keypair, result *Result, progress func(string)) 
 // pollReady is the gate when a failure marker can end the wait early. The
 // console is read every round and the failure checked before readiness, so a
 // guest that printed both is not called ready. Without a ready marker, the
-// SSH probe gets one attempt per round.
+// SSH probe gets one attempt per round, and none outlasts the timeout.
 func pollReady(spec *Spec, keys Keypair, result *Result, ready, failed *regexp.Regexp, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	var lastSSH error
@@ -411,20 +494,22 @@ func pollReady(spec *Spec, keys Keypair, result *Result, ready, failed *regexp.R
 				result.ReadyEvidence = strings.TrimSpace(string(line))
 				return nil
 			}
-		} else if lastSSH = qemu.WaitSSHKey(spec.Name, spec.SSHUser, keys.PrivatePath, 0); lastSSH == nil {
-			result.ReadyBy = readyBySSH
-			return nil
+		} else if lastSSH == nil || time.Now().Before(deadline) {
+			if lastSSH = qemu.TrySSHKey(spec.Name, spec.SSHUser, keys.PrivatePath, deadline); lastSSH == nil {
+				result.ReadyBy = readyBySSH
+				return nil
+			}
 		}
-		if time.Now().After(deadline) {
+		if !time.Now().Before(deadline) {
 			if ready != nil {
 				if errors.Is(err, qemu.ErrNoSerialLog) {
 					return qemu.ErrNoSerialLog
 				}
 				return fmt.Errorf("%q did not appear on %s's console within %s", ready, spec.Name, timeout)
 			}
-			return fmt.Errorf("%w\n%s", lastSSH, consoleTail(spec.Name, 25))
+			return fmt.Errorf("%q not SSH-reachable within %s (last error: %w)\n%s", spec.Name, timeout, lastSSH, consoleTail(spec.Name, 25))
 		}
-		time.Sleep(pollInterval)
+		time.Sleep(min(pollInterval, time.Until(deadline)))
 	}
 }
 
@@ -525,6 +610,29 @@ var diagnostics = []struct{ name, command string }{
 	{"failed-units.txt", "systemctl --failed --no-legend --no-pager || true"},
 	{"bootc-status.json", "bootc status --format json 2>/dev/null || echo '{}'"},
 	{"journal-warnings.txt", "journalctl -b -p warning --no-pager 2>/dev/null | tail -300 || true"},
+}
+
+// bootIDPattern is the UUID the kernel prints. The guest is under test, so its
+// answer is checked before it is quoted as an identity.
+var bootIDPattern = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
+
+// bootIDTimeout is the hard limit on one boot ID read. It is fixed, and not cut
+// to what is left of the run's timeout: a desktop that paints in the last
+// second must still get a chance to prove its boot. A variable so that a test
+// need not wait.
+var bootIDTimeout = 20 * time.Second
+
+// guestBootID reads the ID the guest's kernel gave this boot, or "" when the
+// guest does not say within bootIDTimeout.
+func guestBootID(spec *Spec, keys Keypair) string {
+	out, err := qemu.ExecWithin(spec.Name, "cat /proc/sys/kernel/random/boot_id", bootIDTimeout, qemu.ExecOpts{
+		User: spec.SSHUser, IdentityFile: keys.PrivatePath, Timeout: bootIDTimeout,
+	})
+	id := strings.TrimSpace(string(out))
+	if err != nil || !bootIDPattern.MatchString(id) {
+		return ""
+	}
+	return id
 }
 
 func collectDiagnostics(spec *Spec, keys Keypair, artifacts string) {
@@ -659,14 +767,13 @@ const captureRetryInterval = time.Second
 // retry starts once the budget is spent. The file always holds the last good
 // frame. A failed retry is not the end of the wait, but a guest that gives no
 // frame at all is not asked twice.
-func captureFinal(spec *Spec, artifacts, label string, budget time.Duration, result *Result, progress func(string)) *qemu.Frame {
+func captureFinal(spec *Spec, artifacts, label string, budget time.Duration, result *Result, progress func(string)) (*qemu.Frame, error) {
 	path := filepath.Join(artifacts, label+".png")
 	deadline := time.Now().Add(budget)
 	result.FinalFrameAttempts = 1
 	last, err := captureReplacing(spec.Name, path)
 	if err != nil {
-		result.Note("no %s screenshot: %v", label, err)
-		return nil
+		return nil, err
 	}
 	if last.Blank() && budget > 0 {
 		report(progress, "the screen is blank: waiting up to %s for it to paint", budget.Round(time.Second))
@@ -689,7 +796,7 @@ func captureFinal(spec *Spec, artifacts, label string, budget time.Duration, res
 			last = frame
 		}
 	}
-	return &last
+	return &last, nil
 }
 
 // captureReplacing captures to path, and leaves what is already there alone

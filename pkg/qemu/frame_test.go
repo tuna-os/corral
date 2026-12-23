@@ -88,8 +88,9 @@ func TestCapture(t *testing.T) {
 	if !frame.Blank() {
 		t.Errorf("a single flat pixel should read as blank, deviation %v", frame.StdDev)
 	}
-	if info, err := os.Stat(out); err != nil || info.Size() == 0 {
-		t.Errorf("expected a PNG at %s: %v", out, err)
+	// The hash binds the frame to the file it wrote.
+	if read, err := AnalyzePNG(out); err != nil || frame.SHA256 == "" || read != frame {
+		t.Errorf("read back %+v (%v), want %+v", read, err, frame)
 	}
 }
 

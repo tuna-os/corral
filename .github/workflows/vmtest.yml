@@ -183,6 +183,7 @@ jobs:
             --check 'sudo -u tester sudo -n true' \
             --check 'bootc status --format json' \
             --artifacts vmtest-out \
+            --publish vmtest-evidence/gate \
             --video \
             --timeout "$STEPS_KVM_OUTPUTS_BOOT_TIMEOUT" \
             --rm
@@ -204,29 +205,71 @@ jobs:
           CORRAL_VMTEST_DESKTOP_COMMAND: ${{ inputs.desktop_command }}
           CORRAL_VMTEST_DESKTOP_UNIT: ${{ inputs.desktop_unit }}
           CORRAL_VMTEST_ARTIFACTS: ${{ github.workspace }}/vmtest-guest-out
+          CORRAL_VMTEST_PUBLISH: ${{ github.workspace }}/vmtest-evidence
         run: |
           sudo -E "$(command -v go)" test -tags e2evmtest -timeout 90m -count=1 -v ./pkg/vmtest/ \
             -run '^TestE2E_GuestAssertion'
 
-      # The run was root, so the artifacts are root-owned and the upload step
-      # (which is not) cannot read them.
-      - name: Take ownership of the artifacts
+      # The run was root, so what it wrote is root-owned, and the steps below
+      # (which are not) cannot read it.
+      - name: Take ownership of the evidence
         if: always()
         run: |
-          for dir in vmtest-out vmtest-guest-out; do
+          for dir in vmtest-out vmtest-guest-out vmtest-evidence; do
             if [ -d "$dir" ]; then sudo chown -R "$(id -u):$(id -g)" "$dir"; fi
           done
 
-      # Evidence on every run, especially the failed ones: the console log and
-      # the frames are what turn "it did not boot" into a cause.
+      # Copy only the files that corral says it wrote. The publication directory
+      # can hold others, with the same names, when corral refused it and could
+      # not move them out, or stopped before it looked. No result means no
+      # files. A file can also change after corral wrote it, so the copy must be
+      # a regular file with the hash that corral recorded. One that is not fails
+      # this step, and the others are still uploaded. Tests in pkg/vmtest run
+      # this step.
+      - name: Select the evidence
+        if: always()
+        run: |
+          rm -rf vmtest-upload
+          mkdir vmtest-upload
+          failed=0
+          for result in vmtest-out/result.json vmtest-guest-out/*/result.json; do
+            [ -f "$result" ] || continue
+            uploads=$(jq -r '.uploads[]? | "\(.sha256) \(.path)"' "$result") || failed=1
+            while read -r sha256 file; do
+              [ -n "$file" ] || continue
+              run="vmtest-upload/$(basename "$(dirname "$file")")"
+              copy="$run/$(basename "$file")"
+              mkdir -p "$run"
+              if [ -f "$file" ] && [ ! -L "$file" ] &&
+                cp --no-dereference "$file" "$copy" && [ ! -L "$copy" ] &&
+                [ "$(sha256sum < "$copy")" = "${sha256#sha256:}  -" ]; then
+                continue
+              fi
+              rm -rf "$copy"
+              echo "::error::a published file changed after corral wrote it: $(basename "$file")"
+              failed=1
+            done <<< "$uploads"
+          done
+          exit "$failed"
+
+      # Evidence on every run, especially the failed ones: the console log is
+      # what turns "it did not boot" into a cause. No screens: they can show a
+      # secret being entered, and pixels cannot be redacted.
+      #
+      # Only what the step above selected. vmtest-out/ and vmtest-guest-out/
+      # hold raw logs, screens and host paths, and do not leave the runner. A test in
+      # pkg/vmtest keeps this list of names the same as corral's own.
       - name: Upload the evidence
         if: always()
         uses: actions/upload-artifact@v7.0.2
         with:
           name: vmtest-evidence
           path: |
-            vmtest-out/
-            vmtest-guest-out/
+            vmtest-upload/*/receipt.json
+            vmtest-upload/*/serial.log
+            vmtest-upload/*/failed-units.txt
+            vmtest-upload/*/bootc-status.json
+            vmtest-upload/*/journal-warnings.txt
           retention-days: 14
 
       - name: Summarise
@@ -235,6 +278,6 @@ jobs:
           {
             echo '### corral vmtest'
             echo '```json'
-            cat vmtest-out/result.json 2>/dev/null || echo '{}'
+            cat vmtest-upload/gate/receipt.json 2>/dev/null || echo '{}'
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"

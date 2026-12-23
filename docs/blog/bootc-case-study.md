@@ -62,14 +62,14 @@ is in [the CI boot gate guide](../ci-boot-gate.md#exit-codes).
 `--user`, `--password` and `--package` go into a thin layer on top of the
 image under test. Corral does not change the published image. Each run writes
 `corral-vmtest-out/` with `result.json`, the serial log and the boot
-screenshots. Upload that directory from CI, and you can diagnose a failure
-without a second run.
+screenshots. From CI, add `--publish DIR` and upload the files that `uploads` in
+`result.json` lists. They are redacted evidence, and you can diagnose a failure without a second run.
 
 For a desktop image with no sshd, gate on the console:
 
 ```bash
 corral vmtest desk --bootc "$IMAGE" --rm \
-  --ready-marker 'Reached target Graphical' --require-paint
+  --ready-marker 'Reached target Graphical'
 ```
 
 The pipeline promotes the tag only after `corral vmtest` exits 0.

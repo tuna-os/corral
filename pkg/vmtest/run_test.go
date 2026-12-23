@@ -453,6 +453,30 @@ func TestWaitReady_FailMarkerWatchesAnSSHGate(t *testing.T) {
 	}
 }
 
+// With a failure marker the SSH probe is one attempt per round, and a client
+// that hangs must not hold the run past its timeout.
+func TestWaitReady_FailMarkerBoundsAHungSSH(t *testing.T) {
+	dir := vmState(t, "gate")
+	mustWrite(t, filepath.Join(dir, "metadata.json"), `{"name":"gate","ssh_port":2242}`)
+	mustWrite(t, filepath.Join(dir, "serial.log"), "booting\n")
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte("#!/bin/sh\nexec sleep 8\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	spec := &Spec{Name: "gate", FailMarker: "emergency mode", Timeout: Duration(200 * time.Millisecond)}
+	spec.WithDefaults()
+	started := time.Now()
+	err := waitReady(spec, Keypair{}, &Result{}, func(string) {})
+	if err == nil || !strings.Contains(err.Error(), "not SSH-reachable within 200ms") {
+		t.Errorf("err = %v, want the SSH timeout", err)
+	}
+	if took := time.Since(started); took > 4*time.Second {
+		t.Errorf("a timeout of 200ms took %s", took)
+	}
+}
+
 func TestOperatorKey(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
@@ -473,8 +497,8 @@ func TestOperatorKey(t *testing.T) {
 // TestVerdict covers the precedence order verdict decides Run's outcome by,
 // entirely off already-collected Result state — no VM, no SSH, no host.
 func TestVerdict(t *testing.T) {
-	blankFrame := &qemu.Frame{StdDev: 0.0}
-	paintedFrame := &qemu.Frame{StdDev: 1.0}
+	blankFrame := &Capture{Label: labelReady, Status: CaptureBlank}
+	paintedFrame := &Capture{Label: labelReady, Status: CaptureOK, StdDev: 1.0}
 
 	for _, tc := range []struct {
 		name          string
@@ -540,7 +564,7 @@ func TestVerdict(t *testing.T) {
 		{
 			name:         "a blank final frame fails only when RequirePaint asked for it",
 			spec:         &Spec{Screenshots: Screenshots{RequirePaint: false}},
-			result:       &Result{FinalFrame: blankFrame},
+			result:       &Result{Capture: blankFrame},
 			sshReachable: true,
 			wantExitCode: ExitOK,
 			wantStatus:   "passed",
@@ -548,7 +572,7 @@ func TestVerdict(t *testing.T) {
 		{
 			name:          "a blank final frame fails when RequirePaint is set",
 			spec:          &Spec{Screenshots: Screenshots{RequirePaint: true}},
-			result:        &Result{FinalFrame: blankFrame},
+			result:        &Result{Capture: blankFrame},
 			sshReachable:  true,
 			wantExitCode:  ExitBlank,
 			wantStatus:    "failed",
@@ -557,7 +581,7 @@ func TestVerdict(t *testing.T) {
 		{
 			name:         "a painted final frame passes even with RequirePaint set",
 			spec:         &Spec{Screenshots: Screenshots{RequirePaint: true}},
-			result:       &Result{FinalFrame: paintedFrame},
+			result:       &Result{Capture: paintedFrame},
 			sshReachable: true,
 			wantExitCode: ExitOK,
 			wantStatus:   "passed",
@@ -565,7 +589,7 @@ func TestVerdict(t *testing.T) {
 		{
 			name:         "a passing check and a painted frame both clear",
 			spec:         &Spec{Checks: []string{"a"}, Screenshots: Screenshots{RequirePaint: true}},
-			result:       &Result{Checks: []CheckResult{{Command: "a", Passed: true}}, FinalFrame: paintedFrame},
+			result:       &Result{Checks: []CheckResult{{Command: "a", Passed: true}}, Capture: paintedFrame},
 			sshReachable: true,
 			wantExitCode: ExitOK,
 			wantStatus:   "passed",
@@ -598,14 +622,14 @@ func TestVerdict(t *testing.T) {
 // TestRunner_CaptureFinal covers the wait for a guest that is ready before its
 // compositor has painted. synctest makes the one-second retries instant.
 func TestRunner_CaptureFinal(t *testing.T) {
-	blank, painted := qemu.Frame{StdDev: 0}, qemu.Frame{StdDev: 0.3}
+	const blank, painted = false, true
 	failed := errors.New("screendump failed")
 	for _, tc := range []struct {
 		name   string
 		budget time.Duration
 		// takes is how long each capture runs.
 		takes time.Duration
-		// shots are the captures in order (a qemu.Frame or an error); the
+		// shots are the captures in order (whether it painted, or an error); the
 		// last one repeats.
 		shots        []any
 		wantAttempts int
@@ -625,7 +649,7 @@ func TestRunner_CaptureFinal(t *testing.T) {
 		{"an overspent budget is a single shot", -time.Second, 0, []any{blank, painted}, 1, 0, 1, ExitBlank, "after 1 attempt(s)"},
 		{"a failed retry does not end the wait", time.Minute, 0, []any{blank, failed, painted}, 3, 2 * time.Second, 3, ExitOK, ""},
 		{"failed retries keep the last good frame", 3 * time.Second, 0, []any{blank, failed}, 3, 3 * time.Second, 1, ExitBlank, "the last retry failed: screendump failed"},
-		{"no frame at all is not retried", time.Minute, 0, []any{failed}, 1, 0, 0, ExitOK, "no ready screenshot"},
+		{"no frame at all is not retried", time.Minute, 0, []any{failed}, 1, 0, 0, ExitBlank, "capture-error"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
@@ -644,28 +668,36 @@ func TestRunner_CaptureFinal(t *testing.T) {
 					shot := tc.shots[min(calls, len(tc.shots)-1)]
 					calls++
 					err, isErr := shot.(error)
-					content := fmt.Sprintf("shot %d", calls)
 					if isErr {
-						content = ""
-					}
-					if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
-						t.Error(err)
-					}
-					if isErr {
+						if err := os.WriteFile(path, nil, 0o644); err != nil {
+							t.Error(err)
+						}
 						return qemu.Frame{}, err
 					}
-					frame := shot.(qemu.Frame)
-					frame.Path = path
-					return frame, nil
+					writeFrame(t, path, shot.(bool))
+					// A PNG reader ignores what follows the image, so this
+					// tells the shots apart.
+					data, err := os.ReadFile(path)
+					if err != nil {
+						t.Error(err)
+					}
+					if err := os.WriteFile(path, fmt.Appendf(data, "shot %d", calls), 0o644); err != nil {
+						t.Error(err)
+					}
+					return qemu.AnalyzePNG(path)
 				}
 
 				spec := &Spec{Name: "gate", Screenshots: Screenshots{RequirePaint: true}}
 				result := &Result{}
 				started := time.Now()
-				result.FinalFrame = captureFinal(spec, artifacts, "ready", tc.budget, result, nil)
+				runner := &Runner{Evidence: hostEvidence{}, Clock: systemClock{}}
+				runner.capture(spec, artifacts, labelReady, tc.budget, result, nil, func() string { return "boot" })
 
 				if elapsed := time.Since(started); elapsed != tc.wantElapsed {
 					t.Errorf("took %s, want %s", elapsed, tc.wantElapsed)
+				}
+				if at := result.Capture.CapturedAt.Sub(started); at != tc.wantElapsed {
+					t.Errorf("capturedAt is %s into the wait, want %s", at, tc.wantElapsed)
 				}
 				if calls != tc.wantAttempts || result.FinalFrameAttempts != tc.wantAttempts {
 					t.Errorf("captured %d times, recorded %d, want %d", calls, result.FinalFrameAttempts, tc.wantAttempts)
@@ -677,13 +709,16 @@ func TestRunner_CaptureFinal(t *testing.T) {
 					}
 				} else {
 					wantFiles = []string{"ready.png"}
-					want := tc.shots[min(tc.wantShot, len(tc.shots))-1].(qemu.Frame)
-					want.Path = ready
-					if result.FinalFrame == nil || *result.FinalFrame != want {
-						t.Errorf("frame = %+v, want %+v", result.FinalFrame, want)
+					wantPaint := tc.shots[min(tc.wantShot, len(tc.shots))-1].(bool)
+					if f := result.FinalFrame; f == nil || f.Path != ready || f.Blank() == wantPaint {
+						t.Errorf("frame = %+v, want %s with painted = %t", f, ready, wantPaint)
 					}
-					if data, err := os.ReadFile(ready); err != nil || string(data) != fmt.Sprintf("shot %d", tc.wantShot) {
-						t.Errorf("ready.png = %q (%v), want shot %d", data, err, tc.wantShot)
+					data, err := os.ReadFile(ready)
+					if err != nil || !strings.HasSuffix(string(data), fmt.Sprintf("shot %d", tc.wantShot)) {
+						t.Errorf("ready.png is not shot %d (%v)", tc.wantShot, err)
+					}
+					if result.Capture.SHA256 != sha256Of(data) {
+						t.Errorf("capture hash = %s, want that of ready.png", result.Capture.SHA256)
 					}
 				}
 				entries, err := os.ReadDir(artifacts)
@@ -747,5 +782,36 @@ func TestRunner_CaptureReplacingCleanup(t *testing.T) {
 				t.Errorf("error = %v, reports the cleanup: %t, want %t", err, got, tc.wantRemoveErr)
 			}
 		})
+	}
+}
+
+// A guest that accepts the connection and then says nothing cannot hold the
+// run: the client is stopped, and the boot stays unknown.
+func TestGuestBootID_StopsAHungClient(t *testing.T) {
+	dir := vmState(t, "gate")
+	if err := os.WriteFile(filepath.Join(dir, "metadata.json"), []byte(`{"name":"gate","ssh_port":2242}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte("#!/bin/sh\n: > \"$0.ran\"\nexec sleep 8\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	original := bootIDTimeout
+	t.Cleanup(func() { bootIDTimeout = original })
+	bootIDTimeout = 200 * time.Millisecond
+
+	started := time.Now()
+	id := guestBootID(&Spec{Name: "gate", SSHUser: "root"}, Keypair{})
+	took := time.Since(started)
+
+	if id != "" {
+		t.Errorf("boot ID = %q, want none from a client that never answered", id)
+	}
+	if took > 4*time.Second {
+		t.Errorf("a read limited to 200ms took %s", took)
+	}
+	if _, err := os.Stat(filepath.Join(bin, "ssh.ran")); err != nil {
+		t.Errorf("the hung client was never started: %v", err)
 	}
 }

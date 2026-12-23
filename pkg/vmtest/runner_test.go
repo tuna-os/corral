@@ -1,6 +1,7 @@
 package vmtest
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -12,7 +13,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tuna-os/corral/pkg/bootc"
 	"github.com/tuna-os/corral/pkg/fleet"
+	"github.com/tuna-os/corral/pkg/image/build"
 	"github.com/tuna-os/corral/pkg/qemu"
 	"github.com/tuna-os/corral/pkg/registry"
 	"github.com/tuna-os/corral/pkg/types"
@@ -39,11 +42,25 @@ type fakeHost struct {
 	hook         *HookResult
 	checks       []CheckResult
 	finalFrame   *qemu.Frame
+	// capture stands in for the screen: it is given the path to write.
+	capture func(path string) (*qemu.Frame, error)
+	// bootIDs are answered in order, and the last one repeats.
+	bootIDs    []string
+	identities map[string]build.Identity
+	// layerImage is the derived image's tag; empty reuses the base's.
+	layerImage  string
+	imageSource bootc.ImageSource
+	// diagnose writes what the guest's diagnostics would.
+	diagnose func(artifacts string)
 
 	framesStopped int
 	now           time.Time
 	// captureBudget is how long the last CaptureFinal was allowed to retry.
 	captureBudget time.Duration
+	// sshWaits are the timeouts WaitSSH was given.
+	sshWaits []time.Duration
+	// bootTime is how long WaitReady takes; 0 means 42 seconds.
+	bootTime time.Duration
 }
 
 func (f *fakeHost) call(name string) { f.calls = append(f.calls, name) }
@@ -60,16 +77,20 @@ func (f *fakeHost) Keypair(dir string) (Keypair, error) {
 func (f *fakeHost) Layer(spec *Spec, _, dir string, _ func(string)) (Layered, error) {
 	f.call("layer")
 	f.layerDir = dir
-	return Layered{Image: spec.Bootc, Base: spec.Bootc, Derived: f.derived, ContextDir: dir}, f.layerErr
+	image := spec.Bootc
+	if f.layerImage != "" {
+		image = f.layerImage
+	}
+	return Layered{Image: image, Base: spec.Bootc, Derived: f.derived, ContextDir: dir}, f.layerErr
 }
-func (f *fakeHost) BuildAndImport(*Spec, Layered, Keypair, func(string)) error {
+func (f *fakeHost) BuildAndImport(*Spec, Layered, Keypair, func(string)) (bootc.ImageSource, error) {
 	f.call("import")
-	return f.importErr
+	return f.imageSource, f.importErr
 }
 func (f *fakeHost) Start(string) error { f.call("start"); return f.startErr }
 func (f *fakeHost) WaitReady(_ *Spec, _ Keypair, result *Result, _ func(string)) error {
 	f.call("wait-ready")
-	f.now = f.now.Add(42 * time.Second)
+	f.now = f.now.Add(cmp.Or(f.bootTime, 42*time.Second))
 	if f.readyErr == nil {
 		result.ReadyBy = f.readyBy
 	}
@@ -78,8 +99,12 @@ func (f *fakeHost) WaitReady(_ *Spec, _ Keypair, result *Result, _ func(string))
 func (f *fakeHost) SSHEndpoint(string) (qemu.Endpoint, error) {
 	return qemu.Endpoint{Host: "127.0.0.1", Port: 2222}, nil
 }
-func (f *fakeHost) WaitSSH(string, string, string, time.Duration) error {
+func (f *fakeHost) WaitSSH(_, _, _ string, timeout time.Duration) error {
 	f.call("wait-ssh")
+	f.sshWaits = append(f.sshWaits, timeout)
+	if f.sshErr != nil {
+		f.now = f.now.Add(timeout)
+	}
 	return f.sshErr
 }
 func (f *fakeHost) Delete(string) error { f.call("delete"); return f.deleteErr }
@@ -91,16 +116,40 @@ func (f *fakeHost) Checks(*Spec, Keypair, func(string)) []CheckResult {
 	f.call("checks")
 	return f.checks
 }
-func (f *fakeHost) Diagnostics(*Spec, Keypair, string) { f.call("diagnostics") }
+func (f *fakeHost) Diagnostics(_ *Spec, _ Keypair, artifacts string) {
+	f.call("diagnostics")
+	if f.diagnose != nil {
+		f.diagnose(artifacts)
+	}
+}
 func (f *fakeHost) StartFrames(*Spec, string) FrameSource {
 	f.call("frames")
 	return &fakeFrames{host: f}
 }
 func (f *fakeHost) CopySerialLog(string, string) (string, error) { return "", errors.New("no log") }
-func (f *fakeHost) CaptureFinal(_ *Spec, _, label string, budget time.Duration, _ *Result, _ func(string)) *qemu.Frame {
+func (f *fakeHost) CaptureFinal(_ *Spec, artifacts, label string, budget time.Duration, _ *Result, _ func(string)) (*qemu.Frame, error) {
 	f.call("capture-" + label)
 	f.captureBudget = budget
-	return f.finalFrame
+	if f.capture != nil {
+		return f.capture(filepath.Join(artifacts, label+".png"))
+	}
+	return f.finalFrame, nil
+}
+func (f *fakeHost) BootID(*Spec, Keypair) string {
+	if len(f.bootIDs) == 0 {
+		return ""
+	}
+	id := f.bootIDs[0]
+	if len(f.bootIDs) > 1 {
+		f.bootIDs = f.bootIDs[1:]
+	}
+	return id
+}
+func (f *fakeHost) Identity(_ *Spec, image string) (build.Identity, error) {
+	if id, ok := f.identities[image]; ok {
+		return id, nil
+	}
+	return build.Identity{}, errors.New("no such image: " + image)
 }
 func (f *fakeHost) AssembleVideo(*Spec, string) (string, error) { return "", nil }
 func (f *fakeHost) Record(*Spec, io.Writer)                     { f.call("record") }
@@ -402,5 +451,66 @@ func TestRecordInRegistryStoresLocalCredentialsWithoutOverwritingAnotherTarget(t
 	}
 	if entry, ok := store.GetRef(foreign); !ok || entry.Password != "preserved" {
 		t.Fatalf("inventory-based retirement removed another target: %+v (found %v)", entry, ok)
+	}
+}
+
+// Only an operation that needs SSH is worth trying it, and the wait is part of
+// --timeout. Even one attempt can take many seconds, so there is none when
+// nothing needs SSH or when no time is left. A want of 0 is no attempt.
+func TestRunner_MarkerReadySSHWait(t *testing.T) {
+	const timeout = 5 * time.Minute
+	for _, tc := range []struct {
+		name     string
+		alter    func(*Spec, *fakeHost)
+		bootTime time.Duration
+		want     time.Duration
+	}{
+		{name: "nothing needs SSH", want: 0},
+		{name: "a check", want: time.Minute, alter: func(s *Spec, _ *fakeHost) { s.Checks = []string{"true"} }},
+		{name: "a guest assertion", want: time.Minute, alter: func(s *Spec, _ *fakeHost) { s.GuestAssertions = &GuestAssertions{ID: "test"} }},
+		{name: "required paint", want: time.Minute, alter: func(s *Spec, _ *fakeHost) { s.Screenshots.RequirePaint = true }},
+		{name: "a derived image", want: time.Minute, alter: func(_ *Spec, h *fakeHost) { h.derived = true }},
+		{name: "less than a minute left", bootTime: timeout - 10*time.Second, want: 10 * time.Second,
+			alter: func(s *Spec, _ *fakeHost) { s.Checks = []string{"true"} }},
+		{name: "no time left", bootTime: timeout + time.Second, want: 0,
+			alter: func(s *Spec, _ *fakeHost) { s.Checks = []string{"true"} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			host := &fakeHost{readyBy: readyByMarker, sshErr: errors.New("refused"), now: time.Unix(1_000_000, 0), bootTime: tc.bootTime}
+			spec := &Spec{Name: "vt", Bootc: "img", Artifacts: t.TempDir(), Timeout: Duration(timeout)}
+			if tc.alter != nil {
+				tc.alter(spec, host)
+			}
+
+			result, err := host.runner().Run(spec, nil)
+
+			var want []time.Duration
+			if tc.want > 0 {
+				want = []time.Duration{tc.want}
+			}
+			if !slices.Equal(host.sshWaits, want) {
+				t.Errorf("SSH waits = %v, want %v", host.sshWaits, want)
+			}
+			// What the boot and the SSH wait used is not there for the paint.
+			if want := timeout - cmp.Or(tc.bootTime, 42*time.Second) - tc.want; host.captureBudget != want {
+				t.Errorf("paint budget = %v, want %v", host.captureBudget, want)
+			}
+			if tc.alter == nil && (err != nil || result.ExitCode != ExitOK) {
+				t.Errorf("a marker-only run with no sshd: exit %d, err %v", result.ExitCode, err)
+			}
+		})
+	}
+}
+
+// A run that never tried SSH says so, instead of leaving the reader to guess
+// why there is no boot ID and there are no diagnostics.
+func TestRunner_MarkerOnlyNeverTouchesSSH(t *testing.T) {
+	host := &fakeHost{readyBy: readyByMarker, bootIDs: []string{"11111111-1111-1111-1111-111111111111"}}
+	result, err := host.runner().Run(&Spec{Name: "vt", Bootc: "img", Artifacts: t.TempDir()}, nil)
+	if err != nil || result.BootID != "" || slices.Contains(host.calls, "wait-ssh") || slices.Contains(host.calls, "diagnostics") {
+		t.Errorf("err %v, boot %q, calls %v", err, result.BootID, host.calls)
+	}
+	if !strings.Contains(strings.Join(result.Notes, "\n"), "SSH was not tried") {
+		t.Errorf("notes = %q", result.Notes)
 	}
 }

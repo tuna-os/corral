@@ -169,6 +169,39 @@ func TestWaitSSHKey_TimeoutKeepsTheLastError(t *testing.T) {
 	}
 }
 
+// A real client that hangs is stopped when the wait is over, however short the
+// wait. ConnectTimeout cannot do it: it counts whole seconds, and it stops
+// counting once the guest has answered.
+func TestWaitSSHKey_StopsAHungClientAtTheDeadline(t *testing.T) {
+	probeVM(t, "gate", `{"name":"gate","ssh_port":2242}`)
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte("#!/bin/sh\nexec sleep 8\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+
+	started := time.Now()
+	err := WaitSSHKey("gate", "root", "", 200*time.Millisecond)
+	if err == nil || !strings.Contains(err.Error(), "deadline") {
+		t.Errorf("err = %v, want it to name the deadline", err)
+	}
+	if took := time.Since(started); took > 4*time.Second {
+		t.Errorf("a wait of 200ms took %s", took)
+	}
+}
+
+func TestWaitSSHKey_NoTimeIsNoAttempt(t *testing.T) {
+	probeVM(t, "gate", `{"name":"gate","ssh_port":2242}`)
+	SetSSHRunner(func(string, ...string) ([]byte, error) {
+		t.Error("ssh was run with no time to wait for it")
+		return nil, nil
+	})
+	t.Cleanup(func() { SetSSHRunner(nil) })
+	if err := WaitSSHKey("gate", "root", "", 0); err == nil {
+		t.Error("a wait of 0 proved nothing, and must not succeed")
+	}
+}
+
 func TestSerialLog(t *testing.T) {
 	dir := probeVM(t, "gate", "")
 	if _, err := SerialLog("gate"); !errors.Is(err, ErrNoSerialLog) {
