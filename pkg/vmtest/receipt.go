@@ -102,7 +102,8 @@ type ReceiptImage struct {
 }
 
 // ShippedClaim says whether this run may be cited as a test of the image as
-// published. It is about identity only; the verdict is separate.
+// published. Any entry in Receipt.Missing disqualifies it. It is about identity
+// only; the verdict is separate.
 type ShippedClaim struct {
 	Qualified bool   `json:"qualified"`
 	Reason    string `json:"reason"`
@@ -164,7 +165,7 @@ func newReceipt(spec *Spec, result *Result, redact redactor, files []ReceiptItem
 		Source:  ReceiptSource{Repository: clip(os.Getenv("GITHUB_REPOSITORY")), Commit: clip(os.Getenv("GITHUB_SHA"))},
 		Run: ReceiptRun{
 			ID: result.RunID, CIRun: clip(os.Getenv("GITHUB_RUN_ID")), CIAttempt: clip(os.Getenv("GITHUB_RUN_ATTEMPT")),
-			VM: spec.Name, BootID: result.BootID, Started: result.Started, Finished: result.Finished,
+			VM: clip(spec.Name), BootID: result.BootID, Started: result.Started, Finished: result.Finished,
 		},
 		Image: ReceiptImage{
 			Requested: clip(spec.Bootc), Original: result.Original,
@@ -211,10 +212,14 @@ func newReceipt(spec *Spec, result *Result, redact redactor, files []ReceiptItem
 			receipt.Missing = append(receipt.Missing, identity.name)
 		}
 	}
+	if receipt.Image.Shipped.Qualified && len(receipt.Missing) > 0 {
+		receipt.Image.Shipped = ShippedClaim{Reason: "required identity is missing: " + strings.Join(receipt.Missing, ", ")}
+	}
 	return receipt
 }
 
-// shippedClaim decides whether the run tested the image as published.
+// shippedClaim decides whether the run tested the image as published, from the
+// image alone. newReceipt then disqualifies the claim if any identity is missing.
 func shippedClaim(spec *Spec, result *Result) ShippedClaim {
 	switch {
 	case result.Layer.Derived || spec.needsLayer():

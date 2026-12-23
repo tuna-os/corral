@@ -56,6 +56,19 @@ func publishHost(t *testing.T) *fakeHost {
 		capture:    func(path string) (*qemu.Frame, error) { return writeFrame(t, path, true), nil }}
 }
 
+// completeProvenance makes every identity that does not come from the host
+// present, so a test can take away exactly the one it is about.
+func completeProvenance(t *testing.T) {
+	t.Helper()
+	t.Setenv("GITHUB_REPOSITORY", "example/images")
+	t.Setenv("GITHUB_SHA", strings.Repeat("c", 40))
+	t.Setenv("GITHUB_RUN_ID", "42")
+	t.Setenv("GITHUB_RUN_ATTEMPT", "3")
+	version, commit := HarnessVersion, HarnessCommit
+	t.Cleanup(func() { HarnessVersion, HarnessCommit = version, commit })
+	HarnessVersion, HarnessCommit = "v1.2.3", strings.Repeat("d", 40)
+}
+
 func readReceipt(t *testing.T, spec *Spec) Receipt {
 	t.Helper()
 	data, err := os.ReadFile(filepath.Join(spec.Publish, ReceiptFile))
@@ -92,8 +105,7 @@ func publishedNames(t *testing.T, dir string) []string {
 }
 
 func TestPublish_UntouchedImage(t *testing.T) {
-	t.Setenv("GITHUB_RUN_ID", "42")
-	t.Setenv("GITHUB_RUN_ATTEMPT", "3")
+	completeProvenance(t)
 	spec := publishSpec(t)
 	spec.Screenshots.RequirePaint = true
 	result, err := publishHost(t).runner().Run(spec, nil)
@@ -109,6 +121,9 @@ func TestPublish_UntouchedImage(t *testing.T) {
 	}
 	if !receipt.Image.Shipped.Qualified || receipt.Image.Tested != testIdentity("a") {
 		t.Errorf("image = %+v", receipt.Image)
+	}
+	if len(receipt.Missing) != 0 {
+		t.Errorf("missing = %v, want nothing", receipt.Missing)
 	}
 	if got := assertionOf(receipt, "screen-painted"); got.Status != AssertionPassed || !got.Required {
 		t.Errorf("paint = %+v", got)
@@ -151,6 +166,7 @@ func TestPublish_ShippedImageClaim(t *testing.T) {
 		{"unknown source", func(_ *Spec, h *fakeHost) { h.imageSource = "" }, "image.testedSource", "not known where"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			completeProvenance(t)
 			spec, host := publishSpec(t), publishHost(t)
 			tc.alter(spec, host)
 			if _, err := host.runner().Run(spec, nil); err != nil {
@@ -173,10 +189,44 @@ func TestPublish_ShippedImageClaim(t *testing.T) {
 	}
 }
 
+// Any one missing identity disqualifies the claim. It does not fail the run.
+func TestPublish_MissingProvenanceDisqualifies(t *testing.T) {
+	for _, tc := range []struct {
+		missing string
+		remove  func(*testing.T, *fakeHost)
+	}{
+		{"harness.version", func(*testing.T, *fakeHost) { HarnessVersion = "" }},
+		{"harness.commit", func(*testing.T, *fakeHost) { HarnessCommit = "unknown" }},
+		{"source.repository", func(t *testing.T, _ *fakeHost) { t.Setenv("GITHUB_REPOSITORY", "") }},
+		{"source.commit", func(t *testing.T, _ *fakeHost) { t.Setenv("GITHUB_SHA", "") }},
+		{"run.ciRun", func(t *testing.T, _ *fakeHost) { t.Setenv("GITHUB_RUN_ID", "") }},
+		{"run.ciAttempt", func(t *testing.T, _ *fakeHost) { t.Setenv("GITHUB_RUN_ATTEMPT", "") }},
+		{"run.bootId", func(_ *testing.T, h *fakeHost) { h.bootIDs = nil }},
+	} {
+		t.Run(tc.missing, func(t *testing.T) {
+			completeProvenance(t)
+			spec, host := publishSpec(t), publishHost(t)
+			tc.remove(t, host)
+			result, err := host.runner().Run(spec, nil)
+			if err != nil || result.ExitCode != ExitOK {
+				t.Fatalf("exit %d, err %v; a missing identity must not change the verdict", result.ExitCode, err)
+			}
+			receipt := readReceipt(t, spec)
+			if !slices.Equal(receipt.Missing, []string{tc.missing}) {
+				t.Errorf("missing = %v, want only %s", receipt.Missing, tc.missing)
+			}
+			if claim := receipt.Image.Shipped; claim.Qualified || !strings.Contains(claim.Reason, tc.missing) {
+				t.Errorf("claim = %+v, want unqualified because of %s", claim, tc.missing)
+			}
+		})
+	}
+}
+
 // The whole boundary at once: secrets in every place a run has for them, on a
 // run that fails, so the diagnostics have to survive too.
 func TestPublish_FailureKeepsDiagnosticsAndNoSecrets(t *testing.T) {
 	spec, host := publishSpec(t), publishHost(t)
+	spec.Name = "vt-" + sentinelToken
 	spec.RootPassword = sentinelRoot
 	spec.Users = []User{{Name: "tester", Password: sentinelPassword}}
 	spec.Files = []File{{Path: "/etc/token", Content: "[x]\n" + sentinelRecipe + "\n"}}
@@ -226,8 +276,12 @@ func TestPublish_FailureKeepsDiagnosticsAndNoSecrets(t *testing.T) {
 			t.Errorf("published evidence lost %q", useful)
 		}
 	}
-	if receipt := readReceipt(t, spec); receipt.Verdict.ExitCode != ExitCheck || assertionOf(receipt, "check[0]").Status != AssertionFailed {
+	receipt := readReceipt(t, spec)
+	if receipt.Verdict.ExitCode != ExitCheck || assertionOf(receipt, "check[0]").Status != AssertionFailed {
 		t.Errorf("receipt = %+v", receipt)
+	}
+	if receipt.Run.VM == "" {
+		t.Error("the receipt lost the VM name")
 	}
 	if _, err := os.Stat(filepath.Join(spec.Artifacts, "ssh", "id_ed25519")); err != nil {
 		t.Errorf("publishing must not touch operational files: %v", err)

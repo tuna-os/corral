@@ -111,7 +111,9 @@ The receipt (`corral.vmtest.receipt/v1`) states:
 - `missing`: each identity that corral could not find.
 
 `image.shippedImage.qualified` is true only when corral installed the image
-from the registry with no derived layer, and knows its ID and digest. When the
+from the registry with no derived layer, knows its ID and digest, and `missing`
+is empty. So a run outside CI, or a `--ready-marker` run that has no boot ID,
+can pass but does not qualify. When the
 pull fails and corral uses the copy in local storage, `testedSource` is
 `local-storage` and the claim is false. A run
 with `--user`, `--package` or `--post-boot` tests a derived image. Do not
