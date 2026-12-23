@@ -2,8 +2,10 @@ package vmtest
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -601,45 +603,66 @@ func TestRunner_CaptureFinal(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		budget time.Duration
+		// takes is how long each capture runs.
+		takes time.Duration
 		// shots are the captures in order (a qemu.Frame or an error); the
 		// last one repeats.
 		shots        []any
 		wantAttempts int
 		wantElapsed  time.Duration
-		wantFrame    *qemu.Frame
-		wantExit     int
-		wantNote     string
+		// wantShot is the capture, counted from 1, that ready.png and the
+		// result must both hold. 0 is no frame.
+		wantShot int
+		wantExit int
+		wantNote string
 	}{
-		{"painted at once", time.Minute, []any{painted}, 1, 0, &painted, ExitOK, ""},
-		{"blank then painted", time.Minute, []any{blank, blank, painted}, 3, 2 * time.Second, &painted, ExitOK, ""},
-		{"blank until the budget runs out", 2500 * time.Millisecond, []any{blank}, 4, 2500 * time.Millisecond, &blank, ExitBlank, "after 4 attempt(s)"},
-		{"no budget is a single shot", 0, []any{blank, painted}, 1, 0, &blank, ExitBlank, "after 1 attempt(s)"},
-		{"an overspent budget is a single shot", -time.Second, []any{blank, painted}, 1, 0, &blank, ExitBlank, "after 1 attempt(s)"},
-		{"a failed retry does not end the wait", time.Minute, []any{blank, failed, painted}, 3, 2 * time.Second, &painted, ExitOK, ""},
-		{"failed retries keep the last good frame", 2 * time.Second, []any{blank, failed}, 3, 2 * time.Second, &blank, ExitBlank, "after 3 attempt(s)"},
-		{"no frame at all is not retried", time.Minute, []any{failed}, 1, 0, nil, ExitOK, "no ready screenshot"},
+		{"painted at once", time.Minute, 0, []any{painted}, 1, 0, 1, ExitOK, ""},
+		{"blank then painted", time.Minute, 0, []any{blank, blank, painted}, 3, 2 * time.Second, 3, ExitOK, ""},
+		{"blank until the budget runs out", 2500 * time.Millisecond, 0, []any{blank}, 3, 2500 * time.Millisecond, 3, ExitBlank, "after 3 attempt(s)"},
+		{"no capture starts at the deadline", 2 * time.Second, 0, []any{blank, blank, painted}, 2, 2 * time.Second, 2, ExitBlank, "after 2 attempt(s)"},
+		{"a slow capture uses up the budget", 5 * time.Second, 2 * time.Second, []any{blank, blank, painted}, 2, 5 * time.Second, 2, ExitBlank, "after 2 attempt(s)"},
+		{"no budget is a single shot", 0, 0, []any{blank, painted}, 1, 0, 1, ExitBlank, "after 1 attempt(s)"},
+		{"an overspent budget is a single shot", -time.Second, 0, []any{blank, painted}, 1, 0, 1, ExitBlank, "after 1 attempt(s)"},
+		{"a failed retry does not end the wait", time.Minute, 0, []any{blank, failed, painted}, 3, 2 * time.Second, 3, ExitOK, ""},
+		{"failed retries keep the last good frame", 3 * time.Second, 0, []any{blank, failed}, 3, 3 * time.Second, 1, ExitBlank, "the last retry failed: screendump failed"},
+		{"no frame at all is not retried", time.Minute, 0, []any{failed}, 1, 0, 0, ExitOK, "no ready screenshot"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
+				artifacts := t.TempDir()
+				ready := filepath.Join(artifacts, "ready.png")
 				original := captureFrame
 				defer func() { captureFrame = original }()
 				calls := 0
+				// Like qemu.Capture, this truncates its destination before it
+				// can fail.
 				captureFrame = func(name, path string) (qemu.Frame, error) {
-					if name != "gate" || path != filepath.Join("out", "ready.png") {
-						t.Errorf("captured %s to %s", name, path)
+					if name != "gate" {
+						t.Errorf("captured %s", name)
 					}
+					time.Sleep(tc.takes)
 					shot := tc.shots[min(calls, len(tc.shots)-1)]
 					calls++
-					if err, ok := shot.(error); ok {
+					err, isErr := shot.(error)
+					content := fmt.Sprintf("shot %d", calls)
+					if isErr {
+						content = ""
+					}
+					if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+						t.Error(err)
+					}
+					if isErr {
 						return qemu.Frame{}, err
 					}
-					return shot.(qemu.Frame), nil
+					frame := shot.(qemu.Frame)
+					frame.Path = path
+					return frame, nil
 				}
 
 				spec := &Spec{Name: "gate", Screenshots: Screenshots{RequirePaint: true}}
 				result := &Result{}
 				started := time.Now()
-				result.FinalFrame = captureFinal(spec, "out", "ready", tc.budget, result, nil)
+				result.FinalFrame = captureFinal(spec, artifacts, "ready", tc.budget, result, nil)
 
 				if elapsed := time.Since(started); elapsed != tc.wantElapsed {
 					t.Errorf("took %s, want %s", elapsed, tc.wantElapsed)
@@ -647,8 +670,32 @@ func TestRunner_CaptureFinal(t *testing.T) {
 				if calls != tc.wantAttempts || result.FinalFrameAttempts != tc.wantAttempts {
 					t.Errorf("captured %d times, recorded %d, want %d", calls, result.FinalFrameAttempts, tc.wantAttempts)
 				}
-				if got := result.FinalFrame; (got == nil) != (tc.wantFrame == nil) || (got != nil && *got != *tc.wantFrame) {
-					t.Errorf("frame = %+v, want %+v", got, tc.wantFrame)
+				var wantFiles []string
+				if tc.wantShot == 0 {
+					if result.FinalFrame != nil {
+						t.Errorf("frame = %+v, want none", result.FinalFrame)
+					}
+				} else {
+					wantFiles = []string{"ready.png"}
+					want := tc.shots[min(tc.wantShot, len(tc.shots))-1].(qemu.Frame)
+					want.Path = ready
+					if result.FinalFrame == nil || *result.FinalFrame != want {
+						t.Errorf("frame = %+v, want %+v", result.FinalFrame, want)
+					}
+					if data, err := os.ReadFile(ready); err != nil || string(data) != fmt.Sprintf("shot %d", tc.wantShot) {
+						t.Errorf("ready.png = %q (%v), want shot %d", data, err, tc.wantShot)
+					}
+				}
+				entries, err := os.ReadDir(artifacts)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var files []string
+				for _, entry := range entries {
+					files = append(files, entry.Name())
+				}
+				if !slices.Equal(files, wantFiles) {
+					t.Errorf("artifacts = %v, want %v", files, wantFiles)
 				}
 				if notes := strings.Join(result.Notes, "\n"); !strings.Contains(notes, tc.wantNote) || (tc.wantNote == "" && notes != "") {
 					t.Errorf("notes = %q, want %q", notes, tc.wantNote)

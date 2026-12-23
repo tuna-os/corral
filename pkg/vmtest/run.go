@@ -655,15 +655,15 @@ const captureRetryInterval = time.Second
 // captureFinal takes the frame that shows how the run ended.
 //
 // A guest can pass its readiness gate before its compositor has painted, so a
-// blank frame is taken again until something shows or budget runs out. Each
-// capture overwrites the file, so what remains is the last good one. A failed
-// retry is not the end of the wait, but a guest that gives no frame at all is
-// not asked twice.
+// blank frame is taken again until something shows or budget runs out. No
+// retry starts once the budget is spent. The file always holds the last good
+// frame. A failed retry is not the end of the wait, but a guest that gives no
+// frame at all is not asked twice.
 func captureFinal(spec *Spec, artifacts, label string, budget time.Duration, result *Result, progress func(string)) *qemu.Frame {
 	path := filepath.Join(artifacts, label+".png")
 	deadline := time.Now().Add(budget)
 	result.FinalFrameAttempts = 1
-	last, err := captureFrame(spec.Name, path)
+	last, err := captureReplacing(spec.Name, path)
 	if err != nil {
 		result.Note("no %s screenshot: %v", label, err)
 		return nil
@@ -671,20 +671,42 @@ func captureFinal(spec *Spec, artifacts, label string, budget time.Duration, res
 	if last.Blank() && budget > 0 {
 		report(progress, "the screen is blank: waiting up to %s for it to paint", budget.Round(time.Second))
 	}
+	var retryErr error
 	for last.Blank() {
-		remaining := time.Until(deadline)
-		if remaining <= 0 {
+		time.Sleep(min(captureRetryInterval, time.Until(deadline)))
+		// Checked after the sleep, which may have used up what was left.
+		if time.Until(deadline) <= 0 {
 			result.Note("the %s screenshot is blank after %d attempt(s) (framebuffer deviation %.4f): nothing was painted",
 				label, result.FinalFrameAttempts, last.StdDev)
+			if retryErr != nil {
+				result.Note("the last retry failed: %v", retryErr)
+			}
 			break
 		}
-		time.Sleep(min(captureRetryInterval, remaining))
 		result.FinalFrameAttempts++
-		if frame, err := captureFrame(spec.Name, path); err == nil {
+		var frame qemu.Frame
+		if frame, retryErr = captureReplacing(spec.Name, path); retryErr == nil {
 			last = frame
 		}
 	}
 	return &last
+}
+
+// captureReplacing captures to path, and leaves what is already there alone
+// unless the capture succeeds. qemu.Capture truncates its destination before
+// it encodes, so a failure there would destroy the previous frame.
+func captureReplacing(name, path string) (qemu.Frame, error) {
+	partial := path + ".partial"
+	frame, err := captureFrame(name, partial)
+	if err == nil {
+		err = os.Rename(partial, path)
+	}
+	if err != nil {
+		_ = os.Remove(partial)
+		return qemu.Frame{}, err
+	}
+	frame.Path = path
+	return frame, nil
 }
 
 // assembleVideo encodes the captured frames into a WebM timelapse.

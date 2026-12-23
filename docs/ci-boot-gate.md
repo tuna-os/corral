@@ -135,6 +135,7 @@ catches it and somebody has to look at a picture.
 A guest can be ready before its desktop has painted. While the screen is blank,
 corral captures `ready.png` again every second, until something shows or the
 rest of `--timeout` runs out. It does this with or without `--require-paint`.
+A capture that fails leaves the previous `ready.png` in place.
 `finalFrameAttempts` in `result.json` is the number of captures.
 
 Paint is a point-in-time measurement, not proof of guest initialization or
