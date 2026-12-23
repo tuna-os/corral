@@ -53,10 +53,12 @@ type Receipt struct {
 
 	Verdict    ReceiptVerdict `json:"verdict"`
 	Assertions []Assertion    `json:"assertions"`
-	Capture    *Capture       `json:"capture,omitempty"`
-	Files      []ReceiptItem  `json:"files"`
-	Cleanup    Cleanup        `json:"cleanup"`
-	Warnings   []string       `json:"warnings,omitempty"`
+	// Checkpoint is the screen-painted assertion in the shared vocabulary.
+	Checkpoint Checkpoint    `json:"checkpoint"`
+	Capture    *Capture      `json:"capture,omitempty"`
+	Files      []ReceiptItem `json:"files"`
+	Cleanup    Cleanup       `json:"cleanup"`
+	Warnings   []string      `json:"warnings,omitempty"`
 	// Missing names every identity the run could not establish.
 	Missing []string `json:"missing,omitempty"`
 }
@@ -176,12 +178,14 @@ func newReceipt(spec *Spec, result *Result, redact redactor, files []ReceiptItem
 		},
 		Verdict:    ReceiptVerdict{Status: result.Status, ExitCode: result.ExitCode, Failure: clip(result.Failure)},
 		Assertions: assertions(spec, result),
+		Checkpoint: paintCheckpoint(spec, result),
 		Files:      files,
 		Cleanup:    result.Cleanup,
 	}
 	for i := range receipt.Assertions {
 		receipt.Assertions[i].Detail = clip(receipt.Assertions[i].Detail)
 	}
+	receipt.Checkpoint.Detail = clip(receipt.Checkpoint.Detail)
 	if result.Capture != nil {
 		capture := *result.Capture
 		capture.Detail = clip(capture.Detail)
