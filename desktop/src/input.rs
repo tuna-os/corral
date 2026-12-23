@@ -148,7 +148,10 @@ impl Keyboard {
             if let Some(sym) = modifier_sym(modifier) {
                 self.set(sym, *pressed, send);
             }
-            return self.chord.modifier(modifier, *pressed).then_some(Reserved::Release);
+            return self
+                .chord
+                .modifier(modifier, *pressed)
+                .then_some(Reserved::Release);
         }
         self.chord.spoil();
         if e.mods.ctrl && e.mods.alt {
@@ -180,7 +183,12 @@ impl Keyboard {
     pub fn up(&mut self, e: &KeyEvent, send: &mut impl FnMut(u32, bool)) {
         let Some(sym) = symbol(&e.key) else { return };
         // Shift can come up before the letter, so "A" down can end as "a" up.
-        let found: Vec<u32> = self.held.iter().copied().filter(|h| same_letter(*h, sym)).collect();
+        let found: Vec<u32> = self
+            .held
+            .iter()
+            .copied()
+            .filter(|h| same_letter(*h, sym))
+            .collect();
         if found.is_empty() {
             // "%" down can end as "5" up. Nothing tells which key that was, so
             // let every ordinary key go: a short press beats a stuck key.
@@ -257,7 +265,13 @@ pub fn terminal_bytes(e: &KeyEvent, app_cursor: bool) -> Option<Vec<u8>> {
             format!("\x1b[{c}")
         }
     };
-    let tilde = |n: u8| if m > 1 { format!("\x1b[{n};{m}~") } else { format!("\x1b[{n}~") };
+    let tilde = |n: u8| {
+        if m > 1 {
+            format!("\x1b[{n};{m}~")
+        } else {
+            format!("\x1b[{n}~")
+        }
+    };
     let alt = |s: String| if e.mods.alt { format!("\x1b{s}") } else { s };
     let text = match &e.key {
         // Ctrl+Alt with a character is AltGr: it types the character.
@@ -293,7 +307,11 @@ pub fn terminal_bytes(e: &KeyEvent, app_cursor: bool) -> Option<Vec<u8>> {
         Key::PageDown => tilde(6),
         Key::Function(n @ 1..=4) => {
             let c = (b'P' + n - 1) as char;
-            if m > 1 { format!("\x1b[1;{m}{c}") } else { format!("\x1bO{c}") }
+            if m > 1 {
+                format!("\x1b[1;{m}{c}")
+            } else {
+                format!("\x1bO{c}")
+            }
         }
         Key::Function(n @ 5..=12) => tilde([15, 17, 18, 19, 20, 21, 23, 24][*n as usize - 5]),
         _ => return None,
@@ -351,8 +369,15 @@ mod tests {
         let mut g = Guest::default();
         assert_eq!(g.down(modifier(Modifier::ControlLeft, true)), None);
         assert_eq!(g.down(modifier(Modifier::AltLeft, true)), None);
-        assert_eq!(g.down(modifier(Modifier::AltLeft, false)), Some(Reserved::Release));
-        assert_eq!(g.down(modifier(Modifier::ControlLeft, false)), None, "it fires once");
+        assert_eq!(
+            g.down(modifier(Modifier::AltLeft, false)),
+            Some(Reserved::Release)
+        );
+        assert_eq!(
+            g.down(modifier(Modifier::ControlLeft, false)),
+            None,
+            "it fires once"
+        );
         assert!(g.stuck().is_empty());
     }
 
@@ -365,7 +390,11 @@ mod tests {
         g.up(ev(Key::Function(2), "CA"));
         assert_eq!(g.down(modifier(Modifier::AltLeft, false)), None);
         assert_eq!(g.down(modifier(Modifier::AltLeft, true)), None);
-        assert_eq!(g.down(modifier(Modifier::AltLeft, false)), None, "Ctrl was never let go");
+        assert_eq!(
+            g.down(modifier(Modifier::AltLeft, false)),
+            None,
+            "Ctrl was never let go"
+        );
         g.down(modifier(Modifier::ControlLeft, false));
         assert!(g.1.contains(&(f_key(2), true)));
         assert!(g.stuck().is_empty());
@@ -450,6 +479,16 @@ mod tests {
     fn typed_symbols_hold_shift() {
         let mut keys = Vec::new();
         type_text("_-", &mut |k, d| keys.push((k, d)));
-        assert_eq!(keys, [(SHIFT, true), (0x5f, true), (0x5f, false), (SHIFT, false), (0x2d, true), (0x2d, false)]);
+        assert_eq!(
+            keys,
+            [
+                (SHIFT, true),
+                (0x5f, true),
+                (0x5f, false),
+                (SHIFT, false),
+                (0x2d, true),
+                (0x2d, false)
+            ]
+        );
     }
 }

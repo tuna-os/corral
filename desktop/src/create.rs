@@ -16,7 +16,10 @@ fn create_body(v: &Values, qemu: bool, images: &[Image]) -> Result<Value, String
     let get = |k: &str| v.get(k).map(|s| s.trim()).filter(|s| !s.is_empty());
     let name = get("name").unwrap_or_default();
     check_name(name)?;
-    let cpu: u32 = get("cpu").and_then(|c| c.parse().ok()).filter(|c| *c > 0).ok_or("Processors must be a whole number above zero.")?;
+    let cpu: u32 = get("cpu")
+        .and_then(|c| c.parse().ok())
+        .filter(|c| *c > 0)
+        .ok_or("Processors must be a whole number above zero.")?;
     let mut b = Map::new();
     b.insert("name".into(), json!(name));
     b.insert("cpu".into(), json!(cpu));
@@ -35,11 +38,18 @@ fn create_body(v: &Values, qemu: bool, images: &[Image]) -> Result<Value, String
         match source {
             "image" => {
                 let url = picked.map(|i| i.url.as_str()).filter(|u| !u.is_empty());
-                put("import", Some(url.ok_or("This image cannot run on this computer's QEMU. Choose a disk URL.")?));
+                put(
+                    "import",
+                    Some(url.ok_or("This image cannot run on this computer's QEMU. Choose a disk URL.")?),
+                );
             }
             "url" => put("import", get("url")),
             "iso" => put("iso", get("iso")),
-            _ => return Err("This source needs a cluster. Choose an image, a disk URL or an installer ISO.".into()),
+            _ => {
+                return Err(
+                    "This source needs a cluster. Choose an image, a disk URL or an installer ISO.".into(),
+                );
+            }
         }
         return Ok(Value::Object(b));
     }
@@ -96,7 +106,16 @@ impl State {
             .lists
             .images
             .iter()
-            .map(|i| (i.name.clone(), if i.description.is_empty() { i.name.clone() } else { i.description.clone() }))
+            .map(|i| {
+                (
+                    i.name.clone(),
+                    if i.description.is_empty() {
+                        i.name.clone()
+                    } else {
+                        i.description.clone()
+                    },
+                )
+            })
             .collect();
         let targets: Vec<(String, String)> = self
             .contexts
@@ -104,7 +123,12 @@ impl State {
             .filter(|c| matches!(c.backend.as_str(), "kubevirt" | "qemu"))
             .map(|c| (c.name.clone(), format!("{} ({})", c.name, c.backend)))
             .collect();
-        let start = self.contexts.iter().find(|c| c.backend == "kubevirt").map(|c| c.name.clone()).unwrap_or_default();
+        let start = self
+            .contexts
+            .iter()
+            .find(|c| c.backend == "kubevirt")
+            .map(|c| c.name.clone())
+            .unwrap_or_default();
         let mut nodes = vec![(String::new(), "Any node".to_string())];
         nodes.extend(self.fleet.nodes.iter().map(|n| (n.name.clone(), n.name.clone())));
         let mut sources = vec![
@@ -122,18 +146,44 @@ impl State {
             let target = v.get("target").cloned().unwrap_or_default();
             let qemu = s.contexts.iter().any(|c| c.name == target && c.backend == "qemu");
             let body = create_body(v, qemu, &s.lists.images)?;
-            s.submit(format!("Create {}", v["name"]), "POST", "/api/vms".into(), Some(body));
+            s.submit(
+                format!("Create {}", v["name"]),
+                "POST",
+                "/api/vms".into(),
+                Some(body),
+            );
             Ok(())
         })
         .field(Field::text("name", "Name", "").required())
         .field(Field::choice("target", "Where", targets, &start))
         .field(Field::choice("source", "Start from", sources, "image"))
         .field(Field::choice("image", "Image", images, "").when("source", &["image"]))
-        .field(Field::text("url", "Disk URL", "").hint("qcow2 or raw").when("source", &["url"]).required())
-        .field(Field::text("iso", "ISO URL", "").when("source", INSTALLERS).required())
-        .field(Field::text("container", "Container disk", "").when("source", &["disk"]).required())
-        .field(Field::text("bootc", "Container image", "").when("source", &["bootc"]).required())
-        .field(Field::text("pvc", "Volume name", "").when("source", &["pvc"]).required())
+        .field(
+            Field::text("url", "Disk URL", "")
+                .hint("qcow2 or raw")
+                .when("source", &["url"])
+                .required(),
+        )
+        .field(
+            Field::text("iso", "ISO URL", "")
+                .when("source", INSTALLERS)
+                .required(),
+        )
+        .field(
+            Field::text("container", "Container disk", "")
+                .when("source", &["disk"])
+                .required(),
+        )
+        .field(
+            Field::text("bootc", "Container image", "")
+                .when("source", &["bootc"])
+                .required(),
+        )
+        .field(
+            Field::text("pvc", "Volume name", "")
+                .when("source", &["pvc"])
+                .required(),
+        )
         .field(Field::text("cpu", "Processors", "2").required())
         .field(Field::text("mem", "Memory", "4Gi").required())
         .field(Field::text("disk", "Disk", "30Gi"))
@@ -142,8 +192,13 @@ impl State {
         .field(Field::text("storage", "Storage class", &self.caps.storage_class).when("more", &["true"]))
         .field(Field::choice("node", "Node", nodes, "").when("more", &["true"]))
         .field(
-            Field::choice("firmware", "Firmware", [("", "Default"), ("uefi", "UEFI"), ("bios", "BIOS")], "")
-                .when("more", &["true"]),
+            Field::choice(
+                "firmware",
+                "Firmware",
+                [("", "Default"), ("uefi", "UEFI"), ("bios", "BIOS")],
+                "",
+            )
+            .when("more", &["true"]),
         )
         .field(Field::text("ssh", "SSH public key", "").when("more", &["true"]))
         .field(Field::area("cloudinit", "Cloud-init user data").when("source", CLOUD));
@@ -157,23 +212,42 @@ impl State {
         self.ask(
             Form::new("New container", "Create", |s, v| {
                 check_name(&v["name"])?;
-                let cpu: u32 = v["cpu"].parse().map_err(|_| "Processors must be a whole number.")?;
+                let cpu: u32 = v["cpu"]
+                    .parse()
+                    .map_err(|_| "Processors must be a whole number.")?;
                 let body = json!({
                     "name": v["name"], "image": v["image"], "namespace": v["namespace"],
                     "storageClass": v["storage"], "cpu": cpu, "mem": v["mem"], "disk": v["disk"],
                     "privileged": v["privileged"] == "true",
                 });
-                s.submit(format!("Create {}", v["name"]), "POST", "/api/cts".into(), Some(body));
+                s.submit(
+                    format!("Create {}", v["name"]),
+                    "POST",
+                    "/api/cts".into(),
+                    Some(body),
+                );
                 Ok(())
             })
             .field(Field::text("name", "Name", "").required())
-            .field(Field::text("image", "Image", "").hint("docker.io/library/debian:13").required())
+            .field(
+                Field::text("image", "Image", "")
+                    .hint("docker.io/library/debian:13")
+                    .required(),
+            )
             .field(Field::text("cpu", "Processors", "1").required())
             .field(Field::text("mem", "Memory", "512Mi").required())
             .field(Field::text("disk", "Disk", "5Gi").required())
-            .field(Field::text("namespace", "Namespace", &self.caps.default_namespace))
+            .field(Field::text(
+                "namespace",
+                "Namespace",
+                &self.caps.default_namespace,
+            ))
             .field(Field::text("storage", "Storage class", &self.caps.storage_class))
-            .field(Field::toggle("privileged", "Privileged: it can control its node", false)),
+            .field(Field::toggle(
+                "privileged",
+                "Privileged: it can control its node",
+                false,
+            )),
         );
     }
 
@@ -186,7 +260,12 @@ impl State {
         let name = vm.name.clone();
         let form = match what {
             "disk" => Form::new(format!("Add a disk to {name}"), "Add", move |s, v| {
-                s.submit("Add disk", "POST", vm_path(&vm, "/volumes"), Some(json!({"size": v["size"]})));
+                s.submit(
+                    "Add disk",
+                    "POST",
+                    vm_path(&vm, "/volumes"),
+                    Some(json!({"size": v["size"]})),
+                );
                 Ok(())
             })
             .field(Field::text("size", "Size", "10Gi").required()),
@@ -196,22 +275,37 @@ impl State {
                 Ok(())
             })
             .text("A disk can grow but not shrink. The guest's file system can need its own resize.")
-            .field(Field::text("size", "New size", "").hint("For example 60Gi").required()),
+            .field(
+                Field::text("size", "New size", "")
+                    .hint("For example 60Gi")
+                    .required(),
+            ),
             "detach" => {
                 let path = vm_path(&vm, &format!("/volumes/{}", escape(&item)));
                 Form::new(format!("Detach {item}?"), "Detach", move |s, _| {
                     s.submit("Detach disk", "DELETE", path.clone(), None);
                     Ok(())
                 })
-                .text(format!("{name} loses this disk at once. Unmount it in the guest first."))
+                .text(format!(
+                    "{name} loses this disk at once. Unmount it in the guest first."
+                ))
                 .danger()
             }
             "gpu" => Form::new(format!("Add a device to {name}"), "Add", move |s, v| {
-                s.submit("Add device", "POST", vm_path(&vm, "/gpus"), Some(json!({"device": v["device"]})));
+                s.submit(
+                    "Add device",
+                    "POST",
+                    vm_path(&vm, "/gpus"),
+                    Some(json!({"device": v["device"]})),
+                );
                 Ok(())
             })
             .text("The guest gets the device at its next restart.")
-            .field(Field::text("device", "Device resource", "").hint("For example nvidia.com/GA102GL").required()),
+            .field(
+                Field::text("device", "Device resource", "")
+                    .hint("For example nvidia.com/GA102GL")
+                    .required(),
+            ),
             "remove-gpu" => {
                 let path = vm_path(&vm, &format!("/gpus/{}", escape(&item)));
                 Form::new(format!("Remove device {item}?"), "Remove", move |s, _| {
@@ -222,11 +316,18 @@ impl State {
                 .danger()
             }
             _ => Form::new(format!("Add a network to {name}"), "Add", move |s, v| {
-                s.submit("Add network", "POST", vm_path(&vm, "/nics"), Some(json!({"nad": v["nad"]})));
+                s.submit(
+                    "Add network",
+                    "POST",
+                    vm_path(&vm, "/nics"),
+                    Some(json!({"nad": v["nad"]})),
+                );
                 Ok(())
             })
             .field(
-                Field::text("nad", "Network attachment", "").hint("namespace/name of a NetworkAttachmentDefinition").required(),
+                Field::text("nad", "Network attachment", "")
+                    .hint("namespace/name of a NetworkAttachmentDefinition")
+                    .required(),
             ),
         };
         self.ask(form);
@@ -244,7 +345,15 @@ impl State {
                 Ok(())
             })
             .text("Changing this can start the guest.")
-            .field(Field::choice("run", "Policy", [("Always", "Always: start it again if it stops"), ("Manual", "Only when a person starts it")], &now)),
+            .field(Field::choice(
+                "run",
+                "Policy",
+                [
+                    ("Always", "Always: start it again if it stops"),
+                    ("Manual", "Only when a person starts it"),
+                ],
+                &now,
+            )),
             "firmware" => Form::new(format!("Firmware of {name}"), "Save", move |s, v| {
                 let mut body = json!({"firmware": v["firmware"]});
                 if !v["machine"].is_empty() {
@@ -254,15 +363,32 @@ impl State {
                 Ok(())
             })
             .text("A guest that was installed with one firmware usually does not start with the other.")
-            .field(Field::choice("firmware", "Firmware", [("bios", "BIOS"), ("uefi", "UEFI")], &now))
+            .field(Field::choice(
+                "firmware",
+                "Firmware",
+                [("bios", "BIOS"), ("uefi", "UEFI")],
+                &now,
+            ))
             .field(Field::text("machine", "Machine type", "").hint("Leave empty to keep it")),
             "boot" => Form::new(format!("Boot order of {name}"), "Save", move |s, v| {
                 let devices = v["order"].split([',', ' ']).filter(|d| !d.is_empty());
-                let order: Map<String, Value> = devices.enumerate().map(|(i, d)| (d.to_string(), json!(i + 1))).collect();
-                s.submit("Boot order", "POST", vm_path(&vm, "/options"), Some(json!({"bootOrder": order})));
+                let order: Map<String, Value> = devices
+                    .enumerate()
+                    .map(|(i, d)| (d.to_string(), json!(i + 1)))
+                    .collect();
+                s.submit(
+                    "Boot order",
+                    "POST",
+                    vm_path(&vm, "/options"),
+                    Some(json!({"bootOrder": order})),
+                );
                 Ok(())
             })
-            .field(Field::text("order", "Devices", &now).hint("The first one is tried first").required()),
+            .field(
+                Field::text("order", "Devices", &now)
+                    .hint("The first one is tried first")
+                    .required(),
+            ),
             "power" => {
                 let (start, stop) = now.split_once('\n').unwrap_or_default();
                 Form::new(format!("Power schedule of {name}"), "Save", move |s, v| {
@@ -279,19 +405,39 @@ impl State {
                 .field(Field::text("stop", "Stop at", stop))
             }
             _ => {
-                let every = [("30m", "30 minutes"), ("1h", "hour"), ("6h", "6 hours"), ("12h", "12 hours"), ("24h", "day"), ("off", "Never")];
+                let every = [
+                    ("30m", "30 minutes"),
+                    ("1h", "hour"),
+                    ("6h", "6 hours"),
+                    ("12h", "12 hours"),
+                    ("24h", "day"),
+                    ("off", "Never"),
+                ];
                 Form::new(format!("Automatic snapshots of {name}"), "Save", move |s, v| {
                     let path = vm_path(&vm, "/snapschedule");
                     if v["every"] == "off" {
                         s.submit("Remove snapshot schedule", "DELETE", path, None);
                         return Ok(());
                     }
-                    let keep: u32 = v["keep"].parse().ok().filter(|k| *k > 0).ok_or("Keep must be a whole number above zero.")?;
-                    s.submit("Snapshot schedule", "POST", path, Some(json!({"every": v["every"], "keep": keep})));
+                    let keep: u32 = v["keep"]
+                        .parse()
+                        .ok()
+                        .filter(|k| *k > 0)
+                        .ok_or("Keep must be a whole number above zero.")?;
+                    s.submit(
+                        "Snapshot schedule",
+                        "POST",
+                        path,
+                        Some(json!({"every": v["every"], "keep": keep})),
+                    );
                     Ok(())
                 })
                 .field(Field::choice("every", "Take one every", every, "24h"))
-                .field(Field::text("keep", "Keep the newest", "7").when("every", &["30m", "1h", "6h", "12h", "24h"]).required())
+                .field(
+                    Field::text("keep", "Keep the newest", "7")
+                        .when("every", &["30m", "1h", "6h", "12h", "24h"])
+                        .required(),
+                )
             }
         };
         self.ask(form);
@@ -324,11 +470,27 @@ impl State {
         }
         let size = match std::fs::metadata(&file) {
             Ok(m) if m.is_file() => m.len(),
-            _ => return self.notify(Tone::Bad, "Cannot upload this", format!("{} is not a file.", file.display())),
+            _ => {
+                return self.notify(
+                    Tone::Bad,
+                    "Cannot upload this",
+                    format!("{} is not a file.", file.display()),
+                );
+            }
         };
-        let stem = file.file_stem().map(|s| s.to_string_lossy().to_lowercase()).unwrap_or_default();
-        let name: String = stem.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '-' }).take(40).collect();
-        let shown = file.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let stem = file
+            .file_stem()
+            .map(|s| s.to_string_lossy().to_lowercase())
+            .unwrap_or_default();
+        let name: String = stem
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+            .take(40)
+            .collect();
+        let shown = file
+            .file_name()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
         self.ask(
             Form::new("Upload a disk image", "Upload", move |s, v| {
                 check_name(&v["name"])?;
@@ -336,14 +498,34 @@ impl State {
                 let path = join_query("/api/datavolumes/upload", &query);
                 let file = file.clone();
                 s.form = None;
-                s.notify(Tone::Info, format!("Uploading {}", v["name"]), "You can keep working.");
-                s.submit_then(format!("Upload {}", v["name"]), move |c| c.upload(&path, &file), |_, _| {});
+                s.notify(
+                    Tone::Info,
+                    format!("Uploading {}", v["name"]),
+                    "You can keep working.",
+                );
+                s.submit_then(
+                    format!("Upload {}", v["name"]),
+                    move |c| c.upload(&path, &file),
+                    |_, _| {},
+                );
                 Ok(())
             })
             .text(format!("{shown} ({})", crate::model::bytes(size as f64)))
             .field(Field::text("name", "Name", name.trim_matches('-')).required())
-            .field(Field::text("size", "Volume size", &format!("{}Gi", size.div_ceil(1 << 30) + 1)).hint("The contents must fit").required())
-            .field(Field::text("namespace", "Namespace", &self.caps.default_namespace)),
+            .field(
+                Field::text(
+                    "size",
+                    "Volume size",
+                    &format!("{}Gi", size.div_ceil(1 << 30) + 1),
+                )
+                .hint("The contents must fit")
+                .required(),
+            )
+            .field(Field::text(
+                "namespace",
+                "Namespace",
+                &self.caps.default_namespace,
+            )),
         );
     }
 
@@ -361,7 +543,7 @@ impl State {
             .field(Field::choice(
                 "kind",
                 "Kind",
-                [("containerDisk", "Container disk"), ("url", "Disk URL"), ("iso", "Installer ISO"), ("bootc", "Bootable container")],
+                [("containerDisk", "Container disk"), ("url", "Disk URL"), ("iso", "Installer ISO")],
                 "",
             ))
             .field(Field::text("uri", "Address", "").required())
@@ -390,7 +572,11 @@ impl State {
             return;
         }
         let old = from.clone().unwrap_or_default();
-        let title = if from.is_some() { format!("Rename {old}") } else { "New pool".into() };
+        let title = if from.is_some() {
+            format!("Rename {old}")
+        } else {
+            "New pool".into()
+        };
         self.ask(
             Form::new(title, "Save", move |s, v| {
                 let (path, body) = match &from {
@@ -400,7 +586,11 @@ impl State {
                 s.submit(format!("Pool {}", v["path"]), "POST", path.into(), Some(body));
                 Ok(())
             })
-            .field(Field::text("path", "Name", &old).hint("Use / to put a pool in another one").required()),
+            .field(
+                Field::text("path", "Name", &old)
+                    .hint("Use / to put a pool in another one")
+                    .required(),
+            ),
         );
     }
 }
@@ -411,12 +601,21 @@ mod tests {
 
     fn values(pairs: &[(&'static str, &str)]) -> Values {
         let base = [("name", "web"), ("cpu", "2"), ("mem", "4Gi"), ("disk", "")];
-        base.iter().chain(pairs).map(|(k, v)| (*k, v.to_string())).collect()
+        base.iter()
+            .chain(pairs)
+            .map(|(k, v)| (*k, v.to_string()))
+            .collect()
     }
 
     #[test]
     fn a_cluster_guest_sends_only_what_was_filled_in() {
-        let v = values(&[("source", "image"), ("image", "fedora"), ("target", "kubevirt"), ("ssh", ""), ("namespace", "ns")]);
+        let v = values(&[
+            ("source", "image"),
+            ("image", "fedora"),
+            ("target", "kubevirt"),
+            ("ssh", ""),
+            ("namespace", "ns"),
+        ]);
         assert_eq!(
             create_body(&v, false, &[]).unwrap(),
             json!({"name": "web", "cpu": 2, "mem": "4Gi", "target": "kubevirt", "namespace": "ns", "image": "fedora"})
@@ -425,17 +624,39 @@ mod tests {
 
     #[test]
     fn a_windows_guest_sets_the_installer_flow() {
-        let b = create_body(&values(&[("source", "windows"), ("iso", "http://x/w.iso")]), false, &[]).unwrap();
-        assert_eq!((b["windows"].clone(), b["iso"].clone()), (json!(true), json!("http://x/w.iso")));
+        let b = create_body(
+            &values(&[("source", "windows"), ("iso", "http://x/w.iso")]),
+            false,
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            (b["windows"].clone(), b["iso"].clone()),
+            (json!(true), json!("http://x/w.iso"))
+        );
     }
 
     #[test]
     fn a_local_guest_gets_a_disk_to_copy() {
         let images = [
-            Image { name: "u".into(), url: "http://x/u.img".into(), ..Image::default() },
-            Image { name: "c".into(), container_disk: "quay.io/c".into(), ..Image::default() },
+            Image {
+                name: "u".into(),
+                url: "http://x/u.img".into(),
+                ..Image::default()
+            },
+            Image {
+                name: "c".into(),
+                container_disk: "quay.io/c".into(),
+                ..Image::default()
+            },
         ];
-        let body = |image| create_body(&values(&[("source", "image"), ("image", image), ("ssh", "k")]), true, &images);
+        let body = |image| {
+            create_body(
+                &values(&[("source", "image"), ("image", image), ("ssh", "k")]),
+                true,
+                &images,
+            )
+        };
         let b = body("u").unwrap();
         assert_eq!(b["import"], "http://x/u.img");
         assert!(b.get("sshKey").is_none() && b.get("image").is_none());

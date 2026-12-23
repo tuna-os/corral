@@ -25,65 +25,150 @@ pub fn key(id: u64) -> String {
 }
 
 pub fn tab(s: &State, k: &Kit, vm: &Vm, layer: &mut Vec<El>) -> El {
-    let kind = if vm.backend == "container" || s.vm_tab == 2 { Kind::Terminal } else { Kind::Display };
-    let can = if kind == Kind::Display { vm.capabilities.vnc } else { vm.capabilities.tty };
+    let kind = if vm.backend == "container" || s.vm_tab == 2 {
+        Kind::Terminal
+    } else {
+        Kind::Display
+    };
+    let can = if kind == Kind::Display {
+        vm.capabilities.vnc
+    } else {
+        vm.capabilities.tty
+    };
     if !can {
-        let what = if kind == Kind::Display { "display" } else { "terminal" };
-        return page().child(muted(k, format!("The {} backend does not offer a {what} for this guest.", vm.backend)));
+        let what = if kind == Kind::Display {
+            "display"
+        } else {
+            "terminal"
+        };
+        return page().child(muted(
+            k,
+            format!(
+                "The {} backend does not offer a {what} for this guest.",
+                vm.backend
+            ),
+        ));
     }
-    let Some(c) = s.consoles.iter().find(|c| c.vm.key() == vm.key() && c.kind == kind) else {
+    let Some(c) = s
+        .consoles
+        .iter()
+        .find(|c| c.vm.key() == vm.key() && c.kind == kind)
+    else {
         return page().child(muted(k, "This is off. Start it to use its console."));
     };
-    col().key(format!("console-tab-{}", c.id)).w_full().grow(1.0).min_h(0.0).child(tools(s, c, k, layer)).child(surface(s, c, k))
+    col()
+        .key(format!("console-tab-{}", c.id))
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .child(tools(s, c, k, layer))
+        .child(surface(s, c, k))
 }
 
 /// The bar above a console.
 fn tools(s: &State, c: &Console, k: &Kit, layer: &mut Vec<El>) -> El {
     let id = c.id;
-    let focused = s.focused_console == Some(id);
+    let focused = s.focused_console == Some(id) && c.status == Status::Open;
     // C4: always say where the keyboard goes and how to get it back.
     let hint = match (&c.status, focused) {
         (Status::Connecting, _) => "Connecting…".to_string(),
         (Status::Closed(_), _) => "Disconnected".into(),
-        (_, true) if s.config.release_chord => format!("Keys go to the guest. Press {RELEASE} to release them."),
+        (_, true) if s.config.release_chord => {
+            format!("Keys go to the guest. Press {RELEASE} to release them.")
+        }
         (_, true) => "Keys go to the guest. Click outside to release them.".into(),
         _ => "Click the console to type in the guest.".into(),
     };
     let mut bar = row()
         .w_full()
-        
         .px(12.0)
         .py(6.0)
         .gap(6.0)
         .items_center()
         .border_sides([1.0, 0.0, 1.0, 0.0], k.c.border_muted)
-        .child(text(hint).font(k.ty.small).color(if focused { k.c.text_accent } else { k.c.text_muted }).truncate().grow(1.0).min_w(0.0));
+        .child(
+            text(hint)
+                .font(k.ty.small)
+                .color(if focused { k.c.text_accent } else { k.c.text_muted })
+                .truncate()
+                .grow(1.0)
+                .min_w(0.0),
+        );
     let on = |f: fn(&mut Console)| move |s: &mut State, _: &mut Tx| s.on_console(id, f);
     if c.kind == Kind::Display {
-        let fit = if c.actual_size || c.zoom > 1.0 { "Fit to window" } else { "Actual size" };
-        bar = bar.child(small(k, fit, "fit", on(|c| c.reset_view(!c.actual_size && c.zoom <= 1.0))));
+        let fit = if c.actual_size || c.zoom > 1.0 {
+            "Fit to window"
+        } else {
+            "Actual size"
+        };
+        bar = bar.child(small(
+            k,
+            fit,
+            "fit",
+            on(|c| c.reset_view(!c.actual_size && c.zoom <= 1.0)),
+        ));
         if c.can_resize {
-            bar = bar.child(small(k, "Resize the guest's display", "resize-guest", on(|c| c.ask_for_size())));
+            bar = bar.child(small(
+                k,
+                "Resize the guest's display",
+                "resize-guest",
+                on(|c| c.ask_for_size()),
+            ));
         }
         if c.guest_text.is_some() {
             // K2 in the other direction: the guest's clipboard comes here only when asked.
-            bar = bar.child(small(k, "Copy the guest's clipboard", "guest-copy", move |s, tx| {
-                if let Some(t) = s.consoles.iter().find(|c| c.id == id).and_then(|c| c.guest_text.clone()) {
-                    tx.copy(t);
-                }
-            }));
+            bar = bar.child(small(
+                k,
+                "Copy the guest's clipboard",
+                "guest-copy",
+                move |s, tx| {
+                    if let Some(t) = s
+                        .consoles
+                        .iter()
+                        .find(|c| c.id == id)
+                        .and_then(|c| c.guest_text.clone())
+                    {
+                        tx.copy(t);
+                    }
+                },
+            ));
         }
         bar = bar.child(keys_menu(s, id, k, layer));
     } else {
         bar = bar
-            .child(small(k, "A−", "font-less", on(|c| c.font_size = (c.font_size - 1.0).max(8.0))).label("Smaller text"))
-            .child(small(k, "A+", "font-more", on(|c| c.font_size = (c.font_size + 1.0).min(32.0))).label("Larger text"));
+            .child(
+                small(
+                    k,
+                    "A−",
+                    "font-less",
+                    on(|c| c.font_size = (c.font_size - 1.0).max(8.0)),
+                )
+                .label("Smaller text"),
+            )
+            .child(
+                small(
+                    k,
+                    "A+",
+                    "font-more",
+                    on(|c| c.font_size = (c.font_size + 1.0).min(32.0)),
+                )
+                .label("Larger text"),
+            );
     }
     bar.child(small(k, "Paste as text", "paste", move |s, tx| paste(s, id, tx)))
-        .child(small(k, if s.full_screen { "Leave full screen" } else { "Full screen" }, "full-screen", move |s, tx| {
-            set_full_screen(s, !s.full_screen, tx);
-            tx.focus_when_shown(key(id), false);
-        }))
+        .child(small(
+            k,
+            if s.full_screen {
+                "Leave full screen"
+            } else {
+                "Full screen"
+            },
+            "full-screen",
+            move |s, tx| {
+                set_full_screen(s, !s.full_screen, tx);
+                tx.focus_when_shown(key(id), false);
+            },
+        ))
 }
 
 /// R7: every chord that this computer or this client keeps for itself.
@@ -98,7 +183,9 @@ fn keys_menu(s: &State, id: u64, k: &Kit, layer: &mut Vec<El>) -> El {
     let mut menu = Menu::new("keys-menu")
         .open(s.keys_menu)
         .on_close(|s: &mut State| s.keys_menu = false)
-        .trigger(small(k, "Send keys", "send-keys", |s, _| s.keys_menu = !s.keys_menu));
+        .trigger(small(k, "Send keys", "send-keys", |s, _| {
+            s.keys_menu = !s.keys_menu
+        }));
     for (label, chord) in chords {
         menu = menu.item(MenuItem::new(label).on_select(move |s: &mut State| {
             s.keys_menu = false;
@@ -177,7 +264,15 @@ fn surface(s: &State, c: &Console, k: &Kit) -> El {
         .fill(Color::BLACK)
         .focusable(true)
         .role("application")
-        .label(format!("{} of {}", if c.kind == Kind::Display { "Display" } else { "Terminal" }, c.vm.name))
+        .label(format!(
+            "{} of {}",
+            if c.kind == Kind::Display {
+                "Display"
+            } else {
+                "Terminal"
+            },
+            c.vm.name
+        ))
         .on_focus_change(move |s: &mut State, on, tx| {
             s.console_focus(id, on);
             tx.set_inhibit_shortcuts(on);
@@ -190,14 +285,22 @@ fn surface(s: &State, c: &Console, k: &Kit) -> El {
         })
         .on_drop_files(|s: &mut State, _, _| {
             // K3: a console has no way to take a file, so say so.
-            s.notify(Tone::Info, "A console cannot take files", "To give a guest a disk image, drop it on Storage and images.");
+            s.notify(
+                Tone::Info,
+                "A console cannot take files",
+                "To give a guest a disk image, drop it on Storage and images.",
+            );
         });
     area = match c.kind {
         Kind::Display => display(area, c),
         Kind::Terminal => terminal(area, c),
     };
-    if focused {
-        area = area.child(el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).border(2.0, k.c.text_accent).inert());
+    if focused && c.status == Status::Open {
+        area = area.child(
+            el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .border(2.0, k.c.text_accent)
+                .inert(),
+        );
     }
     match &c.status {
         Status::Closed(_) if s.vm(&c.vm.key()).is_some_and(|v| !v.running) => {
@@ -206,17 +309,25 @@ fn surface(s: &State, c: &Console, k: &Kit) -> El {
                 k,
                 "This guest is off",
                 "The last picture stays here until you leave the page.",
-                Button::new("Start").on_press(move |s: &mut State| s.act(Act::Start, &[key.clone()])).disabled(s.read_only()),
+                Button::new("Start")
+                    .on_press(move |s: &mut State| s.act(Act::Start, std::slice::from_ref(&key)))
+                    .disabled(s.read_only()),
             ))
         }
         Status::Closed(why) => area.child(
             // C7: the last picture stays, and nothing connects again on its own.
-            notice(k, "Disconnected", why, Button::new("Reconnect").on_press(move |s: &mut State| s.reconnect(id))),
+            notice(
+                k,
+                "Disconnected",
+                why,
+                Button::new("Reconnect").on_press(move |s: &mut State| s.reconnect(id)),
+            ),
         ),
         Status::Connecting => area.child(
-            el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).center().inert().child(
-                text("Connecting…").font(k.ty.small).color(Color::WHITE),
-            ),
+            el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+                .center()
+                .inert()
+                .child(text("Connecting…").font(k.ty.small).color(Color::WHITE)),
         ),
         Status::Open => area,
     }
@@ -224,23 +335,34 @@ fn surface(s: &State, c: &Console, k: &Kit) -> El {
 
 /// A message over the last picture, with one thing to do.
 fn notice(k: &Kit, title: &'static str, why: &str, button: Button) -> El {
-    el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0)).center().fill(Color::BLACK.alpha(0.6)).child(
-        col()
-            .gap(12.0)
-            .padding(20.0)
-            .max_w(420.0)
-            .radius(8.0)
-            .items_center()
-            .fill(k.c.bg_base)
-            .child(text(title).font(k.ty.ui_medium).color(k.c.text_base))
-            .child(muted(k, why))
-            .child(button.variant(ButtonVariant::Submit).build(k).key("console-notice")),
-    )
+    el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .center()
+        .fill(Color::BLACK.alpha(0.6))
+        .child(
+            col()
+                .gap(12.0)
+                .padding(20.0)
+                .max_w(420.0)
+                .radius(8.0)
+                .items_center()
+                .fill(k.c.bg_base)
+                .child(text(title).font(k.ty.ui_medium).color(k.c.text_base))
+                .child(muted(k, why))
+                .child(
+                    button
+                        .variant(ButtonVariant::Submit)
+                        .build(k)
+                        .key("console-notice"),
+                ),
+        )
 }
 
 fn picture(c: &Console) -> El {
     let p = c.placement();
-    el().absolute(p.x, p.y).size(c.screen.0 * p.scale, c.screen.1 * p.scale).pixels(&c.pixels).inert()
+    el().absolute(p.x, p.y)
+        .size(c.screen.0 * p.scale, c.screen.1 * p.scale)
+        .pixels(&c.pixels)
+        .inert()
 }
 
 fn display(area: El, c: &Console) -> El {
@@ -268,7 +390,9 @@ fn display(area: El, c: &Console) -> El {
         .on_wheel(move |s: &mut State, w, _| {
             // A notch is one step. A trackpad moves in points, and 40 of them make a step.
             let y = w.ticks.unwrap_or(w.unrouted_dy.unwrap_or(w.dy) / 40.0);
-            let x = w.ticks_x.unwrap_or(if w.unrouted_dy.is_some() { 0.0 } else { w.dx / 40.0 });
+            let x = w
+                .ticks_x
+                .unwrap_or(if w.unrouted_dy.is_some() { 0.0 } else { w.dx / 40.0 });
             s.on_console(id, |c| c.wheel(x, y));
             true
         })
@@ -288,8 +412,8 @@ fn display(area: El, c: &Console) -> El {
 const HINT: std::time::Duration = std::time::Duration::from_secs(4);
 
 const ANSI: [u32; 16] = [
-    0x1c1c1c, 0xe0605a, 0x7cc36e, 0xe3b04b, 0x6a9fe8, 0xc583d6, 0x55bcc0, 0xd6d6d6, 0x7a7a7a, 0xff8780, 0x9ee08f, 0xffd07a,
-    0x92bdff, 0xe3a5f2, 0x7ddde0, 0xffffff,
+    0x1c1c1c, 0xe0605a, 0x7cc36e, 0xe3b04b, 0x6a9fe8, 0xc583d6, 0x55bcc0, 0xd6d6d6, 0x7a7a7a, 0xff8780,
+    0x9ee08f, 0xffd07a, 0x92bdff, 0xe3a5f2, 0x7ddde0, 0xffffff,
 ];
 
 fn hex(n: u32) -> Color {
@@ -307,23 +431,33 @@ fn ink(c: vt100::Color, bright: bool) -> Option<Color> {
             let n = i - 16;
             Some(Color::srgb_u8(step(n / 36), step(n / 6 % 6), step(n % 6)))
         }
-        vt100::Color::Idx(i) => Some(Color::srgb_u8(8 + (i - 232) * 10, 8 + (i - 232) * 10, 8 + (i - 232) * 10)),
+        vt100::Color::Idx(i) => Some(Color::srgb_u8(
+            8 + (i - 232) * 10,
+            8 + (i - 232) * 10,
+            8 + (i - 232) * 10,
+        )),
     }
 }
 
 fn terminal(area: El, c: &Console) -> El {
     let id = c.id;
     let height = (c.font_size * 1.3).round();
-    let style = TextStyle { line_height: height, ..TextStyle::new(c.font_size, 400.0).mono() };
+    let style = TextStyle {
+        line_height: height,
+        ..TextStyle::new(c.font_size, 400.0).mono()
+    };
     // Ten letters, drawn where nobody sees them, give the width of a cell.
-    let ruler = text("MMMMMMMMMM").font(style).absolute(0.0, 0.0).opacity(0.0).inert().on_layout(
-        move |s: &mut State, [_, _, w, _]| {
+    let ruler = text("MMMMMMMMMM")
+        .font(style)
+        .absolute(0.0, 0.0)
+        .opacity(0.0)
+        .inert()
+        .on_layout(move |s: &mut State, [_, _, w, _]| {
             s.on_console(id, |c| {
                 c.cell = (w / 10.0, height);
                 c.fit_terminal();
             })
-        },
-    );
+        });
     let (fg, bg) = (hex(0xe6e6e6), Color::BLACK);
     let rows = c.term.rows().into_iter().enumerate().map(|(i, r)| {
         let spans: Vec<Span> = r
@@ -348,7 +482,13 @@ fn terminal(area: El, c: &Console) -> El {
                 })
             })
             .collect();
-        text(r.text).font(style).color(fg).spans(spans).span_radius(0.0).absolute(0.0, i as f32 * height).h(height)
+        text(r.text)
+            .font(style)
+            .color(fg)
+            .spans(spans)
+            .span_radius(0.0)
+            .absolute(0.0, i as f32 * height)
+            .h(height)
     });
     area.child(ruler)
         .child(el().w_full().h_full().inert().children(rows))
@@ -378,7 +518,9 @@ fn terminal(area: El, c: &Console) -> El {
                     });
                 }
                 // X1 and X4: Linux puts a selection in the primary selection.
-                Phase::Up => tx.offer_primary_selection(move |s: &State| selection(s, id).unwrap_or_default()),
+                Phase::Up => {
+                    tx.offer_primary_selection(move |s: &State| selection(s, id).unwrap_or_default())
+                }
             }
         })
         .on_button(move |_: &mut State, b, tx| {
@@ -422,11 +564,13 @@ pub fn selection(s: &State, id: u64) -> Option<String> {
 pub fn full_screen(s: &State, c: &Console, k: &Kit, layer: &mut Vec<El>) -> El {
     // S2 and S3: the bar shows for a moment, and again when the pointer reaches the top edge.
     if s.hint_since.is_some() || !matches!(c.status, Status::Open) {
-        let leave = text(format!("Press {LEAVE} to leave full screen. Esc goes to the guest."))
-            .font(k.ty.small)
-            .color(k.c.text_base)
-            .px(12.0)
-            .pt(8.0);
+        let leave = text(format!(
+            "Press {LEAVE} to leave full screen. Esc goes to the guest."
+        ))
+        .font(k.ty.small)
+        .color(k.c.text_base)
+        .px(12.0)
+        .pt(8.0);
         let mut inner = Vec::new();
         let bar = tools(s, c, k, &mut inner);
         layer.push(
@@ -472,9 +616,13 @@ pub fn multiview(s: &State, k: &Kit) -> El {
                 enter
             })
             .on_double_press(move |s: &mut State| s.open_tab(&open, 1))
-            .child(el().w_full().h(200.0).fill(Color::BLACK).child(
-                el().w_full().h_full().pixels_fit(&c.pixels, rune::SurfaceFit::Fit),
-            ))
+            .child(
+                el().w_full().h(200.0).fill(Color::BLACK).child(
+                    el().w_full()
+                        .h_full()
+                        .pixels_fit(&c.pixels, rune::SurfaceFit::Fit),
+                ),
+            )
             .child(
                 row()
                     .w_full()
@@ -483,14 +631,22 @@ pub fn multiview(s: &State, k: &Kit) -> El {
                     .gap(8.0)
                     .items_center()
                     .child(dot(k, c.vm.state()))
-                    .child(text(&*c.vm.name).font(k.ty.small_medium).color(k.c.text_base).grow(1.0))
+                    .child(
+                        text(&*c.vm.name)
+                            .font(k.ty.small_medium)
+                            .color(k.c.text_base)
+                            .grow(1.0),
+                    )
                     .child(text(note).font(k.ty.small).color(k.c.text_muted)),
             )
     });
     scroller(
         "multiview",
         page()
-            .child(muted(k, "Double-click a guest to open its console. Paused guests are left out."))
+            .child(muted(
+                k,
+                "Double-click a guest to open its console. Paused guests are left out.",
+            ))
             .child(row().w_full().gap(12.0).flex_wrap().children(tiles)),
     )
 }

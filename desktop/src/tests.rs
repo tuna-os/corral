@@ -42,7 +42,14 @@ fn click(rt: &mut Runtime<State>, key: &str) {
 }
 
 fn modifier(rt: &mut Runtime<State>, code: Code, pressed: bool, mods: Mods) {
-    rt.physical_input(PhysicalInput::Key { key: code, mods, pressed, repeat: false, text: None, consumed_mods: Mods::default() });
+    rt.physical_input(PhysicalInput::Key {
+        key: code,
+        mods,
+        pressed,
+        repeat: false,
+        text: None,
+        consumed_mods: Mods::default(),
+    });
     settle(rt);
 }
 
@@ -55,7 +62,7 @@ fn one_click_selects_and_two_open_the_guest() {
     let mut rt = client();
     let web = key(&rt.state, "web");
     click(&mut rt, &web);
-    assert_eq!(picked(&rt), [web.clone()]);
+    assert_eq!(picked(&rt), std::slice::from_ref(&web));
     assert_eq!(rt.state.screen, Screen::Guests);
     click(&mut rt, &web);
     assert_eq!(rt.state.screen, Screen::Vm(web));
@@ -83,7 +90,10 @@ fn delete_only_asks_and_escape_leaves() {
     let web = key(&rt.state, "web");
     click(&mut rt, &web);
     press(&mut rt, Key::Delete, Mods::default());
-    assert!(!rt.state.form.as_ref().unwrap().confirmed(), "the name is not typed yet");
+    assert!(
+        !rt.state.form.as_ref().unwrap().confirmed(),
+        "the name is not typed yet"
+    );
     press(&mut rt, Key::Escape, Mods::default());
     assert!(rt.state.form.is_none());
 }
@@ -102,7 +112,11 @@ fn slash_goes_to_the_filter_and_typing_filters() {
 #[test]
 fn the_palette_finds_a_guest_and_enter_opens_it() {
     let mut rt = client();
-    let ctrl = Mods { ctrl: true, cmd: true, ..Mods::default() };
+    let ctrl = Mods {
+        ctrl: true,
+        cmd: true,
+        ..Mods::default()
+    };
     press(&mut rt, Key::Command('k'), ctrl);
     assert!(rt.state.palette.is_some());
     for c in ["d", "b"] {
@@ -142,25 +156,57 @@ fn a_focused_display_gets_modifiers_and_the_clients_own_shortcuts() {
     assert_eq!(sent(&rx), crate::vnc::key(0xffe1, true));
     modifier(&mut rt, Code::ShiftLeft, false, Mods::default());
     assert_eq!(sent(&rx), crate::vnc::key(0xffe1, false));
-    let ctrl = Mods { ctrl: true, cmd: true, ..Mods::default() };
+    let ctrl = Mods {
+        ctrl: true,
+        cmd: true,
+        ..Mods::default()
+    };
     press(&mut rt, Key::Command('k'), ctrl);
     assert_eq!(sent(&rx), crate::vnc::key(0x6b, true));
-    assert!(rt.state.palette.is_none(), "the shortcut belongs to the guest now");
+    assert!(
+        rt.state.palette.is_none(),
+        "the shortcut belongs to the guest now"
+    );
     press(&mut rt, Key::Escape, Mods::default());
-    assert!(sent(&rx).ends_with(&crate::vnc::key(0xff1b, true)), "so does Escape");
+    assert!(
+        sent(&rx).ends_with(&crate::vnc::key(0xff1b, true)),
+        "so does Escape"
+    );
 }
 
 #[test]
 fn left_ctrl_and_left_alt_give_the_keyboard_back() {
     let (mut rt, rx) = with_console(Kind::Display);
     modifier(&mut rt, Code::ControlLeft, true, Mods::default());
-    modifier(&mut rt, Code::AltLeft, true, Mods { ctrl: true, cmd: true, ..Mods::default() });
-    modifier(&mut rt, Code::AltLeft, false, Mods { ctrl: true, cmd: true, alt: true, ..Mods::default() });
+    modifier(
+        &mut rt,
+        Code::AltLeft,
+        true,
+        Mods {
+            ctrl: true,
+            cmd: true,
+            ..Mods::default()
+        },
+    );
+    modifier(
+        &mut rt,
+        Code::AltLeft,
+        false,
+        Mods {
+            ctrl: true,
+            cmd: true,
+            alt: true,
+            ..Mods::default()
+        },
+    );
     assert_eq!(rt.state.focused_console, None);
     let up = |k| crate::vnc::key(k, false);
     let all = sent(&rx);
     for k in [crate::input::CTRL, crate::input::ALT] {
-        assert!(all.windows(8).any(|w| w == up(k)), "no key stays down in the guest");
+        assert!(
+            all.windows(8).any(|w| w == up(k)),
+            "no key stays down in the guest"
+        );
     }
     press(&mut rt, Key::Text("/".into()), Mods::default());
     assert!(sent(&rx).is_empty(), "keys belong to the client again");
@@ -169,11 +215,52 @@ fn left_ctrl_and_left_alt_give_the_keyboard_back() {
 #[test]
 fn a_terminal_gets_ctrl_c_and_ctrl_shift_c_copies() {
     let (mut rt, rx) = with_console(Kind::Terminal);
-    let ctrl = Mods { ctrl: true, cmd: !cfg!(target_os = "macos"), ..Mods::default() };
+    let ctrl = Mods {
+        ctrl: true,
+        cmd: !cfg!(target_os = "macos"),
+        ..Mods::default()
+    };
     press(&mut rt, Key::Command('c'), ctrl);
     assert_eq!(sent(&rx), [3]);
     if !cfg!(target_os = "macos") {
         press(&mut rt, Key::Command('c'), Mods { shift: true, ..ctrl });
         assert!(sent(&rx).is_empty());
     }
+}
+
+#[test]
+fn the_keyboard_opens_the_menu_for_the_selection() {
+    for (k, shift) in [(Key::ContextMenu, false), (Key::Function(10), true)] {
+        let mut rt = client();
+        let web = key(&rt.state, "web");
+        click(&mut rt, &web);
+        press(
+            &mut rt,
+            k,
+            Mods {
+                shift,
+                ..Mods::default()
+            },
+        );
+        assert_eq!(rt.state.menu.as_ref().expect("a menu").0, [web]);
+    }
+}
+
+#[test]
+fn a_dialog_opens_ready_to_type_and_a_question_on_cancel() {
+    let mut rt = client();
+    click(&mut rt, "new-vm");
+    press(&mut rt, Key::Text("x".into()), Mods::default());
+    let f = rt.state.form.as_ref().unwrap();
+    assert_eq!(f.values()["name"], "x");
+    press(&mut rt, Key::Escape, Mods::default());
+    let web = key(&rt.state, "web");
+    rt.state.act(crate::guests::Act::Stop, &[web]);
+    settle(&mut rt);
+    press(&mut rt, Key::Enter, Mods::default());
+    assert!(
+        rt.state.form.is_none(),
+        "Enter on a new question must not stop the guest"
+    );
+    assert!(rt.state.notices.is_empty());
 }

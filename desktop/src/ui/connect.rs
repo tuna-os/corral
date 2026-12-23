@@ -65,7 +65,13 @@ pub fn view(s: &State, k: &Kit) -> El {
         );
     }
     if let Some(e) = &c.error {
-        form = form.child(Callout::danger().title("Cannot connect").description(e.clone()).build(k).key("connect-error"));
+        form = form.child(
+            Callout::danger()
+                .title("Cannot connect")
+                .description(e.clone())
+                .build(k)
+                .key("connect-error"),
+        );
     }
     form = form.child(
         Button::new(if c.busy { "Connecting…" } else { "Connect" })

@@ -34,8 +34,15 @@ pub enum Screen {
     Settings,
 }
 
-pub const VM_TABS: [&str; 7] =
-    ["Summary", "Console", "Terminal", "Hardware", "Options", "Snapshots", "Definition"];
+pub const VM_TABS: [&str; 7] = [
+    "Summary",
+    "Console",
+    "Terminal",
+    "Hardware",
+    "Options",
+    "Snapshots",
+    "Definition",
+];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tone {
@@ -167,7 +174,11 @@ impl State {
     pub fn new(handle: Option<AppHandle<State>>, config: Config) -> Self {
         Self {
             handle,
-            connect: Connect { server: TextEdit::new(&*config.server), remember: true, ..Connect::default() },
+            connect: Connect {
+                server: TextEdit::new(&*config.server),
+                remember: true,
+                ..Connect::default()
+            },
             config,
             client: None,
             epoch: 0,
@@ -276,7 +287,13 @@ impl State {
 
     /// Makes a change and says how it went. `what` completes "… done" or
     /// "… failed", for example "Start web-prod".
-    pub fn change(&mut self, what: impl Into<String>, method: &'static str, path: String, body: Option<Value>) {
+    pub fn change(
+        &mut self,
+        what: impl Into<String>,
+        method: &'static str,
+        path: String,
+        body: Option<Value>,
+    ) {
         let what = what.into();
         self.job(
             move |c| c.call(method, &path, body),
@@ -288,7 +305,13 @@ impl State {
     }
 
     /// Like [`Self::change`] from the open dialog, which stays open on an error.
-    pub fn submit(&mut self, what: impl Into<String>, method: &'static str, path: String, body: Option<Value>) {
+    pub fn submit(
+        &mut self,
+        what: impl Into<String>,
+        method: &'static str,
+        path: String,
+        body: Option<Value>,
+    ) {
         self.submit_then(what, move |c| c.call(method, &path, body), |_, _| {});
     }
 
@@ -333,7 +356,17 @@ impl State {
 
     /// Follows a long task until it ends.
     fn watch(&mut self, id: String, title: String) {
-        self.watches.insert(0, Watch { id: id.clone(), title, task: Task { status: "running".into(), ..Task::default() } });
+        self.watches.insert(
+            0,
+            Watch {
+                id: id.clone(),
+                title,
+                task: Task {
+                    status: "running".into(),
+                    ..Task::default()
+                },
+            },
+        );
         self.watches.truncate(20);
         self.poll_task(id, 0);
     }
@@ -349,7 +382,9 @@ impl State {
                 c.get::<Task>(&path)
             },
             move |s, r| {
-                let Some(w) = s.watches.iter_mut().find(|w| w.id == id) else { return };
+                let Some(w) = s.watches.iter_mut().find(|w| w.id == id) else {
+                    return;
+                };
                 let title = w.title.clone();
                 match r {
                     Ok(t) => {
@@ -403,7 +438,10 @@ impl State {
                 let client = Client::new(base.clone(), token);
                 let who = client.get::<Whoami>("/api/whoami")?;
                 let caps = client.get::<Caps>("/api/capabilities")?;
-                let contexts = client.get::<Contexts>("/api/contexts").unwrap_or_default().contexts;
+                let contexts = client
+                    .get::<Contexts>("/api/contexts")
+                    .unwrap_or_default()
+                    .contexts;
                 let stored = match (live && remember, typed.is_empty()) {
                     (true, false) => config::set_token(&base, Some(&typed)).err(),
                     _ => None,
@@ -442,7 +480,9 @@ impl State {
     }
 
     pub fn forget_token(&mut self) {
-        let Some(server) = self.client.as_ref().map(|c| c.base().to_string()) else { return };
+        let Some(server) = self.client.as_ref().map(|c| c.base().to_string()) else {
+            return;
+        };
         self.job(
             move |_| config::set_token(&server, None),
             |s, r| match r {
@@ -453,10 +493,10 @@ impl State {
     }
 
     pub fn save_config(&mut self) {
-        if self.handle.is_some() {
-            if let Err(e) = config::save(&self.config) {
-                self.notify(Tone::Bad, e, "");
-            }
+        if self.handle.is_some()
+            && let Err(e) = config::save(&self.config)
+        {
+            self.notify(Tone::Bad, e, "");
         }
     }
 
@@ -478,13 +518,23 @@ impl State {
                     let folders = t.spawn(|| c.get::<Folders>("/api/folders"));
                     let tasks = c.get::<Vec<TaskEntry>>("/api/tasklog");
                     // Only the guests are essential. A server without Kubernetes has no nodes, for example.
-                    let vms = vms.join().unwrap_or_else(|_| Err(api::ApiError { message: "The refresh stopped.".into(), status: 0 }));
+                    let vms = vms.join().unwrap_or_else(|_| {
+                        Err(api::ApiError {
+                            message: "The refresh stopped.".into(),
+                            status: 0,
+                        })
+                    });
                     vms.map(|vms| Fleet {
                         vms,
                         cts: cts.join().ok().and_then(Result::ok).unwrap_or_default(),
                         nodes: nodes.join().ok().and_then(Result::ok).unwrap_or_default(),
                         hosts: hosts.join().ok().and_then(Result::ok).unwrap_or_default().hosts,
-                        folders: folders.join().ok().and_then(Result::ok).unwrap_or_default().folders,
+                        folders: folders
+                            .join()
+                            .ok()
+                            .and_then(Result::ok)
+                            .unwrap_or_default()
+                            .folders,
                         tasks: tasks.unwrap_or_default(),
                     })
                 })
@@ -505,7 +555,8 @@ impl State {
 
     /// Runs every few seconds.
     pub fn tick(&mut self) {
-        self.notices.retain(|n| n.tone == Tone::Bad || n.born.elapsed() < Duration::from_secs(6));
+        self.notices
+            .retain(|n| n.tone == Tone::Bad || n.born.elapsed() < Duration::from_secs(6));
         if self.client.is_some() {
             self.refresh();
             self.load();
@@ -515,8 +566,18 @@ impl State {
     /// Filters and sorts the tables again.
     pub fn arrange(&mut self) {
         let filter = self.filter.text.to_string();
-        let mut vms: Vec<Vm> = self.fleet.vms.iter().filter(|v| v.matches(&filter)).cloned().collect();
-        let (col, dir) = self.vm_table.sort().map(|(c, d)| (c.to_string(), d)).unwrap_or(("name".into(), SortDir::Ascending));
+        let mut vms: Vec<Vm> = self
+            .fleet
+            .vms
+            .iter()
+            .filter(|v| v.matches(&filter))
+            .cloned()
+            .collect();
+        let (col, dir) = self
+            .vm_table
+            .sort()
+            .map(|(c, d)| (c.to_string(), d))
+            .unwrap_or(("name".into(), SortDir::Ascending));
         vms.sort_by(|a, b| {
             let by = match col.as_str() {
                 "status" => a.status_text().cmp(b.status_text()),
@@ -528,19 +589,37 @@ impl State {
                 _ => a.name.cmp(&b.name),
             };
             // Equal guests keep one order, so the table does not jump at each refresh.
-            let by = if dir == SortDir::Descending { by.reverse() } else { by };
+            let by = if dir == SortDir::Descending {
+                by.reverse()
+            } else {
+                by
+            };
             by.then_with(|| a.key().cmp(&b.key()))
         });
         self.vm_rows = vms;
         let word = filter.to_lowercase();
-        self.ct_rows = self.fleet.cts.iter().filter(|c| c.name.to_lowercase().contains(&word)).cloned().collect();
+        self.ct_rows = self
+            .fleet
+            .cts
+            .iter()
+            .filter(|c| c.name.to_lowercase().contains(&word))
+            .cloned()
+            .collect();
         self.ct_rows.sort_by(|a, b| a.name.cmp(&b.name));
         // A guest that is gone must not stay selected: a bulk action would name it.
-        let gone: Vec<String> =
-            self.vm_table.selected().filter(|k| self.vm(k).is_none()).map(str::to_string).collect();
+        let gone: Vec<String> = self
+            .vm_table
+            .selected()
+            .filter(|k| self.vm(k).is_none())
+            .map(str::to_string)
+            .collect();
         if !gone.is_empty() {
-            let keep: Vec<String> =
-                self.vm_table.selected().filter(|k| !gone.iter().any(|g| g == k)).map(str::to_string).collect();
+            let keep: Vec<String> = self
+                .vm_table
+                .selected()
+                .filter(|k| !gone.iter().any(|g| g == k))
+                .map(str::to_string)
+                .collect();
             self.vm_table.reset_selection();
             if let [one] = keep.as_slice() {
                 self.vm_table.select(one.clone());
@@ -607,8 +686,12 @@ impl State {
         let screen = self.screen.clone();
         match screen {
             Screen::Overview => {
-                self.fetch("/api/metrics/history", |s, r| s.lists.history = r.unwrap_or_default());
-                self.fetch("/api/metrics/top?by=cpu&limit=8", |s, r| s.lists.top = r.unwrap_or_default());
+                self.fetch("/api/metrics/history", |s, r| {
+                    s.lists.history = r.unwrap_or_default()
+                });
+                self.fetch("/api/metrics/top?by=cpu&limit=8", |s, r| {
+                    s.lists.top = r.unwrap_or_default()
+                });
                 if self.lists.checks.is_none() {
                     self.load_checks();
                 }
@@ -627,7 +710,9 @@ impl State {
             }
             Screen::Extensions => {
                 self.fetch("/api/plugins", |s, r| s.lists.plugins = r.unwrap_or_default());
-                self.fetch::<PluginUis>("/api/plugins/ui", |s, r| s.lists.plugin_uis = r.unwrap_or_default().plugins);
+                self.fetch::<PluginUis>("/api/plugins/ui", |s, r| {
+                    s.lists.plugin_uis = r.unwrap_or_default().plugins
+                });
             }
             Screen::Desktops => {
                 self.fetch::<Option<Vec<VdiPool>>>("/api/vdi/pools", |s, r| match r {
@@ -662,7 +747,10 @@ impl State {
 
     fn new_detail(&mut self, key: String) {
         if self.detail.key != key {
-            self.detail = Detail { key, ..Detail::default() };
+            self.detail = Detail {
+                key,
+                ..Detail::default()
+            };
         }
     }
 
@@ -720,7 +808,13 @@ impl State {
 
     pub fn notify(&mut self, tone: Tone, title: impl Into<String>, detail: impl Into<String>) {
         let id = self.id();
-        self.notices.push(Notice { id, tone, title: title.into(), detail: detail.into(), born: Instant::now() });
+        self.notices.push(Notice {
+            id,
+            tone,
+            title: title.into(),
+            detail: detail.into(),
+            born: Instant::now(),
+        });
         if self.notices.len() > 5 {
             self.notices.remove(0);
         }
@@ -744,10 +838,10 @@ impl State {
             return;
         }
         let (run, values, id) = (f.run.clone(), f.values(), f.id);
-        if let Err(e) = run(self, &values) {
-            if let Some(f) = self.form.as_mut().filter(|f| f.id == id) {
-                f.error = Some(e);
-            }
+        if let Err(e) = run(self, &values)
+            && let Some(f) = self.form.as_mut().filter(|f| f.id == id)
+        {
+            f.error = Some(e);
         }
     }
 
@@ -764,7 +858,11 @@ impl State {
                 };
                 self.vm(k).map(|v| (v.clone(), kind)).into_iter().collect()
             }
-            Screen::Ct(k) if self.vm_tab == 1 => self.ct(k).map(|c| (c.as_guest(), Kind::Terminal)).into_iter().collect(),
+            Screen::Ct(k) if self.vm_tab == 1 => self
+                .ct(k)
+                .map(|c| (c.as_guest(), Kind::Terminal))
+                .into_iter()
+                .collect(),
             Screen::Multiview => self
                 .fleet
                 .vms
@@ -780,14 +878,27 @@ impl State {
     /// Opens the consoles that the page shows and closes the others.
     fn keep_consoles(&mut self) {
         let wanted = self.wanted_consoles();
-        self.consoles.retain(|c| wanted.iter().any(|(v, kind)| v.key() == c.vm.key() && *kind == c.kind));
-        self.focused_console = self.focused_console.filter(|id| self.consoles.iter().any(|c| c.id == *id));
+        self.consoles.retain(|c| {
+            wanted
+                .iter()
+                .any(|(v, kind)| v.key() == c.vm.key() && *kind == c.kind)
+        });
+        self.focused_console = self
+            .focused_console
+            .filter(|id| self.consoles.iter().any(|c| c.id == *id));
         if self.consoles.is_empty() {
             self.full_screen = false;
         }
         for (vm, kind) in wanted {
-            let open = self.consoles.iter().any(|c| c.vm.key() == vm.key() && c.kind == kind);
-            let can = if kind == Kind::Display { vm.capabilities.vnc } else { vm.capabilities.tty };
+            let open = self
+                .consoles
+                .iter()
+                .any(|c| c.vm.key() == vm.key() && c.kind == kind);
+            let can = if kind == Kind::Display {
+                vm.capabilities.vnc
+            } else {
+                vm.capabilities.tty
+            };
             if !open && can && vm.running {
                 self.open_console(vm, kind);
             }
@@ -887,7 +998,9 @@ impl State {
 
 /// A Kubernetes quantity such as `4Gi` in bytes, for sorting.
 pub fn quantity(s: &str) -> f64 {
-    let split = s.find(|c: char| !c.is_ascii_digit() && c != '.').unwrap_or(s.len());
+    let split = s
+        .find(|c: char| !c.is_ascii_digit() && c != '.')
+        .unwrap_or(s.len());
     let n: f64 = s[..split].parse().unwrap_or(0.0);
     let scale = match s[split..].trim() {
         "Ki" => 1024f64,
@@ -917,7 +1030,10 @@ mod tests {
     #[test]
     fn a_guest_that_is_gone_leaves_the_selection() {
         let mut s = State::new(None, Config::default());
-        let vm = |n: &str| Vm { name: n.into(), ..Vm::default() };
+        let vm = |n: &str| Vm {
+            name: n.into(),
+            ..Vm::default()
+        };
         s.fleet.vms = vec![vm("a"), vm("b")];
         s.vm_table.select(vm("a").key());
         s.arrange();

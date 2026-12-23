@@ -136,7 +136,9 @@ impl Console {
     /// Runs `f` with a function that sends key symbols to the guest's display.
     pub fn keys<T>(&mut self, f: impl FnOnce(&mut Keyboard, &mut dyn FnMut(u32, bool)) -> T) -> T {
         let mut bytes = Vec::new();
-        let result = f(&mut self.keyboard, &mut |sym, down| bytes.extend(vnc::key(sym, down)));
+        let result = f(&mut self.keyboard, &mut |sym, down| {
+            bytes.extend(vnc::key(sym, down))
+        });
         if !bytes.is_empty() {
             self.send(bytes);
         }
@@ -156,23 +158,41 @@ impl Console {
     pub fn placement(&self) -> Placement {
         let ((w, h), (aw, ah)) = (self.screen, self.area);
         if w <= 0.0 || h <= 0.0 || aw <= 0.0 || ah <= 0.0 {
-            return Placement { scale: 1.0, x: 0.0, y: 0.0 };
+            return Placement {
+                scale: 1.0,
+                x: 0.0,
+                y: 0.0,
+            };
         }
-        let base = if self.actual_size { 1.0 } else { (aw / w).min(ah / h) };
+        let base = if self.actual_size {
+            1.0
+        } else {
+            (aw / w).min(ah / h)
+        };
         let scale = base * self.zoom;
         // A screen smaller than the area stays in the middle. A larger one moves, but never past its edge.
         let axis = |screen: f32, area: f32, pan: f32| {
             let spare = area - screen * scale;
-            if spare >= 0.0 { spare / 2.0 } else { (spare / 2.0 + pan).clamp(spare, 0.0) }
+            if spare >= 0.0 {
+                spare / 2.0
+            } else {
+                (spare / 2.0 + pan).clamp(spare, 0.0)
+            }
         };
-        Placement { scale, x: axis(w, aw, self.pan.0), y: axis(h, ah, self.pan.1) }
+        Placement {
+            scale,
+            x: axis(w, aw, self.pan.0),
+            y: axis(h, ah, self.pan.1),
+        }
     }
 
     /// The guest's pixel under a point in the area. Points outside the screen
     /// give the nearest edge, so a drag that leaves the window still works.
     fn guest_point(&self, x: f32, y: f32) -> (u16, u16) {
         let p = self.placement();
-        let at = |v: f32, from: f32, size: f32| ((v - from) / p.scale).floor().clamp(0.0, (size - 1.0).max(0.0)) as u16;
+        let at = |v: f32, from: f32, size: f32| {
+            ((v - from) / p.scale).floor().clamp(0.0, (size - 1.0).max(0.0)) as u16
+        };
         (at(x, p.x, self.screen.0), at(y, p.y, self.screen.1))
     }
 
@@ -189,7 +209,11 @@ impl Console {
         self.keyboard.pointer_used();
         self.at = self.guest_point(x, y);
         let bit = button_bit(button);
-        self.buttons = if down { self.buttons | bit } else { self.buttons & !bit };
+        self.buttons = if down {
+            self.buttons | bit
+        } else {
+            self.buttons & !bit
+        };
         self.send(vnc::pointer(self.buttons, self.at.0, self.at.1));
     }
 
@@ -234,8 +258,12 @@ impl Console {
         let (gx, gy) = ((x - before.x) / before.scale, (y - before.y) / before.scale);
         self.zoom = (self.zoom * factor).clamp(1.0, 8.0);
         let scale = self.placement().scale;
-        let pan = |at: f32, guest: f32, screen: f32, area: f32| at - guest * scale - (area - screen * scale) / 2.0;
-        self.pan = (pan(x, gx, self.screen.0, self.area.0), pan(y, gy, self.screen.1, self.area.1));
+        let pan =
+            |at: f32, guest: f32, screen: f32, area: f32| at - guest * scale - (area - screen * scale) / 2.0;
+        self.pan = (
+            pan(x, gx, self.screen.0, self.area.0),
+            pan(y, gy, self.screen.1, self.area.1),
+        );
         self.settle();
     }
 
@@ -246,7 +274,10 @@ impl Console {
             let spare = area - screen * p.scale;
             if spare >= 0.0 { 0.0 } else { at - spare / 2.0 }
         };
-        self.pan = (keep(p.x, self.screen.0, self.area.0), keep(p.y, self.screen.1, self.area.1));
+        self.pan = (
+            keep(p.x, self.screen.0, self.area.0),
+            keep(p.y, self.screen.1, self.area.1),
+        );
     }
 
     /// Moves a zoomed screen when the pointer is near the edge of the area.
@@ -283,7 +314,7 @@ impl Console {
 
     /// Sends what a person typed to a terminal, and shows the newest line.
     pub fn type_bytes(&mut self, bytes: Vec<u8>) {
-        self.term.to_bottom();
+        self.term.show_newest();
         self.term.clear_selection();
         self.send(bytes);
     }
@@ -296,7 +327,10 @@ impl Console {
 
     pub fn ask_for_size(&self) {
         let rfb = self.feed.rfb.lock().unwrap_or_else(|e| e.into_inner());
-        let (w, h) = (self.area.0.clamp(320.0, 7680.0) as u16, self.area.1.clamp(200.0, 4320.0) as u16);
+        let (w, h) = (
+            self.area.0.clamp(320.0, 7680.0) as u16,
+            self.area.1.clamp(200.0, 4320.0) as u16,
+        );
         self.send(rfb.set_size(w, h));
     }
 }
@@ -323,11 +357,22 @@ mod tests {
     #[test]
     fn a_click_lands_on_the_right_pixel_beside_the_letterbox() {
         let (mut c, rx) = console();
-        assert_eq!(c.placement(), Placement { scale: 1.0, x: 400.0, y: 0.0 });
+        assert_eq!(
+            c.placement(),
+            Placement {
+                scale: 1.0,
+                x: 400.0,
+                y: 0.0
+            }
+        );
         c.button(PointerButton::Primary, true, 410.0, 20.0);
         assert_eq!(sent(&rx), vnc::pointer(1, 10, 20));
         c.button(PointerButton::Primary, false, 5000.0, -50.0);
-        assert_eq!(sent(&rx), vnc::pointer(0, 799, 0), "a release outside still arrives");
+        assert_eq!(
+            sent(&rx),
+            vnc::pointer(0, 799, 0),
+            "a release outside still arrives"
+        );
     }
 
     #[test]
@@ -339,7 +384,14 @@ mod tests {
         assert_eq!(c.guest_point(200.0, 150.0), before);
         assert_eq!(c.placement().scale, 2.0);
         c.zoom_at(0.01, 0.0, 0.0);
-        assert_eq!(c.placement(), Placement { scale: 1.0, x: 0.0, y: 0.0 });
+        assert_eq!(
+            c.placement(),
+            Placement {
+                scale: 1.0,
+                x: 0.0,
+                y: 0.0
+            }
+        );
         assert!(sent(&rx).is_empty());
     }
 
@@ -351,7 +403,11 @@ mod tests {
         (0..500).for_each(|_| c.pointer_move(799.0, 599.0));
         let p = c.placement();
         assert_eq!((p.x, p.y), (800.0 - 2400.0, 600.0 - 1800.0));
-        assert_eq!(c.guest_point(799.9, 599.9), (799, 599), "the far corner can be reached");
+        assert_eq!(
+            c.guest_point(799.9, 599.9),
+            (799, 599),
+            "the far corner can be reached"
+        );
     }
 
     #[test]
@@ -373,7 +429,10 @@ mod tests {
         c.button(PointerButton::Secondary, true, 500.0, 50.0);
         c.release();
         c.release();
-        assert_eq!(sent(&rx), [vnc::pointer(4, 100, 50), vnc::pointer(0, 100, 50)].concat());
+        assert_eq!(
+            sent(&rx),
+            [vnc::pointer(4, 100, 50), vnc::pointer(0, 100, 50)].concat()
+        );
     }
 
     #[test]

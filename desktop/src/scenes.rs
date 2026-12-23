@@ -22,6 +22,7 @@ fn page(s: &mut State, screen: Screen) {
     s.go(screen);
 }
 
+#[allow(clippy::type_complexity)] // This is the type that `AppSpec::scenes` takes.
 pub const ALL: &[(&str, fn(&mut State))] = &[
     ("connect", |_| {}),
     ("overview", open),

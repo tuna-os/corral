@@ -59,12 +59,20 @@ pub fn normalize_server(input: &str) -> std::result::Result<String, String> {
     if s.is_empty() {
         return Err("Enter the address of a Corral server.".into());
     }
-    let s = if s.contains("://") { s.to_string() } else { format!("http://{s}") };
+    let s = if s.contains("://") {
+        s.to_string()
+    } else {
+        format!("http://{s}")
+    };
     let Some(host) = s.strip_prefix("http://").or_else(|| s.strip_prefix("https://")) else {
         return Err("The address must start with http:// or https://.".into());
     };
     let host = host.trim_end_matches('/');
-    if host.is_empty() || host.contains(char::is_whitespace) || host.contains('@') || host.contains(['?', '#']) {
+    if host.is_empty()
+        || host.contains(char::is_whitespace)
+        || host.contains('@')
+        || host.contains(['?', '#'])
+    {
         return Err("That is not a server address.".into());
     }
     Ok(s.trim_end_matches('/').to_string())
@@ -72,19 +80,32 @@ pub fn normalize_server(input: &str) -> std::result::Result<String, String> {
 
 /// True if a token sent to this server can be read on the way.
 pub fn is_exposed(base: &str) -> bool {
-    let Some(rest) = base.strip_prefix("http://") else { return false };
+    let Some(rest) = base.strip_prefix("http://") else {
+        return false;
+    };
     let authority = rest.split('/').next().unwrap_or("");
     let host = match authority.strip_prefix('[') {
         Some(v6) => v6.split(']').next().unwrap_or(""),
         None => authority.split(':').next().unwrap_or(""),
     };
-    !(host == "localhost" || host == "::1" || host.parse::<std::net::Ipv4Addr>().is_ok_and(|ip| ip.is_loopback()))
+    !(host == "localhost"
+        || host == "::1"
+        || host
+            .parse::<std::net::Ipv4Addr>()
+            .is_ok_and(|ip| ip.is_loopback()))
 }
 
 /// `/api/vms/{namespace}/{name}{suffix}`, with the guest's context and peer.
 pub fn vm_path(vm: &Vm, suffix: &str) -> String {
-    let ns = if vm.namespace.is_empty() { "-" } else { &vm.namespace };
-    with_context(&format!("/api/vms/{}/{}{suffix}", escape(ns), escape(&vm.name)), vm)
+    let ns = if vm.namespace.is_empty() {
+        "-"
+    } else {
+        &vm.namespace
+    };
+    with_context(
+        &format!("/api/vms/{}/{}{suffix}", escape(ns), escape(&vm.name)),
+        vm,
+    )
 }
 
 fn with_context(path: &str, vm: &Vm) -> String {
@@ -99,16 +120,28 @@ pub fn join_query(path: &str, query: &[String]) -> String {
     if query.is_empty() {
         return path.to_string();
     }
-    format!("{path}{}{}", if path.contains('?') { '&' } else { '?' }, query.join("&"))
+    format!(
+        "{path}{}{}",
+        if path.contains('?') { '&' } else { '?' },
+        query.join("&")
+    )
 }
 
 pub fn ct_path(ct: &Ct, suffix: &str) -> String {
-    let ns = if ct.namespace.is_empty() { "-" } else { &ct.namespace };
+    let ns = if ct.namespace.is_empty() {
+        "-"
+    } else {
+        &ct.namespace
+    };
     format!("/api/cts/{}/{}{suffix}", escape(ns), escape(&ct.name))
 }
 
 pub fn console_path(kind: &str, vm: &Vm) -> String {
-    let ns = if vm.namespace.is_empty() { "-" } else { &vm.namespace };
+    let ns = if vm.namespace.is_empty() {
+        "-"
+    } else {
+        &vm.namespace
+    };
     with_context(&format!("/api/{kind}/{}/{}", escape(ns), escape(&vm.name)), vm)
 }
 
@@ -127,7 +160,10 @@ fn error_from(status: u16, body: &str) -> ApiError {
 }
 
 fn unreachable(e: impl std::fmt::Display) -> ApiError {
-    ApiError { message: format!("Cannot reach the server: {e}"), status: 0 }
+    ApiError {
+        message: format!("Cannot reach the server: {e}"),
+        status: 0,
+    }
 }
 
 impl Client {
@@ -167,14 +203,22 @@ impl Client {
         }
         let answer = match body {
             Some(v) => {
-                let req = req.header("Content-Type", "application/json").body(v.to_string()).map_err(unreachable)?;
+                let req = req
+                    .header("Content-Type", "application/json")
+                    .body(v.to_string())
+                    .map_err(unreachable)?;
                 agent.run(req)
             }
             None => agent.run(req.body(()).map_err(unreachable)?),
         };
         let mut answer = answer.map_err(unreachable)?;
         let status = answer.status().as_u16();
-        let text = answer.body_mut().with_config().limit(64 << 20).read_to_string().map_err(unreachable)?;
+        let text = answer
+            .body_mut()
+            .with_config()
+            .limit(64 << 20)
+            .read_to_string()
+            .map_err(unreachable)?;
         if !(200..300).contains(&status) {
             return Err(error_from(status, &text));
         }
@@ -206,7 +250,10 @@ impl Client {
             let text = answer.body_mut().read_to_string().unwrap_or_default();
             return Err(error_from(status, &text));
         }
-        let local = |e: std::io::Error| ApiError { message: format!("Cannot write {}: {e}", to.display()), status: 0 };
+        let local = |e: std::io::Error| ApiError {
+            message: format!("Cannot write {}: {e}", to.display()),
+            status: 0,
+        };
         let mut part = to.as_os_str().to_owned();
         part.push(".part");
         let part = std::path::PathBuf::from(part);
@@ -221,7 +268,10 @@ impl Client {
 
     /// Streams a file to the upload endpoint, which reads the raw body.
     pub fn upload(&self, path: &str, from: &std::path::Path) -> Result<Value> {
-        let local = |e: std::io::Error| ApiError { message: format!("Cannot read {}: {e}", from.display()), status: 0 };
+        let local = |e: std::io::Error| ApiError {
+            message: format!("Cannot read {}: {e}", from.display()),
+            status: 0,
+        };
         let file = std::fs::File::open(from).map_err(local)?;
         let size = file.metadata().map_err(local)?.len();
         let mut req = self
@@ -232,7 +282,9 @@ impl Client {
         if let Some(t) = &self.token {
             req = req.header("Authorization", format!("Bearer {t}"));
         }
-        let mut answer = req.send(ureq::SendBody::from_owned_reader(file.take(size))).map_err(unreachable)?;
+        let mut answer = req
+            .send(ureq::SendBody::from_owned_reader(file.take(size)))
+            .map_err(unreachable)?;
         let status = answer.status().as_u16();
         let text = answer.body_mut().read_to_string().map_err(unreachable)?;
         if !(200..300).contains(&status) {
@@ -256,8 +308,14 @@ mod tests {
 
     #[test]
     fn an_address_gets_a_scheme() {
-        assert_eq!(normalize_server(" localhost:8006/ ").unwrap(), "http://localhost:8006");
-        assert_eq!(normalize_server("https://corral.example").unwrap(), "https://corral.example");
+        assert_eq!(
+            normalize_server(" localhost:8006/ ").unwrap(),
+            "http://localhost:8006"
+        );
+        assert_eq!(
+            normalize_server("https://corral.example").unwrap(),
+            "https://corral.example"
+        );
         for bad in ["", "ftp://x", "http://", "http://a b", "http://user:pw@host"] {
             assert!(normalize_server(bad).is_err(), "{bad}");
         }
@@ -275,7 +333,11 @@ mod tests {
 
     #[test]
     fn a_guest_path_escapes_each_part() {
-        let vm = Vm { name: "a/b".into(), context: "c d".into(), ..Vm::default() };
+        let vm = Vm {
+            name: "a/b".into(),
+            context: "c d".into(),
+            ..Vm::default()
+        };
         assert_eq!(vm_path(&vm, "/start"), "/api/vms/-/a%2Fb/start?context=c%20d");
         assert_eq!(console_path("vnc", &vm), "/api/vnc/-/a%2Fb?context=c%20d");
     }

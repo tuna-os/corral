@@ -34,7 +34,10 @@ fn at_least(n: u16, least: u16) -> NonZeroU16 {
 
 impl Default for Term {
     fn default() -> Self {
-        Self { parser: vt100::Parser::new(at_least(24, 1), at_least(80, 1), HISTORY), selection: None }
+        Self {
+            parser: vt100::Parser::new(at_least(24, 1), at_least(80, 1), HISTORY),
+            selection: None,
+        }
     }
 }
 
@@ -78,7 +81,7 @@ impl Term {
         }
     }
 
-    pub fn to_bottom(&mut self) {
+    pub fn show_newest(&mut self) {
         let back = self.screen().scrollback() as i32;
         self.scroll(-back);
     }
@@ -104,16 +107,19 @@ impl Term {
     /// The word around a cell, for a double-click.
     pub fn select_word(&mut self, row: u16, col: u16) {
         let is_word = |c: u16| {
-            self.screen().cell(row, c).is_some_and(|cell| {
-                cell.has_contents() && !cell.contents().contains(char::is_whitespace)
-            })
+            self.screen()
+                .cell(row, c)
+                .is_some_and(|cell| cell.has_contents() && !cell.contents().contains(char::is_whitespace))
         };
         if !is_word(col) {
             self.selection = None;
             return;
         }
         let start = (0..=col).rev().take_while(|c| is_word(*c)).last().unwrap_or(col);
-        let end = (col..self.size().1).take_while(|c| is_word(*c)).last().unwrap_or(col);
+        let end = (col..self.size().1)
+            .take_while(|c| is_word(*c))
+            .last()
+            .unwrap_or(col);
         self.selection = Some(((row, start), (row, end)));
     }
 
@@ -144,14 +150,18 @@ impl Term {
         let sel = self.ordered();
         (0..rows)
             .map(|r| {
-                let mut row = Row { text: String::new(), runs: Vec::new() };
+                let mut row = Row {
+                    text: String::new(),
+                    runs: Vec::new(),
+                };
                 for c in 0..cols {
                     let Some(cell) = screen.cell(r, c) else { continue };
                     if cell.is_wide_continuation() {
                         continue;
                     }
                     let from = row.text.len();
-                    row.text.push_str(if cell.has_contents() { cell.contents() } else { " " });
+                    row.text
+                        .push_str(if cell.has_contents() { cell.contents() } else { " " });
                     let run = Run {
                         range: from..row.text.len(),
                         fg: cell.fgcolor(),
@@ -161,7 +171,14 @@ impl Term {
                         selected: sel.is_some_and(|(a, b)| (r, c) >= a && (r, c) <= b),
                     };
                     match row.runs.last_mut() {
-                        Some(last) if { Run { range: run.range.clone(), ..last.clone() } == run } => {
+                        Some(last)
+                            if {
+                                Run {
+                                    range: run.range.clone(),
+                                    ..last.clone()
+                                } == run
+                            } =>
+                        {
                             last.range.end = run.range.end
                         }
                         _ => row.runs.push(run),
@@ -225,7 +242,7 @@ mod tests {
         assert_eq!(t.selected_text().unwrap(), "line");
         t.scroll(99_999);
         assert_eq!(t.selected_text(), None, "the selected row left the screen");
-        t.to_bottom();
+        t.show_newest();
         assert_eq!(t.screen().scrollback(), 0);
     }
 

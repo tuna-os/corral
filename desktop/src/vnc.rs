@@ -37,7 +37,12 @@ impl Screen {
             let n = w.min(self.w) * 4;
             rgba[y * w * 4..][..n].copy_from_slice(&self.rgba[y * self.w * 4..][..n]);
         }
-        *self = Self { w, h, rgba, dirty: vec![[0, 0, w as u32, h as u32]] };
+        *self = Self {
+            w,
+            h,
+            rgba,
+            dirty: vec![[0, 0, w as u32, h as u32]],
+        };
         Ok(())
     }
 
@@ -56,7 +61,10 @@ impl Screen {
 
     fn fill(&mut self, r: Rect, c: [u8; 3]) {
         for y in r.y..r.y + r.h {
-            for px in self.rgba[(y * self.w + r.x) * 4..][..r.w * 4].chunks_exact_mut(4) {
+            for px in self.rgba[(y * self.w + r.x) * 4..][..r.w * 4]
+                .as_chunks_mut::<4>()
+                .0
+            {
                 px[..3].copy_from_slice(&c);
             }
         }
@@ -171,7 +179,9 @@ impl Rfb {
                 }
                 let kinds = &need!(self.peek(1 + n))[1..];
                 if !kinds.contains(&1) {
-                    return Err("The guest's display asks for a password, which this client does not support.".into());
+                    return Err(
+                        "The guest's display asks for a password, which this client does not support.".into(),
+                    );
                 }
                 self.at += 1 + n;
                 out.push(1);
@@ -187,7 +197,11 @@ impl Rfb {
             }
             Stage::Init => {
                 let head = need!(self.peek(24));
-                let (w, h, n) = (be16(head) as usize, be16(&head[2..]) as usize, be32(&head[20..]) as usize);
+                let (w, h, n) = (
+                    be16(head) as usize,
+                    be16(&head[2..]) as usize,
+                    be32(&head[20..]) as usize,
+                );
                 if n > MAX_TEXT {
                     return Err("The guest's display sent a bad name.".into());
                 }
@@ -195,7 +209,9 @@ impl Rfb {
                 self.at += 24 + n;
                 self.screen.resize(w, h)?;
                 // SetPixelFormat: 32 bits, little-endian, bytes in the order R G B x.
-                out.extend_from_slice(&[0, 0, 0, 0, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 0, 8, 16, 0, 0, 0]);
+                out.extend_from_slice(&[
+                    0, 0, 0, 0, 32, 24, 0, 1, 0, 255, 0, 255, 0, 255, 0, 8, 16, 0, 0, 0,
+                ]);
                 let encodings = [ZRLE, COPY_RECT, RAW, DESKTOP_SIZE, EXTENDED_DESKTOP_SIZE];
                 out.extend_from_slice(&[2, 0, 0, encodings.len() as u8]);
                 for e in encodings {
@@ -243,7 +259,10 @@ impl Rfb {
     fn refusal(&mut self, skip: usize) -> Step<()> {
         let n = be32(&need!(self.peek(skip + 4))[skip..]) as usize;
         let text = need!(self.peek(skip + 4 + n.min(4096)));
-        Err(format!("The guest's display refused: {}", String::from_utf8_lossy(&text[skip + 4..])))
+        Err(format!(
+            "The guest's display refused: {}",
+            String::from_utf8_lossy(&text[skip + 4..])
+        ))
     }
 
     fn request(&self, incremental: bool, out: &mut Vec<u8>) {
@@ -295,7 +314,7 @@ impl Rfb {
                     let to = ((r.y + y) * self.screen.w + r.x) * 4;
                     let dst = &mut self.screen.rgba[to..][..r.w * 4];
                     dst.copy_from_slice(src);
-                    dst.chunks_exact_mut(4).for_each(|p| p[3] = 255);
+                    dst.as_chunks_mut::<4>().0.iter_mut().for_each(|p| p[3] = 255);
                 }
                 self.at += 12 + n;
             }
@@ -308,10 +327,16 @@ impl Rfb {
                 let stride = self.screen.w * 4;
                 let mut row = |y: usize| {
                     let from = (sy + y) * stride + sx * 4;
-                    self.screen.rgba.copy_within(from..from + r.w * 4, (r.y + y) * stride + r.x * 4);
+                    self.screen
+                        .rgba
+                        .copy_within(from..from + r.w * 4, (r.y + y) * stride + r.x * 4);
                 };
                 // The areas can overlap: copy the far rows first when moving down.
-                if sy < r.y { (0..r.h).rev().for_each(&mut row) } else { (0..r.h).for_each(&mut row) }
+                if sy < r.y {
+                    (0..r.h).rev().for_each(&mut row)
+                } else {
+                    (0..r.h).for_each(&mut row)
+                }
                 self.at += 16;
             }
             ZRLE => {
@@ -327,7 +352,11 @@ impl Rfb {
                 zrle(&mut self.screen, r, &tiles)?;
                 self.at += 16 + n;
             }
-            e => return Err(format!("The guest's display used an unknown picture format ({e}).")),
+            e => {
+                return Err(format!(
+                    "The guest's display used an unknown picture format ({e})."
+                ));
+            }
         }
         self.screen.mark(r);
         Ok(Some(()))
@@ -372,7 +401,9 @@ fn inflate(z: &mut Decompress, src: &[u8], limit: usize) -> Result<Vec<u8>, Stri
             out.reserve(out.len().max(4096));
         }
         let before = out.len();
-        let status = z.decompress_vec(&src[used..], &mut out, FlushDecompress::Sync).map_err(|_| bad())?;
+        let status = z
+            .decompress_vec(&src[used..], &mut out, FlushDecompress::Sync)
+            .map_err(|_| bad())?;
         if out.len() > limit {
             return Err(bad());
         }
@@ -390,7 +421,10 @@ struct Tiles<'a>(&'a [u8]);
 
 impl Tiles<'_> {
     fn byte(&mut self) -> Result<u8, String> {
-        let (&b, rest) = self.0.split_first().ok_or("The guest's display sent a short picture.")?;
+        let (&b, rest) = self
+            .0
+            .split_first()
+            .ok_or("The guest's display sent a short picture.")?;
         self.0 = rest;
         Ok(b)
     }
@@ -418,7 +452,16 @@ fn zrle(s: &mut Screen, r: Rect, data: &[u8]) -> Result<(), String> {
     let mut t = Tiles(data);
     for ty in (0..r.h).step_by(64) {
         for tx in (0..r.w).step_by(64) {
-            tile(s, Rect { x: r.x + tx, y: r.y + ty, w: (r.w - tx).min(64), h: (r.h - ty).min(64) }, &mut t)?;
+            tile(
+                s,
+                Rect {
+                    x: r.x + tx,
+                    y: r.y + ty,
+                    w: (r.w - tx).min(64),
+                    h: (r.h - ty).min(64),
+                },
+                &mut t,
+            )?;
         }
     }
     Ok(())
@@ -455,7 +498,9 @@ fn tile(s: &mut Screen, r: Rect, t: &mut Tiles) -> Result<(), String> {
                     }
                     left -= bits;
                     let i = (byte >> left) as usize & ((1 << bits) - 1);
-                    let c = palette.get(i).ok_or("The guest's display used an unknown colour.")?;
+                    let c = palette
+                        .get(i)
+                        .ok_or("The guest's display used an unknown colour.")?;
                     s.put(r.x + x, r.y + y, *c);
                 }
             }
@@ -468,7 +513,9 @@ fn tile(s: &mut Screen, r: Rect, t: &mut Tiles) -> Result<(), String> {
                     (t.colour()?, t.run()?)
                 } else {
                     let b = t.byte()?;
-                    let c = palette.get(b as usize & 0x7f).ok_or("The guest's display used an unknown colour.")?;
+                    let c = palette
+                        .get(b as usize & 0x7f)
+                        .ok_or("The guest's display used an unknown colour.")?;
                     (*c, if b & 0x80 != 0 { t.run()? } else { 1 })
                 };
                 if i + n > size {
@@ -536,7 +583,10 @@ mod tests {
         assert!(r.ready());
         assert_eq!((r.screen.w, r.screen.h, r.name.as_str()), (8, 4, "vm"));
         assert!(out.starts_with(b"RFB 003.008\n\x01\x01"));
-        assert!(out.ends_with(&[3, 0, 0, 0, 0, 0, 0, 8, 0, 4]), "asks for the whole picture");
+        assert!(
+            out.ends_with(&[3, 0, 0, 0, 0, 0, 0, 8, 0, 4]),
+            "asks for the whole picture"
+        );
     }
 
     #[test]
@@ -546,13 +596,19 @@ mod tests {
         assert!(r.feed(&[1, 2]).unwrap_err().contains("password"));
         let mut r = Rfb::default();
         r.feed(b"RFB 003.008\n").unwrap();
-        assert!(r.feed(&[0, 0, 0, 0, 4, b'b', b'u', b's', b'y']).unwrap_err().ends_with("busy"));
+        assert!(
+            r.feed(&[0, 0, 0, 0, 4, b'b', b'u', b's', b'y'])
+                .unwrap_err()
+                .ends_with("busy")
+        );
     }
 
     #[test]
     fn raw_then_copy() {
         let mut r = open(4, 4);
-        let out = r.feed(&update(0, 0, 2, 1, RAW, &[1, 2, 3, 0, 4, 5, 6, 0])).unwrap();
+        let out = r
+            .feed(&update(0, 0, 2, 1, RAW, &[1, 2, 3, 0, 4, 5, 6, 0]))
+            .unwrap();
         assert_eq!(at(&r, 1, 0), [4, 5, 6, 255]);
         assert_eq!(out, [3, 1, 0, 0, 0, 0, 0, 4, 0, 4], "asks for the next change");
         r.feed(&update(1, 2, 2, 1, COPY_RECT, &[0, 0, 0, 0])).unwrap();
@@ -562,7 +618,8 @@ mod tests {
     #[test]
     fn a_copy_down_over_itself_keeps_the_source() {
         let mut r = open(1, 3);
-        r.feed(&update(0, 0, 1, 3, RAW, &[1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0])).unwrap();
+        r.feed(&update(0, 0, 1, 3, RAW, &[1, 0, 0, 0, 2, 0, 0, 0, 3, 0, 0, 0]))
+            .unwrap();
         r.feed(&update(0, 1, 1, 2, COPY_RECT, &[0, 0, 0, 0])).unwrap();
         assert_eq!([at(&r, 0, 0)[0], at(&r, 0, 1)[0], at(&r, 0, 2)[0]], [1, 1, 2]);
     }
@@ -573,13 +630,17 @@ mod tests {
         let mut z = Compress::new(Compression::default(), true);
         // A solid 64 × 2 tile, then a raw 2 × 2 tile.
         let tiles = [&[1, 9, 8, 7][..], &[0, 1, 1, 1, 2, 2, 2, 3, 3, 3, 4, 4, 4]].concat();
-        r.feed(&update(0, 0, 66, 2, ZRLE, &packed(&mut z, &tiles))).unwrap();
+        r.feed(&update(0, 0, 66, 2, ZRLE, &packed(&mut z, &tiles)))
+            .unwrap();
         assert_eq!(at(&r, 63, 1), [9, 8, 7, 255]);
         assert_eq!(at(&r, 65, 1), [4, 4, 4, 255]);
         // Two colours, one bit a pixel, each row on its own byte.
         let body = packed(&mut z, &[2, 0, 0, 0, 5, 5, 5, 0b0100_0000, 0b1000_0000]);
         r.feed(&update(0, 0, 2, 2, ZRLE, &body)).unwrap();
-        assert_eq!([at(&r, 0, 0)[0], at(&r, 1, 0)[0], at(&r, 0, 1)[0], at(&r, 1, 1)[0]], [0, 5, 5, 0]);
+        assert_eq!(
+            [at(&r, 0, 0)[0], at(&r, 1, 0)[0], at(&r, 0, 1)[0], at(&r, 1, 1)[0]],
+            [0, 5, 5, 0]
+        );
         // Plain runs: three of one colour, one of another.
         let body = packed(&mut z, &[128, 6, 6, 6, 2, 7, 7, 7, 0]);
         r.feed(&update(0, 0, 2, 2, ZRLE, &body)).unwrap();
@@ -606,7 +667,8 @@ mod tests {
             }
         }
         let mut z = Compress::new(Compression::fast(), true);
-        r.feed(&update(0, 0, w, h, ZRLE, &packed(&mut z, &tiles))).unwrap();
+        r.feed(&update(0, 0, w, h, ZRLE, &packed(&mut z, &tiles)))
+            .unwrap();
         for (x, y) in [(0, 0), (639, 479), (300, 200)] {
             assert_eq!(at(&r, x, y), [x as u8, y as u8, (x ^ y) as u8, 255]);
         }

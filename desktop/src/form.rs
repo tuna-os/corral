@@ -12,7 +12,10 @@ pub type Submit = Rc<dyn Fn(&mut State, &Values) -> Result<(), String>>;
 pub enum Input {
     Text(TextEdit),
     Area(TextEdit),
-    Choice { options: Vec<(String, String)>, at: String },
+    Choice {
+        options: Vec<(String, String)>,
+        at: String,
+    },
     Toggle(bool),
 }
 
@@ -43,7 +46,14 @@ pub struct Form {
 
 impl Field {
     fn new(key: &'static str, label: &str, input: Input) -> Self {
-        Self { key, label: label.into(), hint: String::new(), input, when: None, required: false }
+        Self {
+            key,
+            label: label.into(),
+            hint: String::new(),
+            input,
+            when: None,
+            required: false,
+        }
     }
 
     pub fn text(key: &'static str, label: &str, value: &str) -> Self {
@@ -67,7 +77,11 @@ impl Field {
     ) -> Self {
         let options: Vec<(String, String)> = options.into_iter().map(|(k, l)| (k.into(), l.into())).collect();
         let known = options.iter().any(|(k, _)| k == at);
-        let at = if known { at.into() } else { options.first().map(|o| o.0.clone()).unwrap_or_default() };
+        let at = if known {
+            at.into()
+        } else {
+            options.first().map(|o| o.0.clone()).unwrap_or_default()
+        };
         Self::new(key, label, Input::Choice { options, at })
     }
 
@@ -138,17 +152,26 @@ impl Form {
 
     pub fn shows(&self, field: &Field) -> bool {
         field.when.is_none_or(|(key, values)| {
-            self.fields.iter().find(|f| f.key == key).is_some_and(|f| self.shows(f) && values.contains(&f.value().as_str()))
+            self.fields
+                .iter()
+                .find(|f| f.key == key)
+                .is_some_and(|f| self.shows(f) && values.contains(&f.value().as_str()))
         })
     }
 
     /// The values of the fields that show. Hidden fields are left out.
     pub fn values(&self) -> Values {
-        self.fields.iter().filter(|f| self.shows(f)).map(|f| (f.key, f.value())).collect()
+        self.fields
+            .iter()
+            .filter(|f| self.shows(f))
+            .map(|f| (f.key, f.value()))
+            .collect()
     }
 
     pub fn confirmed(&self) -> bool {
-        self.confirm.as_ref().is_none_or(|(want, typed)| typed.text.trim() == want)
+        self.confirm
+            .as_ref()
+            .is_none_or(|(want, typed)| typed.text.trim() == want)
     }
 
     /// The first required field that is empty.
@@ -171,7 +194,10 @@ mod tests {
             .field(Field::text("url", "URL", "").when("source", &["b"]).required());
         assert_eq!(f.missing(), None);
         assert!(!f.values().contains_key("url"));
-        f.fields[0].input = Input::Choice { options: vec![], at: "b".into() };
+        f.fields[0].input = Input::Choice {
+            options: vec![],
+            at: "b".into(),
+        };
         assert_eq!(f.missing(), Some("URL"));
     }
 

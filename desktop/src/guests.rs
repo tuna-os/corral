@@ -81,12 +81,18 @@ impl Act {
     /// Actions that work on several guests at once.
     pub fn is_bulk(self) -> bool {
         use Act::*;
-        matches!(self, Start | Resume | Pause | Restart | Stop | Snapshot | Migrate | Tag | Pool | Delete)
+        matches!(
+            self,
+            Start | Resume | Pause | Restart | Stop | Snapshot | Migrate | Tag | Pool | Delete
+        )
     }
 
     /// A new group starts before this action in a menu.
     pub fn starts_group(self) -> bool {
-        matches!(self, Act::Start | Act::Snapshot | Act::Tag | Act::Template | Act::Delete)
+        matches!(
+            self,
+            Act::Start | Act::Snapshot | Act::Tag | Act::Template | Act::Delete
+        )
     }
 
     /// The action applies to this guest at all. Actions that do not are left out of menus.
@@ -120,9 +126,9 @@ impl Act {
         match self {
             Act::Console | Act::Terminal if !vm.running => Some("The guest is not running.".into()),
             Act::Migrate if !vm.ready => Some("The guest is not ready.".into()),
-            Act::Migrate if !vm.live_migratable => {
-                Some("This guest cannot move while it runs, for example because its disk is on one node.".into())
-            }
+            Act::Migrate if !vm.live_migratable => Some(
+                "This guest cannot move while it runs, for example because its disk is on one node.".into(),
+            ),
             Act::Snapshot if vm.is_kubevirt() && !s.caps.can_snapshot => {
                 Some("The cluster's storage does not support snapshots.".into())
             }
@@ -146,14 +152,24 @@ fn name_of(vms: &[Vm]) -> String {
 }
 
 fn number(v: &str, what: &str) -> Result<u32, String> {
-    v.parse().ok().filter(|n| *n > 0).ok_or(format!("{what} must be a whole number above zero."))
+    v.parse()
+        .ok()
+        .filter(|n| *n > 0)
+        .ok_or(format!("{what} must be a whole number above zero."))
 }
 
 /// A name that Kubernetes accepts.
 pub fn check_name(name: &str) -> Result<(), String> {
     let ok = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
-    if name.is_empty() || name.len() > 63 || !name.chars().all(ok) || name.starts_with('-') || name.ends_with('-') {
-        return Err("Use lowercase letters, digits and hyphens in the name, and no hyphen at either end.".into());
+    if name.is_empty()
+        || name.len() > 63
+        || !name.chars().all(ok)
+        || name.starts_with('-')
+        || name.ends_with('-')
+    {
+        return Err(
+            "Use lowercase letters, digits and hyphens in the name, and no hyphen at either end.".into(),
+        );
     }
     Ok(())
 }
@@ -178,7 +194,11 @@ impl State {
                 .iter()
                 .find_map(|v| act.blocked(self, v))
                 .unwrap_or("The action does not fit the guest's state.".into());
-            return self.notify(Tone::Info, format!("Cannot do this: {}", act.label().trim_end_matches('…')), why);
+            return self.notify(
+                Tone::Info,
+                format!("Cannot do this: {}", act.label().trim_end_matches('…')),
+                why,
+            );
         };
         match act {
             Act::Open => self.go(Screen::Vm(vm.key())),
@@ -190,10 +210,18 @@ impl State {
             Act::Pause => self.each("Pause", vms, "POST", "/pause"),
             Act::Snapshot => self.each("Snapshot", vms, "POST", "/snapshots"),
             // P2 and P5: these ask once.
-            Act::Stop => self.ask_each("Stop", "It shuts down, and people who use it are disconnected.", vms, "/stop"),
-            Act::Restart => {
-                self.ask_each("Restart", "People who use it are disconnected until it is back.", vms, "/restart")
-            }
+            Act::Stop => self.ask_each(
+                "Stop",
+                "It shuts down, and people who use it are disconnected.",
+                vms,
+                "/stop",
+            ),
+            Act::Restart => self.ask_each(
+                "Restart",
+                "People who use it are disconnected until it is back.",
+                vms,
+                "/restart",
+            ),
             Act::Delete => self.ask_delete(vms),
             Act::Migrate => self.ask_migrate(vms, ""),
             Act::Tag => self.ask_tag(vms),
@@ -204,18 +232,34 @@ impl State {
                     move |s, v| {
                         check_name(&v["target"])?;
                         let body = json!({"target": v["target"]});
-                        s.submit(format!("Clone {}", vm.name), "POST", vm_path(&vm, "/clone"), Some(body));
+                        s.submit(
+                            format!("Clone {}", vm.name),
+                            "POST",
+                            vm_path(&vm, "/clone"),
+                            Some(body),
+                        );
                         Ok(())
                     }
                 })
-                .field(Field::text("target", "Name of the new guest", &format!("{}-clone", vm.name)).required()),
+                .field(
+                    Field::text("target", "Name of the new guest", &format!("{}-clone", vm.name)).required(),
+                ),
             ),
             Act::Resize => self.ask_resize(vm),
             Act::Move => self.ask_move(vm, None),
             Act::Template => {
                 let on = !vm.is_template;
-                let what = if on { "Make a template of" } else { "Make a guest of" };
-                self.change(format!("{what} {}", vm.name), "POST", vm_path(&vm, "/template"), Some(json!({"on": on})));
+                let what = if on {
+                    "Make a template of"
+                } else {
+                    "Make a guest of"
+                };
+                self.change(
+                    format!("{what} {}", vm.name),
+                    "POST",
+                    vm_path(&vm, "/template"),
+                    Some(json!({"on": on})),
+                );
             }
             Act::Export => self.ask_export(vm),
             Act::Upgrade => self.ask(
@@ -223,12 +267,21 @@ impl State {
                     let vm = vm.clone();
                     move |s, v| {
                         let body = json!({"image": v["image"]});
-                        s.submit(format!("Upgrade {}", vm.name), "POST", vm_path(&vm, "/bootc/rebuild"), Some(body));
+                        s.submit(
+                            format!("Upgrade {}", vm.name),
+                            "POST",
+                            vm_path(&vm, "/bootc/rebuild"),
+                            Some(body),
+                        );
                         Ok(())
                     }
                 })
                 .text("The server builds a new disk from the image, and the guest restarts with it.")
-                .field(Field::text("image", "Bootable container image", "").hint("quay.io/fedora/fedora-bootc:45").required()),
+                .field(
+                    Field::text("image", "Bootable container image", "")
+                        .hint("quay.io/fedora/fedora-bootc:45")
+                        .required(),
+                ),
             ),
         }
     }
@@ -264,11 +317,17 @@ impl State {
                     .iter()
                     .filter_map(|(n, r)| r.as_ref().err().map(|e| format!("{n}: {e}")))
                     .collect();
-                let notes: Vec<&str> =
-                    results.iter().filter_map(|(_, r)| r.as_ref().ok()?.get("notice")?.as_str()).collect();
+                let notes: Vec<&str> = results
+                    .iter()
+                    .filter_map(|(_, r)| r.as_ref().ok()?.get("notice")?.as_str())
+                    .collect();
                 let total = results.len();
                 if failed.is_empty() {
-                    let who = if total == 1 { results[0].0.clone() } else { plural(total) };
+                    let who = if total == 1 {
+                        results[0].0.clone()
+                    } else {
+                        plural(total)
+                    };
                     s.notify(Tone::Good, format!("{verb} {who}: done"), notes.join("\n"));
                 } else {
                     let title = if total == 1 {
@@ -300,7 +359,11 @@ impl State {
     fn ask_delete(&mut self, vms: Vec<Vm>) {
         let libvirt = vms.iter().any(|v| v.backend == "libvirt");
         // One guest: type its name. Several: type how many, because one name would not say it all.
-        let word = if let [vm] = vms.as_slice() { vm.name.clone() } else { vms.len().to_string() };
+        let word = if let [vm] = vms.as_slice() {
+            vm.name.clone()
+        } else {
+            vms.len().to_string()
+        };
         let mut form = Form::new(format!("Delete {}?", name_of(&vms)), "Delete", {
             let vms = vms.clone();
             move |s, v| {
@@ -316,7 +379,9 @@ impl State {
                         (vm.name.clone(), path)
                     })
                     .collect();
-                if s.open_vm().is_some_and(|o| vms.iter().any(|v| v.key() == o.key())) {
+                if s.open_vm()
+                    .is_some_and(|o| vms.iter().any(|v| v.key() == o.key()))
+                {
                     s.go(Screen::Guests);
                 }
                 s.run_each("Delete", "DELETE", work, None);
@@ -347,7 +412,12 @@ impl State {
             move |s, v| {
                 let body = json!({"targetNode": v["node"]});
                 if let [vm] = vms.as_slice() {
-                    s.submit(format!("Migrate {}", vm.name), "POST", vm_path(vm, "/migrate"), Some(body));
+                    s.submit(
+                        format!("Migrate {}", vm.name),
+                        "POST",
+                        vm_path(vm, "/migrate"),
+                        Some(body),
+                    );
                 } else {
                     let work = vms
                         .iter()
@@ -372,9 +442,21 @@ impl State {
         let now = has.join(" ");
         let single = vms.len() == 1;
         let form = Form::new(format!("Tags of {}", name_of(&vms)), "Save", move |s, v| {
-            let want: Vec<String> = v["tags"].split([' ', ',']).filter(|t| !t.is_empty()).map(str::to_string).collect();
-            let mut work: Vec<(String, bool)> = want.iter().filter(|t| !has.contains(t)).map(|t| (t.clone(), true)).collect();
-            work.extend(has.iter().filter(|t| !want.contains(t)).map(|t| (t.clone(), false)));
+            let want: Vec<String> = v["tags"]
+                .split([' ', ','])
+                .filter(|t| !t.is_empty())
+                .map(str::to_string)
+                .collect();
+            let mut work: Vec<(String, bool)> = want
+                .iter()
+                .filter(|t| !has.contains(t))
+                .map(|t| (t.clone(), true))
+                .collect();
+            work.extend(
+                has.iter()
+                    .filter(|t| !want.contains(t))
+                    .map(|t| (t.clone(), false)),
+            );
             if work.is_empty() {
                 s.form = None;
                 return Ok(());
@@ -385,10 +467,11 @@ impl State {
                 move |c| {
                     for vm in &vms {
                         for (tag, on) in &work {
-                            c.call("POST", &vm_path(vm, "/tags"), Some(json!({"tag": tag, "on": on}))).map_err(|mut e| {
-                                e.message = format!("{}: {}", vm.name, e.message);
-                                e
-                            })?;
+                            c.call("POST", &vm_path(vm, "/tags"), Some(json!({"tag": tag, "on": on})))
+                                .map_err(|mut e| {
+                                    e.message = format!("{}: {}", vm.name, e.message);
+                                    e
+                                })?;
                         }
                     }
                     Ok(Value::Null)
@@ -402,29 +485,49 @@ impl State {
     }
 
     fn ask_pool(&mut self, vms: Vec<Vm>) {
-        let pools = self.fleet.folders.iter().map(|f| (f.path.clone(), f.path.clone()));
+        let pools = self
+            .fleet
+            .folders
+            .iter()
+            .map(|f| (f.path.clone(), f.path.clone()));
         let options: Vec<_> = pools.chain([(String::new(), "No pool".to_string())]).collect();
         self.ask(
-            Form::new(format!("Move {} to a pool", name_of(&vms)), "Move", move |s, v| {
-                s.to_pool(vms.clone(), &v["path"]);
-                Ok(())
-            })
+            Form::new(
+                format!("Move {} to a pool", name_of(&vms)),
+                "Move",
+                move |s, v| {
+                    s.move_to_pool(vms.clone(), &v["path"]);
+                    Ok(())
+                },
+            )
             .field(Field::choice("path", "Pool", options, "")),
         );
     }
 
     /// Puts guests in a pool, or takes them out of every pool.
-    pub fn to_pool(&mut self, vms: Vec<Vm>, path: &str) {
+    pub fn move_to_pool(&mut self, vms: Vec<Vm>, path: &str) {
         let path = path.to_string();
-        let title = format!("{} to {}", name_of(&vms), if path.is_empty() { "no pool" } else { &path });
+        let title = format!(
+            "{} to {}",
+            name_of(&vms),
+            if path.is_empty() { "no pool" } else { &path }
+        );
         self.submit_then(
             title,
             move |c| {
                 for vm in &vms {
                     if path.is_empty() {
-                        c.call("DELETE", &format!("/api/folders/members?ref={}", escape(&vm.id)), None)?;
+                        c.call(
+                            "DELETE",
+                            &format!("/api/folders/members?ref={}", escape(&vm.id)),
+                            None,
+                        )?;
                     } else {
-                        c.call("POST", "/api/folders/members", Some(json!({"path": path, "ref": vm.id})))?;
+                        c.call(
+                            "POST",
+                            "/api/folders/members",
+                            Some(json!({"path": path, "ref": vm.id})),
+                        )?;
                     }
                 }
                 Ok(Value::Null)
@@ -455,19 +558,33 @@ impl State {
                         s.form = None;
                         return Ok(());
                     }
-                    s.submit(format!("Resize {}", vm.name), "POST", vm_path(&vm, "/scale"), Some(body));
+                    s.submit(
+                        format!("Resize {}", vm.name),
+                        "POST",
+                        vm_path(&vm, "/scale"),
+                        Some(body),
+                    );
                     Ok(())
                 }
             })
             .text(text)
             .field(Field::text("cpu", "Processors", &vm.cpu.to_string()).required())
-            .field(Field::text("mem", "Memory", &vm.mem).hint("For example 4Gi").required()),
+            .field(
+                Field::text("mem", "Memory", &vm.mem)
+                    .hint("For example 4Gi")
+                    .required(),
+            ),
         );
     }
 
     fn ask_export(&mut self, vm: Vm) {
-        let dir = ["HOME", "USERPROFILE"].iter().find_map(|k| std::env::var(k).ok()).unwrap_or_default();
-        let to = std::path::Path::new(&dir).join("Downloads").join(format!("{}.qcow2", vm.name));
+        let dir = ["HOME", "USERPROFILE"]
+            .iter()
+            .find_map(|k| std::env::var(k).ok())
+            .unwrap_or_default();
+        let to = std::path::Path::new(&dir)
+            .join("Downloads")
+            .join(format!("{}.qcow2", vm.name));
         self.ask(
             Form::new(format!("Export {}", vm.name), "Export", {
                 let vm = vm.clone();
@@ -505,11 +622,17 @@ impl State {
                     Ok(d) => d.destinations,
                     Err(e) => return s.notify(Tone::Bad, "Cannot plan a move", e.message),
                 };
-                let options: Vec<(String, String)> =
-                    all.iter().filter(|d| d.can && d.backend != vm.backend).map(|d| (d.backend.clone(), d.backend.clone())).collect();
+                let options: Vec<(String, String)> = all
+                    .iter()
+                    .filter(|d| d.can && d.backend != vm.backend)
+                    .map(|d| (d.backend.clone(), d.backend.clone()))
+                    .collect();
                 if options.is_empty() {
-                    let why: Vec<String> =
-                        all.iter().filter(|d| !d.can).map(|d| format!("{}: {}", d.backend, d.reason)).collect();
+                    let why: Vec<String> = all
+                        .iter()
+                        .filter(|d| !d.can)
+                        .map(|d| format!("{}: {}", d.backend, d.reason))
+                        .collect();
                     return s.notify(Tone::Info, "There is no other backend to move to", why.join("\n"));
                 }
                 if let Some(to) = to {
@@ -517,10 +640,14 @@ impl State {
                 }
                 let next = vm.clone();
                 s.ask(
-                    Form::new(format!("Move {} to another backend", vm.name), "Show the plan", move |s, v| {
-                        s.plan_move(next.clone(), v["to"].clone());
-                        Ok(())
-                    })
+                    Form::new(
+                        format!("Move {} to another backend", vm.name),
+                        "Show the plan",
+                        move |s, v| {
+                            s.plan_move(next.clone(), v["to"].clone());
+                            Ok(())
+                        },
+                    )
                     .field(Field::choice("to", "Backend", options, "")),
                 );
             },
@@ -534,9 +661,17 @@ impl State {
             let lines = |title: &str, items: Vec<String>| {
                 (!items.is_empty()).then(|| format!("{title}\n{}", items.join("\n")))
             };
-            let steps = plan.steps.iter().enumerate().map(|(i, p)| format!("{}. {}: {}", i + 1, p.name, p.detail)).collect();
-            let refused: Vec<String> =
-                plan.refusals.iter().map(|r| format!("• {} {}", r.reason, r.remedy).trim_end().to_string()).collect();
+            let steps = plan
+                .steps
+                .iter()
+                .enumerate()
+                .map(|(i, p)| format!("{}. {}: {}", i + 1, p.name, p.detail))
+                .collect();
+            let refused: Vec<String> = plan
+                .refusals
+                .iter()
+                .map(|r| format!("• {} {}", r.reason, r.remedy).trim_end().to_string())
+                .collect();
             let blocked = !refused.is_empty() || !plan.ok;
             let bullets = |v: &[String]| v.iter().map(|w| format!("• {w}")).collect::<Vec<_>>();
             let name = vm.name.clone();
@@ -551,8 +686,16 @@ impl State {
                     let mut body = body.clone();
                     body["deleteSource"] = json!(v["delete"] == "true");
                     s.form = None;
-                    s.notify(Tone::Info, format!("Moving {name}"), "This takes as long as copying its disk. You can keep working.");
-                    s.submit_then(format!("Move {name}"), move |c| c.call_slow("POST", "/api/move", Some(body)), |_, _| {});
+                    s.notify(
+                        Tone::Info,
+                        format!("Moving {name}"),
+                        "This takes as long as copying its disk. You can keep working.",
+                    );
+                    s.submit_then(
+                        format!("Move {name}"),
+                        move |c| c.call_slow("POST", "/api/move", Some(body)),
+                        |_, _| {},
+                    );
                     Ok(())
                 },
             );
@@ -566,7 +709,11 @@ impl State {
             .flatten()
             .collect();
             if !blocked {
-                form = form.field(Field::toggle("delete", "Delete the original when the copy is complete", false));
+                form = form.field(Field::toggle(
+                    "delete",
+                    "Delete the original when the copy is complete",
+                    false,
+                ));
             }
             s.ask(form);
         });
@@ -601,7 +748,10 @@ impl State {
                     Ok(())
                 }
             })
-            .text(format!("Everything that changed on {} after {} is lost.", vm.name, snap.created))
+            .text(format!(
+                "Everything that changed on {} after {} is lost.",
+                vm.name, snap.created
+            ))
             .danger(),
         );
     }
@@ -609,10 +759,14 @@ impl State {
     pub fn ask_delete_snapshot(&mut self, vm: Vm, snap: Snapshot) {
         let path = vm_path(&vm, &format!("/snapshots/{}", escape(&snap.name)));
         self.ask(
-            Form::new(format!("Delete snapshot {}?", snap.name), "Delete", move |s, _| {
-                s.submit("Delete snapshot", "DELETE", path.clone(), None);
-                Ok(())
-            })
+            Form::new(
+                format!("Delete snapshot {}?", snap.name),
+                "Delete",
+                move |s, _| {
+                    s.submit("Delete snapshot", "DELETE", path.clone(), None);
+                    Ok(())
+                },
+            )
             .text(format!("You can no longer restore {} to this point.", vm.name))
             .danger(),
         );
@@ -643,7 +797,12 @@ impl State {
                     let ct = ct.clone();
                     move |s, v| {
                         let body = json!({"cpu": number(&v["cpu"], "Processors")?, "mem": v["mem"]});
-                        s.submit(format!("Resize {}", ct.name), "PUT", ct_path(&ct, "/scale"), Some(body));
+                        s.submit(
+                            format!("Resize {}", ct.name),
+                            "PUT",
+                            ct_path(&ct, "/scale"),
+                            Some(body),
+                        );
                         Ok(())
                     }
                 })
@@ -668,22 +827,36 @@ impl State {
     }
 
     pub fn host_power(&mut self, host: crate::model::Host, action: String) {
-        let path = format!("/api/hostpower/{}/{}?id={}", escape(&host.plugin), escape(&action), escape(&host.id));
+        let path = format!(
+            "/api/hostpower/{}/{}?id={}",
+            escape(&host.plugin),
+            escape(&action),
+            escape(&host.id)
+        );
         if action != "stop" {
             return self.change(format!("Start host {}", host.name), "POST", path, None);
         }
-        let on: Vec<String> =
-            self.fleet.vms.iter().filter(|v| v.running && !host.node.is_empty() && v.node == host.node).map(|v| v.name.clone()).collect();
+        let on: Vec<String> = self
+            .fleet
+            .vms
+            .iter()
+            .filter(|v| v.running && !host.node.is_empty() && v.node == host.node)
+            .map(|v| v.name.clone())
+            .collect();
         let what = if on.is_empty() {
             "Corral sees no running guests on this host.".to_string()
         } else {
             format!("These guests run on it and lose power: {}.", on.join(", "))
         };
         self.ask(
-            Form::new(format!("Power off host {}?", host.name), "Power off", move |s, _| {
-                s.submit(format!("Power off {}", host.name), "POST", path.clone(), None);
-                Ok(())
-            })
+            Form::new(
+                format!("Power off host {}?", host.name),
+                "Power off",
+                move |s, _| {
+                    s.submit(format!("Power off {}", host.name), "POST", path.clone(), None);
+                    Ok(())
+                },
+            )
             .text(what)
             .danger(),
         );
@@ -713,7 +886,11 @@ fn names(vms: &[Vm]) -> Vec<String> {
     }
     let shown: Vec<&str> = vms.iter().take(12).map(|v| v.name.as_str()).collect();
     let more = vms.len().saturating_sub(12);
-    let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+    let more = if more > 0 {
+        format!(" and {more} more")
+    } else {
+        String::new()
+    };
     vec![format!("{}{more}", shown.join(", "))]
 }
 
@@ -761,7 +938,7 @@ pub mod tests {
     fn delete_needs_the_name_or_the_count() {
         let mut s = state();
         let (a, b) = (key(&s, "web"), key(&s, "db"));
-        s.act(Act::Delete, &[a.clone()]);
+        s.act(Act::Delete, std::slice::from_ref(&a));
         assert_eq!(s.form.as_ref().unwrap().confirm.as_ref().unwrap().0, "web");
         s.act(Act::Delete, &[a, b]);
         let f = s.form.as_ref().unwrap();
@@ -796,7 +973,7 @@ pub mod tests {
         s.who.enforced = true;
         let k = key(&s, "web");
         for act in [Act::Stop, Act::Delete, Act::Restart, Act::Pause] {
-            s.act(act, &[k.clone()]);
+            s.act(act, std::slice::from_ref(&k));
             assert!(s.form.is_none(), "{act:?}");
         }
         let vm = s.vm(&k).unwrap();

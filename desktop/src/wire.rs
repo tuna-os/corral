@@ -37,7 +37,11 @@ const TURN: Duration = Duration::from_millis(8);
 
 /// Opens a connection. `on` runs on the connection's thread, and the bytes it
 /// returns go back to the server.
-pub fn connect(url: String, token: Option<String>, on: impl FnMut(Event) -> Vec<u8> + Send + 'static) -> Outgoing {
+pub fn connect(
+    url: String,
+    token: Option<String>,
+    on: impl FnMut(Event) -> Vec<u8> + Send + 'static,
+) -> Outgoing {
     let (tx, rx) = channel();
     std::thread::spawn(move || {
         let mut on = on;
@@ -59,7 +63,12 @@ fn describe(e: Error) -> String {
     }
 }
 
-fn run(url: &str, token: Option<&str>, rx: &Receiver<Vec<u8>>, on: &mut impl FnMut(Event) -> Vec<u8>) -> String {
+fn run(
+    url: &str,
+    token: Option<&str>,
+    rx: &Receiver<Vec<u8>>,
+    on: &mut impl FnMut(Event) -> Vec<u8>,
+) -> String {
     let mut request = match url.into_client_request() {
         Ok(r) => r,
         Err(e) => return describe(e),
@@ -106,17 +115,20 @@ fn run(url: &str, token: Option<&str>, rx: &Receiver<Vec<u8>>, on: &mut impl FnM
             Ok(_) => continue,
             // Unix reports an expired read as WouldBlock, Windows as TimedOut.
             Err(Error::Io(e))
-                if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut) =>
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
             {
                 continue;
             }
             Err(e) => return describe(e),
         };
         let reply = on(Event::Data(data));
-        if !reply.is_empty() {
-            if let Err(e) = ws.send(Message::Binary(reply.into())) {
-                return describe(e);
-            }
+        if !reply.is_empty()
+            && let Err(e) = ws.send(Message::Binary(reply.into()))
+        {
+            return describe(e);
         }
     }
 }

@@ -74,7 +74,7 @@ and follows the [client gestures](docs/client-gestures.md).
 
 | Item | Issue | Depends on |
 |------|-------|------------|
-| Experimental cross-platform client on Rune | #884 | — |
+| Experimental cross-platform client on Rune ([`desktop/`](desktop/README.md)) | #884 | — |
 | Native client for GNOME | #884 | Decisions in #884 |
 | Native client for macOS | #884 | Decisions in #884 |
 | Native client for Windows | #884 | Decisions in #884 |

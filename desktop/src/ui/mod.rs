@@ -14,8 +14,8 @@ use crate::model::{Power, Sample, Vm, bytes, cores};
 use crate::state::{Screen, State, VM_TABS};
 use rune::{Color, Cx, DragPayload, El, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::{
-    Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Kit, LineChart, Sidebar, SidebarRow, SidebarSection,
-    SplitView, glyphs,
+    Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Kit, LineChart, Sidebar, SidebarRow,
+    SidebarSection, SplitView, glyphs,
 };
 
 /// Guests on their way to a node or a pool.
@@ -36,12 +36,16 @@ fn kit(dark: bool) -> Kit {
         k.c.bg_accent = hex(0xad4e08);
         k.c.bg_icon_button_contrast = hex(0xad4e08);
         k.c.text_accent = hex(0xa04606);
+        // The track of a switch that is off. The kit's own is white on white here.
+        k.c.layer_04 = hex(0xc2c5cc);
     }
     k.c.border_focus = k.c.text_accent;
     k
 }
 
 pub fn view(s: &State, cx: &mut Cx<State>) -> El {
+    // Without this, Return does nothing on a focused button, as on a Mac.
+    cx.press_on_return();
     let k = &kit(s.dark(cx.system_dark()));
     let mut layer = Vec::new();
     let body = if s.client.is_none() {
@@ -54,10 +58,8 @@ pub fn view(s: &State, cx: &mut Cx<State>) -> El {
     overlay::build(s, k, &mut layer);
     rune_kit::root(body.fill(k.c.page), layer).on_window_focus(|s: &mut State, on, _| {
         // The guest never hears the key-up of a key that is let go in another window.
-        if !on {
-            if let Some(id) = s.focused_console {
-                s.on_console(id, crate::console::Console::release);
-            }
+        if !on && let Some(id) = s.focused_console {
+            s.on_console(id, crate::console::Console::release);
         }
     })
 }
@@ -79,12 +81,27 @@ fn shell(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
         Screen::Multiview => console::multiview(s, k),
         Screen::Settings => pages::settings(s, k),
     };
-    let mut main = col().w_full().h_full().min_h(0.0).fill(k.c.bg_base).child(top_bar(s, k));
+    let mut main = col()
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .fill(k.c.bg_base)
+        .child(top_bar(s, k));
     if let Some(why) = &s.offline {
-        main = main.child(banner(k, true, "The server does not answer. This page shows the last known state.", why));
+        main = main.child(banner(
+            k,
+            true,
+            "The server does not answer. This page shows the last known state.",
+            why,
+        ));
     }
     if s.read_only() {
-        main = main.child(banner(k, false, "You can look at this server but not change it.", ""));
+        main = main.child(banner(
+            k,
+            false,
+            "You can look at this server but not change it.",
+            "",
+        ));
     }
     main = main.child(col().w_full().grow(1.0).min_h(0.0).child(page));
     if s.show_tasks {
@@ -108,7 +125,14 @@ fn banner(k: &Kit, bad: bool, title: &str, detail: &str) -> El {
         .fill(c.bg)
         .child(rune::icon(&glyphs::WARNING, 14.0).color(c.icon))
         .child(text(title).font(k.ty.small_medium).color(k.c.text_base))
-        .child(text(detail).font(k.ty.small).color(k.c.text_muted).truncate().grow(1.0).min_w(0.0))
+        .child(
+            text(detail)
+                .font(k.ty.small)
+                .color(k.c.text_muted)
+                .truncate()
+                .grow(1.0)
+                .min_w(0.0),
+        )
 }
 
 fn top_bar(s: &State, k: &Kit) -> El {
@@ -129,11 +153,14 @@ fn top_bar(s: &State, k: &Kit) -> El {
         Screen::Settings => "Settings",
     };
     let running = s.watches.iter().filter(|w| w.task.status == "running").count();
-    let tasks = if running > 0 { format!("Tasks ({running} running)") } else { "Tasks".into() };
+    let tasks = if running > 0 {
+        format!("Tasks ({running} running)")
+    } else {
+        "Tasks".into()
+    };
     row()
         .w_full()
         .h(48.0)
-        
         .px(16.0)
         .gap(8.0)
         .items_center()
@@ -147,10 +174,22 @@ fn top_bar(s: &State, k: &Kit) -> El {
                 .build(k)
                 .key("back"),
         )
-        .child(text(title).font(k.ty.body_medium).color(k.c.text_base).role("heading"))
+        .child(
+            text(title)
+                .font(k.ty.body_medium)
+                .color(k.c.text_base)
+                .role("heading"),
+        )
         .child(el().grow(1.0))
-        .child(small(k, "Search and commands", "palette-open", |s: &mut State, tx: &mut Tx| overlay::open_palette(s, tx)))
-        .child(small(k, &tasks, "tasks-open", |s: &mut State, _: &mut Tx| s.show_tasks = !s.show_tasks))
+        .child(small(
+            k,
+            "Search and commands",
+            "palette-open",
+            |s: &mut State, tx: &mut Tx| overlay::open_palette(s, tx),
+        ))
+        .child(small(k, &tasks, "tasks-open", |s: &mut State, _: &mut Tx| {
+            s.show_tasks = !s.show_tasks
+        }))
         .child(
             Button::new("New VM")
                 .variant(ButtonVariant::Submit)
@@ -167,7 +206,9 @@ fn sidebar(s: &State, k: &Kit) -> El {
     let link = |label: &str, screen: Screen, count: Option<usize>| {
         let on = s.screen == screen;
         let key = format!("nav-{label}");
-        let mut r = SidebarRow::new(label).selected(on).on_select(move |s: &mut State, _| s.go(screen.clone()));
+        let mut r = SidebarRow::new(label)
+            .selected(on)
+            .on_select(move |s: &mut State, _| s.go(screen.clone()));
         if let Some(n) = count {
             r = r.detail(n.to_string());
         }
@@ -198,10 +239,15 @@ fn sidebar(s: &State, k: &Kit) -> El {
                 .py(8.0)
                 .child(text("Corral").font(k.ty.body_medium).color(k.c.text_base))
                 .child(
-                    text(s.client.as_ref().map(|c| c.base().to_string()).unwrap_or_default())
-                        .font(k.ty.text_xsmall)
-                        .color(k.c.text_faint)
-                        .truncate(),
+                    text(
+                        s.client
+                            .as_ref()
+                            .map(|c| c.base().to_string())
+                            .unwrap_or_default(),
+                    )
+                    .font(k.ty.text_xsmall)
+                    .color(k.c.text_faint)
+                    .truncate(),
                 ),
         )
         .section(SidebarSection::new("Server").key("sec-server").rows(links));
@@ -221,13 +267,17 @@ fn sidebar(s: &State, k: &Kit) -> El {
                 return r;
             }
             let to = target.clone();
-            r.on_payload_drop_as(move |s: &mut State, d: &Dragged, _, _| s.drop_on_node(&d.0, &target)).accepts_payload(
-                move |s: &State, p: &DragPayload| {
-                    p.downcast_ref::<Dragged>().is_some_and(|d| s.guests(&d.0).iter().any(|v| v.node != to))
-                },
-            )
+            r.on_payload_drop_as(move |s: &mut State, d: &Dragged, _, _| s.drop_on_node(&d.0, &target))
+                .accepts_payload(move |s: &State, p: &DragPayload| {
+                    p.downcast_ref::<Dragged>()
+                        .is_some_and(|d| s.guests(&d.0).iter().any(|v| v.node != to))
+                })
         });
-        bar = bar.section(SidebarSection::new("Nodes").key("sec-nodes").rows(rows.collect::<Vec<_>>()));
+        bar = bar.section(
+            SidebarSection::new("Nodes")
+                .key("sec-nodes")
+                .rows(rows.collect::<Vec<_>>()),
+        );
     }
     if !s.fleet.folders.is_empty() {
         let rows = s.fleet.folders.iter().map(|f| {
@@ -239,7 +289,11 @@ fn sidebar(s: &State, k: &Kit) -> El {
                 .key(format!("pool-{}", f.path));
             if s.read_only() { r } else { pool_target(r, path) }
         });
-        bar = bar.section(SidebarSection::new("Pools").key("sec-pools").rows(rows.collect::<Vec<_>>()));
+        bar = bar.section(
+            SidebarSection::new("Pools")
+                .key("sec-pools")
+                .rows(rows.collect::<Vec<_>>()),
+        );
     }
     let mut vms: Vec<&Vm> = s.fleet.vms.iter().collect();
     vms.sort_by(|a, b| a.name.cmp(&b.name));
@@ -252,34 +306,51 @@ fn sidebar(s: &State, k: &Kit) -> El {
             .on_double_click(move |s: &mut State, _| s.open_guest(&open))
             .build(k)
             .label(format!("{}, {}", vm.name, vm.status_text()));
-        guest_handlers(r, vm.key(), Some(format!("tree-{}", vm.key())))
+        guest_handlers(s, r, vm.key(), Some(format!("tree-{}", vm.key())))
     });
-    bar.section(SidebarSection::new("Guests").key("sec-guests").rows(rows.collect::<Vec<_>>())).build(k)
+    bar.section(
+        SidebarSection::new("Guests")
+            .key("sec-guests")
+            .rows(rows.collect::<Vec<_>>()),
+    )
+    .build(k)
 }
 
 /// D2: a drop on a pool moves the guests there at once.
 fn pool_target(e: El, path: String) -> El {
     e.on_payload_drop_as(move |s: &mut State, d: &Dragged, _, _| {
         let vms = s.guests(&d.0);
-        s.to_pool(vms, &path);
+        s.move_to_pool(vms, &path);
     })
 }
 
 /// The right-click menu and the drag that every guest has, wherever it shows.
-fn guest_handlers(e: El, key: String, id: Option<String>) -> El {
+fn guest_handlers(s: &State, e: El, key: String, id: Option<String>) -> El {
     let menu = key.clone();
+    let label = match s.vm_table.selected_len() {
+        n if n > 1 && s.vm_table.is_selected(&key) => format!("{n} guests"),
+        _ => s.vm(&key).map(|v| v.name.clone()).unwrap_or_default(),
+    };
     let e = match id {
         Some(id) => e.key(id),
         None => e,
     };
-    e
+    e.drag_preview_label(label)
         .on_secondary_press(move |s: &mut State, at, _| {
             // F5: the menu is for the whole selection if this guest is in it. F4: it never changes the selection.
-            let keys = if s.vm_table.is_selected(&menu) { s.vm_table.selected().map(str::to_string).collect() } else { vec![menu.clone()] };
+            let keys = if s.vm_table.is_selected(&menu) {
+                s.vm_table.selected().map(str::to_string).collect()
+            } else {
+                vec![menu.clone()]
+            };
             s.menu = Some((keys, at));
         })
         .draggable(move |s: &State| {
-            let keys = if s.vm_table.is_selected(&key) { s.vm_table.selected().map(str::to_string).collect() } else { vec![key.clone()] };
+            let keys = if s.vm_table.is_selected(&key) {
+                s.vm_table.selected().map(str::to_string).collect()
+            } else {
+                vec![key.clone()]
+            };
             Some(DragPayload::new(Dragged(keys)))
         })
 }
@@ -287,12 +358,39 @@ fn guest_handlers(e: El, key: String, id: Option<String>) -> El {
 fn tasks(s: &State, k: &Kit) -> El {
     let mut list = col().w_full().gap(4.0);
     for w in &s.watches {
-        let last = w.task.log.trim_end().lines().last().unwrap_or_default().to_string();
-        list = list.child(task_row(k, &w.task.status, &w.title, if w.task.error.is_empty() { &last } else { &w.task.error }, ""));
+        let last = w
+            .task
+            .log
+            .trim_end()
+            .lines()
+            .last()
+            .unwrap_or_default()
+            .to_string();
+        list = list.child(task_row(
+            k,
+            &w.task.status,
+            &w.title,
+            if w.task.error.is_empty() {
+                &last
+            } else {
+                &w.task.error
+            },
+            "",
+        ));
     }
     for t in s.fleet.tasks.iter().take(60) {
-        let who = if t.user.is_empty() { t.target.clone() } else { format!("{} by {}", t.target, t.user) };
-        list = list.child(task_row(k, &t.status, &format!("{}: {who}", t.action), &t.error, &t.duration));
+        let who = if t.user.is_empty() {
+            t.target.clone()
+        } else {
+            format!("{} by {}", t.target, t.user)
+        };
+        list = list.child(task_row(
+            k,
+            &t.status,
+            &format!("{}: {who}", t.action),
+            &t.error,
+            &t.duration,
+        ));
     }
     if s.watches.is_empty() && s.fleet.tasks.is_empty() {
         list = list.child(muted(k, "Nothing has run since the server started."));
@@ -300,7 +398,6 @@ fn tasks(s: &State, k: &Kit) -> El {
     col()
         .w_full()
         .h(200.0)
-        
         .key("tasks")
         .border_sides([1.0, 0.0, 0.0, 0.0], k.c.border_muted)
         .fill(k.c.layer_01)
@@ -319,14 +416,25 @@ fn task_row(k: &Kit, status: &str, title: &str, detail: &str, took: &str) -> El 
         .items_center()
         .child(Badge::new(label).variant(variant).build(k))
         .child(text(title).font(k.ty.small).color(k.c.text_base))
-        .child(text(detail).font(k.ty.small).color(k.c.text_muted).truncate().grow(1.0).min_w(0.0))
+        .child(
+            text(detail)
+                .font(k.ty.small)
+                .color(k.c.text_muted)
+                .truncate()
+                .grow(1.0)
+                .min_w(0.0),
+        )
         .child(text(took).font(k.ty.small).color(k.c.text_faint))
 }
 
 // ── Pieces ──────────────────────────────────────────────────────
 
 fn small(k: &Kit, label: &str, key: &str, f: impl Fn(&mut State, &mut Tx) + 'static) -> El {
-    Button::new(label).control_size(ControlSize::Small).on_press(f).build(k).key(key)
+    Button::new(label)
+        .control_size(ControlSize::Small)
+        .on_press(f)
+        .build(k)
+        .key(key)
 }
 
 fn muted(k: &Kit, t: impl Into<String>) -> El {
@@ -339,7 +447,13 @@ fn page() -> El {
 }
 
 fn scroller(key: &str, content: El) -> El {
-    col().key(key).w_full().grow(1.0).min_h(0.0).scroll(ScrollSpec::default()).child(content)
+    col()
+        .key(key)
+        .w_full()
+        .grow(1.0)
+        .min_h(0.0)
+        .scroll(ScrollSpec::default())
+        .child(content)
 }
 
 fn card(k: &Kit, title: &str, content: El) -> El {
@@ -349,19 +463,36 @@ fn card(k: &Kit, title: &str, content: El) -> El {
         .gap(12.0)
         .radius(8.0)
         .border(1.0, k.c.border_muted)
-        .child(text(title).font(k.ty.ui_medium).color(k.c.text_base).role("heading"))
+        .child(
+            text(title)
+                .font(k.ty.ui_medium)
+                .color(k.c.text_base)
+                .role("heading"),
+        )
         .child(content)
 }
 
 /// A label and its value on one line.
 fn fact(k: &Kit, label: &str, value: impl Into<String>) -> El {
     let value = value.into();
-    let value = if value.is_empty() { "–".to_string() } else { value };
+    let value = if value.is_empty() {
+        "–".to_string()
+    } else {
+        value
+    };
     row()
         .w_full()
         .gap(12.0)
         .child(text(label).font(k.ty.small).color(k.c.text_muted).w(140.0))
-        .child(text(value).font(k.ty.small).color(k.c.text_base).wrap().selectable(true).grow(1.0).min_w(0.0))
+        .child(
+            text(value)
+                .font(k.ty.small)
+                .color(k.c.text_base)
+                .wrap()
+                .selectable(true)
+                .grow(1.0)
+                .min_w(0.0),
+        )
 }
 
 fn power_color(k: &Kit, p: Power) -> Color {
@@ -391,7 +522,13 @@ fn status(k: &Kit, vm: &Vm) -> El {
         Power::Paused => BadgeVariant::Subtle,
         Power::Changing => BadgeVariant::Warning,
     };
-    Badge::new(if vm.is_template { "Template" } else { vm.status_text() }).variant(variant).build(k)
+    Badge::new(if vm.is_template {
+        "Template"
+    } else {
+        vm.status_text()
+    })
+    .variant(variant)
+    .build(k)
 }
 
 /// Processor and memory use, one chart each, because their units differ.
@@ -423,7 +560,11 @@ fn usage(s: &State, k: &Kit, history: &[Sample]) -> El {
                     .w_full()
                     .justify_between()
                     .child(text(title).font(k.ty.small).color(k.c.text_muted))
-                    .child(text(format(now / size)).font(k.ty.small_medium).color(k.c.text_base)),
+                    .child(
+                        text(format(now / size))
+                            .font(k.ty.small_medium)
+                            .color(k.c.text_base),
+                    ),
             )
             .child(
                 LineChart::new(format!("chart-{i}"))
@@ -443,19 +584,33 @@ fn usage(s: &State, k: &Kit, history: &[Sample]) -> El {
         .w_full()
         .gap(24.0)
         .flex_wrap()
-        .child(chart(0, "Processor", history.iter().map(|h| h.cpu as f32).collect(), [(1.0, "millicores"), (1000.0, "cores")]))
-        .child(chart(1, "Memory", history.iter().map(|h| h.mem as f32).collect(), [(1_048_576.0, "MiB"), (1_073_741_824.0, "GiB")]))
+        .child(chart(
+            0,
+            "Processor",
+            history.iter().map(|h| h.cpu as f32).collect(),
+            [(1.0, "millicores"), (1000.0, "cores")],
+        ))
+        .child(chart(
+            1,
+            "Memory",
+            history.iter().map(|h| h.mem as f32).collect(),
+            [(1_048_576.0, "MiB"), (1_073_741_824.0, "GiB")],
+        ))
 }
 
 fn act_button(s: &State, k: &Kit, vm: &Vm, act: Act) -> El {
     let blocked = act.blocked(s, vm);
     let key = vm.key();
-    let variant = if act == Act::Start { ButtonVariant::Submit } else { ButtonVariant::Neutral };
+    let variant = if act == Act::Start {
+        ButtonVariant::Submit
+    } else {
+        ButtonVariant::Neutral
+    };
     let b = Button::new(act.label())
         .variant(variant)
         .control_size(ControlSize::Small)
         .disabled(blocked.is_some())
-        .on_press(move |s: &mut State| s.act(act, &[key.clone()]))
+        .on_press(move |s: &mut State| s.act(act, std::slice::from_ref(&key)))
         .build(k)
         .key(format!("act-{act:?}"));
     match blocked {
@@ -466,10 +621,9 @@ fn act_button(s: &State, k: &Kit, vm: &Vm, act: Act) -> El {
 
 impl State {
     fn drop_on_node(&mut self, keys: &[String], node: &str) {
-        let (fit, not): (Vec<Vm>, Vec<Vm>) = self
-            .guests(keys)
-            .into_iter()
-            .partition(|v| Act::Migrate.applies(v) && Act::Migrate.blocked(self, v).is_none() && v.node != node);
+        let (fit, not): (Vec<Vm>, Vec<Vm>) = self.guests(keys).into_iter().partition(|v| {
+            Act::Migrate.applies(v) && Act::Migrate.blocked(self, v).is_none() && v.node != node
+        });
         if fit.is_empty() {
             let why = not
                 .iter()

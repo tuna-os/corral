@@ -20,7 +20,11 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         Kind::Terminal => {
             // X2 and X3: Ctrl+C is for the guest. Ctrl+Shift+C and V copy and paste, or Cmd+C and V on a Mac.
             let mac = cfg!(target_os = "macos");
-            let clipboard = if mac { e.mods.cmd } else { e.mods.ctrl && e.mods.shift };
+            let clipboard = if mac {
+                e.mods.cmd
+            } else {
+                e.mods.ctrl && e.mods.shift
+            };
             if clipboard && e.is_command('c') {
                 if let Some(t) = c.term.selected_text() {
                     tx.copy(t);

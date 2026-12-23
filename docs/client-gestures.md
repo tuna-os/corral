@@ -227,7 +227,9 @@ mode for each device rest on general knowledge. No source above states them.
 
 ## Conformance
 
-The web dashboard, read from the code on 2026-12-23. Nobody has tested it on
+### Web dashboard
+
+Read from the code on 2026-12-23. Nobody has tested it on
 devices for this page. Rules not listed here are not checked yet.
 
 | Rule | Web dashboard |
@@ -250,3 +252,20 @@ devices for this page. Rules not listed here are not checked yet.
 | T4, T7 to T11 | **Missing.** There is no trackpad mode and no key bar. |
 
 The gap with the most risk is P6: one letter stops the selected guest.
+
+### Rune client
+
+The experimental client in [`desktop/`](../desktop/README.md) was written from
+this page. Tests cover the selection, menu, dialog and console key rules. The
+rest was tried by hand on Linux, with a mouse and a keyboard only. These rules
+are open:
+
+| Rule | Rune client |
+|------|-------------|
+| F7, Z3, T1 to T12 | **Not tried.** A pinch zooms the view in the code. There is no trackpad mode and no key bar. |
+| F8 | **Missing.** The client has one window. |
+| D2, D5, K3 | In the code, but not tried. |
+| R8 | Partly. A setting turns R1 off, but does not change the keys. |
+| M1 | **Differs.** A tile only shows its guest. Open the console to type. |
+| A1 | In the code, but not tried with a screen reader. |
+| A2 | **Missing.** The `s` and `/` keys have no off switch. |

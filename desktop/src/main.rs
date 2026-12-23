@@ -32,9 +32,16 @@ fn app() -> App<State> {
         on_key: Some(keys::shortcut),
         #[cfg(debug_assertions)]
         scenes: scenes::ALL,
-        ..AppSpec::new("Corral", (1280.0, 800.0), || State::new(None, config::Config::default()), ui::view)
+        ..AppSpec::new(
+            "Corral",
+            (1280.0, 800.0),
+            || State::new(None, config::Config::default()),
+            ui::view,
+        )
     });
-    app.on_key_capture(keys::capture).on_key_up_capture(keys::capture_up).modifier_keys()
+    app.on_key_capture(keys::capture)
+        .on_key_up_capture(keys::capture_up)
+        .modifier_keys()
 }
 
 fn main() {

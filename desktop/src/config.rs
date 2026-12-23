@@ -16,7 +16,11 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { server: "http://127.0.0.1:8006".into(), appearance: "system".into(), release_chord: true }
+        Self {
+            server: "http://127.0.0.1:8006".into(),
+            appearance: "system".into(),
+            release_chord: true,
+        }
     }
 }
 
@@ -56,14 +60,21 @@ fn service(server: &str) -> String {
 }
 
 pub fn token(server: &str) -> Option<String> {
-    let found = rune::credentials::Credentials::system().read(&service(server)).ok()??;
+    let found = rune::credentials::Credentials::system()
+        .read(&service(server))
+        .ok()??;
     String::from_utf8(found.secret().to_vec()).ok()
 }
 
 pub fn set_token(server: &str, token: Option<&str>) -> Result<(), String> {
     let store = rune::credentials::Credentials::system();
     match token {
-        Some(t) => store.write(&service(server), "token", t.as_bytes()).map_err(|e| e.to_string()),
-        None => store.delete(&service(server)).map(|_| ()).map_err(|e| e.to_string()),
+        Some(t) => store
+            .write(&service(server), "token", t.as_bytes())
+            .map_err(|e| e.to_string()),
+        None => store
+            .delete(&service(server))
+            .map(|_| ())
+            .map_err(|e| e.to_string()),
     }
 }

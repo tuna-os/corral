@@ -147,7 +147,10 @@ impl Ct {
             namespace: self.namespace.clone(),
             backend: "container".into(),
             running: self.running(),
-            capabilities: Capabilities { tty: true, ..Capabilities::default() },
+            capabilities: Capabilities {
+                tty: true,
+                ..Capabilities::default()
+            },
             ..Vm::default()
         }
     }
@@ -428,12 +431,20 @@ pub struct VdiDesktop {
 /// Bytes as GiB, or MiB below one GiB.
 pub fn bytes(n: f64) -> String {
     const GIB: f64 = 1_073_741_824.0;
-    if n >= GIB { format!("{:.1} GiB", n / GIB) } else { format!("{:.0} MiB", n / 1_048_576.0) }
+    if n >= GIB {
+        format!("{:.1} GiB", n / GIB)
+    } else {
+        format!("{:.0} MiB", n / 1_048_576.0)
+    }
 }
 
 /// Millicores as cores.
 pub fn cores(milli: f64) -> String {
-    if milli >= 1000.0 { format!("{:.1} cores", milli / 1000.0) } else { format!("{milli:.0}m") }
+    if milli >= 1000.0 {
+        format!("{:.1} cores", milli / 1000.0)
+    } else {
+        format!("{milli:.0}m")
+    }
 }
 
 #[cfg(test)]
@@ -453,7 +464,10 @@ mod tests {
 
     #[test]
     fn the_state_follows_the_status_text() {
-        assert_eq!(vm(r#"{"status":"⏸ Paused","ready":true,"running":true}"#).state(), Power::Paused);
+        assert_eq!(
+            vm(r#"{"status":"⏸ Paused","ready":true,"running":true}"#).state(),
+            Power::Paused
+        );
         assert_eq!(vm(r#"{"status":"● Running","ready":true}"#).state(), Power::On);
         assert_eq!(vm(r#"{"status":"◐ Starting"}"#).state(), Power::Changing);
         assert_eq!(vm(r#"{"status":"○ Stopped"}"#).state(), Power::Off);
