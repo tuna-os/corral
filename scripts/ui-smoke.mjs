@@ -3701,8 +3701,10 @@ check(await page.locator('body.read-only').count() === 0, 'read-only gate: the s
   const typing = () => p.locator('.console-stage.typing').count();
   await p.keyboard.down('ControlLeft'); await p.keyboard.down('AltLeft');
   await p.keyboard.up('AltLeft'); await p.keyboard.up('ControlLeft');
+  await p.waitForTimeout(200); // a console lets go just after the key event
   const kept = await typing();
   await p.keyboard.press('ControlRight');
+  await p.waitForFunction(() => !document.querySelector('.console-stage.typing'), null, { timeout: 5000 }).catch(() => {});
   check(kept === 1 && await typing() === 0, 'settings: another key can let go of the console (R8)');
   await p.click('#tree >> text=Settings');
   await p.click('#set-forget');
