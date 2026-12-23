@@ -172,7 +172,12 @@ your device -> tailnet (WireGuard) -> Tailscale Ingress -> corral-web Service ->
 
 `deploy/corral-web.yaml` ships this shape. One `Ingress` with class `tailscale` fronts the `corral-web` Service. TLS ends at the operator. The manifest holds a single ingress on purpose.
 
-The manifest also ships the NetworkPolicy `corral-web-only-from-proxy`. It admits only the Tailscale proxy pods to corral-web: any pod in the `tailscale` namespace, and the `corral-web-tailscale` pod from [Without the operator](#without-the-operator).
+The manifest also ships the NetworkPolicy `corral-web-only-from-proxy`. It admits two sources to corral-web:
+
+- Every pod in the `tailscale` namespace, not only the operator's proxy pods.
+- Pods in the `corral` namespace with the label `app: corral-web-tailscale`. The proxy from [Without the operator](#without-the-operator) has this label.
+
+corral-web trusts the `Tailscale-User-Login` header from any pod that the policy admits. Run only trusted workloads in the `tailscale` namespace, and limit who can create pods in both namespaces.
 
 **The policy needs a CNI that enforces NetworkPolicy. Flannel does not.** Without enforcement, any pod or guest on the cluster network can reach the Service and forge the `Tailscale-User-Login` header. `CORRAL_ADMINS` does not stop a forged header. [ADR-0003](adr/0003-identity-source.md) sets the trust rules.
 
@@ -227,7 +232,7 @@ Pin or roll back with `kubectl -n corral set image deploy/corral-web corral-web=
 
 ### Preflight without live infra
 
-`TestTailscaleIngressManifest` guards the trust base in CI. It asserts one `Ingress`, class `tailscale`, one ingress `NetworkPolicy` for `app: corral-web` with two rules (one per proxy), live `/healthz` and `/readyz` probes, and the no-second-path note. `TestTailscaleProxyManifest` pins the operator-less proxy: no `Ingress` or `Service` of its own, one `Recreate` pod, state in a Secret, and HTTPS proxied to `corral-web`.
+`TestTailscaleIngressManifest` guards the trust base in CI. It asserts one `Ingress`, class `tailscale`, one ingress `NetworkPolicy` for `app: corral-web` with two rules (it does not check their selectors), live `/healthz` and `/readyz` probes, and the no-second-path note. `TestTailscaleProxyManifest` pins the operator-less proxy: no `Ingress` or `Service` of its own, one `Recreate` pod, state in a Secret, and HTTPS proxied to `corral-web`.
 
 ```bash
 go test ./cmd/ -run 'TestTailscale(Ingress|Proxy)Manifest' -count=1
