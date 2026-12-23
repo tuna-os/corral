@@ -57,6 +57,8 @@ jobs:
           fuzz ./pkg/schedule/ FuzzParseCron
           fuzz ./pkg/vmtest/ FuzzParseSpec
           fuzz ./pkg/plugin/sdk/ FuzzParseDocument
+          fuzz ./pkg/ct/ FuzzStripJSONComments
+          fuzz ./pkg/ct/ FuzzParseMount
           exit $fail
 
       # A crasher is written to testdata/fuzz/<target>/ next to the test. It is
