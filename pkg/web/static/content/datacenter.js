@@ -13,6 +13,7 @@ import { capabilityAlerts, capabilityLayout, capabilityWidgets } from '../ui/cap
 import { $, esc, toast } from '../ui/dom.js';
 import { dataVolumeMenuItems } from '../menus.js';
 import { attachContextMenu } from '../ui/menu.js';
+import { commonWidgets, dcTemplates } from './widgets.js';
 import { bindTemplateTable, bindVMTable, templateTable, vmTable } from './vm-table.js';
 import { ask, sizeProblem } from '../ui/ask.js';
 import { confirmDestroy } from '../ui/confirm.js';
@@ -45,7 +46,7 @@ function pollWhileShown(body, fn, ms) {
 
 export function chartWidget(title, url, metric) {
   return {
-    title, w: 6, h: 3, minW: 3, live: true,
+    title, about: 'A live chart of what all guests here use together.', w: 6, h: 3, minW: 3, live: true,
     render: (body) => timeChart(body, { load: () => api(url), metric, label: title, empty: NO_SAMPLES }),
   };
 }
@@ -54,7 +55,7 @@ export function chartWidget(title, url, metric) {
 // optionally on one node. A name opens that VM.
 export function topVMsWidget(title, by, node) {
   return {
-    title, w: 4, h: 3, live: true,
+    title, about: 'The five busiest guests now.', w: 4, h: 3, live: true,
     render: (body) => pollWhileShown(body, () => {
       const q = new URLSearchParams({ by, limit: '5' });
       if (node) q.set('node', node);
@@ -80,7 +81,7 @@ export function topVMsWidget(title, by, node) {
 
 function recentTasksWidget() {
   return {
-    title: 'Recent tasks', w: 4, h: 3, live: true,
+    title: 'Recent tasks', about: 'What was done last, by whom, and how it went.', w: 4, h: 3, live: true,
     render: (body) => pollWhileShown(body, () => {
       api('/api/tasklog').then((log) => {
         if (!body.isConnected) return;
@@ -100,7 +101,7 @@ function recentTasksWidget() {
 // failure state, stopped hosts with VMs scheduled to them, and failed tasks.
 function alertsWidget() {
   return {
-    title: 'Alerts', w: 4, h: 2,
+    title: 'Alerts', about: 'Nodes that are down, guests that failed and tasks that did not finish.', w: 4, h: 2,
     render(body) {
       const alerts = [];
       for (const n of state.nodes) if (!n.ready) alerts.push(`Node <strong>${esc(n.name)}</strong> is not ready`);
@@ -126,7 +127,7 @@ function alertsWidget() {
 
 function capacityWidget() {
   return {
-    title: 'Capacity', w: 4, h: 2,
+    title: 'Capacity', about: 'The number of guests and nodes, and what running guests are allowed to use.', w: 4, h: 2,
     render(body) {
       const running = state.vms.filter((v) => v.ready);
       const cpu = running.reduce((a, v) => a + (Number(v.cpu) || 0), 0);
@@ -149,6 +150,7 @@ function capacityWidget() {
 // out without the capability's widgets in it. Reading the registry at mount
 // time is the whole point of a run-time registry.
 const dcWidgets = () => ({
+  ...commonWidgets(),
   capacity: capacityWidget(),
   alerts: alertsWidget(),
   tasks: recentTasksWidget(),
@@ -180,7 +182,7 @@ export function renderDatacenter(main) {
   if (!main.querySelector('#dc-dash')) {
     main.innerHTML = `<div class="page-head"><h1>Datacenter</h1></div>
       <div id="dc-dash"></div><div id="dc-rest"></div>`;
-    dcDash = mountDashboard($('#dc-dash'), { scope: 'datacenter', widgets: dcWidgets(), layout: dcLayout() });
+    dcDash = mountDashboard($('#dc-dash'), { scope: 'datacenter', widgets: dcWidgets(), layout: dcLayout(), templates: dcTemplates });
   } else {
     dcDash.refresh();
   }

@@ -9,6 +9,8 @@
 // that mutates is not offered to a read-only caller, exactly as the toolbar
 // that holds the same buttons is hidden from them.
 
+import { RELEASE } from './console/chords.js';
+import { pref } from './ui/prefs.js';
 import { capabilityPaletteEntries } from './ui/capabilities.js';
 
 // Injected by app.js so this module does not import the entry point back.
@@ -423,7 +425,7 @@ const SHORTCUTS = [
   [['Enter'], 'In a list, open the guest'],
   [['Space'], 'In a list, select the guest (Ctrl or Shift and a click do the same)'],
   [['Delete'], 'In a list, ask to delete the guest'],
-  [['Ctrl', 'Alt'], 'In a console, let go of the keyboard (left keys, pressed together)'],
+  [['release'], 'In a console, let go of the keyboard (pressed together; Settings can change it)'],
   [['Ctrl', 'Alt', 'Enter'], 'In a console, full screen'],
   [['Ctrl', 'Alt', 'End'], 'In a console, send Ctrl+Alt+Del'],
   [['Esc'], 'Close a dialog'],
@@ -455,6 +457,8 @@ export function openShortcuts() {
     help.querySelector('#shortcuts-close').onclick = () => help.close();
     help.addEventListener('click', (e) => { if (e.target === help) help.close(); });
   }
+  const release = [...help.querySelectorAll('dd')].find((dd) => dd.textContent.includes('let go of the keyboard')).previousElementSibling;
+  release.innerHTML = RELEASE[pref('release')].label.split('+').map((k) => `<kbd>${k}</kbd>`).join('+');
   // Start/stop mutates, so a read-only caller is not told it exists.
   help.querySelectorAll('dt').forEach((dt) => {
     const mutating = dt.textContent.trim() === 's';

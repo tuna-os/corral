@@ -60,6 +60,9 @@ export function ask({ title, note = '', items = [], fields = [], action, danger 
     const id = `ask-${++seq}`;
     const dlg = document.createElement('dialog');
     dlg.className = 'ask-dialog';
+    if (!fields.length && items.length < 8) dlg.dataset.fixedSize = '';
+    // A question that asks for long text deserves a size of its own.
+    if (fields.some((f) => f.type === 'textarea')) dlg.dataset.sizeKey = 'ask-text';
     dlg.setAttribute('aria-labelledby', `${id}-title`);
     dlg.innerHTML = `<form novalidate>
       <h2 id="${id}-title">${esc(title)}</h2>

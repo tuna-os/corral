@@ -6,18 +6,26 @@
 //   Ctrl+Alt+Enter (Control+Command+F on a Mac)        full screen
 //   Ctrl+Alt+End                                       send Ctrl+Alt+Del
 //
+// The first of these can be changed in Settings (R8).
+//
 // Unit tests: pkg/web/jstest/chords.test.mjs.
 
-const RELEASE = ['ControlLeft', 'AltLeft'];
+/** The keys that let go of the keyboard, by the name of the preference. */
+export const RELEASE = {
+  'ctrl-alt': { keys: ['ControlLeft', 'AltLeft'], label: 'left Ctrl+left Alt', mac: 'left Control+Option' },
+  'right-ctrl': { keys: ['ControlRight'], label: 'right Ctrl', mac: 'right Control' },
+  'ctrl-alt-shift': { keys: ['ControlLeft', 'AltLeft', 'ShiftLeft'], label: 'left Ctrl+Alt+Shift', mac: 'left Control+Option+Shift' },
+};
 
 /**
  * A state machine over key events. down(event) and up(event) return 'release',
  * 'fullscreen', 'cad' or null. AltGr is right Alt, which Windows reports with a
  * left Ctrl, so it must not count as the release chord.
  */
-export function chordWatcher({ mac = false } = {}) {
+export function chordWatcher({ mac = false, release = 'ctrl-alt' } = {}) {
+  const wanted = RELEASE[release].keys;
   const held = new Set();
-  let armed = false; // both release keys were down together
+  let armed = false; // the release keys were all down together
   let spoiled = false; // another key or button was used, so it is a guest chord
   const reset = () => { held.clear(); armed = false; spoiled = false; };
   return {
@@ -27,8 +35,8 @@ export function chordWatcher({ mac = false } = {}) {
       if (e.repeat) return null;
       if (!held.size) { armed = false; spoiled = false; }
       held.add(e.code);
-      if (!RELEASE.includes(e.code)) spoiled = true;
-      else armed ||= RELEASE.every((code) => held.has(code));
+      if (!wanted.includes(e.code)) spoiled = true;
+      else armed ||= wanted.every((code) => held.has(code));
       const altGr = held.has('AltRight') && !held.has('AltLeft');
       if (e.ctrlKey && e.altKey && !altGr && !e.shiftKey && !e.metaKey) {
         if (e.code === 'Enter' || e.code === 'NumpadEnter') return 'fullscreen';
@@ -42,16 +50,16 @@ export function chordWatcher({ mac = false } = {}) {
       // macOS sends no keyup for a key that was let go while Command was down.
       if (e.code.startsWith('Meta')) held.clear();
       if (held.size) return null;
-      const release = armed && !spoiled;
+      const letGo = armed && !spoiled;
       reset();
-      return release ? 'release' : null;
+      return letGo ? 'release' : null;
     },
   };
 }
 
 /** Watch the keys of `el` and call the matching handler. */
-export function bindChords(el, handlers, { mac = false } = {}) {
-  const watch = chordWatcher({ mac });
+export function bindChords(el, handlers, options = {}) {
+  const watch = chordWatcher(options);
   // Capture phase: the console's own listener stops the event, and a reserved
   // chord must not reach it.
   el.addEventListener('keydown', (e) => {

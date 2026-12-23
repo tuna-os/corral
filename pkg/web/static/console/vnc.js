@@ -6,6 +6,8 @@
 // decides when to close. Unit tests: pkg/web/jstest/console.test.mjs.
 
 import { wsURL } from '../api.js';
+import { KEYS, MODIFIERS } from './keys.js';
+import { openView } from './view.js';
 
 // The X11 keysym for a character typed into the guest: Return and Tab have
 // their own, Latin-1 is its own code point, and the rest of Unicode is the
@@ -34,25 +36,46 @@ export function chordFor(key) {
   return [[0xffe3, 'ControlLeft'], [0xffe9, 'AltLeft'], [0xffbd + f, `F${f}`]];
 }
 
-export async function openVNC(screen, vm) {
+export async function openVNC(screen, vm, { onZoom } = {}) {
   const { default: RFB } = await import('../vendor/novnc-rfb.esm.js');
-  screen.replaceChildren();
-  const rfb = new RFB(screen, wsURL('vnc', vm));
-  rfb.scaleViewport = true;  // noVNC local scaling — fits any window size
-  rfb.resizeSession = false; // remote resize is opt-in (guest must support it)
+  let mode = 'fit';
+  // noVNC local scaling fits any window size, and it is how a zoomed view gets
+  // larger. Remote resize is opt-in (the guest must support it) and must not
+  // ask the guest for a desktop as large as the zoomed view.
+  const applyScale = () => {
+    const zoomed = view.zoom() > 1;
+    rfb.scaleViewport = zoomed || mode === 'fit';
+    rfb.resizeSession = !zoomed && mode === 'remote';
+  };
+  const view = openView(screen, { onZoom: (z) => { applyScale(); onZoom?.(z); } });
+  const rfb = new RFB(view.host, wsURL('vnc', vm));
+  applyScale();
+  const held = (mods) => Object.keys(MODIFIERS).filter((m) => mods[m]).map((m) => MODIFIERS[m]);
+  const chord = (keys) => {
+    for (const [keysym, code] of keys) rfb.sendKey(keysym, code, true);
+    for (const [keysym, code] of [...keys].reverse()) rfb.sendKey(keysym, code, false);
+  };
   return {
+    view,
     on: (event, fn) => rfb.addEventListener(event, fn),
     // fit: scale locally; one: 1:1 pixels; remote: ask the guest to resize.
-    setScale(mode) {
-      rfb.scaleViewport = mode === 'fit';
-      rfb.resizeSession = mode === 'remote';
+    setScale(next) {
+      mode = next;
+      view.resetZoom();
+      applyScale();
     },
     // Press the keys in order, release them in reverse.
     sendChord(keys) {
-      for (const [keysym, code] of keys) rfb.sendKey(keysym, code, true);
-      for (const [keysym, code] of [...keys].reverse()) rfb.sendKey(keysym, code, false);
+      chord(keys);
       rfb.focus();
     },
+    // The next two are for the key bar and the touch keyboard, which keep the
+    // focus: taking it to the canvas would close the keyboard.
+    pressKey(name, mods = {}) { chord([...held(mods), [KEYS[name].sym, KEYS[name].code]]); },
+    typeText(text, mods = {}) {
+      for (const char of text) chord([...held(mods), [keysymFor(char), '']]);
+    },
+    keepFocus(on) { rfb.focusOnClick = !on; },
     sendText(text) {
       for (const char of text.replace(/\r\n?/g, '\n')) rfb.sendKey(keysymFor(char), '', undefined);
       rfb.focus();
@@ -63,6 +86,7 @@ export async function openVNC(screen, vm) {
     blur: () => rfb.blur(),
     close() {
       try { rfb.disconnect(); } catch { /* already gone */ }
+      view.close();
     },
   };
 }

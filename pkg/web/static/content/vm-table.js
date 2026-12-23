@@ -171,6 +171,7 @@ export function bindVMTable(root, list) {
       decorateRow: (tr, vm) => {
         attachContextMenu(tr, () => vmRowMenu(vm));
         makeDraggable(tr, vm);
+        tr.dataset.open = `vm:${vmKey(vm)}`;
       },
       // A sort or a filter changed: put it in the address, so the list on
       // screen is the list a copied link opens.

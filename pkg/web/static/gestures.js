@@ -9,7 +9,8 @@ import { vmAction } from './content/vm.js';
 import { bulkMenuItems, vmMenuItems } from './menus.js';
 import { markRendered, renderContent, select } from './router.js';
 import { state } from './state.js';
-import { renderTree } from './tree.js';
+import { renderTree, treeView } from './tree.js';
+import { hrefFor } from './ui/route.js';
 
 const readOnly = () => document.body.classList.contains('read-only') || !state.me.admin;
 
@@ -56,6 +57,21 @@ document.addEventListener('click', (e) => {
   first.open();
 }, true);
 
+// F8: the middle button opens a guest in a new tab, as it does with a link. A
+// row says which guest it is in data-open, as the address has it.
+export function openInNewTab(sel, tab = 'summary') {
+  window.open(hrefFor({ view: treeView, sel, tab }), '_blank', 'noopener');
+}
+const middle = (e) => (e.button === 1 ? e.target.closest?.('[data-open]') : null);
+// The press would otherwise start the browser's own scrolling.
+document.addEventListener('mousedown', (e) => { if (middle(e)) e.preventDefault(); });
+document.addEventListener('auxclick', (e) => {
+  const row = middle(e);
+  if (!row) return;
+  e.preventDefault();
+  openInNewTab(row.dataset.open);
+});
+
 const selectedVMs = () => [...state.selectedVMKeys].map(findVM).filter(Boolean);
 const inSelection = (vm) => state.selectedVMKeys.size > 1 && state.selectedVMKeys.has(vmKey(vm));
 
@@ -78,6 +94,10 @@ export function vmRowMenu(vm) {
   const at = items.findIndex((it) => it.separator);
   const on = state.selectedVMKeys.has(vmKey(vm));
   items.splice(at < 0 ? items.length : at, 0, {
+    icon: 'expand',
+    label: 'Open in a new tab',
+    action: () => openInNewTab(`vm:${vmKey(vm)}`),
+  }, {
     icon: 'check',
     label: on ? 'Deselect' : 'Select',
     action: () => toggleSelected(vmKey(vm)),

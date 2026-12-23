@@ -16,6 +16,8 @@
 // is what lets the two coexist: you find out about the UEFI mismatch or the
 // missing 20GiB by dragging, not by losing a VM.
 
+import { vmKey } from './api.js';
+import { state } from './state.js';
 import { ask, confirmAction } from './ui/ask.js';
 import { reportFailures } from './ui/dom.js';
 
@@ -160,6 +162,22 @@ let activeDrag = null;
 export const getActiveDrag = () => activeDrag;
 export const setActiveDrag = (val) => { activeDrag = val; };
 
+/** The guests that a drag of this one moves: all of a selection it is part of. */
+export function draggedVMs(vm) {
+  const keys = state.selectedVMKeys;
+  if (keys.size < 2 || !keys.has(vmKey(vm))) return [vm];
+  return state.vms.filter((v) => keys.has(vmKey(v)));
+}
+
+function dragImage(e, text) {
+  const tag = document.createElement('div');
+  tag.className = 'drag-count';
+  tag.textContent = text;
+  document.body.appendChild(tag);
+  e.dataTransfer.setDragImage(tag, -8, -8);
+  setTimeout(() => tag.remove(), 0); // the browser has taken its picture by then
+}
+
 export function makeDraggable(row, vm) {
   if (document.body.classList.contains('read-only')) {
     row.draggable = false;
@@ -174,7 +192,10 @@ export function makeDraggable(row, vm) {
       e.preventDefault();
       return;
     }
-    activeDrag = { type: 'vm', vm };
+    // D4: a guest in a multiple selection takes the rest along.
+    const vms = draggedVMs(vm);
+    activeDrag = { type: 'vm', vm, vms };
+    if (vms.length > 1) dragImage(e, `${vms.length} VMs`);
     e.dataTransfer.setData(DRAG_TYPE, vm.id || (ctx.vmKey ? ctx.vmKey(vm) : vm.name));
     e.dataTransfer.setData('text/plain', vm.name);
     e.dataTransfer.effectAllowed = 'move';
@@ -189,15 +210,26 @@ export function makeDraggable(row, vm) {
   });
 }
 
-// dropZone wires drag events with validation and feedback.
-export function dropZone(row, { checkValid, onDrop, defaultTitle }) {
+// dropZone wires drag events with validation and feedback. Several guests may
+// be dropped where at least one of them can go. onDropMany then gets those that
+// can, and the reasons for the rest. A target without it takes one at a time.
+export function dropZone(row, { checkValid: checkOne, onDrop, onDropMany, defaultTitle }) {
   const origTitle = defaultTitle ?? row.title ?? '';
+  const checkValid = (vm) => {
+    const vms = activeDrag?.vms || [];
+    if (vms.length < 2) return checkOne ? checkOne(vm) : { ok: true };
+    if (!onDropMany) return { ok: false, reason: 'Move one guest at a time here: each move has its own plan to read.' };
+    const all = vms.map((v) => ({ vm: v, ...(checkOne ? checkOne(v) : { ok: true }) }));
+    const good = all.filter((r) => r.ok).map((r) => r.vm);
+    const bad = all.filter((r) => !r.ok);
+    return good.length ? { ok: true, good, bad } : { ok: false, reason: bad[0].reason };
+  };
 
   row.addEventListener('dragenter', (e) => {
     if (!e.dataTransfer.types.includes(DRAG_TYPE)) return;
     if (document.body.classList.contains('read-only')) return;
     const vm = activeDrag?.vm;
-    const validity = checkValid ? checkValid(vm) : { ok: true };
+    const validity = checkValid(vm);
     if (validity.ok) {
       e.preventDefault();
       row.classList.add('drop-target');
@@ -213,7 +245,7 @@ export function dropZone(row, { checkValid, onDrop, defaultTitle }) {
     if (!e.dataTransfer.types.includes(DRAG_TYPE)) return;
     if (document.body.classList.contains('read-only')) return;
     const vm = activeDrag?.vm;
-    const validity = checkValid ? checkValid(vm) : { ok: true };
+    const validity = checkValid(vm);
     if (validity.ok) {
       e.preventDefault();
       e.dataTransfer.dropEffect = 'move';
@@ -241,14 +273,15 @@ export function dropZone(row, { checkValid, onDrop, defaultTitle }) {
     const ref = e.dataTransfer.getData(DRAG_TYPE);
     if (!ref) return;
     const vm = activeDrag?.vm || (ctx.findVM ? ctx.findVM(ref) : null);
-    const validity = checkValid ? checkValid(vm) : { ok: true };
+    const validity = checkValid(vm);
     if (!validity.ok) {
       if (validity.reason) ctx.toast(validity.reason);
       return;
     }
     e.preventDefault();
     e.stopPropagation();
-    onDrop(vm, ref);
+    if (validity.good) onDropMany(validity.good, validity.bad);
+    else onDrop(vm, ref);
   });
 }
 
@@ -265,6 +298,21 @@ export function dropTargetPool(row, path) {
         }
       }
       return { ok: true };
+    },
+    onDropMany: async (vms) => {
+      const failures = [];
+      for (const vm of vms) {
+        const ref = vm.id || vmKey(vm);
+        try {
+          if (path === '') await ctx.api(`/api/folders/members?ref=${encodeURIComponent(ref)}`, { method: 'DELETE' });
+          else await ctx.sendJSON('/api/folders/members', { path, ref });
+        } catch (e) { failures.push({ name: vm.name, error: e.message }); }
+      }
+      const done = vms.length - failures.length;
+      if (done) ctx.toast(path === '' ? `Took ${done} VMs out of their pools` : `Added ${done} VMs to ${path}`);
+      reportFailures(`${failures.length} of ${vms.length} VMs did not move`, failures);
+      await loadPools();
+      ctx.refresh(true);
     },
     onDrop: async (vm, ref) => {
       try {

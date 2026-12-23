@@ -1,12 +1,13 @@
 // Dashboard widgets and live charts (#348).
 //
-// mountDashboard() lays a set of widgets out on a vendored gridstack.js grid:
-// drag a widget by its title bar, resize it from the corner, remove it from
-// its menu and add it back from the toolbar. The layout is a per-browser
-// preference, so it lives in localStorage, one key per dashboard scope.
-// Every drag has a keyboard and menu equivalent: arrow keys on a focused
-// title bar move the widget, Shift+arrows resize it, and the ⋯ menu does
-// both plus removal.
+// mountDashboard() lays a set of widgets out on a vendored gridstack.js grid.
+// A dashboard is for reading until somebody presses Edit: only then does a
+// title bar drag, a corner resize, and a widget offer its menu, so that a
+// stray drag or a scroll with a finger moves nothing. Every drag has a keyboard
+// and menu equivalent: arrow keys on a focused title bar move the widget,
+// Shift+arrows resize it, and the ⋯ menu does both.
+//
+// What is remembered, and the file format, are in ui/boards.js.
 //
 // timeChart() draws a live time series with the vendored uPlot, polling a
 // usage history endpoint until its element leaves the DOM.
@@ -15,130 +16,39 @@
 // index.html), so they are globals here — no build step (ADR-0004).
 
 import { ask, confirmAction } from './ui/ask.js';
+import {
+  addBoard, boardFile, boards, clearBoard, currentBoard, deleteBoard, loadDensity, loadLayout,
+  newId, parseBoard, renameBoard, saveDensity, saveLayout, setCurrentBoard, twoUp,
+} from './ui/boards.js';
+import { toast } from './ui/dom.js';
+import { icon } from './icons.js';
+import { openMenuFrom } from './ui/menu.js';
+import { download, motionOK } from './ui/prefs.js';
 import { pollWhileVisible } from './ui/visibility.js';
 
 const GridStack = globalThis.GridStack;
 const uPlot = globalThis.uPlot;
 
 const COLUMNS = 12;
-const LAYOUT_PREFIX = 'corral.dashboard.';
-const LIST_PREFIX = 'corral.dashboards.';
-const CURRENT_PREFIX = 'corral.dashboard.current.';
 
-// ── Named dashboards ───────────────────────────────
-//
-// One scope can hold several dashboards, each with its own arrangement and its
-// own density. Prism calls this Manage Dashboard, and the point is that an
-// operator watching capacity wants a different screen from one chasing a
-// failure. Neither should have to rebuild the other to see it.
-//
-// Four decisions, none of them forced by the reference:
-//
-// - They live in this browser, like every other layout here. Nothing about a
-//   dashboard reaches the server, so none of this is shared or synced.
-// - The first one is called Default and keeps the old storage key. An
-//   arrangement built before this change is still there afterwards, and there
-//   is no migration step to get wrong.
-// - Deleting a dashboard deletes its arrangement. Every widget is still in
-//   Add widget, so there is nothing else to keep.
-// - The last dashboard will not delete. A scope with none has no screen.
-
-const DEFAULT_ID = 'default';
-
-// The default dashboard writes to the key that already existed. Anything else
-// takes a suffix, so the two cannot collide.
-const layoutKey = (scope, id) => `${LAYOUT_PREFIX}${scope}${id === DEFAULT_ID ? '' : `.${id}`}`;
-
-function dashboards(scope) {
-  try {
-    const raw = localStorage.getItem(LIST_PREFIX + scope);
-    const parsed = raw ? JSON.parse(raw) : null;
-    if (Array.isArray(parsed) && parsed.length) return parsed;
-  } catch { /* fall through to the default */ }
-  return [{ id: DEFAULT_ID, name: 'Default' }];
-}
-
-function saveDashboards(scope, list) {
-  try { localStorage.setItem(LIST_PREFIX + scope, JSON.stringify(list)); } catch { /* not persisted */ }
-}
-
-function currentDashboard(scope) {
-  const list = dashboards(scope);
-  let id = null;
-  try { id = localStorage.getItem(CURRENT_PREFIX + scope); } catch { /* not stored */ }
-  // A stored id can name a dashboard deleted here or in another tab.
-  return list.some((d) => d.id === id) ? id : list[0].id;
-}
-
-function setCurrentDashboard(scope, id) {
-  try { localStorage.setItem(CURRENT_PREFIX + scope, id); } catch { /* not persisted */ }
-}
-
-// ── Layout persistence ────────────────────────────
-
-function loadLayout(scope, id) {
-  try {
-    const raw = localStorage.getItem(layoutKey(scope, id));
-    const parsed = raw ? JSON.parse(raw) : null;
-    return Array.isArray(parsed) ? parsed : null;
-  } catch { return null; } // private window / blocked storage: use defaults
-}
-
-function saveLayout(scope, id, layout) {
-  try { localStorage.setItem(layoutKey(scope, id), JSON.stringify(layout)); } catch { /* not persisted */ }
-}
-
-function clearLayout(scope, id) {
-  try { localStorage.removeItem(layoutKey(scope, id)); } catch { /* nothing to clear */ }
-}
-
-// ── Density ───────────────────────────────────────────────────────
-
-// How much room the dashboard gives each widget.
-//
-// The data grid has had three named density modes for a while, and the
-// dashboard had none: how many widgets fit on a screen was fixed. Prism's
-// dashboard carries a Data Density setting for exactly this, and the names
-// here are the grid's own, so one word means one thing across the UI.
+// How much room a dashboard gives each widget. The data grid has the same three
+// modes, so one word means one thing across the UI.
 //
 // `margin` is the gap between widgets and `cellHeight` is the height of one
 // grid row, so a widget keeps the same row span and changes size with the
 // mode. The stylesheet reads the mode from a data attribute for the padding
 // inside a widget.
-const DASH_DENSITIES = [
+const DENSITIES = [
   { id: 'compact', label: 'Compact', margin: 2, cellHeight: 62 },
   { id: 'cosy', label: 'Cosy', margin: 5, cellHeight: 80 },
   { id: 'roomy', label: 'Roomy', margin: 10, cellHeight: 98 },
 ];
-const DENSITY_PREFIX = 'corral.dashboard.density.';
-const DEFAULT_DENSITY = 'cosy';
-
-// Per dashboard, not per scope: a dashboard built to fit everything on one
-// screen and one built to read charts want different answers. The default
-// dashboard keeps the key that already existed, as its layout does.
-const densityKey = (scope, id) => `${DENSITY_PREFIX}${scope}${id === DEFAULT_ID ? '' : `.${id}`}`;
-
-function loadDensity(scope, id) {
-  try {
-    const stored = localStorage.getItem(densityKey(scope, id));
-    return DASH_DENSITIES.some((d) => d.id === stored) ? stored : DEFAULT_DENSITY;
-  } catch { return DEFAULT_DENSITY; }
-}
-
-function saveDensity(scope, id, mode) {
-  try { localStorage.setItem(densityKey(scope, id), mode); } catch { /* not persisted */ }
-}
-
-function clearDensity(scope, id) {
-  try { localStorage.removeItem(densityKey(scope, id)); } catch { /* nothing to clear */ }
-}
-
-// ── Grid ──────────────────────────────────────────────────────────
+const densityOf = (id) => DENSITIES.find((d) => d.id === id) || DENSITIES[1];
 
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g,
   (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-const MENU = [
+const MOVES = [
   ['left', 'Move left', 'ArrowLeft'],
   ['right', 'Move right', 'ArrowRight'],
   ['up', 'Move up', 'ArrowUp'],
@@ -147,92 +57,102 @@ const MENU = [
   ['narrower', 'Narrower', 'Shift+ArrowLeft'],
   ['taller', 'Taller', 'Shift+ArrowDown'],
   ['shorter', 'Shorter', 'Shift+ArrowUp'],
-  ['remove', 'Remove widget', 'Delete'],
 ];
+const KEY_ACTIONS = { ...Object.fromEntries(MOVES.map(([act, , key]) => [key, act])), Delete: 'remove', Enter: 'settings' };
 
-const KEY_ACTIONS = {
-  ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'up', ArrowDown: 'down',
-  'Shift+ArrowRight': 'wider', 'Shift+ArrowLeft': 'narrower',
-  'Shift+ArrowDown': 'taller', 'Shift+ArrowUp': 'shorter',
-  Delete: 'remove',
-};
+// Which scopes are being edited, and how each dashboard was before.
+const editing = new Map();
+const watchers = new WeakMap();
 
 // mountDashboard renders the widget grid into root and returns a handle.
 //
-//   scope    localStorage key suffix: one saved layout per scope
-//   widgets  { id: { title, w, h, minW?, minH?, live?, render(body) } }
-//            render() fills the widget body; live widgets (charts) poll on
-//            their own and are not re-rendered by refresh()
-//   layout   the default [{ id, x, y, w, h }], also what "Reset layout" restores
+//   scope      localStorage key suffix: one set of dashboards per scope
+//   widgets    { type: { title, about?, w, h, minW?, minH?, live?, many?,
+//                fields?(), name?(opts), render(body, opts) } }
+//              render() fills the widget body; live widgets (charts) poll on
+//              their own and are not re-rendered by refresh(). A `many` widget
+//              can be on one dashboard several times. fields() are questions
+//              for ask(), whose answers are the opts.
+//   layout     the default [{ id, x, y, w, h }], also what "Reset layout" restores
+//   templates  [{ id, label, layout }] that a new dashboard can start from
 //
 // The handle's refresh() re-renders every non-live widget in place, so a
 // data poll never tears down the grid, an open menu or keyboard focus.
-export function mountDashboard(root, { scope, widgets, layout }) {
+export function mountDashboard(root, props) {
+  const { scope, widgets, layout, templates = [] } = props;
   // Which of this scope's dashboards is showing. Everything below keys off
   // this, so a remount after a switch loads that dashboard's own arrangement.
-  const board = currentDashboard(scope);
-  const saved = (loadLayout(scope, board) || layout).filter((n) => widgets[n.id]);
+  const board = currentBoard(scope);
+  const editingNow = editing.has(scope);
+  const typeOf = (n) => n.type || n.id;
+  const saved = (loadLayout(scope, board) || layout).filter((n) => widgets[typeOf(n)]);
+  const nodes = new Map(saved.map((n) => [n.id, { type: typeOf(n), opts: n.opts || {} }]));
+  const defOf = (id) => widgets[nodes.get(id).type];
+  const titleOf = (id) => {
+    const { opts } = nodes.get(id);
+    return opts.title || defOf(id).name?.(opts) || defOf(id).title;
+  };
+  const list = boards(scope);
+
   root.innerHTML = `
     <div class="dash-toolbar">
-      <label class="dash-add" hidden>Add widget
-        <select aria-label="Add a widget to this dashboard"><option value="">Choose…</option></select>
-      </label>
-      <label class="dash-pick">Dashboard
-        <select class="dash-select" aria-label="Which dashboard"></select>
-      </label>
-      <button type="button" class="btn sm dash-new">New</button>
-      <button type="button" class="btn sm dash-rename">Rename</button>
-      <button type="button" class="btn sm dash-delete">Delete</button>
-      <label class="dash-density">Density
-        <select class="dash-density-select" aria-label="Widget density">
-          ${DASH_DENSITIES.map((d) => `<option value="${d.id}">${d.label}</option>`).join('')}
-        </select>
-      </label>
-      <button type="button" class="btn sm dash-reset">Reset layout</button>
-      <span class="muted dash-hint">Drag a title bar to move · drag the corner to resize · or focus a title bar and use the arrow keys</span>
+      <select class="dash-select" aria-label="Which dashboard">${list.map((d) =>
+        `<option value="${esc(d.id)}"${d.id === board ? ' selected' : ''}>${esc(d.name)}</option>`).join('')}</select>
+      <button type="button" class="btn sm dash-menu" aria-haspopup="menu" aria-expanded="false" aria-label="Manage dashboards" title="Manage dashboards">⋯</button>
+      ${editingNow ? `
+        <button type="button" class="btn sm primary dash-add">${icon('plus')} Add widget</button>
+        <label class="dash-density">Density
+          <select class="dash-density-select" aria-label="Widget density">
+            ${DENSITIES.map((d) => `<option value="${d.id}">${d.label}</option>`).join('')}
+          </select>
+        </label>
+        <button type="button" class="btn sm dash-undo">Undo changes</button>
+        <button type="button" class="btn sm dash-reset">Reset layout</button>
+        <span class="spacer"></span>
+        <button type="button" class="btn sm primary dash-done">${icon('check')} Done</button>
+        <span class="muted dash-hint">Drag a title bar to move · drag the corner to resize · or focus a title bar and use the arrow keys</span>`
+        : `<button type="button" class="btn sm dash-edit">Edit</button>`}
     </div>
+    <p class="dash-empty muted" hidden></p>
     <div class="grid-stack" data-scope="${esc(scope)}"></div>
     <div class="sr-only" aria-live="polite"></div>`;
+  root.classList.toggle('dash-editing', editingNow);
   const gridEl = root.querySelector('.grid-stack');
   const live = root.querySelector('[aria-live]');
-  const addSel = root.querySelector('.dash-add select');
 
-  const itemEl = (n) => {
-    const def = widgets[n.id];
+  const itemEl = (id, at = {}) => {
+    const def = defOf(id);
+    const title = titleOf(id);
     const el = document.createElement('div');
     el.className = 'grid-stack-item';
-    el.setAttribute('gs-id', n.id);
-    if (n.x !== undefined && n.y !== undefined) {
-      el.setAttribute('gs-x', n.x);
-      el.setAttribute('gs-y', n.y);
+    el.setAttribute('gs-id', id);
+    if (at.x !== undefined && at.y !== undefined) {
+      el.setAttribute('gs-x', at.x);
+      el.setAttribute('gs-y', at.y);
     } else {
       el.setAttribute('gs-auto-position', 'true');
     }
-    el.setAttribute('gs-w', n.w ?? def.w);
-    el.setAttribute('gs-h', n.h ?? def.h);
+    el.setAttribute('gs-w', at.w ?? def.w);
+    el.setAttribute('gs-h', at.h ?? def.h);
     el.setAttribute('gs-min-w', def.minW ?? 2);
     el.setAttribute('gs-min-h', def.minH ?? 2);
     el.innerHTML = `
-      <section class="grid-stack-item-content widget" aria-label="${esc(def.title)}">
-        <header class="widget-head" tabindex="0"
-          title="Drag to move · arrow keys move · Shift+arrow keys resize">
-          <span class="widget-title">${esc(def.title)}</span>
+      <section class="grid-stack-item-content widget" aria-label="${esc(title)}">
+        <header class="widget-head"${editingNow ? ' tabindex="0" title="Drag to move · arrow keys move · Shift+arrow keys resize · Enter for settings"' : ''}>
+          <span class="widget-title">${esc(title)}</span>
           <span class="spacer"></span>
-          <button type="button" class="widget-menu-btn" aria-haspopup="menu" aria-expanded="false"
-            aria-label="Actions for ${esc(def.title)}">⋯</button>
-          <div class="widget-menu" role="menu" hidden>
-            ${MENU.map(([act, label, keys]) => `<button type="button" role="menuitem" data-wact="${act}">${label}<kbd>${esc(keys)}</kbd></button>`).join('')}
-          </div>
+          ${editingNow ? `<button type="button" class="widget-menu-btn" aria-haspopup="menu" aria-expanded="false"
+            aria-label="Actions for ${esc(title)}">⋯</button>
+          <div class="widget-menu" role="menu" hidden></div>` : ''}
         </header>
         <div class="widget-body"></div>
       </section>`;
     return el;
   };
 
-  for (const n of saved) gridEl.appendChild(itemEl(n));
+  for (const n of saved) gridEl.appendChild(itemEl(n.id, n));
 
-  const density = () => DASH_DENSITIES.find((d) => d.id === loadDensity(scope, board)) || DASH_DENSITIES[1];
-  const mode = density();
+  const mode = densityOf(loadDensity(scope, board));
   root.dataset.density = mode.id;
 
   const grid = GridStack.init({
@@ -240,59 +160,73 @@ export function mountDashboard(root, { scope, widgets, layout }) {
     cellHeight: mode.cellHeight,
     margin: mode.margin,
     float: false,
-    animate: false,
+    animate: editingNow && motionOK(),
     handle: '.widget-head',
     resizable: { handles: 'se' },
+    staticGrid: !editingNow,
   }, gridEl);
 
   const announce = (msg) => { live.textContent = msg; };
-
-  // One column on a phone.
-  //
-  // A 12-column grid scaled to 420px gives each widget about a third of the
-  // screen: the capacity figures wrap and clip, the charts collapse to a
-  // sliver, and the task table shows timestamps and nothing else. The grid is
-  // the wrong shape at that width, not merely cramped.
-  //
-  // The narrow layout is derived, never saved. Collapsing to one column moves
-  // every node, and persisting that would overwrite the arrangement the
-  // operator built on a larger screen with a single stack — a phone visit
-  // would quietly destroy their desktop dashboard. So `persist()` does nothing
-  // while the grid is narrow, and the saved layout comes back when the screen
-  // does.
-  const narrow = window.matchMedia('(max-width: 760px)');
-  let isNarrow = false;
-  const applyColumns = () => {
-    isNarrow = narrow.matches;
-    // 'list' stacks the widgets in their current order rather than trying to
-    // preserve x/y that mean nothing in one column.
-    grid.column(isNarrow ? 1 : COLUMNS, isNarrow ? 'list' : 'moveScale');
-    root.classList.toggle('dash-narrow', isNarrow);
-  };
-  applyColumns();
-  narrow.addEventListener('change', applyColumns);
-
-  const persist = () => {
-    if (isNarrow) return; // derived layout — see applyColumns above
+  const layoutNow = () => grid.getGridItems().map((el) => el.gridstackNode).filter(Boolean)
     // Read the nodes directly: grid.save() leaves out sizes that match its own
     // defaults, which would restore as this dashboard's defaults instead.
-    saveLayout(scope, board, grid.getGridItems().map((el) => el.gridstackNode).filter(Boolean)
-      .map(({ id, x, y, w, h }) => ({ id, x, y, w, h })));
-    syncAddMenu();
-  };
+    .map(({ id, x, y, w, h }) => {
+      const { type, opts } = nodes.get(id);
+      return { id, x, y, w, h, ...(type !== id && { type }), ...(Object.keys(opts).length && { opts }) };
+    });
 
-  function syncAddMenu() {
-    const shown = new Set(grid.getGridItems().map((el) => el.getAttribute('gs-id')));
-    const hidden = Object.keys(widgets).filter((id) => !shown.has(id));
-    addSel.innerHTML = '<option value="">Choose…</option>' +
-      hidden.map((id) => `<option value="${esc(id)}">${esc(widgets[id].title)}</option>`).join('');
-    addSel.closest('label').hidden = hidden.length === 0;
+  // ── Phones and tablets ──────────────────────────────────────────
+  //
+  // Twelve columns on a phone give each widget a third of the screen, where
+  // figures clip and charts collapse; on a tablet they give three cramped ones.
+  // So a narrow page flows the widgets instead: one column, or two.
+  //
+  // The flow is only drawn, by the stylesheet. The grid keeps the arrangement
+  // it has, so a visit from a phone cannot spoil the one that somebody made on
+  // a large screen. A tablet shows the real grid while it is being edited; a
+  // phone offers earlier and later instead of a drag.
+  let flow = '';
+  const reflow = () => {
+    const width = root.clientWidth;
+    if (!width) return;
+    flow = width < 620 ? 'one' : width < 900 && !editingNow ? 'two' : '';
+    root.classList.toggle('dash-flow', !!flow);
+    root.classList.toggle('dash-narrow', flow === 'one');
+    root.classList.toggle('dash-two', flow === 'two');
+    grid.setStatic(!editingNow || !!flow);
+    const place = new Map(twoUp(layoutNow()).map((p) => [p.id, p]));
+    for (const el of grid.getGridItems()) {
+      const p = place.get(el.gridstackNode?.id);
+      if (!p) continue;
+      el.style.order = p.order;
+      el.style.setProperty('--span', p.span);
+      el.style.setProperty('--rows', el.gridstackNode.h);
+    }
+  };
+  root.style.setProperty('--cell', `${mode.cellHeight}px`);
+  root.style.setProperty('--gap', `${mode.margin * 2}px`);
+  watchers.get(root)?.disconnect();
+  const watcher = new ResizeObserver(reflow);
+  watchers.set(root, watcher);
+  watcher.observe(root);
+  reflow();
+
+  function showEmpty() {
+    const p = root.querySelector('.dash-empty');
+    p.hidden = grid.getGridItems().length > 0;
+    p.textContent = editingNow ? 'This dashboard is empty. Add widget has everything that can go on it.' : 'This dashboard is empty. Edit puts something on it.';
   }
+  const persist = () => {
+    saveLayout(scope, board, layoutNow());
+    showEmpty();
+    reflow();
+  };
+  showEmpty();
 
   function renderBody(el) {
-    const def = widgets[el.getAttribute('gs-id')];
+    const { opts } = nodes.get(el.getAttribute('gs-id'));
     const body = el.querySelector('.widget-body');
-    try { def.render(body); } catch (e) { body.innerHTML = `<p class="muted">${esc(e.message)}</p>`; }
+    try { defOf(el.getAttribute('gs-id')).render(body, opts); } catch (e) { body.innerHTML = `<p class="muted">${esc(e.message)}</p>`; }
   }
 
   function closeMenus(except) {
@@ -303,14 +237,80 @@ export function mountDashboard(root, { scope, widgets, layout }) {
     });
   }
 
+  // ── Changing a widget ───────────────────────────────────────────
+
+  async function askOptions(type, opts, action) {
+    const def = widgets[type];
+    const fields = (def.fields?.() || []).map((f) => ({ ...f, value: opts[f.name] ?? f.value }));
+    fields.push({ name: 'title', label: 'Title', optional: true, value: opts.title || '', placeholder: 'Leave empty for the usual one' });
+    const answer = await ask({ title: def.title, note: def.about || '', fields, action });
+    return answer && Object.fromEntries(Object.entries(answer).filter(([, v]) => v));
+  }
+
+  async function settings(el) {
+    const id = el.getAttribute('gs-id');
+    const node = nodes.get(id);
+    const opts = await askOptions(node.type, node.opts, 'Save');
+    if (!opts) return;
+    node.opts = opts;
+    const title = titleOf(id);
+    el.querySelector('.widget-title').textContent = title;
+    el.querySelector('.widget').setAttribute('aria-label', title);
+    el.querySelector('.widget-menu-btn').setAttribute('aria-label', `Actions for ${title}`);
+    // A new body, because a live widget polls for as long as its body is on
+    // the page.
+    const body = el.querySelector('.widget-body');
+    body.replaceWith(body.cloneNode(false));
+    renderBody(el);
+    persist();
+  }
+
+  function addWidget(type, opts = {}, at) {
+    const id = widgets[type].many || nodes.has(type) ? newId(`${type.replace(/[^a-z0-9-]/gi, '')}-`) : type;
+    nodes.set(id, { type, opts });
+    const el = itemEl(id, at);
+    gridEl.appendChild(el);
+    grid.makeWidget(el);
+    wire(el);
+    renderBody(el);
+    persist();
+    announce(`${titleOf(id)} added.`);
+    el.scrollIntoView({ block: 'nearest', behavior: motionOK() ? 'smooth' : 'auto' });
+    el.querySelector('.widget-head').focus({ preventScroll: true });
+    el.classList.add('widget-new');
+    setTimeout(() => el.classList.remove('widget-new'), 1200);
+  }
+
   function act(el, action) {
     const n = el.gridstackNode;
     if (!n) return;
-    const title = widgets[n.id].title;
+    const title = titleOf(n.id);
+    if (action === 'settings') { settings(el); return; }
+    if (action === 'copy') {
+      const { type, opts } = nodes.get(n.id);
+      addWidget(type, { ...opts }, { w: n.w, h: n.h });
+      return;
+    }
     if (action === 'remove') {
       grid.removeWidget(el);
+      nodes.delete(n.id);
+      persist();
       announce(`${title} removed. Add it back from “Add widget”.`);
-      root.querySelector('.dash-add select')?.focus();
+      root.querySelector('.dash-add')?.focus();
+      return;
+    }
+    if (action === 'earlier' || action === 'later') {
+      const order = layoutNow().sort((a, b) => a.y - b.y || a.x - b.x);
+      const i = order.findIndex((o) => o.id === n.id);
+      const other = order[i + (action === 'earlier' ? -1 : 1)];
+      if (!other) return;
+      const otherEl = grid.getGridItems().find((e) => e.gridstackNode.id === other.id);
+      grid.batchUpdate();
+      grid.update(otherEl, { x: Math.min(n.x, COLUMNS - other.w), y: n.y });
+      grid.update(el, { x: Math.min(other.x, COLUMNS - n.w), y: other.y });
+      grid.batchUpdate(false);
+      persist();
+      announce(`${title} moved ${action}.`);
       return;
     }
     const minW = n.minW ?? 1;
@@ -332,7 +332,19 @@ export function mountDashboard(root, { scope, widgets, layout }) {
     announce(`${title}: column ${now.x + 1}, row ${now.y + 1}, ${now.w} wide, ${now.h} tall`);
   }
 
+  function menuFor(el) {
+    const many = defOf(el.getAttribute('gs-id')).many;
+    return [
+      ['settings', 'Settings…', 'Enter'],
+      ...(many ? [['copy', 'Duplicate', '']] : []),
+      ...(flow ? [['earlier', 'Move earlier', ''], ['later', 'Move later', '']] : MOVES),
+      ['remove', 'Remove widget', 'Delete'],
+    ].map(([id, label, keys]) =>
+      `<button type="button" role="menuitem" data-wact="${id}">${label}${keys ? `<kbd>${esc(keys)}</kbd>` : ''}</button>`).join('');
+  }
+
   function wire(el) {
+    if (!editingNow) return;
     const head = el.querySelector('.widget-head');
     const btn = el.querySelector('.widget-menu-btn');
     const menu = el.querySelector('.widget-menu');
@@ -340,6 +352,7 @@ export function mountDashboard(root, { scope, widgets, layout }) {
       e.stopPropagation();
       const open = menu.hidden;
       closeMenus(menu);
+      if (open) menu.innerHTML = menuFor(el);
       menu.hidden = !open;
       btn.setAttribute('aria-expanded', String(open));
       if (open) menu.querySelector('button')?.focus();
@@ -349,8 +362,8 @@ export function mountDashboard(root, { scope, widgets, layout }) {
       if (!b) return;
       menu.hidden = true;
       btn.setAttribute('aria-expanded', 'false');
+      if (!['remove', 'copy'].includes(b.dataset.wact)) head.focus();
       act(el, b.dataset.wact);
-      if (b.dataset.wact !== 'remove') head.focus();
     };
     menu.onkeydown = (e) => {
       const items = [...menu.querySelectorAll('button')];
@@ -373,119 +386,202 @@ export function mountDashboard(root, { scope, widgets, layout }) {
 
   grid.getGridItems().forEach((el) => { wire(el); renderBody(el); });
 
-  grid.on('change', persist);
-  grid.on('removed', persist);
-  grid.on('added', persist);
+  // Only what somebody does while editing is kept.
+  if (editingNow) grid.on('change', persist);
   grid.on('dragstart resizestart', () => closeMenus());
   // Charts size themselves to their widget; tell them the widget changed.
   grid.on('resizestop', (_e, el) => el.querySelectorAll('.dash-chart').forEach((c) => c._resize?.()));
 
-  addSel.onchange = () => {
-    const id = addSel.value;
-    if (!id) return;
-    const el = itemEl({ id });
-    gridEl.appendChild(el);
-    grid.makeWidget(el);
-    wire(el);
-    renderBody(el);
-    persist();
-    announce(`${widgets[id].title} added.`);
-    el.querySelector('.widget-head').focus();
-  };
-  // ── The dashboard picker ─────────────────────────────
+  // ── The toolbar ─────────────────────────────────────────────────
   //
-  // Each of these remounts into the same root, which is how Reset layout
-  // already works. The remount re-reads the store, so there is one path that
-  // builds a dashboard and no second way for the two to disagree.
-  const remount = () => {
+  // Each of these remounts into the same root. The remount re-reads the store,
+  // so there is one path that builds a dashboard and no second way for the two
+  // to disagree.
+  const remount = (focus) => {
     grid.destroy(false);
-    mountDashboard(root, { scope, widgets, layout });
+    mountDashboard(root, props);
+    if (focus) root.querySelector(focus)?.focus();
+  };
+  const startEditing = () => editing.set(scope, { board: currentBoard(scope), layout: loadLayout(scope, currentBoard(scope)), density: loadDensity(scope, currentBoard(scope)) });
+
+  root.querySelector('.dash-select').onchange = (e) => {
+    setCurrentBoard(scope, e.target.value);
+    if (editingNow) startEditing();
+    remount('.dash-select');
   };
 
-  const boardSel = root.querySelector('.dash-select');
-  const list = dashboards(scope);
-  boardSel.innerHTML = list.map((d) =>
-    `<option value="${esc(d.id)}"${d.id === board ? ' selected' : ''}>${esc(d.name)}</option>`).join('');
-  boardSel.onchange = () => { setCurrentDashboard(scope, boardSel.value); remount(); };
-
-  root.querySelector('.dash-new').onclick = async () => {
-    const answer = await ask({
-      title: 'New dashboard',
-      fields: [{ name: 'name', label: 'Name', placeholder: 'Capacity' }],
-      action: 'Create',
-    });
-    if (!answer) return;
-    const { name } = answer;
-    // An id derived from the clock, because two dashboards may share a name
-    // and the id is what the storage keys are built from.
-    const id = `d${Date.now().toString(36)}`;
-    saveDashboards(scope, [...dashboards(scope), { id, name }]);
-    setCurrentDashboard(scope, id);
-    // No layout saved for it, so the remount lays out the defaults.
-    remount();
+  const current = list.find((d) => d.id === board);
+  const manage = {
+    async create() {
+      const answer = await ask({
+        title: 'New dashboard',
+        fields: [
+          { name: 'name', label: 'Name', placeholder: 'Capacity' },
+          {
+            name: 'from', label: 'Start from', type: 'select', value: 'default',
+            options: [
+              { value: 'default', label: 'The usual widgets' },
+              ...templates.map((t) => ({ value: `t:${t.id}`, label: t.label })),
+              { value: 'copy', label: `A copy of ${current?.name || 'this dashboard'}` },
+              { value: 'empty', label: 'Nothing: I add the widgets' },
+            ],
+          },
+        ],
+        action: 'Create',
+      });
+      if (!answer) return;
+      const from = answer.from === 'empty' ? []
+        : answer.from === 'copy' ? layoutNow()
+          : templates.find((t) => `t:${t.id}` === answer.from)?.layout;
+      addBoard(scope, answer.name, { layout: from, density: answer.from === 'copy' ? loadDensity(scope, board) : undefined });
+      startEditing();
+      remount('.dash-add');
+    },
+    async rename() {
+      const answer = await ask({
+        title: 'Rename this dashboard',
+        fields: [{ name: 'name', label: 'Name', value: current?.name || '' }],
+        action: 'Rename',
+      });
+      if (!answer) return;
+      renameBoard(scope, board, answer.name);
+      remount('.dash-menu');
+    },
+    copy() {
+      addBoard(scope, `${current?.name || 'Dashboard'} copy`, { layout: layoutNow(), density: loadDensity(scope, board) });
+      if (editingNow) startEditing();
+      remount('.dash-menu');
+    },
+    save() {
+      const name = (current?.name || 'dashboard').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'dashboard';
+      download(`corral-${name}.json`, boardFile(scope, board, layoutNow()));
+    },
+    load() {
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.accept = '.json,application/json';
+      input.className = 'dash-import';
+      input.hidden = true;
+      root.append(input); // it has to be on the page for some browsers to open it
+      input.onchange = async () => {
+        const file = input.files[0];
+        input.remove();
+        if (!file) return;
+        try {
+          const got = parseBoard(await file.text(), (type) => Object.hasOwn(widgets, type));
+          addBoard(scope, got.name, got);
+          editing.delete(scope);
+          remount('.dash-select');
+          toast(got.missing ? `Imported ${got.name}. ${got.missing} of its widgets are not in this Corral.` : `Imported ${got.name}`);
+        } catch (e) { toast(e.message); }
+      };
+      input.click();
+    },
+    async remove() {
+      if (!await confirmAction({
+        title: `Delete the dashboard "${current?.name || board}"?`,
+        note: 'Its arrangement goes with it. No guest is touched.',
+        action: 'Delete',
+        danger: true,
+      })) return;
+      deleteBoard(scope, board);
+      if (editingNow) startEditing();
+      remount('.dash-select');
+    },
   };
+  const menuBtn = root.querySelector('.dash-menu');
+  menuBtn.onclick = () => openMenuFrom(menuBtn, () => [
+    { icon: 'plus', label: 'New dashboard…', action: manage.create },
+    { icon: 'clone', label: 'Duplicate', action: manage.copy },
+    { icon: 'template', label: 'Rename…', action: manage.rename },
+    { separator: true },
+    { icon: 'download', label: 'Export to a file', action: manage.save },
+    { icon: 'folder', label: 'Import from a file…', action: manage.load },
+    { separator: true },
+    // The last one cannot go: a scope with no dashboard has no screen to draw.
+    { icon: 'trash', label: 'Delete…', danger: true, disabled: list.length < 2, action: manage.remove },
+  ]);
 
-  root.querySelector('.dash-rename').onclick = async () => {
-    const current = dashboards(scope).find((d) => d.id === board);
-    const answer = await ask({
-      title: 'Rename this dashboard',
-      fields: [{ name: 'name', label: 'Name', value: current?.name || '' }],
-      action: 'Rename',
-    });
-    if (!answer) return;
-    const { name } = answer;
-    saveDashboards(scope, dashboards(scope).map((d) => (d.id === board ? { ...d, name } : d)));
-    remount();
-  };
+  if (!editingNow) {
+    root.querySelector('.dash-edit').onclick = () => { startEditing(); remount('.dash-add'); };
+  } else {
+    root.querySelector('.dash-add').onclick = async () => {
+      const type = await pickWidget(widgets, new Set([...nodes.values()].map((n) => n.type)));
+      if (!type) return;
+      const opts = widgets[type].fields ? await askOptions(type, {}, 'Add') : {};
+      if (opts) addWidget(type, opts);
+    };
+    root.querySelector('.dash-done').onclick = () => { editing.delete(scope); remount('.dash-edit'); };
+    root.querySelector('.dash-undo').onclick = () => {
+      const was = editing.get(scope);
+      clearBoard(scope, board);
+      if (was.layout) saveLayout(scope, board, was.layout);
+      saveDensity(scope, board, was.density);
+      remount('.dash-undo');
+    };
+    root.querySelector('.dash-reset').onclick = () => {
+      // Density is part of how this dashboard looks, so the way back to the
+      // defaults covers it.
+      clearBoard(scope, board);
+      remount('.dash-reset');
+    };
+    const densitySel = root.querySelector('.dash-density-select');
+    densitySel.value = mode.id;
+    densitySel.onchange = () => {
+      saveDensity(scope, board, densitySel.value);
+      const next = densityOf(densitySel.value);
+      root.dataset.density = next.id;
+      // Both, or a widget keeps its pixel height and only the gaps move.
+      grid.margin(next.margin);
+      grid.cellHeight(next.cellHeight);
+      root.style.setProperty('--cell', `${next.cellHeight}px`);
+      root.style.setProperty('--gap', `${next.margin * 2}px`);
+      announce(`Widget density: ${next.label}.`);
+    };
+  }
 
-  const delBtn = root.querySelector('.dash-delete');
-  // The last one cannot go: a scope with no dashboard has no screen to draw.
-  delBtn.disabled = list.length < 2;
-  delBtn.title = delBtn.disabled ? 'A scope keeps at least one dashboard' : '';
-  delBtn.onclick = async () => {
-    const current = dashboards(scope).find((d) => d.id === board);
-    if (!await confirmAction({
-      title: `Delete the dashboard "${current?.name || board}"?`,
-      note: 'Its arrangement goes with it. No guest is touched.',
-      action: 'Delete',
-      danger: true,
-    })) return;
-    clearLayout(scope, board);
-    clearDensity(scope, board);
-    const rest = dashboards(scope).filter((d) => d.id !== board);
-    saveDashboards(scope, rest);
-    setCurrentDashboard(scope, rest[0].id);
-    remount();
-  };
-
-  const densitySel = root.querySelector('.dash-density-select');
-  densitySel.value = mode.id;
-  densitySel.onchange = () => {
-    saveDensity(scope, board, densitySel.value);
-    const next = density();
-    root.dataset.density = next.id;
-    // Both, or a widget keeps its pixel height and only the gaps move.
-    grid.margin(next.margin);
-    grid.cellHeight(next.cellHeight);
-    announce(`Widget density: ${next.label}.`);
-  };
-
-  root.querySelector('.dash-reset').onclick = () => {
-    clearLayout(scope, board);
-    // Density is part of how this dashboard looks, so the way back to the
-    // defaults has to cover it. Every other thing the operator can change
-    // here is restored by this button.
-    clearDensity(scope, board);
-    remount();
-  };
-  syncAddMenu();
-
-  // "Reset layout" mounts afresh into the same root, so the handle looks the
-  // current grid up through root rather than closing over this one.
+  // A remount puts a new grid into the same root, so the handle looks the
+  // current one up through root rather than closing over this one.
   root._dashRefresh = () => grid.getGridItems().forEach((el) => {
-    if (!widgets[el.getAttribute('gs-id')].live) renderBody(el);
+    if (!defOf(el.getAttribute('gs-id')).live) renderBody(el);
   });
   return { refresh: () => root._dashRefresh?.() };
+}
+
+// The widget gallery. Resolves to a type, or null.
+function pickWidget(widgets, shown) {
+  return new Promise((resolve) => {
+    const dlg = document.createElement('dialog');
+    dlg.className = 'widget-gallery';
+    dlg.setAttribute('aria-labelledby', 'gallery-title');
+    dlg.innerHTML = `<h2 id="gallery-title">Add a widget</h2>
+      <input type="search" class="gallery-find" placeholder="Search widgets" aria-label="Search widgets">
+      <div class="gallery">${Object.entries(widgets).sort((a, b) => a[1].title.localeCompare(b[1].title)).map(([type, def]) => {
+        const there = shown.has(type) && !def.many;
+        return `<button type="button" class="gallery-card" data-add="${esc(type)}" ${there ? 'disabled' : ''}>
+          <strong>${esc(def.title)}</strong><span class="muted">${esc(def.about || '')}</span>
+          ${there ? '<span class="gallery-note">On this dashboard</span>' : def.many ? '<span class="gallery-note">As many as you like</span>' : ''}</button>`;
+      }).join('')}</div>
+      <p class="muted gallery-none" hidden>No widget matches.</p>
+      <div class="dialog-actions"><button type="button" class="btn gallery-close">Close</button></div>`;
+    document.body.appendChild(dlg);
+    const finish = (type) => { if (dlg.open) dlg.close(); dlg.remove(); resolve(type); };
+    dlg.addEventListener('cancel', () => finish(null));
+    dlg.addEventListener('click', (e) => {
+      const card = e.target.closest('[data-add]');
+      if (card) finish(card.dataset.add);
+      else if (e.target === dlg || e.target.closest('.gallery-close')) finish(null);
+    });
+    const find = dlg.querySelector('.gallery-find');
+    find.oninput = () => {
+      const q = find.value.trim().toLowerCase();
+      let left = 0;
+      dlg.querySelectorAll('[data-add]').forEach((c) => { c.hidden = !c.textContent.toLowerCase().includes(q); left += !c.hidden; });
+      dlg.querySelector('.gallery-none').hidden = left > 0;
+    };
+    dlg.showModal();
+    find.focus();
+  });
 }
 
 // One listener for every dashboard: a click outside an open widget menu closes it.

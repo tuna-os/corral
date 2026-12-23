@@ -4,6 +4,7 @@
 import { ctKey, vmKey } from './api.js';
 import { markRendered, renderContent, select } from './router.js';
 import { refresh } from './refresh.js';
+import { migrateVMs } from './bulk.js';
 import { migrateVM } from './content/vm.js';
 import { ctClicked, deleteCT, deleteVM, toggleSelected, vmClicked, vmRowMenu } from './gestures.js';
 import { icon } from './icons.js';
@@ -252,6 +253,7 @@ function ctRow(c, lvl) {
     ondelete: () => deleteCT(c),
   });
   row.dataset.guest = c.name;
+  row.dataset.open = `ct:${ctKey(c)}`;
   attachContextMenu(row, () => ctMenuItems(c));
   return row;
 }
@@ -275,6 +277,7 @@ export function dropTargetNode(row, node) {
       return { ok: true };
     },
     onDrop: (vm) => { if (vm) migrateVM(vm, node.name); },
+    onDropMany: (vms, skipped) => migrateVMs(vms, node.name, skipped),
   });
 }
 
@@ -474,6 +477,7 @@ export function vmRow(vm, lvl) {
   };
   row.prepend(check);
   row.dataset.guest = vm.name;
+  row.dataset.open = `vm:${vmKey(vm)}`;
   attachContextMenu(row, () => vmRowMenu(vm));
   makeDraggable(row, vm);
   return row;

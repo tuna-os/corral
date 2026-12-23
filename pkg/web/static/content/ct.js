@@ -34,6 +34,7 @@ export function bindCTTable(root) {
   root.querySelectorAll('tr[data-ctkey]').forEach((tr) => {
     const c = findCT(tr.dataset.ctkey);
     if (c) attachContextMenu(tr, () => ctMenuItems(c));
+    tr.dataset.open = `ct:${tr.dataset.ctkey}`;
     tr.onclick = () => { select({ type: 'ct', key: tr.dataset.ctkey }); ctClicked(tr.dataset.ctkey); };
     tr.addEventListener('keydown', (e) => {
       if (e.key === 'Delete' && c) { e.preventDefault(); deleteCT(c); return; }

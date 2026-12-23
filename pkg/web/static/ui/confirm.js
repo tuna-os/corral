@@ -30,6 +30,7 @@ export function confirmDestroy({ title, identifier, label, items = [], note = ''
   return new Promise((resolve) => {
     const dlg = document.createElement('dialog');
     dlg.className = 'confirm-destroy';
+    if (items.length < 8) dlg.dataset.fixedSize = '';
     dlg.innerHTML = `
       <h2>${esc(title)}</h2>
       ${items.length ? `<ul class="confirm-items">${items.map((n) => `<li>${esc(n)}</li>`).join('')}</ul>` : ''}
