@@ -1,0 +1,29 @@
+[package]
+name = "corral-desktop"
+version = "0.0.1"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+description = "Experimental desktop client for Corral, drawn with Rune."
+
+# Rune is not released. Every Rune crate must name the same URL and revision,
+# or Cargo builds two copies of it. See desktop/README.md for how to move it.
+[dependencies]
+rune = { git = "https://github.com/anomalyco/rune", rev = "6e57ad774e94b3409cd24ba138678b43e7e9ff5a" }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "6e57ad774e94b3409cd24ba138678b43e7e9ff5a", default-features = false, features = ["studio"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
+ureq = { version = "3.6", features = ["json", "platform-verifier"] }
+vt100 = "0.18"
+flate2 = "1"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.release]
+strip = true
+lto = "thin"
