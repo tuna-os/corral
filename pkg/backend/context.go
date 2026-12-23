@@ -1,6 +1,7 @@
 package backend
 
 import (
+	"fmt"
 	"os"
 
 	"github.com/tuna-os/corral/pkg/types"
@@ -29,6 +30,9 @@ func ActivateContext(ref types.InstanceRef) {
 
 // SnapshotContexts records the variables ActivateContext can overwrite and
 // returns a function that puts each back as it was, unset ones included.
+// The environment always accepts back a name and value it held, so restore
+// panics if it does not: carrying on would leave the caller on another
+// operation's cluster.
 func SnapshotContexts() (restore func()) {
 	type value struct {
 		text string
@@ -41,10 +45,14 @@ func SnapshotContexts() (restore func()) {
 	}
 	return func() {
 		for name, v := range saved {
+			var err error
 			if v.set {
-				_ = os.Setenv(name, v.text)
+				err = os.Setenv(name, v.text)
 			} else {
-				_ = os.Unsetenv(name)
+				err = os.Unsetenv(name)
+			}
+			if err != nil {
+				panic(fmt.Sprintf("restore %s: %v", name, err))
 			}
 		}
 	}
