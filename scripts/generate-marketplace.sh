@@ -26,7 +26,6 @@ jq --arg tag "$tag" --arg repo "$repo" '
       | .corral = (.corral // ">=0.1.0")
       | .publisher = (.publisher // {name: "tuna-os", url: "https://github.com/tuna-os/corral"})
       | .capabilities = (.capabilities // ["cli-command"])
-      | .permissions = (.permissions // ["execute subprocesses", "read Corral configuration"])
       | .supportedBackends = (.supportedBackends // (if .name == "auth" then ["all"] else ["kubevirt"] end))
       | .platforms |= with_entries(
           .value.url = ("https://github.com/" + $repo + "/releases/download/" + $tag + "/corral-" + input_filename)
@@ -59,5 +58,7 @@ done
 jq -e '
   .schemaVersion == "corral.marketplace/v2" and
   ([.plugins[] | (.supportedBackends | length > 0)] | all) and
+  # No default: the operator consents to this list, so a made-up one misleads.
+  ([.plugins[] | (.permissions | length > 0)] | all) and
   ([.plugins[].platforms[] | (.sha256 | length == 64)] | all)
 ' "$output" >/dev/null
