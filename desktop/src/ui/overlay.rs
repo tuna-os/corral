@@ -115,7 +115,7 @@ fn edit(s: &mut State, i: usize) -> &mut TextEdit {
         .and_then(|f| f.fields.get_mut(i))
         .map(|f| &mut f.input)
     {
-        Some(Input::Text(e) | Input::Area(e)) => e,
+        Some(Input::Text(e) | Input::Secret(e) | Input::Area(e)) => e,
         _ => &mut s.scratch,
     }
 }
@@ -127,7 +127,7 @@ fn dialog(s: &State, f: &Form, k: &Kit, layer: &mut Vec<El>) {
     let first = f
         .fields
         .iter()
-        .position(|field| f.shows(field) && matches!(field.input, Input::Text(_)));
+        .position(|field| f.shows(field) && matches!(&field.input, Input::Text(_) | Input::Secret(_)));
     let focus = match (first, &f.confirm) {
         (Some(i), _) => Some(format!("field-{}", f.fields[i].key)),
         (None, Some(_)) => Some("confirm-word".to_string()),
@@ -152,6 +152,14 @@ fn dialog(s: &State, f: &Form, k: &Kit, layer: &mut Vec<El>) {
                 .label(field.label.clone())
                 .width(None)
                 .placeholder(field.hint.clone())
+                .on_edit(move |s: &mut State| edit(s, i))
+                .on_submit(submit)
+                .build(k)
+                .key(key),
+            Input::Secret(e) => TextInput::new(e)
+                .label(field.label.clone())
+                .width(None)
+                .secure()
                 .on_edit(move |s: &mut State| edit(s, i))
                 .on_submit(submit)
                 .build(k)

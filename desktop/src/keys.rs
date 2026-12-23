@@ -25,7 +25,7 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     // The modifiers of the key bar count for the next key, also one from a real keyboard.
     let sticky = !c.sticky.is_empty() && !matches!(e.key, Key::Modifier { .. });
     let reserved = match c.kind {
-        Kind::Display if sticky => {
+        Kind::Display | Kind::Remote if sticky => {
             c.around_sticky(true);
             let r = c.keys(|k, mut send| {
                 let r = k.down(e, &mut send);
@@ -35,7 +35,7 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
             c.around_sticky(false);
             r
         }
-        Kind::Display => c.keys(|k, mut send| k.down(e, &mut send)),
+        Kind::Display | Kind::Remote => c.keys(|k, mut send| k.down(e, &mut send)),
         Kind::Terminal => {
             // X2 and X3: Ctrl+C is for the guest. Ctrl+Shift+C and V copy and paste, or Cmd+C and V on a Mac.
             let mac = cfg!(target_os = "macos");
@@ -84,7 +84,7 @@ pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         }
         Some(Reserved::CtrlAltDel) => s.on_console(id, |c| {
             c.release();
-            if c.kind == Kind::Display {
+            if c.kind.is_picture() {
                 c.keys(|_, mut send| press_together(&[CTRL, ALT, DELETE], &mut send));
             }
         }),
@@ -102,7 +102,7 @@ pub fn capture_up(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
         return false;
     };
     match c.kind {
-        Kind::Display => c.keys(|k, mut send| k.up(e, &mut send)),
+        Kind::Display | Kind::Remote => c.keys(|k, mut send| k.up(e, &mut send)),
         Kind::Terminal => c.keyboard.up(e, &mut |_, _| {}),
     }
     true
@@ -178,7 +178,7 @@ pub fn shortcut(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
             s.set_tree(views[(at + 1) % views.len()].0);
         }
         Key::Text(t) if t == "c" && keys.len() == 1 => s.act(Act::Console, &keys),
-        Key::Text(t) if t == "w" && keys.len() == 1 => ui::open_window(s, &keys[0], tx),
+        Key::Text(t) if t == "w" && keys.len() == 1 => ui::open_window(s, &keys[0], None, tx),
         Key::Text(t) if t == "/" => {
             if !matches!(s.screen, Screen::Guests | Screen::Containers) {
                 s.go(Screen::Guests);

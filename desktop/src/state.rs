@@ -4,11 +4,12 @@
 //! [`State`] on the interface's thread, through [`State::job`].
 
 use crate::api::{self, Client, Result as ApiResult};
-use crate::config::{self, Config};
+use crate::config::{self, Config, Remote};
 use crate::console::{Console, Kind, Status};
 use crate::form::Form;
 use crate::input::Release;
 use crate::model::*;
+use crate::rdp;
 use crate::widgets::{Dash, Data};
 use crate::wire;
 use rune::{AppHandle, PointerPress, TextEdit};
@@ -72,15 +73,19 @@ pub fn window_of(tx: &rune::Tx) -> String {
     tx.window_key().unwrap_or(MAIN).to_string()
 }
 
-pub const VM_TABS: [&str; 7] = [
+pub const VM_TABS: [&str; 8] = [
     "Summary",
     "Console",
     "Terminal",
+    "RDP",
     "Hardware",
     "Options",
     "Snapshots",
     "Definition",
 ];
+
+/// The place of Remote Desktop in [`VM_TABS`]. Only some guests have this page.
+pub const REMOTE_TAB: usize = 3;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tone {
@@ -1062,6 +1067,7 @@ impl State {
                 let kind = match VM_TABS[self.vm_tab] {
                     "Console" => Some(Kind::Display),
                     "Terminal" => Some(Kind::Terminal),
+                    "RDP" => Some(Kind::Remote),
                     _ => None,
                 };
                 kind.zip(self.vm(k))
@@ -1127,12 +1133,7 @@ impl State {
                 .consoles
                 .iter()
                 .any(|c| c.vm.key() == vm.key() && c.kind == kind);
-            let can = if kind == Kind::Display {
-                vm.capabilities.vnc
-            } else {
-                vm.capabilities.tty
-            };
-            if !open && can && vm.running {
+            if !open && kind.offered(&vm) && vm.running {
                 self.open_console(vm, kind, window);
             }
         }
@@ -1147,8 +1148,11 @@ impl State {
             .release_with(Release::named(&self.config.release));
         console.actual_size = self.config.display == "actual";
         console.resize_at_start = self.config.display == "resize";
-        if let (Some(handle), Some(client)) = (self.handle.clone(), &self.client) {
-            let path = api::console_path(if kind == Kind::Display { "vnc" } else { "tty" }, &console.vm);
+        if kind == Kind::Remote {
+            // Nothing connects before a person gives a name and a password.
+            console.status = Status::SignIn(None);
+        } else if let (Some(handle), Some(client)) = (self.handle.clone(), &self.client) {
+            let path = api::console_path(kind.path(), &console.vm);
             let feed = console.feed.clone();
             let url = client.ws_url(&path);
             let token = client.token().map(str::to_string);
@@ -1201,6 +1205,126 @@ impl State {
             }));
         }
         self.consoles.push(console);
+    }
+
+    // ── Remote Desktop ──────────────────────────────────────────
+
+    /// The guest's place in [`Config::remote`]. Two servers can have guests with one name.
+    fn remote_key(&self, vm: &Vm) -> String {
+        let server = self.client.as_ref().map_or(&*self.config.server, |c| c.base());
+        format!("{server}|{}", vm.key())
+    }
+
+    pub fn remote_memory(&self, vm: &Vm) -> Remote {
+        self.config
+            .remote
+            .get(&self.remote_key(vm))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    /// Signs in with the name and the password that the console holds.
+    pub fn start_remote(&mut self, id: u64) {
+        let Some(c) = self.consoles.iter().find(|c| c.id == id) else {
+            return;
+        };
+        let Some(login) = c.login.clone() else { return };
+        let certificate = self.remote_memory(&c.vm).certificate;
+        let connect = self
+            .handle
+            .clone()
+            .zip(self.client.as_ref())
+            .map(|(handle, client)| {
+                let size = |v: f32, or: f32, max: f32| if v > 0.0 { v.clamp(200.0, max) } else { or };
+                let target = rdp::Target {
+                    url: client.ws_url(&api::console_path(Kind::Remote.path(), &c.vm)),
+                    token: client.token().map(str::to_string),
+                    guest: c.vm.name.clone(),
+                    login,
+                    trusted: Some(certificate).filter(|c| !c.is_empty()),
+                    // The protocol takes even widths only.
+                    size: (
+                        size(c.area.0, 1280.0, 7680.0) as u16 & !1,
+                        size(c.area.1, 800.0, 4320.0) as u16,
+                    ),
+                };
+                let feed = c.feed.clone();
+                rdp::connect(target, move |event| {
+                    match event {
+                        rdp::Event::Open => {
+                            feed.rfb().open_as_picture();
+                            handle.update(move |s, _| s.remote_open(id));
+                        }
+                        rdp::Event::CanResize => feed.rfb().can_resize = true,
+                        rdp::Event::Picture(image, rects) => rdp::copy(&mut feed.rfb().screen, image, rects)?,
+                        rdp::Event::Ended(end) => {
+                            handle.update(move |s, _| s.remote_ended(id, end));
+                            return Ok(());
+                        }
+                    }
+                    if !feed.queued.swap(true, Ordering::AcqRel) {
+                        handle.update(move |s, _| {
+                            s.on_console(id, |c| {
+                                c.feed.queued.store(false, Ordering::Release);
+                                c.take_frame();
+                            })
+                        });
+                    }
+                    Ok(())
+                })
+            });
+        self.on_console(id, |c| {
+            c.status = Status::Connecting;
+            c.out = connect;
+        });
+    }
+
+    /// The guest let the person in, so the password is not needed any more.
+    pub fn remote_open(&mut self, id: u64) {
+        let Some(c) = self.consoles.iter_mut().find(|c| c.id == id) else {
+            return;
+        };
+        c.status = Status::Open;
+        let user = c.login.take().map(|l| l.user).unwrap_or_default();
+        let vm = c.vm.clone();
+        let key = self.remote_key(&vm);
+        self.config.remote.entry(key).or_default().user = user;
+        self.save_config();
+    }
+
+    pub fn remote_ended(&mut self, id: u64, end: rdp::End) {
+        let Some(c) = self.consoles.iter().find(|c| c.id == id) else {
+            return;
+        };
+        let changed = !self.remote_memory(&c.vm).certificate.is_empty();
+        self.on_console(id, |c| {
+            c.release();
+            c.out = None;
+            c.focused = false;
+            c.status = match end {
+                rdp::End::Certificate(print) => Status::Certificate { print, changed },
+                rdp::End::Refused(why) => Status::SignIn(Some(why)),
+                rdp::End::Closed(why) => Status::Closed(why),
+            };
+            // The password waits only for the answer about the certificate.
+            if !matches!(c.status, Status::Certificate { .. }) {
+                c.login = None;
+            }
+        });
+    }
+
+    /// A person accepted the certificate on screen.
+    pub fn accept_certificate(&mut self, id: u64) {
+        let Some(c) = self.consoles.iter().find(|c| c.id == id) else {
+            return;
+        };
+        let Status::Certificate { print, .. } = &c.status else {
+            return;
+        };
+        let (key, print) = (self.remote_key(&c.vm), print.clone());
+        self.config.remote.entry(key).or_default().certificate = print;
+        self.save_config();
+        self.start_remote(id);
     }
 
     pub fn on_console(&mut self, id: u64, f: impl FnOnce(&mut Console)) {

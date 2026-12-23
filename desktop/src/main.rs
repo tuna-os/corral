@@ -13,6 +13,7 @@ mod guests;
 mod input;
 mod keys;
 mod model;
+mod rdp;
 #[cfg(debug_assertions)]
 mod scenes;
 mod state;

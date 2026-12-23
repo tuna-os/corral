@@ -63,6 +63,17 @@ pub struct Config {
     /// The order and the sizes of the tiles in Multiview, by guest.
     pub wall_order: Vec<String>,
     pub wall_sizes: BTreeMap<String, String>,
+    /// Remote Desktop, by server and guest.
+    pub remote: BTreeMap<String, Remote>,
+}
+
+/// What the client remembers about Remote Desktop to one guest. Never the password.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(default)]
+pub struct Remote {
+    pub user: String,
+    /// The fingerprint of the certificate that a person accepted.
+    pub certificate: String,
 }
 
 impl Default for Config {
@@ -92,6 +103,7 @@ impl Default for Config {
             views: Vec::new(),
             wall_order: Vec::new(),
             wall_sizes: BTreeMap::new(),
+            remote: BTreeMap::new(),
         }
     }
 }
@@ -145,6 +157,8 @@ impl Config {
         if let Some(o) = v.as_object_mut() {
             o.remove("server");
             o.remove("signed_in");
+            // To accept a certificate is a decision of this person on this computer.
+            o.remove("remote");
             o.insert("corralDesktop".into(), 1.into());
         }
         serde_json::to_string_pretty(&v).unwrap_or_default()
@@ -161,6 +175,7 @@ impl Config {
         Ok(Self {
             server: self.server.clone(),
             signed_in: self.signed_in,
+            remote: self.remote.clone(),
             ..c
         })
     }
@@ -272,14 +287,18 @@ mod tests {
             server: "https://mine".into(),
             signed_in: true,
             density: "roomy".into(),
+            remote: [("https://mine|web".to_string(), Remote::default())].into(),
             ..Config::default()
         };
         let file = mine.export();
         assert!(!file.contains("mine") && !file.contains("signed_in"));
+        // A file from somewhere else must not make this client accept a certificate.
+        let planted = file.replacen('{', r#"{"remote":{"https://other|web":{"certificate":"AA"}},"#, 1);
         let other = Config {
             server: "https://other".into(),
             ..Config::default()
         };
+        assert!(other.import(planted.as_bytes()).unwrap().remote.is_empty());
         let got = other.import(file.as_bytes()).unwrap();
         assert_eq!(
             (got.server.as_str(), got.density.as_str()),

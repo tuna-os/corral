@@ -22,7 +22,7 @@ pub use tree::VIEWS as TREE_VIEWS;
 
 use crate::guests::Act;
 use crate::model::{Power, Sample, Vm, bytes, cores};
-use crate::state::{MAIN, Screen, State, VM_TABS, window_of};
+use crate::state::{MAIN, REMOTE_TAB, Screen, State, VM_TABS, window_of};
 use rune::{Color, Cx, DragPayload, El, ScrollSpec, Tx, col, el, row, text};
 use rune_kit::{
     Badge, BadgeVariant, Button, ButtonVariant, ControlSize, Kit, LineChart, Sidebar, SidebarRow,
@@ -295,7 +295,7 @@ fn guest_handlers(s: &State, e: El, key: String, id: Option<String>) -> El {
         .on_button(move |s: &mut State, b, tx| {
             let middle = b == rune::PointerButton::Middle;
             if middle {
-                open_window(s, &own, tx);
+                open_window(s, &own, None, tx);
             }
             middle
         })

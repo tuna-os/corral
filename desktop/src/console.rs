@@ -15,6 +15,42 @@ use std::sync::{Arc, Mutex};
 pub enum Kind {
     Display,
     Terminal,
+    /// Remote Desktop: a picture like [`Kind::Display`], from inside the guest.
+    Remote,
+}
+
+impl Kind {
+    /// It shows a picture and takes a pointer.
+    pub fn is_picture(self) -> bool {
+        self != Kind::Terminal
+    }
+
+    /// Its name in the server's addresses.
+    pub fn path(self) -> &'static str {
+        match self {
+            Kind::Display => "vnc",
+            Kind::Terminal => "tty",
+            Kind::Remote => "rdp",
+        }
+    }
+
+    /// The backend offers it for this guest.
+    pub fn offered(self, vm: &Vm) -> bool {
+        let c = &vm.capabilities;
+        match self {
+            Kind::Display => c.vnc,
+            Kind::Terminal => c.tty,
+            Kind::Remote => c.rdp,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Kind::Display => "Display",
+            Kind::Terminal => "Terminal",
+            Kind::Remote => "Remote Desktop",
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -22,6 +58,15 @@ pub enum Status {
     Connecting,
     Open,
     Closed(String),
+    /// Remote Desktop needs a name and a password. The text says what went
+    /// wrong with the last ones.
+    SignIn(Option<String>),
+    /// The guest showed a certificate that nobody accepted yet: its fingerprint,
+    /// and if an earlier one was accepted.
+    Certificate {
+        print: String,
+        changed: bool,
+    },
 }
 
 /// Shared with the connection's thread, which decodes pictures off the
@@ -31,6 +76,12 @@ pub struct Feed {
     pub rfb: Mutex<Rfb>,
     /// An update is on its way to the interface.
     pub queued: AtomicBool,
+}
+
+impl Feed {
+    pub fn rfb(&self) -> std::sync::MutexGuard<'_, Rfb> {
+        self.rfb.lock().unwrap_or_else(|e| e.into_inner())
+    }
 }
 
 pub struct Console {
@@ -53,6 +104,8 @@ pub struct Console {
     /// The size of one character cell, as the toolkit draws it.
     pub cell: (f32, f32),
     pub out: Option<Outgoing>,
+    /// Kept from the dialog until the guest answers, and in memory only.
+    pub login: Option<crate::rdp::Login>,
     pub keyboard: Keyboard,
     /// 1:1 instead of fitting the window.
     pub actual_size: bool,
@@ -144,6 +197,7 @@ impl Console {
             font_size: 13.0,
             cell: (0.0, 0.0),
             out: None,
+            login: None,
             keyboard: Keyboard::default(),
             actual_size: false,
             zoom: 1.0,
@@ -209,7 +263,7 @@ impl Console {
 
     /// Lets go of every key and button that the guest thinks is down.
     pub fn release(&mut self) {
-        if self.kind == Kind::Display {
+        if self.kind.is_picture() {
             self.keys(|k, mut send| k.release_all(&mut send));
             if std::mem::take(&mut self.buttons) != 0 {
                 self.send(vnc::pointer(0, self.at.0, self.at.1));
@@ -251,7 +305,7 @@ impl Console {
 
     /// Holds the modifiers of the key bar around the next key.
     pub fn around_sticky(&mut self, down: bool) {
-        if self.kind != Kind::Display || self.sticky.is_empty() {
+        if !self.kind.is_picture() || self.sticky.is_empty() {
             return;
         }
         let held: Vec<u32> = self.sticky.iter().map(|m| m.sym()).collect();
@@ -270,7 +324,7 @@ impl Console {
     /// A key of the key bar: down and up again.
     pub fn tap_key(&mut self, key: Key) {
         match self.kind {
-            Kind::Display => {
+            Kind::Display | Kind::Remote => {
                 let Some(sym) = symbol(&key) else { return };
                 self.around_sticky(true);
                 self.keys(|_, mut send| press_together(&[sym], &mut send));

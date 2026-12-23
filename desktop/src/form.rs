@@ -11,6 +11,8 @@ pub type Submit = Rc<dyn Fn(&mut State, &Values) -> Result<(), String>>;
 
 pub enum Input {
     Text(TextEdit),
+    /// Text that the screen does not show, such as a password.
+    Secret(TextEdit),
     Area(TextEdit),
     Choice {
         options: Vec<(String, String)>,
@@ -60,6 +62,10 @@ impl Field {
         Self::new(key, label, Input::Text(TextEdit::new(value)))
     }
 
+    pub fn secret(key: &'static str, label: &str) -> Self {
+        Self::new(key, label, Input::Secret(TextEdit::new("")))
+    }
+
     pub fn area(key: &'static str, label: &str) -> Self {
         Self::new(key, label, Input::Area(TextEdit::new("")))
     }
@@ -103,7 +109,7 @@ impl Field {
     pub fn value(&self) -> String {
         match &self.input {
             Input::Text(e) => e.text.trim().to_string(),
-            Input::Area(e) => e.text.to_string(),
+            Input::Area(e) | Input::Secret(e) => e.text.to_string(),
             Input::Choice { at, .. } => at.clone(),
             Input::Toggle(on) => on.to_string(),
         }

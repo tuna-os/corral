@@ -17,6 +17,12 @@ tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
 ureq = { version = "3.6", features = ["json", "platform-verifier"] }
 vt100 = "0.18"
 flate2 = "1"
+# Remote Desktop. IronRDP is what the web dashboard uses too.
+ironrdp = { version = "0.19", default-features = false, features = ["core", "pdu", "connector", "session", "graphics", "input", "displaycontrol", "dvc"] }
+ironrdp-blocking = "0.14"
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
+sha2 = "0.10"
+x509-cert = { version = "0.2", default-features = false }
 
 [profile.dev]
 debug = "line-tables-only"
