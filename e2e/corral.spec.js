@@ -137,6 +137,28 @@ test.afterEach(async () => {
   }
 });
 
+// importToLibrary imports url into the image library and returns the name of
+// the DataVolume that reached Succeeded. The image comes from a third-party
+// host, so an import that does not finish gets one retry with a fresh DataVolume.
+// Each unfinished one prints its cluster state: afterEach deletes the
+// DataVolume, so a CI log has no other record of the cause.
+async function importToLibrary(url, size) {
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    const dv = trackDV('e2e-lib-' + uid());
+    const { status } = await api('/api/datavolumes', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: dv, namespace: NS, url, size }),
+    });
+    expect(status).toBe(200);
+    if (await waitFor(() => dvPhase(dv) === 'Succeeded', 300_000, 5000, `dv ${dv} Succeeded`)) return dv;
+    console.log(`import attempt ${attempt} of ${url} did not finish:`);
+    console.log(kubectl(`kubectl describe dv ${dv} -n ${NS}`));
+    console.log(kubectl(`kubectl get pods,pvc -n ${NS} -o wide`));
+    console.log(kubectl(`kubectl logs -n ${NS} -l cdi.kubevirt.io=importer --prefix --tail=30`));
+  }
+  throw new Error(`${url} did not import in 2 attempts; the log above has the state of each DataVolume`);
+}
+
 // ── UI helpers ──────────────────────────────────────────────────────
 
 async function openCreateDialog(page) {
@@ -503,17 +525,11 @@ test.describe('Corral web UI', () => {
   // ── 8. Existing PVC ────────────────────────────────────────────────
 
   test('PVC source: import an image to the library, boot a VM from it', async ({ page }) => {
-    test.setTimeout(600_000);
-    const dv = trackDV('e2e-lib-' + uid());
+    test.setTimeout(750_000); // importToLibrary can wait 300s twice
     const vm = trackVM('e2e-pvc-' + uid());
 
     // Import into the image library (same API the Images panel uses).
-    const { status } = await api('/api/datavolumes', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: dv, namespace: NS, url: CIRROS_QCOW, size: '5G' }),
-    });
-    expect(status).toBe(200);
-    expect(await waitFor(() => dvPhase(dv) === 'Succeeded', 300_000, 5000, `dv ${dv} Succeeded`)).toBe(true);
+    const dv = await importToLibrary(CIRROS_QCOW, '5G');
 
     await createVM(page, { name: vm, sourceType: 'pvc', pvcSource: dv, cpu: 1, mem: '1G' });
     expect(await waitFor(() => vmExists(vm), 30_000, 2000, `vm ${vm}`)).toBe(true);
