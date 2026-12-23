@@ -53,7 +53,7 @@ type FrameSource interface {
 type EvidenceCollector interface {
 	StartFrames(spec *Spec, artifacts string) FrameSource
 	CopySerialLog(name, artifacts string) (string, error)
-	CaptureFinal(spec *Spec, artifacts, label string, result *Result) *qemu.Frame
+	CaptureFrame(name, path string) (qemu.Frame, error)
 	AssembleVideo(spec *Spec, artifacts string) (string, error)
 }
 
@@ -63,10 +63,11 @@ type RegistryRecorder interface {
 	Record(spec *Spec, out io.Writer)
 }
 
-// Clock is the runner's source of time, for the result's timestamps and the
-// boot duration.
+// Clock is the runner's source of time for timestamps, boot duration and
+// framebuffer polling.
 type Clock interface {
 	Now() time.Time
+	Sleep(time.Duration)
 }
 
 // Runner executes a Spec against injected collaborators.
@@ -139,8 +140,8 @@ func (hostEvidence) StartFrames(spec *Spec, artifacts string) FrameSource {
 func (hostEvidence) CopySerialLog(name, artifacts string) (string, error) {
 	return copySerialLog(name, artifacts)
 }
-func (hostEvidence) CaptureFinal(spec *Spec, artifacts, label string, result *Result) *qemu.Frame {
-	return captureFinal(spec, artifacts, label, result)
+func (hostEvidence) CaptureFrame(name, path string) (qemu.Frame, error) {
+	return qemu.Capture(name, path)
 }
 func (hostEvidence) AssembleVideo(spec *Spec, artifacts string) (string, error) {
 	return assembleVideo(spec, artifacts)
@@ -152,4 +153,5 @@ func (corralRegistry) Record(spec *Spec, out io.Writer) { recordInRegistry(spec,
 
 type systemClock struct{}
 
-func (systemClock) Now() time.Time { return time.Now() }
+func (systemClock) Now() time.Time        { return time.Now() }
+func (systemClock) Sleep(d time.Duration) { time.Sleep(d) }

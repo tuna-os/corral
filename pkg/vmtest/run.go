@@ -157,7 +157,7 @@ func (r *Runner) Run(spec *Spec, out io.Writer) (*Result, error) {
 	}
 	if readyErr != nil {
 		frames.stop()
-		result.FinalFrame = r.Evidence.CaptureFinal(spec, artifacts, "failure", result)
+		result.FinalFrame = r.captureFinal(spec, artifacts, "failure", time.Time{}, result)
 		return result, result.fail(ExitNotReady, readyErr)
 	}
 	result.Ready = true
@@ -172,7 +172,7 @@ func (r *Runner) Run(spec *Spec, out io.Writer) (*Result, error) {
 	// is not worth the disk.
 	frames.stop()
 	result.Frames = frames.frames()
-	result.FinalFrame = r.Evidence.CaptureFinal(spec, artifacts, "ready", result)
+	result.FinalFrame = r.captureFinal(spec, artifacts, "ready", bootStarted.Add(spec.Timeout.Duration()), result)
 	if video, err := r.Evidence.AssembleVideo(spec, artifacts); err != nil {
 		result.Note("no timelapse: %v", err)
 	} else if video != "" {
@@ -644,9 +644,18 @@ func (f *frameRecorder) frames() []qemu.Frame {
 	return append([]qemu.Frame(nil), f.collected...)
 }
 
-// captureFinal takes the frame that shows how the run ended.
-func captureFinal(spec *Spec, artifacts, label string, result *Result) *qemu.Frame {
-	frame, err := qemu.Capture(spec.Name, filepath.Join(artifacts, label+".png"))
+// captureFinal takes the frame that shows how the run ended. Once the guest is
+// ready, a blank frame gets the rest of the boot budget to show paint.
+func (r *Runner) captureFinal(spec *Spec, artifacts, label string, deadline time.Time, result *Result) *qemu.Frame {
+	path := filepath.Join(artifacts, label+".png")
+	frame, err := r.Evidence.CaptureFrame(spec.Name, path)
+	if label == "ready" {
+		retries := 0
+		if err == nil && frame.Blank() && r.Clock.Now().Before(deadline) {
+			frame, retries = r.pollReadyFrame(spec.Name, path, frame, deadline, result)
+		}
+		result.Note("ready screenshot capture attempts: %d", 1+retries)
+	}
 	if err != nil {
 		result.Note("no %s screenshot: %v", label, err)
 		return nil
@@ -655,6 +664,40 @@ func captureFinal(spec *Spec, artifacts, label string, result *Result) *qemu.Fra
 		result.Note("the %s screenshot is blank (framebuffer deviation %.4f): nothing was painted", label, frame.StdDev)
 	}
 	return &frame
+}
+
+func (r *Runner) pollReadyFrame(name, path string, frame qemu.Frame, deadline time.Time, result *Result) (qemu.Frame, int) {
+	// Capture can fail after opening the output file. Keep the last good PNG
+	// at path until a new capture succeeds.
+	staging, err := os.MkdirTemp(filepath.Dir(path), ".ready-")
+	if err != nil {
+		result.Note("could not stage ready screenshot retries: %v", err)
+		return frame, 0
+	}
+	defer func() {
+		if err := os.RemoveAll(staging); err != nil {
+			result.Note("could not remove temporary screenshots: %v", err)
+		}
+	}()
+	stagedPath := filepath.Join(staging, filepath.Base(path))
+	retries := 0
+	for remaining := deadline.Sub(r.Clock.Now()); frame.Blank() && remaining > 0; remaining = deadline.Sub(r.Clock.Now()) {
+		r.Clock.Sleep(min(time.Second, remaining))
+		retries++
+		next, captureErr := r.Evidence.CaptureFrame(name, stagedPath)
+		if captureErr == nil {
+			captureErr = os.Rename(stagedPath, path)
+		}
+		err = captureErr
+		if err == nil {
+			next.Path = path
+			frame = next
+		}
+	}
+	if err != nil {
+		result.Note("last ready screenshot retry failed: %v", err)
+	}
+	return frame, retries
 }
 
 // assembleVideo encodes the captured frames into a WebM timelapse.
