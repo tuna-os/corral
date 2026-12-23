@@ -439,7 +439,7 @@ func (c Client) Delete(name string) (notice string, err error) {
 		volumes, err := c.volumes(disk.Pool, name)
 		if err != nil {
 			// The VM is gone; failing here would say it is not.
-			kept = append(kept, fmt.Sprintf("  (could not list pool %s: %v)", disk.Pool, err))
+			kept = append(kept, fmt.Sprintf("  could not list pool %s (%v); when it is ready, run:\n  talosctl --nodes %s hypervisor storage-pool list %s", disk.Pool, err, c.Node, disk.Pool))
 		} else if len(volumes) > 0 {
 			kept = append(kept, c.deleteCommands(disk.Pool, volumes))
 		}
