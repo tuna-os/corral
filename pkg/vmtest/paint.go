@@ -28,7 +28,8 @@ const (
 	CaptureEmpty       CaptureStatus = "empty"
 	CaptureStale       CaptureStatus = "stale"
 	CaptureUnsupported CaptureStatus = "unsupported"
-	// CaptureUnbound is a painted frame that nothing ties to the tested boot.
+	// CaptureUnbound is a frame that nothing ties to the tested boot, or to the
+	// capture.
 	CaptureUnbound CaptureStatus = "unbound"
 )
 
@@ -114,7 +115,7 @@ func (r *Runner) capture(spec *Spec, artifacts, label string, budget time.Durati
 		return
 	}
 
-	measured, sum, status, err := inspectFrame(want, started)
+	measured, status, err := inspectFrame(artifacts, filepath.Base(want), frame.SHA256, started)
 	if err != nil {
 		refuse(status, "%v", err)
 		return
@@ -122,7 +123,7 @@ func (r *Runner) capture(spec *Spec, artifacts, label string, budget time.Durati
 	// The file is the evidence, so its own measurements are the ones that
 	// count, not what the capture said about it.
 	result.FinalFrame = &measured
-	record.File, record.SHA256 = filepath.Base(want), sum
+	record.File, record.SHA256 = filepath.Base(want), measured.SHA256
 	record.Width, record.Height, record.StdDev = measured.Width, measured.Height, measured.StdDev
 	if measured.Blank() {
 		refuse(CaptureBlank, "nothing was painted (framebuffer deviation %.4f, at or under %.2f)", measured.StdDev, qemu.BlankStdDev)
@@ -137,31 +138,35 @@ func (r *Runner) capture(spec *Spec, artifacts, label string, budget time.Durati
 	record.Status = CaptureOK
 }
 
-// inspectFrame reads the frame back from disk. An error comes with the status
-// that names it.
-func inspectFrame(path string, notBefore time.Time) (qemu.Frame, string, CaptureStatus, error) {
-	info, err := os.Lstat(path)
+// inspectFrame reads the frame back from disk, once, and accepts only the bytes
+// that the capture says it wrote: a timestamp cannot tell those from a file that
+// was replaced a moment later. An error comes with the status that names it.
+func inspectFrame(artifacts, name, captured string, notBefore time.Time) (qemu.Frame, CaptureStatus, error) {
+	root, err := os.OpenRoot(artifacts)
+	if err != nil {
+		return qemu.Frame{}, CaptureUnreadable, err
+	}
+	defer func() { _ = root.Close() }()
+	data, info, err := readRegular(root, name)
 	switch {
 	case errors.Is(err, os.ErrNotExist):
-		return qemu.Frame{}, "", CaptureMissing, fmt.Errorf("the capture reported success but wrote no file")
+		return qemu.Frame{}, CaptureMissing, fmt.Errorf("the capture reported success but wrote no file")
 	case err != nil:
-		return qemu.Frame{}, "", CaptureUnreadable, err
-	case !info.Mode().IsRegular():
-		return qemu.Frame{}, "", CaptureUnreadable, fmt.Errorf("%s is not a regular file", path)
-	case info.Size() == 0:
-		return qemu.Frame{}, "", CaptureEmpty, fmt.Errorf("%s is empty", path)
+		return qemu.Frame{}, CaptureUnreadable, err
+	case len(data) == 0:
+		return qemu.Frame{}, CaptureEmpty, fmt.Errorf("%s is empty", name)
 	case info.ModTime().Before(notBefore.Add(-mtimeSlack)):
-		return qemu.Frame{}, "", CaptureStale, fmt.Errorf("%s was written before this capture started", path)
+		return qemu.Frame{}, CaptureStale, fmt.Errorf("%s was written before this capture started", name)
+	case captured == "":
+		return qemu.Frame{}, CaptureUnbound, fmt.Errorf("the capture did not report the hash of the frame that it wrote")
+	case sha256Of(data) != captured:
+		return qemu.Frame{}, CaptureStale, fmt.Errorf("%s changed after it was captured", name)
 	}
-	data, err := os.ReadFile(path)
+	frame, err := qemu.AnalyzePNGData(filepath.Join(artifacts, name), data)
 	if err != nil {
-		return qemu.Frame{}, "", CaptureUnreadable, err
+		return qemu.Frame{}, CaptureUnreadable, err
 	}
-	frame, err := qemu.AnalyzePNG(path)
-	if err != nil {
-		return qemu.Frame{}, "", CaptureUnreadable, err
-	}
-	return frame, sha256Of(data), "", nil
+	return frame, "", nil
 }
 
 func sha256Of(data []byte) string {

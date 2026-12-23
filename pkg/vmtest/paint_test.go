@@ -32,7 +32,29 @@ func writeFrame(t *testing.T, path string, painted bool) *qemu.Frame {
 	if err := errors.Join(png.Encode(f, img), f.Close()); err != nil {
 		t.Fatal(err)
 	}
-	return &qemu.Frame{Path: path, Width: 32, Height: 32, StdDev: 0.5}
+	return &qemu.Frame{Path: path, Width: 32, Height: 32, StdDev: 0.5, SHA256: hashOf(t, path)}
+}
+
+func hashOf(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return sha256Of(data)
+}
+
+// repaint replaces the frame at path with another painted one, as anything
+// that can write to the artifact directory could.
+func repaint(t *testing.T, path string) {
+	t.Helper()
+	writeFrame(t, path, true)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A PNG reader ignores what follows the image.
+	mustWrite(t, path, string(data)+"another frame")
 }
 
 // A run that requires paint passes on a frame it can prove, and on nothing
@@ -46,7 +68,7 @@ func TestRequirePaint(t *testing.T) {
 			if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
 				t.Fatal(err)
 			}
-			return &qemu.Frame{Path: path, StdDev: 1}, nil
+			return &qemu.Frame{Path: path, StdDev: 1, SHA256: sha256Of([]byte(data))}, nil
 		}
 	}
 	for _, tc := range []struct {
@@ -89,6 +111,12 @@ func TestRequirePaint(t *testing.T) {
 				frame, old := writeFrame(t, path, true), time.Now().Add(-time.Hour)
 				return frame, os.Chtimes(path, old, old)
 			}},
+		{name: "a capture that does not say what it wrote", want: CaptureUnbound,
+			screen: func(t *testing.T, path string) (*qemu.Frame, error) {
+				frame := writeFrame(t, path, true)
+				frame.SHA256 = ""
+				return frame, nil
+			}},
 		{name: "a guest that rebooted during the capture", screen: painted, bootIDs: []string{bootA, bootB}, want: CaptureStale},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -123,6 +151,53 @@ func TestRequirePaint(t *testing.T) {
 	}
 }
 
+// The file can change once the capture has returned, and its new timestamp is as
+// fresh as the capture's. Only the bytes that were captured are evidence.
+func TestRequirePaint_RewrittenAfterCapture(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		painted bool
+		rewrite func(t *testing.T, path string)
+	}{
+		{"a painted frame over a blank one", false, repaint},
+		{"another painted frame", true, repaint},
+		{"a blank frame over a painted one", true, func(t *testing.T, path string) { writeFrame(t, path, false) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			original := captureFrame
+			t.Cleanup(func() { captureFrame = original })
+			captureFrame = func(_, path string) (qemu.Frame, error) {
+				frame := *writeFrame(t, path, tc.painted)
+				if !tc.painted {
+					frame.StdDev = 0
+				}
+				return frame, nil
+			}
+			artifacts := t.TempDir()
+			spec := &Spec{Name: "vt", Screenshots: Screenshots{RequirePaint: true}}
+			result := &Result{RunID: "this"}
+			reads := 0
+			bootID := func() string {
+				// The second read follows CaptureFinal.
+				if reads++; reads == 2 {
+					tc.rewrite(t, filepath.Join(artifacts, "ready.png"))
+				}
+				return "boot"
+			}
+			runner := &Runner{Evidence: hostEvidence{}, Clock: systemClock{}}
+
+			runner.capture(spec, artifacts, labelReady, 0, result, nil, bootID)
+
+			if c := result.Capture; c.Status != CaptureStale || c.SHA256 != "" {
+				t.Errorf("capture = %+v, want it stale and with no hash", c)
+			}
+			if err := verdict(spec, result, true); err == nil || result.ExitCode != ExitBlank {
+				t.Errorf("exit %d, err %v; want exit %d", result.ExitCode, err, ExitBlank)
+			}
+		})
+	}
+}
+
 // A guest that never became ready still had its screen captured. The receipt
 // names why that frame is no evidence, and a painted one proves nothing either.
 // The run's own failure stays the readiness error.
@@ -131,7 +206,7 @@ func TestRequirePaint_NeverReady(t *testing.T) {
 	raw := func(data string) screen {
 		return func(t *testing.T, path string) (*qemu.Frame, error) {
 			mustWrite(t, path, data)
-			return &qemu.Frame{Path: path, StdDev: 1}, nil
+			return &qemu.Frame{Path: path, StdDev: 1, SHA256: sha256Of([]byte(data))}, nil
 		}
 	}
 	for _, tc := range []struct {

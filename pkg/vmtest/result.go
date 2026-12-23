@@ -108,10 +108,10 @@ type Result struct {
 
 	// Published is the directory of upload-safe evidence, once it is complete.
 	Published string `json:"published,omitempty"`
-	// Uploads are the paths of the files this run published, whether or not the
-	// run or the publication then failed. A caller uploads these and not the
-	// directory: corral may be unable to clear the directory of other content.
-	Uploads []string `json:"uploads,omitempty"`
+	// Uploads are the files this run published, whether or not the run or the
+	// publication then failed. A caller uploads these and not the directory:
+	// corral may be unable to clear the directory of other content.
+	Uploads []Upload `json:"uploads,omitempty"`
 
 	// Kept reports whether the VM is still running.
 	Kept bool `json:"kept"`
@@ -125,6 +125,14 @@ type Result struct {
 	// Notes are things a reader should know that are not failures: a skipped
 	// video, a fallback generator.
 	Notes []string `json:"notes,omitempty"`
+}
+
+// Upload is one published file. The file can change once corral has written it,
+// so a caller copies it without following a symlink, and uploads the copy only
+// when its hash is SHA256.
+type Upload struct {
+	Path   string `json:"path"`
+	SHA256 string `json:"sha256"`
 }
 
 // Cleanup outcomes. An empty one means the run never created the thing.

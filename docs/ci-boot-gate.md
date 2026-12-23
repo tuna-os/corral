@@ -84,10 +84,16 @@ some other form. Do not print secrets in hooks or checks.
 corral lists only the files that it wrote in this run, also when the run or the
 publication failed. `DIR` can hold other content: corral cannot always move
 that out, and it does not look at `DIR` when the spec is invalid or the run
-stops early. A run with no `uploads` has nothing to upload. The
-[GitHub Actions example](#github-actions) copies the listed files to a new
-directory first. Start with no artifact directory, as a new CI runner does: an
-invalid spec does not remove the `result.json` of an earlier run.
+stops early. A run with no `uploads` has nothing to upload.
+
+Each entry has a `path` and a `sha256`. A file can change after corral wrote it,
+so do not upload it from `path`. Copy it to a new directory without following a
+symlink, and upload the copy only when its hash is `sha256`. The
+[GitHub Actions example](#github-actions) does this. It fails the job when a file
+changed, and still uploads the others.
+
+Start with no artifact directory, as a new CI runner does: an invalid spec does
+not remove the `result.json` of an earlier run.
 
 `DIR` and the artifact directory must not contain each other. corral empties a
 directory that it published to before, and refuses one that holds other files.
@@ -439,15 +445,28 @@ jobs:
             --check 'systemctl --failed --no-legend' \
             --publish boot-evidence --rm
 
-      # Not boot-evidence/ itself: corral lists the files that it wrote.
+      # Not boot-evidence/ itself: corral lists the files that it wrote. Each
+      # copy must have the hash in that list.
       - name: Select the evidence
         if: always()
         run: |
           mkdir boot-upload
-          if sudo test -f corral-vmtest-out/result.json; then
-            sudo jq -r '.uploads[]?' corral-vmtest-out/result.json |
-              while IFS= read -r file; do cp "$file" boot-upload/; done
-          fi
+          sudo test -f corral-vmtest-out/result.json || exit 0
+          failed=0
+          uploads=$(sudo jq -r '.uploads[]? | "\(.sha256) \(.path)"' corral-vmtest-out/result.json) || failed=1
+          while read -r sha256 file; do
+            [ -n "$file" ] || continue
+            copy="boot-upload/$(basename "$file")"
+            if [ -f "$file" ] && [ ! -L "$file" ] &&
+              cp --no-dereference "$file" "$copy" && [ ! -L "$copy" ] &&
+              [ "$(sha256sum < "$copy")" = "${sha256#sha256:}  -" ]; then
+              continue
+            fi
+            rm -rf "$copy"
+            echo "::error::a published file changed after corral wrote it: $(basename "$file")"
+            failed=1
+          done <<< "$uploads"
+          exit "$failed"
 
       - name: Upload the evidence
         if: always()

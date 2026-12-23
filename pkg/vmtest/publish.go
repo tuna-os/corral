@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -161,17 +162,19 @@ func (p *publication) inPlace() (bool, error) {
 	return os.SameFile(held, at), nil
 }
 
-// uploads returns the paths of the files corral wrote. When the path names
-// some other directory, those files are not at it, and there are none.
-func (p *publication) uploads(files []ReceiptItem) []string {
+// uploads returns the files corral wrote, each with the hash of what it wrote:
+// a path alone would vouch for whatever is there when the caller copies it. When
+// the path names some other directory, those files are not at it, and there are
+// none.
+func (p *publication) uploads(files []ReceiptItem) []Upload {
 	if inPlace, err := p.inPlace(); err != nil || !inPlace {
 		return nil
 	}
-	var paths []string
+	var uploads []Upload
 	for _, file := range files {
-		paths = append(paths, filepath.Join(p.dir, file.Name))
+		uploads = append(uploads, Upload{Path: filepath.Join(p.dir, file.Name), SHA256: file.SHA256})
 	}
-	return paths
+	return uploads
 }
 
 // sweep moves everything that is not one of the published files out of the
@@ -272,7 +275,7 @@ func (p *publication) export(spec *Spec, result *Result, artifacts string) error
 	}
 	defer func() { _ = source.Close() }()
 	for _, text := range publishedText {
-		data, err := readRegular(source, filepath.FromSlash(text.source))
+		data, _, err := readRegular(source, filepath.FromSlash(text.source))
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}
@@ -300,23 +303,25 @@ func (p *publication) export(spec *Spec, result *Result, artifacts string) error
 	}
 	receipt := newReceipt(spec, &final, redact, files)
 	receipt.Assertions = append(receipt.Assertions, evidence)
-	receiptErr := p.writeReceipt(receipt)
+	receiptSum, receiptErr := p.writeReceipt(receipt)
 	if receiptErr == nil {
-		files = append(files, ReceiptItem{Name: ReceiptFile})
+		files = append(files, ReceiptItem{Name: ReceiptFile, SHA256: receiptSum})
 	}
 	result.Uploads = p.uploads(files)
 	return errors.Join(exportErr, receiptErr)
 }
 
-func (p *publication) writeReceipt(receipt *Receipt) error {
+// writeReceipt returns the hash of the receipt it wrote.
+func (p *publication) writeReceipt(receipt *Receipt) (string, error) {
 	data, err := json.MarshalIndent(receipt, "", "  ")
 	if err != nil {
-		return err
+		return "", err
 	}
 	if len(data) > maxReceiptBytes {
-		return fmt.Errorf("the receipt is %d bytes, over the limit of %d", len(data), maxReceiptBytes)
+		return "", fmt.Errorf("the receipt is %d bytes, over the limit of %d", len(data), maxReceiptBytes)
 	}
-	return p.write(ReceiptFile, append(data, '\n'))
+	data = append(data, '\n')
+	return sha256Of(data), p.write(ReceiptFile, data)
 }
 
 // write creates one file. O_EXCL makes a file or symlink that something else
@@ -341,23 +346,37 @@ func (p *publication) write(name string, data []byte) error {
 }
 
 // readRegular reads a file inside root, refusing symlinks and special files at
-// every level.
-func readRegular(root *os.Root, name string) ([]byte, error) {
+// every level. The file it checked is the file it reads: one that is swapped in
+// between is refused.
+func readRegular(root *os.Root, name string) ([]byte, fs.FileInfo, error) {
 	for dir := filepath.Dir(name); dir != "."; dir = filepath.Dir(dir) {
 		if info, err := root.Lstat(dir); err != nil {
-			return nil, err
+			return nil, nil, err
 		} else if !info.IsDir() {
-			return nil, fmt.Errorf("%s is not a directory, so %s is not published", dir, name)
+			return nil, nil, fmt.Errorf("%s is not a directory, so %s is not evidence", dir, name)
 		}
 	}
 	info, err := root.Lstat(name)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("%s is not a regular file, so it is not published", name)
+		return nil, nil, fmt.Errorf("%s is not a regular file, so it is not evidence", name)
 	}
-	return root.ReadFile(name)
+	f, err := root.Open(name)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer func() { _ = f.Close() }()
+	opened, err := f.Stat()
+	if err != nil {
+		return nil, nil, err
+	}
+	if !os.SameFile(info, opened) {
+		return nil, nil, fmt.Errorf("%s was replaced while it was read, so it is not evidence", name)
+	}
+	data, err := io.ReadAll(f)
+	return data, opened, err
 }
 
 // lastBytes keeps the end of s, from a line boundary where there is one. The

@@ -62,8 +62,9 @@ type EvidenceCollector interface {
 	CopySerialLog(name, artifacts string) (string, error)
 	// CaptureFinal saves the closing frame as <artifacts>/<label>.png and
 	// records the attempts on result. It retries a blank frame for as long as
-	// budget allows; a budget of 0 or less is a single shot. It returns
-	// ErrCaptureUnsupported when the transport has no screen to capture.
+	// budget allows; a budget of 0 or less is a single shot. The frame's SHA256
+	// must be that of the bytes captured, or the frame is not evidence. It
+	// returns ErrCaptureUnsupported when the transport has no screen to capture.
 	CaptureFinal(spec *Spec, artifacts, label string, budget time.Duration, result *Result, progress func(string)) (*qemu.Frame, error)
 	AssembleVideo(spec *Spec, artifacts string) (string, error)
 }

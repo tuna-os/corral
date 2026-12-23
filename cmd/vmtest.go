@@ -83,7 +83,7 @@ second directory for evidence that CI can upload: receipt.json (what was
 tested, and what each assertion found) and redacted copies of the logs. It gets
 no screens, because pixels cannot be redacted. Upload the files that "uploads"
 in result.json lists, not the directory: it can hold files that corral did not
-write.
+write. Each entry has a path and the sha256 to check the copy against.
 
 The private SSH identity is kept outside the artifact directory. With the
 default --keep, the summary prints the command that uses it.

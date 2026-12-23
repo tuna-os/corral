@@ -222,20 +222,35 @@ jobs:
       # Copy only the files that corral says it wrote. The publication directory
       # can hold others, with the same names, when corral refused it and could
       # not move them out, or stopped before it looked. No result means no
-      # files. Tests in pkg/vmtest run this step.
+      # files. A file can also change after corral wrote it, so the copy must be
+      # a regular file with the hash that corral recorded. One that is not fails
+      # this step, and the others are still uploaded. Tests in pkg/vmtest run
+      # this step.
       - name: Select the evidence
         if: always()
         run: |
           rm -rf vmtest-upload
           mkdir vmtest-upload
+          failed=0
           for result in vmtest-out/result.json vmtest-guest-out/*/result.json; do
             [ -f "$result" ] || continue
-            jq -r '.uploads[]?' "$result" | while IFS= read -r file; do
+            uploads=$(jq -r '.uploads[]? | "\(.sha256) \(.path)"' "$result") || failed=1
+            while read -r sha256 file; do
+              [ -n "$file" ] || continue
               run="vmtest-upload/$(basename "$(dirname "$file")")"
+              copy="$run/$(basename "$file")"
               mkdir -p "$run"
-              cp "$file" "$run/"
-            done
+              if [ -f "$file" ] && [ ! -L "$file" ] &&
+                cp --no-dereference "$file" "$copy" && [ ! -L "$copy" ] &&
+                [ "$(sha256sum < "$copy")" = "${sha256#sha256:}  -" ]; then
+                continue
+              fi
+              rm -rf "$copy"
+              echo "::error::a published file changed after corral wrote it: $(basename "$file")"
+              failed=1
+            done <<< "$uploads"
           done
+          exit "$failed"
 
       # Evidence on every run, especially the failed ones: the console log is
       # what turns "it did not boot" into a cause. No screens: they can show a

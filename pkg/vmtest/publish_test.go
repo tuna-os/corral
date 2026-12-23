@@ -378,7 +378,8 @@ func TestPublish_NoScreenIsPublished(t *testing.T) {
 			if got := publishedNames(t, spec.Publish); !slices.Equal(got, []string{ReceiptFile}) {
 				t.Errorf("published %v, want only the receipt", got)
 			}
-			if want := []string{filepath.Join(spec.Publish, ReceiptFile)}; !slices.Equal(result.Uploads, want) {
+			path := filepath.Join(spec.Publish, ReceiptFile)
+			if want := []Upload{{Path: path, SHA256: hashOf(t, path)}}; !slices.Equal(result.Uploads, want) {
 				t.Errorf("uploads = %v, want %v", result.Uploads, want)
 			}
 			data, err := os.ReadFile(filepath.Join(spec.Artifacts, tc.frame))
@@ -905,6 +906,132 @@ func TestGuestBootID_RejectsAnythingButAnID(t *testing.T) {
 	} {
 		if bootIDPattern.MatchString(id) != want {
 			t.Errorf("%q: match = %v, want %v", id, !want, want)
+		}
+	}
+}
+
+// docSteps returns the steps of the workflow that docs/ci-boot-gate.md tells
+// other repositories to copy, by name.
+func docSteps(t *testing.T) map[string]workflowStep {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("..", "..", "docs", "ci-boot-gate.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, section, _ := strings.Cut(string(data), "### GitHub Actions\n")
+	_, block, _ := strings.Cut(section, "```yaml\n")
+	block, _, found := strings.Cut(block, "```")
+	if !found {
+		t.Fatal("docs/ci-boot-gate.md has no example workflow")
+	}
+	var workflow struct {
+		Jobs map[string]struct {
+			Steps []workflowStep `yaml:"steps"`
+		} `yaml:"jobs"`
+	}
+	if err := yaml.Unmarshal([]byte(block), &workflow); err != nil {
+		t.Fatal(err)
+	}
+	steps := map[string]workflowStep{}
+	for _, step := range workflow.Jobs["boot-gate"].Steps {
+		steps[step.Name] = step
+	}
+	return steps
+}
+
+// Corral's part ends before the workflow copies the files, and either can be
+// changed in between. What was never redacted must not be uploaded, whether it
+// is there by a link, by new content or by a new directory. The step fails, and
+// still selects the files that are intact.
+func TestPublish_WorkflowRefusesWhatChangedAfterTheExport(t *testing.T) {
+	outside := filepath.Join(t.TempDir(), "outside")
+	mustWrite(t, outside, sentinelRaw)
+	link := func(t *testing.T, target, path string) {
+		t.Helper()
+		if err := errors.Join(os.RemoveAll(path), os.Symlink(target, path)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const log, receipt = "serial.log", ReceiptFile
+	for _, tc := range []struct {
+		name   string
+		change func(t *testing.T, publish string)
+		want   []string
+	}{
+		{"nothing changed", func(*testing.T, string) {}, []string{receipt, log}},
+		{"a log replaced by a symlink", func(t *testing.T, dir string) { link(t, outside, filepath.Join(dir, log)) }, []string{receipt}},
+		{"a log replaced by a symlink to the same bytes", func(t *testing.T, dir string) {
+			moved := filepath.Join(filepath.Dir(dir), "moved")
+			if err := os.Rename(filepath.Join(dir, log), moved); err != nil {
+				t.Fatal(err)
+			}
+			link(t, moved, filepath.Join(dir, log))
+		}, []string{receipt}},
+		{"a log with other content", func(t *testing.T, dir string) { mustWrite(t, filepath.Join(dir, log), sentinelRaw) }, []string{receipt}},
+		{"a receipt with other content", func(t *testing.T, dir string) { mustWrite(t, filepath.Join(dir, receipt), sentinelRaw) }, []string{log}},
+		{"a log replaced by a directory", func(t *testing.T, dir string) {
+			if err := os.Remove(filepath.Join(dir, log)); err != nil {
+				t.Fatal(err)
+			}
+			mustWrite(t, filepath.Join(dir, log, "id_ed25519"), sentinelRaw)
+		}, []string{receipt}},
+		{"a log that is gone", func(t *testing.T, dir string) {
+			if err := os.Remove(filepath.Join(dir, log)); err != nil {
+				t.Fatal(err)
+			}
+		}, []string{receipt}},
+		{"a replaced publication directory", func(t *testing.T, dir string) {
+			other := t.TempDir()
+			mustWrite(t, filepath.Join(other, log), sentinelRaw)
+			mustWrite(t, filepath.Join(other, receipt), sentinelRaw)
+			link(t, other, dir)
+		}, nil},
+	} {
+		for _, workflow := range []struct {
+			name, artifacts, upload string
+			steps                   map[string]workflowStep
+		}{
+			{"vmtest.yml", "vmtest-out", "vmtest-upload/gate", bootSteps(t)},
+			{"ci-boot-gate.md", "corral-vmtest-out", "boot-upload", docSteps(t)},
+		} {
+			t.Run(tc.name+"/"+workflow.name, func(t *testing.T) {
+				spec, workspace := workflowSpec(t)
+				spec.Artifacts = filepath.Join(workspace, workflow.artifacts)
+				host := publishHost(t)
+				host.diagnose = func(artifacts string) { mustWrite(t, filepath.Join(artifacts, log), "a boot log\n") }
+				if _, err := host.runner().Run(spec, nil); err != nil {
+					t.Fatal(err)
+				}
+				tc.change(t, spec.Publish)
+
+				// The example reads root's files with sudo. These are ours.
+				bin := t.TempDir()
+				if err := os.WriteFile(filepath.Join(bin, "sudo"), []byte("#!/bin/sh\nexec \"$@\"\n"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				step := exec.Command("bash", "-e", "-c", workflow.steps["Select the evidence"].Run)
+				step.Dir = workspace
+				step.Env = append(os.Environ(), "PATH="+bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+				out, err := step.CombinedOutput()
+
+				if intact := len(tc.want) == 2; intact != (err == nil) {
+					t.Errorf("the step ended with %v:\n%s", err, out)
+				}
+				upload := filepath.Join(workspace, workflow.upload)
+				var got []string
+				if _, err := os.Stat(upload); err == nil {
+					got = publishedNames(t, upload)
+				}
+				if !slices.Equal(got, tc.want) {
+					t.Errorf("selected %v, want %v\n%s", got, tc.want, out)
+				}
+				for _, name := range got {
+					if info, err := os.Lstat(filepath.Join(upload, name)); err != nil || !info.Mode().IsRegular() {
+						t.Errorf("%s is not a regular file (%v)", name, err)
+					}
+				}
+				assertAbsent(t, upload, sentinelRaw)
+			})
 		}
 	}
 }
