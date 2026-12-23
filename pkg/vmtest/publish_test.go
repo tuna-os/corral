@@ -13,6 +13,7 @@ import (
 
 	"github.com/tuna-os/corral/pkg/bootc"
 	"github.com/tuna-os/corral/pkg/image/build"
+	"github.com/tuna-os/corral/pkg/logging"
 	"github.com/tuna-os/corral/pkg/qemu"
 	"github.com/tuna-os/corral/pkg/testenv"
 	"gopkg.in/yaml.v3"
@@ -285,6 +286,68 @@ func TestPublish_FailureKeepsDiagnosticsAndNoSecrets(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(spec.Artifacts, "ssh", "id_ed25519")); err != nil {
 		t.Errorf("publishing must not touch operational files: %v", err)
+	}
+}
+
+// Free text reaches the receipt from many places, and any of it can hold a
+// credential that the spec does not name as one. Each case puts one in a single
+// place, where only its shape can give it away.
+func TestPublish_ReceiptTextIsRedacted(t *testing.T) {
+	// The shape of a GitHub token, assembled here so that no scanner takes the
+	// source for a leak.
+	token := "ghp_" + strings.Repeat("x", 36)
+	derived := func(h *fakeHost, image string) {
+		h.derived, h.layerImage, h.hook = true, image, &HookResult{Ran: true}
+	}
+	for _, tc := range []struct {
+		field string
+		plant func(*testing.T, *Spec, *fakeHost)
+		got   func(Receipt) string
+	}{
+		{"run.vm", func(_ *testing.T, s *Spec, _ *fakeHost) { s.Name = "vt-" + token },
+			func(r Receipt) string { return r.Run.VM }},
+		{"run.ciRun", func(t *testing.T, _ *Spec, _ *fakeHost) { t.Setenv("GITHUB_RUN_ID", token) },
+			func(r Receipt) string { return r.Run.CIRun }},
+		{"run.ciAttempt", func(t *testing.T, _ *Spec, _ *fakeHost) { t.Setenv("GITHUB_RUN_ATTEMPT", token) },
+			func(r Receipt) string { return r.Run.CIAttempt }},
+		{"source.repository", func(t *testing.T, _ *Spec, _ *fakeHost) { t.Setenv("GITHUB_REPOSITORY", token) },
+			func(r Receipt) string { return r.Source.Repository }},
+		{"source.commit", func(t *testing.T, _ *Spec, _ *fakeHost) { t.Setenv("GITHUB_SHA", token) },
+			func(r Receipt) string { return r.Source.Commit }},
+		{"image.requested", func(_ *testing.T, s *Spec, _ *fakeHost) { s.Bootc = "quay.io/" + token + "/y" },
+			func(r Receipt) string { return r.Image.Requested }},
+		{"image.testedReference", func(_ *testing.T, _ *Spec, h *fakeHost) { derived(h, "localhost/"+token) },
+			func(r Receipt) string { return r.Image.TestedReference }},
+		{"image.modifications", func(_ *testing.T, s *Spec, h *fakeHost) {
+			s.Packages = []string{token}
+			derived(h, "localhost/derived")
+		}, func(r Receipt) string { return strings.Join(r.Image.Modifications, "\n") }},
+		{"verdict.failure", func(_ *testing.T, _ *Spec, h *fakeHost) { h.readyErr = errors.New("sent " + token) },
+			func(r Receipt) string { return r.Verdict.Failure }},
+		{"assertions", func(_ *testing.T, s *Spec, h *fakeHost) {
+			s.Checks = []string{"true"}
+			h.checks = []CheckResult{{Command: "true", Error: "exit status 1", Output: "sent " + token}}
+		}, func(r Receipt) string { return assertionOf(r, "check[0]").Detail }},
+		{"assertions, for the evidence itself", func(t *testing.T, s *Spec, h *fakeHost) {
+			h.diagnose = func(string) { mustWrite(t, filepath.Join(s.Publish, token), "x") }
+		}, func(r Receipt) string { return assertionOf(r, "evidence-published").Detail }},
+		{"capture.detail", func(_ *testing.T, _ *Spec, h *fakeHost) {
+			h.capture = func(string) (*qemu.Frame, error) { return nil, errors.New("sent " + token) }
+		}, func(r Receipt) string { return r.Capture.Detail }},
+		{"warnings", func(_ *testing.T, _ *Spec, h *fakeHost) { h.deleteErr = errors.New("sent " + token) },
+			func(r Receipt) string { return strings.Join(r.Warnings, "\n") }},
+	} {
+		t.Run(tc.field, func(t *testing.T) {
+			completeProvenance(t)
+			spec, host := publishSpec(t), publishHost(t)
+			tc.plant(t, spec, host)
+			// Some cases fail the run. The receipt is published either way.
+			_, _ = host.runner().Run(spec, nil)
+			if got := tc.got(readReceipt(t, spec)); !strings.Contains(got, logging.Redacted) {
+				t.Errorf("%s = %q, want the token replaced by %q", tc.field, got, logging.Redacted)
+			}
+			assertAbsent(t, spec.Publish, token)
+		})
 	}
 }
 
