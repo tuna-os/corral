@@ -188,9 +188,12 @@ released another user's desktop).
   else. The headers are trustworthy only if every path to `corral web` goes
   through that proxy; [ADR-0003](adr/0003-identity-source.md) describes the
   guarantee.
-- **Anonymous callers and Corral peers get nothing.** A request without an
-  identity gets 401. A request with the peer token is a service identity,
-  not a user, and gets 403.
+- **Anonymous callers and Corral peers cannot use the broker.** A request
+  without an identity gets 401. A request with the
+  [peer token](user-guide.md#backends-contexts-and-peers) is a service identity,
+  not a user, and gets 403 from the broker. In the rest of `corral web`, the
+  token gives a peer the same access as an admin. This includes the consoles
+  of claimed desktops.
 - **Ownership is the Lease holder.** Only the holder or an admin may
   inspect, start, or release a desktop. A release names the holder that the
   broker checked. The pool's release primitive refuses a claim that changed
