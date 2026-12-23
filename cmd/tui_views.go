@@ -82,6 +82,7 @@ func (m *tuiModel) snapshotsCmd(label string, op snapshotOp) tea.Cmd {
 	ref := m.snapshots.ref
 	m.busyWith(label)
 	return func() tea.Msg {
+		defer backend.SnapshotContexts()()
 		adapter, err := snapshot.For(ref)
 		if err != nil {
 			if op != nil {
@@ -349,7 +350,11 @@ type eventsMsg struct{ state eventsState }
 func (m *tuiModel) eventsCmd() tea.Cmd {
 	vm := m.selected
 	m.busyWith("Loading events")
-	return func() tea.Msg { return eventsMsg{state: loadEvents(vm)} }
+	return func() tea.Msg {
+		var state eventsState
+		inSessionContext(func() { state = loadEvents(vm) })
+		return eventsMsg{state: state}
+	}
 }
 
 // loadEvents fetches recent events for vm and its virt-launcher pod.

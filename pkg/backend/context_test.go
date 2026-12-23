@@ -37,3 +37,30 @@ func TestActivateContextSetsOnlyTheBackendsVariable(t *testing.T) {
 		})
 	}
 }
+
+// Restoring puts back every variable as it was, including one that was unset:
+// an empty CORRAL_INCUS_REMOTE and a missing one are not the same state.
+func TestSnapshotContextsRestoresSetEmptyAndUnset(t *testing.T) {
+	t.Setenv("CORRAL_KUBE_CONTEXT", "home")
+	t.Setenv("CORRAL_LIBVIRT_URI", "")
+	t.Setenv("CORRAL_INCUS_REMOTE", "") // registers the cleanup for the Unsetenv
+	if err := os.Unsetenv("CORRAL_INCUS_REMOTE"); err != nil {
+		t.Fatal(err)
+	}
+
+	restore := SnapshotContexts()
+	for _, b := range []string{"kubevirt", "incus", "libvirt"} {
+		ActivateContext(types.InstanceRef{Backend: b, Context: "lab"})
+	}
+	restore()
+
+	if got := os.Getenv("CORRAL_KUBE_CONTEXT"); got != "home" {
+		t.Errorf("CORRAL_KUBE_CONTEXT = %q, want home", got)
+	}
+	if got, set := os.LookupEnv("CORRAL_LIBVIRT_URI"); got != "" || !set {
+		t.Errorf("CORRAL_LIBVIRT_URI = %q (set %v), want set and empty", got, set)
+	}
+	if got, set := os.LookupEnv("CORRAL_INCUS_REMOTE"); set {
+		t.Errorf("CORRAL_INCUS_REMOTE = %q, want it unset", got)
+	}
+}

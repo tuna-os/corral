@@ -171,7 +171,11 @@ type moveDoneMsg struct {
 func (m *tuiModel) planCmd(destination string) tea.Cmd {
 	vm := m.pools.vm
 	m.busyWith("Planning the move to " + destination)
-	return func() tea.Msg { return planMsg{plan: planMove(vm, destination)} }
+	return func() tea.Msg {
+		var plan move.Plan
+		inSessionContext(func() { plan = planMove(vm, destination) })
+		return planMsg{plan: plan}
+	}
 }
 
 // moveCmd runs the approved plan, then reloads the fleet.
@@ -179,7 +183,9 @@ func (m *tuiModel) moveCmd() tea.Cmd {
 	plan, th := m.pools.plan, m.th
 	m.busyWith("Moving " + m.pools.vm.Name)
 	return func() tea.Msg {
-		notice, err := commitMove(plan)
+		var notice string
+		var err error
+		inSessionContext(func() { notice, err = commitMove(plan) })
 		return moveDoneMsg{notice: notice, err: err, fleet: loadFleet(th)}
 	}
 }
