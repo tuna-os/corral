@@ -616,11 +616,17 @@ var diagnostics = []struct{ name, command string }{
 // answer is checked before it is quoted as an identity.
 var bootIDPattern = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
 
+// bootIDTimeout is the hard limit on one boot ID read. It is fixed, and not cut
+// to what is left of the run's timeout: a desktop that paints in the last
+// second must still get a chance to prove its boot. A variable so that a test
+// need not wait.
+var bootIDTimeout = 20 * time.Second
+
 // guestBootID reads the ID the guest's kernel gave this boot, or "" when the
-// guest does not say.
+// guest does not say within bootIDTimeout.
 func guestBootID(spec *Spec, keys Keypair) string {
-	out, err := qemu.Exec(spec.Name, "cat /proc/sys/kernel/random/boot_id", qemu.ExecOpts{
-		User: spec.SSHUser, IdentityFile: keys.PrivatePath, Timeout: 20 * time.Second,
+	out, err := qemu.ExecWithin(spec.Name, "cat /proc/sys/kernel/random/boot_id", bootIDTimeout, qemu.ExecOpts{
+		User: spec.SSHUser, IdentityFile: keys.PrivatePath, Timeout: bootIDTimeout,
 	})
 	id := strings.TrimSpace(string(out))
 	if err != nil || !bootIDPattern.MatchString(id) {

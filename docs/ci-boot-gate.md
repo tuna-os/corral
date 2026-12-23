@@ -205,9 +205,10 @@ catches it and somebody has to look at a picture.
 
 `--require-paint` needs SSH. corral reads the guest's boot ID before and after
 the capture, and fails the run when it cannot: nothing else shows which boot
-the frame is from. To require paint from an image with no sshd, add a layer,
-for example `--user tester`. The layer enables the image's sshd, and the
-receipt then names a derived image.
+the frame is from. Each boot ID read is stopped after 20 seconds, so these reads
+can end shortly after `--timeout` but cannot hang the run. To require paint from
+an image with no sshd, add a layer, for example `--user tester`. The layer
+enables the image's sshd, and the receipt then names a derived image.
 
 With `--ready-marker`, corral tries SSH only when the run needs it: for
 `--check`, `--require-paint`, guest assertions or a derived image. It does this

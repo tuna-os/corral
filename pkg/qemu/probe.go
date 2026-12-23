@@ -96,6 +96,15 @@ func Exec(name, command string, opts ExecOpts) ([]byte, error) {
 	return execContext(context.Background(), name, command, opts)
 }
 
+// ExecWithin is Exec with a hard end: the ssh client is killed when limit ends,
+// whatever the guest is doing. Exec has no such end, because its
+// ExecOpts.Timeout is only ssh's ConnectTimeout.
+func ExecWithin(name, command string, limit time.Duration, opts ExecOpts) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), limit)
+	defer cancel()
+	return execContext(ctx, name, command, opts)
+}
+
 // execContext is Exec with a hard end: the ssh client is killed when ctx is
 // done. ExecOpts.Timeout is only ssh's ConnectTimeout, which counts whole
 // seconds and stops counting once the guest has answered.

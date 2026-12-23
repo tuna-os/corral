@@ -784,3 +784,34 @@ func TestRunner_CaptureReplacingCleanup(t *testing.T) {
 		})
 	}
 }
+
+// A guest that accepts the connection and then says nothing cannot hold the
+// run: the client is stopped, and the boot stays unknown.
+func TestGuestBootID_StopsAHungClient(t *testing.T) {
+	dir := vmState(t, "gate")
+	if err := os.WriteFile(filepath.Join(dir, "metadata.json"), []byte(`{"name":"gate","ssh_port":2242}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	if err := os.WriteFile(filepath.Join(bin, "ssh"), []byte("#!/bin/sh\n: > \"$0.ran\"\nexec sleep 8\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	original := bootIDTimeout
+	t.Cleanup(func() { bootIDTimeout = original })
+	bootIDTimeout = 200 * time.Millisecond
+
+	started := time.Now()
+	id := guestBootID(&Spec{Name: "gate", SSHUser: "root"}, Keypair{})
+	took := time.Since(started)
+
+	if id != "" {
+		t.Errorf("boot ID = %q, want none from a client that never answered", id)
+	}
+	if took > 4*time.Second {
+		t.Errorf("a read limited to 200ms took %s", took)
+	}
+	if _, err := os.Stat(filepath.Join(bin, "ssh.ran")); err != nil {
+		t.Errorf("the hung client was never started: %v", err)
+	}
+}
