@@ -487,7 +487,9 @@ func TestStartVNC(t *testing.T) {
 	if tunnel.addr != "127.0.0.1:41234" {
 		t.Errorf("addr = %q", tunnel.addr)
 	}
-	tunnel.stop()
+	if err := tunnel.stop(); err != nil {
+		t.Error(err)
+	}
 	if tunnel.cmd.ProcessState == nil {
 		t.Error("talosctl outlives its viewer")
 	}

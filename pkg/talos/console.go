@@ -68,10 +68,17 @@ type vncTunnel struct {
 	last string        // its last line; read only after done
 }
 
-func (t *vncTunnel) stop() {
-	_ = t.cmd.Process.Kill()
+// stop ends talosctl. An exit status is not an error here: the kill causes it.
+func (t *vncTunnel) stop() error {
+	if err := t.cmd.Process.Kill(); err != nil && !errors.Is(err, os.ErrProcessDone) {
+		return fmt.Errorf("stopping talosctl hypervisor vnc: %w", err)
+	}
 	<-t.done
-	_ = t.cmd.Wait()
+	var exit *exec.ExitError
+	if err := t.cmd.Wait(); err != nil && !errors.As(err, &exit) {
+		return fmt.Errorf("stopping talosctl hypervisor vnc: %w", err)
+	}
+	return nil
 }
 
 func (c Client) openVNC(name string) (*vncTunnel, error) {
@@ -115,11 +122,9 @@ func startVNC(cmd *exec.Cmd, timeout time.Duration) (*vncTunnel, error) {
 	case t.addr = <-ready:
 		return t, nil
 	case <-t.done:
-		_ = cmd.Wait()
-		return nil, fmt.Errorf("talosctl hypervisor vnc: %s", strings.TrimSpace(t.last))
+		return nil, errors.Join(fmt.Errorf("talosctl hypervisor vnc: %s", strings.TrimSpace(t.last)), cmd.Wait())
 	case <-timer.C:
-		t.stop()
-		return nil, errors.New("talosctl hypervisor vnc: no listener in time")
+		return nil, errors.Join(errors.New("talosctl hypervisor vnc: no listener in time"), t.stop())
 	}
 }
 
@@ -129,9 +134,7 @@ type vncConn struct {
 }
 
 func (v *vncConn) Close() error {
-	err := v.Conn.Close()
-	v.tunnel.stop()
-	return err
+	return errors.Join(v.Conn.Close(), v.tunnel.stop())
 }
 
 // DialVNC opens the guest's display. Closing the stream also ends the talosctl
@@ -143,8 +146,7 @@ func (c Client) DialVNC(name string) (io.ReadWriteCloser, error) {
 	}
 	conn, err := net.Dial("tcp", tunnel.addr)
 	if err != nil {
-		tunnel.stop()
-		return nil, err
+		return nil, errors.Join(err, tunnel.stop())
 	}
 	return &vncConn{Conn: conn, tunnel: tunnel}, nil
 }
@@ -152,12 +154,12 @@ func (c Client) DialVNC(name string) (io.ReadWriteCloser, error) {
 // Viewer opens the guest's display for the person at this terminal: in
 // remote-viewer when it is installed, else it prints the address for any VNC
 // client and waits for Ctrl-C.
-func (c Client) Viewer(name string) error {
+func (c Client) Viewer(name string) (err error) {
 	tunnel, err := c.openVNC(name)
 	if err != nil {
 		return err
 	}
-	defer tunnel.stop()
+	defer func() { err = errors.Join(err, tunnel.stop()) }()
 	if viewer, err := exec.LookPath("remote-viewer"); err == nil {
 		cmd := exec.Command(viewer, "vnc://"+tunnel.addr)
 		cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr

@@ -46,9 +46,11 @@ func (f pluginFetch) run(name string) error {
 		return fmt.Errorf("`corral %s` needs the %s plugin, and Corral cannot fetch it: %w", name, name, err)
 	}
 	if !auto {
-		_, _ = fmt.Fprintf(f.out, "`corral %s` needs the %s plugin (version %s, signed by tuna-os).\nPermissions: %s\n",
-			name, name, e.Version, strings.Join(e.Permissions, ", "))
-		_, _ = fmt.Fprint(f.out, "Install it? [y]es, [a]lways for signed tuna-os plugins, [N]o: ")
+		if _, err := fmt.Fprintf(f.out, "`corral %s` needs the %s plugin (version %s, signed by tuna-os).\nPermissions: %s\n"+
+			"Install it? [y]es, [a]lways for signed tuna-os plugins, [N]o: ",
+			name, name, e.Version, strings.Join(e.Permissions, ", ")); err != nil {
+			return err // an answer to a question nobody saw is not consent
+		}
 		line, _ := bufio.NewReader(f.in).ReadString('\n') // no answer is a no
 		switch strings.ToLower(strings.TrimSpace(line)) {
 		case "y", "yes":
@@ -60,6 +62,8 @@ func (f pluginFetch) run(name string) error {
 			return fmt.Errorf("the %s plugin was not installed", name)
 		}
 	}
-	_, _ = fmt.Fprintf(f.out, "Installing the %s plugin %s…\n", name, e.Version)
+	if _, err := fmt.Fprintf(f.out, "Installing the %s plugin %s…\n", name, e.Version); err != nil {
+		return err
+	}
 	return f.install(e)
 }
