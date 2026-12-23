@@ -166,7 +166,7 @@ func RecordCreating(name string, opts types.CreateOpts) error {
 	if err := os.MkdirAll(vmDir, 0755); err != nil {
 		return err
 	}
-	mem := opts.Mem
+	mem := plainSize(opts.Mem)
 	if mem == "" {
 		mem = "4G"
 	}
@@ -174,7 +174,7 @@ func RecordCreating(name string, opts types.CreateOpts) error {
 	if cpu == 0 {
 		cpu = 2
 	}
-	diskSize := opts.Disk
+	diskSize := plainSize(opts.Disk)
 	if diskSize == "" {
 		diskSize = "20G"
 	}
@@ -191,6 +191,21 @@ func RecordCreating(name string, opts types.CreateOpts) error {
 		return err
 	}
 	return os.WriteFile(filepath.Join(vmDir, "metadata.json"), data, 0644)
+}
+
+// plainSize rewrites a Kubernetes size ("30Gi", also "30GiB" and "30GB") the
+// way QEMU spells it ("30G"). QEMU's units are powers of 1024, so "Gi" and "G"
+// are the same amount. The web form sends Kubernetes sizes to every backend.
+func plainSize(size string) string {
+	size = strings.TrimSpace(size)
+	for _, unit := range []string{"K", "M", "G", "T"} {
+		for _, long := range []string{unit + "iB", unit + "i", unit + "B"} {
+			if n, ok := strings.CutSuffix(size, long); ok {
+				return n + unit
+			}
+		}
+	}
+	return size
 }
 
 // Create creates a new QEMU VM.
@@ -227,7 +242,7 @@ func Create(opts types.CreateOpts) error {
 		return err
 	}
 
-	mem := opts.Mem
+	mem := plainSize(opts.Mem)
 	if mem == "" {
 		mem = "4G"
 	}
@@ -235,7 +250,7 @@ func Create(opts types.CreateOpts) error {
 	if cpu == 0 {
 		cpu = 2
 	}
-	diskSize := opts.Disk
+	diskSize := plainSize(opts.Disk)
 	if diskSize == "" {
 		diskSize = "20G"
 	}

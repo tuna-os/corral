@@ -1,15 +1,18 @@
 // Context menu items for each inventory object (VM, container, node, host,
 // namespace, pool). Item lists only; ui/menu.js draws them.
 
-import { api, ctKey, sendJSON, vmKey, vmURL } from './api.js';
+import { api, ctKey, sendJSON, vmKey } from './api.js';
+import { bulkAction, countVMs } from './bulk.js';
 import { markRendered, renderContent, select } from './router.js';
 import { refresh } from './refresh.js';
 import { ctAction } from './content/ct.js';
 import { cloneVM, exportVM, migrateVM, post, vmAction } from './content/vm.js';
 import { openCreateDialog } from './create.js';
-import { loadPools, poolState, showMoveDialog, summariseOutcomes } from './pools.js';
+import { loadPools, newPool, poolPower, poolState, showMoveDialog } from './pools.js';
 import { state } from './state.js';
-import { setTag } from './tags.js';
+import { addTag } from './tags.js';
+import { ask, confirmAction } from './ui/ask.js';
+import { renderTree } from './tree.js';
 import { capabilityMenuItems } from './ui/capabilities.js';
 import { toast } from './ui/dom.js';
 
@@ -141,10 +144,7 @@ export function vmMenuItems(vm) {
       icon: 'plus',
       label: 'Add tag…',
       mutate: true,
-      action: () => {
-        const t = prompt('Add tag (letters, digits, -_.):', '');
-        if (t && t.trim()) setTag(vm, t.trim(), true);
-      },
+      action: () => addTag(vm),
     });
   }
 
@@ -155,55 +155,14 @@ export function vmMenuItems(vm) {
     icon: 'folder',
     label: 'Assign to pool…',
     mutate: true,
-    action: async () => {
-      const state = poolState();
-      const paths = (state.folders || []).map((f) => f.path);
-      const promptMsg = paths.length
-        ? `Assign ${vm.name} to pool (leave empty to unassign):\nAvailable pools: ${paths.join(', ')}`
-        : `Assign ${vm.name} to pool path (leave empty to unassign):`;
-      const chosen = prompt(promptMsg, '');
-      if (chosen === null) return;
-      const ref = vm.id || vmKey(vm);
-      try {
-        if (!chosen.trim()) {
-          await api(`/api/folders/members?ref=${encodeURIComponent(ref)}`, { method: 'DELETE' });
-          toast('Removed from its pool');
-        } else {
-          await sendJSON('/api/folders/members', { path: chosen.trim(), ref });
-          toast(`Added to ${chosen.trim()}`);
-        }
-        await loadPools();
-        refresh(true);
-      } catch (err) {
-        toast(err.message);
-      }
-    },
+    action: () => assignToPool(vm),
   });
 
   items.push({
     icon: 'server',
     label: 'Move to backend…',
     mutate: true,
-    action: async () => {
-      let dests = [];
-      try { dests = (await api('/api/move/destinations')).destinations || []; } catch {}
-      const available = dests.filter((d) => d.can && d.backend !== vm.backend).map((d) => d.backend);
-      if (!available.length) {
-        toast('No destination backend available for move.');
-        return;
-      }
-      const chosen = prompt(`Move ${vm.name} to which backend? (${available.join(', ')})`, available[0]);
-      if (!chosen || !chosen.trim()) return;
-      const ref = vm.id || vmKey(vm);
-      let plan;
-      try {
-        plan = await sendJSON('/api/move/preflight', { ref, toBackend: chosen.trim() });
-      } catch (e) {
-        toast(`Could not plan move: ${e.message}`);
-        return;
-      }
-      showMoveDialog(ref, chosen.trim(), plan);
-    },
+    action: () => moveToBackend(vm),
   });
 
   if (isKubeVirt) {
@@ -230,6 +189,83 @@ export function vmMenuItems(vm) {
   }
 
   return items;
+}
+
+// The menu equivalents of a drag onto a pool and onto a backend.
+async function assignToPool(vm) {
+  await loadPools();
+  const NONE = '';
+  const paths = (poolState().folders || []).map((f) => f.path);
+  const answer = await ask({
+    title: `Assign ${vm.name} to a pool`,
+    note: 'A pool only groups guests. The guest itself is not touched.',
+    fields: [
+      ...(paths.length ? [{ name: 'path', label: 'Pool', type: 'select', optional: true, options: [...paths, { value: NONE, label: 'No pool' }], value: paths[0] }] : []),
+      { name: 'fresh', label: paths.length ? 'Or a new pool' : 'New pool', placeholder: 'prod/web', optional: paths.length > 0 },
+    ],
+    action: 'Assign',
+  });
+  if (!answer) return;
+  const path = answer.fresh || answer.path;
+  const ref = vm.id || vmKey(vm);
+  try {
+    if (path === NONE) {
+      await api(`/api/folders/members?ref=${encodeURIComponent(ref)}`, { method: 'DELETE' });
+      toast(`${vm.name} is in no pool`);
+    } else {
+      await sendJSON('/api/folders/members', { path, ref });
+      toast(`Added ${vm.name} to ${path}`);
+    }
+    await loadPools();
+    refresh(true);
+  } catch (err) { toast(err.message); }
+}
+
+async function moveToBackend(vm) {
+  let dests = [];
+  try { dests = (await api('/api/move/destinations')).destinations || []; } catch { /* none */ }
+  const available = [...new Set(dests.filter((d) => d.can && d.backend !== vm.backend).map((d) => d.backend))];
+  if (!available.length) {
+    toast(`No other backend can receive ${vm.name}.`);
+    return;
+  }
+  const answer = await ask({
+    title: `Move ${vm.name} to another backend`,
+    note: 'The next step shows the plan. Nothing happens before you accept it.',
+    fields: [{ name: 'backend', label: 'Backend', type: 'select', options: available, value: available[0] }],
+    action: 'Show the plan',
+  });
+  if (!answer) return;
+  const ref = vm.id || vmKey(vm);
+  try {
+    showMoveDialog(ref, answer.backend, await sendJSON('/api/move/preflight', { ref, toBackend: answer.backend }));
+  } catch (e) { toast(`Could not plan the move: ${e.message}`); }
+}
+
+// The menu for several selected VMs. Start and Stop act on those they can act
+// on, and say how many that is.
+export function bulkMenuItems(vms) {
+  const stopped = vms.filter((v) => !v.running);
+  const running = vms.filter((v) => v.running);
+  const item = (act, label, ic, list) => ({
+    icon: ic, label: `${label} ${countVMs(list.length)}${act === 'tag' ? '…' : ''}`, mutate: true, disabled: !list.length, action: () => bulkAction(list, act),
+  });
+  return [
+    { heading: `${countVMs(vms.length)} selected` },
+    item('start', 'Start', 'play', stopped),
+    item('stop', 'Stop', 'stop', running),
+    item('restart', 'Restart', 'restart', running),
+    { separator: true },
+    item('snapshot', 'Snapshot', 'camera', vms),
+    item('tag', 'Tag', 'plus', vms),
+    {
+      icon: 'check',
+      label: 'Clear the selection',
+      action: () => { state.selectedVMKeys.clear(); renderTree(); renderContent(); markRendered(); },
+    },
+    { separator: true },
+    { ...item('delete', 'Delete', 'trash', vms), danger: true },
+  ];
 }
 
 export function ctMenuItems(c) {
@@ -326,32 +362,14 @@ export function namespaceMenuItems(ns) {
       label: 'Start all VMs',
       mutate: true,
       disabled: stopped.length === 0,
-      action: async () => {
-        if (!confirm(`Start ${stopped.length} stopped VM(s) in ${ns}?`)) return;
-        let ok = 0; let fail = 0;
-        await Promise.all(stopped.map(async (v) => {
-          try { await api(vmURL(v, '/start'), { method: 'POST' }); ok++; }
-          catch { fail++; }
-        }));
-        toast(`Start: ${ok} ok${fail ? `, ${fail} failed` : ''}`);
-        setTimeout(() => refresh(true), 800);
-      },
+      action: () => bulkAction(stopped, 'start'),
     },
     {
       icon: 'stop',
       label: 'Stop all VMs',
       mutate: true,
       disabled: running.length === 0,
-      action: async () => {
-        if (!confirm(`Stop ${running.length} running VM(s) in ${ns}?`)) return;
-        let ok = 0; let fail = 0;
-        await Promise.all(running.map(async (v) => {
-          try { await api(vmURL(v, '/stop'), { method: 'POST' }); ok++; }
-          catch { fail++; }
-        }));
-        toast(`Stop: ${ok} ok${fail ? `, ${fail} failed` : ''}`);
-        setTimeout(() => refresh(true), 800);
-      },
+      action: () => bulkAction(running, 'stop'),
     },
   ];
 }
@@ -364,57 +382,28 @@ export function poolMenuItems(folder) {
       label: 'Start all',
       mutate: true,
       disabled: n === 0,
-      action: async () => {
-        if (!confirm(`Start every instance in pool ${folder.path}? (${n} instances)`)) return;
-        try {
-          const res = await sendJSON('/api/folders/action', { path: folder.path, action: 'start' });
-          toast(summariseOutcomes('start', res.members || []));
-          refresh(true);
-        } catch (err) { toast(err.message); }
-      },
+      action: () => poolPower(folder, 'start'),
     },
     {
       icon: 'stop',
       label: 'Stop all',
       mutate: true,
       disabled: n === 0,
-      action: async () => {
-        if (!confirm(`Stop every instance in pool ${folder.path}? (${n} instances)`)) return;
-        try {
-          const res = await sendJSON('/api/folders/action', { path: folder.path, action: 'stop' });
-          toast(summariseOutcomes('stop', res.members || []));
-          refresh(true);
-        } catch (err) { toast(err.message); }
-      },
+      action: () => poolPower(folder, 'stop'),
     },
     {
       icon: 'restart',
       label: 'Restart all',
       mutate: true,
       disabled: n === 0,
-      action: async () => {
-        if (!confirm(`Restart every instance in pool ${folder.path}? (${n} instances)`)) return;
-        try {
-          const res = await sendJSON('/api/folders/action', { path: folder.path, action: 'restart' });
-          toast(summariseOutcomes('restart', res.members || []));
-          refresh(true);
-        } catch (err) { toast(err.message); }
-      },
+      action: () => poolPower(folder, 'restart'),
     },
     { separator: true },
     {
       icon: 'plus',
       label: 'New subpool…',
       mutate: true,
-      action: async () => {
-        const p = prompt(`New subpool under ${folder.path} (e.g. ${folder.path}/sub):`, `${folder.path}/`);
-        if (!p) return;
-        try {
-          await sendJSON('/api/folders', { path: p.trim() });
-          await loadPools();
-          refresh(true);
-        } catch (err) { toast(err.message); }
-      },
+      action: () => newPool(folder.path),
     },
     {
       icon: 'trash',
@@ -422,7 +411,12 @@ export function poolMenuItems(folder) {
       danger: true,
       mutate: true,
       action: async () => {
-        if (!confirm(`Delete pool ${folder.path}? Members will be unfoldered, not deleted.`)) return;
+        if (!await confirmAction({
+          title: `Delete the pool ${folder.path}?`,
+          note: 'Its guests are kept. They become unassigned.',
+          action: 'Delete pool',
+          danger: true,
+        })) return;
         try {
           await api(`/api/folders?path=${encodeURIComponent(folder.path)}`, { method: 'DELETE' });
           toast('Pool deleted');
@@ -440,15 +434,7 @@ export function unassignedMenuItems() {
       icon: 'plus',
       label: 'New pool…',
       mutate: true,
-      action: async () => {
-        const path = prompt('Pool path (nest with /, e.g. prod/web):');
-        if (!path) return;
-        try {
-          await sendJSON('/api/folders', { path });
-          await loadPools();
-          refresh(true);
-        } catch (err) { toast(err.message); }
-      },
+      action: () => newPool(),
     },
   ];
 }

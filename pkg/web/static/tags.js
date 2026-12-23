@@ -3,6 +3,8 @@
 import { refresh } from './refresh.js';
 import { post } from './content/vm.js';
 import { icon } from './icons.js';
+import { state } from './state.js';
+import { ask } from './ui/ask.js';
 import { $, esc, toast } from './ui/dom.js';
 
 // Add (on=true) or remove (on=false) a tag on a VM, then refresh.
@@ -28,8 +30,20 @@ export function bindTags(vm) {
     b.onclick = () => setTag(vm, b.dataset.untag, false);
   });
   const add = el.querySelector('#tag-add');
-  if (add) add.onclick = () => {
-    const t = prompt('Add tag (letters, digits, -_.):', '');
-    if (t && t.trim()) setTag(vm, t.trim(), true);
-  };
+  if (add) add.onclick = () => addTag(vm);
+}
+
+// Ask for a tag and add it. The tags already in use are offered, so that one
+// thing does not end up with two spellings.
+export async function addTag(vm) {
+  const known = [...new Set(state.vms.flatMap((v) => v.tags || []))].sort();
+  const answer = await ask({
+    title: `Tag ${vm.name}`,
+    fields: [{
+      name: 'tag', label: 'Tag', suggestions: known.filter((t) => !(vm.tags || []).includes(t)),
+      hint: 'Letters, digits, - _ and .',
+    }],
+    action: 'Add tag',
+  });
+  if (answer) setTag(vm, answer.tag, true);
 }

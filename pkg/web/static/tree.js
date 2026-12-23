@@ -5,9 +5,10 @@ import { ctKey, vmKey } from './api.js';
 import { markRendered, renderContent, select } from './router.js';
 import { refresh } from './refresh.js';
 import { migrateVM } from './content/vm.js';
+import { ctClicked, deleteCT, deleteVM, toggleSelected, vmClicked, vmRowMenu } from './gestures.js';
 import { icon } from './icons.js';
 import {
-  ctMenuItems, namespaceMenuItems, nodeMenuItems, vmMenuItems,
+  ctMenuItems, namespaceMenuItems, nodeMenuItems,
 } from './menus.js';
 import { dropZone, loadPools, makeDraggable, renderTreePools } from './pools.js';
 import { state } from './state.js';
@@ -57,7 +58,9 @@ export function nextTreeView() {
   return next;
 }
 
-export function treeRow({ lvl, icon, label, sub, sel, onclick, dot, key, sig }) {
+// `onspace` and `ondelete` are what those keys do on a guest's row. Without
+// them Space opens the row, as Enter does.
+export function treeRow({ lvl, icon, label, sub, sel, onclick, onspace, ondelete, dot, key, sig }) {
   const div = document.createElement('div');
   div.className = `tree-item lvl-${lvl}${sel ? ' selected' : ''}`;
   div.setAttribute('tabindex', '0');
@@ -67,6 +70,8 @@ export function treeRow({ lvl, icon, label, sub, sel, onclick, dot, key, sig }) 
   div.innerHTML = `${dot ? `<span class="dot ${dot}"></span>` : ''}${icon}` +
     ` <span class="tree-label">${esc(label)}</span>` +
     (sub ? ` <span class="muted">${esc(sub)}</span>` : '');
+  // A cut name is still readable on hover.
+  div.title = sub ? `${label} · ${sub}` : label;
   if (key !== undefined) keyed(div, key, sig);
   div.onclick = (e) => { onclick(e); closeDrawer(); };
   div.addEventListener('keydown', (e) => {
@@ -78,12 +83,11 @@ export function treeRow({ lvl, icon, label, sub, sel, onclick, dot, key, sig }) 
       if (rows[to]) { e.preventDefault(); rows[to].focus(); }
       return;
     }
-    if (e.key === 'Enter' || e.key === ' ') {
-      if (e.target === div || !e.target.closest('button')) {
-        e.preventDefault();
-        div.click();
-      }
-    }
+    // A control inside the row owns its keys: Space on the checkbox ticks it.
+    if (e.target !== div) return;
+    if (e.key === ' ' && onspace) { e.preventDefault(); onspace(); }
+    else if (e.key === 'Delete' && ondelete) { e.preventDefault(); ondelete(); }
+    else if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); div.click(); }
   });
   return div;
 }
@@ -118,6 +122,13 @@ function treeFilterBox() {
   treeFilterEl.addEventListener('input', () => { treeFilter = treeFilterEl.value.trim().toLowerCase(); applyTreeFilter(); });
   treeFilterEl.addEventListener('keydown', (e) => {
     if (e.key === 'Escape') { treeFilterEl.value = ''; treeFilter = ''; applyTreeFilter(); treeFilterEl.blur(); }
+    if (e.key !== 'Enter' && e.key !== 'ArrowDown') return;
+    // The first guest that still shows: Enter opens it, Down moves to it.
+    const first = [...$('#tree').querySelectorAll('.tree-item[data-guest]')].find((r) => !r.hidden);
+    if (!first) return;
+    e.preventDefault();
+    if (e.key === 'ArrowDown') first.focus();
+    else if (treeFilter) first.click();
   });
   return treeFilterEl;
 }
@@ -237,7 +248,8 @@ function ctRow(c, lvl) {
     key: `ct:${ctKey(c)}`,
     sig: [c, lvl, state.selected.type === 'ct' && state.selected.key === ctKey(c)],
     sel: state.selected.type === 'ct' && state.selected.key === ctKey(c),
-    onclick: () => select({ type: 'ct', key: ctKey(c) }),
+    onclick: () => { select({ type: 'ct', key: ctKey(c) }); ctClicked(ctKey(c)); },
+    ondelete: () => deleteCT(c),
   });
   row.dataset.guest = c.name;
   attachContextMenu(row, () => ctMenuItems(c));
@@ -436,6 +448,13 @@ export function vmRow(vm, lvl) {
       state.selectedVMKeys.has(vmKey(vm))],
     sel: state.selected.type === 'vm' && state.selected.key === vmKey(vm),
     onclick: (e) => treeVMClick(vmKey(vm), e),
+    onspace: () => {
+      selectionAnchorKey = vmKey(vm);
+      toggleSelected(vmKey(vm));
+      // The row was redrawn, so the focus has to be put on the new one.
+      [...document.querySelectorAll('#tree [data-vm-key]')].find((r) => r.dataset.vmKey === vmKey(vm))?.focus();
+    },
+    ondelete: () => deleteVM(vm),
   });
   row.dataset.vmKey = vmKey(vm);
   row.dataset.search = [vm.name, vm.ip, ...(vm.tags || [])].filter(Boolean).join(' ').toLowerCase();
@@ -455,7 +474,7 @@ export function vmRow(vm, lvl) {
   };
   row.prepend(check);
   row.dataset.guest = vm.name;
-  attachContextMenu(row, () => vmMenuItems(vm));
+  attachContextMenu(row, () => vmRowMenu(vm));
   makeDraggable(row, vm);
   return row;
 }
@@ -482,6 +501,7 @@ function treeVMClick(key, e) {
   } else {
     selectionAnchorKey = key;
     select({ type: 'vm', key });
+    vmClicked(key);
     return;
   }
   renderTree();

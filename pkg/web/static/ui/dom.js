@@ -58,6 +58,10 @@ export function reportFailures(title, failures) {
 
 export function toast(msg) {
   const region = toastRegion;
+  // Only the full-screen element is drawn while there is one, so the region
+  // has to be inside it to be seen.
+  const host = document.fullscreenElement || document.body;
+  if (region.parentNode !== host) host.appendChild(region);
   region.querySelectorAll('.toast').forEach((t) => t.remove());
   const el = document.createElement('div');
   el.className = 'toast';

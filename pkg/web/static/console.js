@@ -6,11 +6,14 @@ import { findVM, vmKey } from './api.js';
 import { markRendered, renderContent } from './router.js';
 import { openRDP } from './console/rdp.js';
 import { openTTY } from './console/tty.js';
+import { bindChords } from './console/chords.js';
 import { chordFor, openVNC } from './console/vnc.js';
+import { vmAction } from './content/vm.js';
 import { icon } from './icons.js';
 import { state } from './state.js';
 import { renderTree } from './tree.js';
-import { $, esc } from './ui/dom.js';
+import { ask } from './ui/ask.js';
+import { $, esc, toast } from './ui/dom.js';
 
 // The open sessions. One console tab shows at a time, but each kind is held
 // on its own so disconnectConsoles() can close whatever is open.
@@ -20,14 +23,123 @@ let rdp = null;
 
 // ── Consoles ──────────────────────────────────────────────────────
 
+const mac = /Mac|iPhone|iPad/.test(navigator.platform);
+const KEYS = mac
+  ? { release: 'left Control+Option', fullscreen: 'Control+Command+F' }
+  : { release: 'left Ctrl+left Alt', fullscreen: 'Ctrl+Alt+Enter' };
+
 // toggleFullscreen puts el into (or out of) browser fullscreen.
 function toggleFullscreen(el) {
   if (document.fullscreenElement) document.exitFullscreen();
   else el.requestFullscreen?.();
 }
-// Element fullscreen fires no window resize, but noVNC's scaling and xterm's
-// fit addon both key off it — give them one.
+// Element fullscreen fires no window resize, but noVNC's scaling keys off it.
 document.addEventListener('fullscreenchange', () => window.dispatchEvent(new Event('resize')));
+
+// With Keyboard Lock the page also gets the keys a browser normally keeps, Esc
+// first of all: a guest needs it in vim and in a firmware menu. Browsers that
+// lack it leave full screen on Esc, and the hint says so.
+const canLock = () => typeof navigator.keyboard?.lock === 'function';
+const lockKeys = () => { if (canLock() && document.fullscreenElement) navigator.keyboard.lock().catch(() => {}); };
+const unlockKeys = () => navigator.keyboard?.unlock?.();
+
+// The bar above a console and the screen under it are one element, the stage,
+// and the stage is what goes full screen: the bar then comes back when the
+// pointer reaches the top edge.
+function stage(kind, vm, controls) {
+  return `<div class="console-stage" id="${kind}-stage">
+    <div class="console-bar">
+      <strong class="console-name">${esc(vm.name)}</strong>
+      ${controls}
+      <button class="btn sm" id="${kind}-fullscreen" title="Full screen (${KEYS.fullscreen})">${icon('expand')} <span>Full screen</span></button>
+      <span class="console-focus" role="status" tabindex="-1"></span>
+    </div>
+    <div id="${kind}-screen"></div>
+    <div class="console-hint" hidden></div>
+  </div>`;
+}
+
+let fitWatch = null;
+
+function bindStage(kind, session, { cad } = {}) {
+  const el = $(`#${kind}-stage`);
+  const screen = $(`#${kind}-screen`);
+  const note = el.querySelector('.console-focus');
+  const hint = el.querySelector('.console-hint');
+  const full = $(`#${kind}-fullscreen`);
+
+  const say = (typing) => {
+    note.textContent = typing ? `Keys go to the guest. Press ${KEYS.release} to let go.` : 'Click the screen to type in the guest.';
+    el.classList.toggle('typing', typing);
+  };
+  say(false);
+  screen.addEventListener('focusin', () => { say(true); lockKeys(); });
+  screen.addEventListener('focusout', (e) => { if (!screen.contains(e.relatedTarget)) say(false); });
+
+  full.onclick = () => { toggleFullscreen(el); session()?.focus?.(); };
+  bindChords(el, {
+    release() {
+      session()?.blur?.();
+      note.focus();
+      unlockKeys(); // so that Esc leaves full screen from here
+    },
+    fullscreen: () => toggleFullscreen(el),
+    cad: () => (cad ? cad() : undefined),
+  }, { mac });
+
+  let hintTimer = null;
+  el.addEventListener('fullscreenchange', () => {
+    const on = document.fullscreenElement === el;
+    full.querySelector('span').textContent = on ? 'Leave full screen' : 'Full screen';
+    clearTimeout(hintTimer);
+    hint.hidden = !on;
+    if (!on) { unlockKeys(); el.classList.remove('show-bar'); return; }
+    lockKeys();
+    hint.textContent = canLock()
+      ? `Press ${KEYS.fullscreen} to leave full screen, or hold Esc. The bar is at the top edge.`
+      : `Press Esc or ${KEYS.fullscreen} to leave full screen. This browser keeps Esc for itself: use Send keys to send it to the guest.`;
+    hintTimer = setTimeout(() => { hint.hidden = true; }, 6000);
+  });
+  el.addEventListener('pointermove', (e) => {
+    if (document.fullscreenElement !== el) return;
+    if (e.clientY <= 3) el.classList.add('show-bar');
+    else if (e.clientY > el.querySelector('.console-bar').offsetHeight + 24) el.classList.remove('show-bar');
+  }, true);
+
+  // There is no way to hand a file to a guest, and a browser that nobody stops
+  // leaves Corral to open it.
+  el.addEventListener('dragover', (e) => { if (e.dataTransfer?.types.includes('Files')) { e.preventDefault(); e.dataTransfer.dropEffect = 'none'; } });
+  el.addEventListener('drop', (e) => {
+    e.preventDefault();
+    toast('Corral cannot send a file to a guest. Use scp, or a shared folder.');
+  });
+
+  // Fill what is left of the page, so that the console never runs below the
+  // fold and the page never scrolls under a wheel meant for the guest.
+  const main = $('#content');
+  const size = () => {
+    if (!screen.isConnected || document.fullscreenElement) return;
+    const top = screen.getBoundingClientRect().top - main.getBoundingClientRect().top + main.scrollTop;
+    const below = parseFloat(getComputedStyle(main).paddingBottom) || 0;
+    screen.style.setProperty('--console-h', `${Math.max(240, Math.floor(main.clientHeight - top - below - 2))}px`);
+  };
+  fitWatch?.disconnect();
+  fitWatch = new ResizeObserver(size);
+  fitWatch.observe(main);
+  size();
+  return { el, screen };
+}
+
+// What a console tab shows while its guest is off. Starting it is offered here
+// rather than done, because opening a console must not start anything.
+function stoppedNotice(body, { status = '', what = 'VM', start }) {
+  const coming = /start|creat|provision/i.test(status);
+  body.innerHTML = `<div class="console-msg console-off">
+    <p>${coming ? `This ${what} is starting. Its console opens here when it runs.` : `This ${what} is stopped.`}</p>
+    ${coming || !start ? '' : `<button class="btn primary mutate" id="console-start">${icon('play')} Start</button>`}</div>`;
+  const b = body.querySelector('#console-start');
+  if (b) b.onclick = async () => { b.disabled = true; await start(); };
+}
 
 const CONSOLE_TABS_KEY = 'corral.consoleTabs.v1';
 function loadConsoleTabs() {
@@ -54,6 +166,7 @@ function openConsole(vm) {
 }
 function consoleTabStrip(vm) {
   const keys = rememberConsole(vm);
+  if (keys.length < 2) return ''; // one console needs no way to switch
   return `<div class="console-tabs" role="tablist" aria-label="Open consoles">
     ${keys.map((key) => {
       const item = findVM(key);
@@ -100,21 +213,37 @@ function popOutConsole(vm) {
 async function pasteConsoleText() {
   let text = '';
   try { text = await navigator.clipboard.readText(); }
-  catch { text = prompt('Paste text to type into the guest:', '') ?? ''; }
+  catch {
+    // The browser did not let the page read the clipboard.
+    const answer = await ask({
+      title: 'Paste as text',
+      note: 'Corral types this into the guest, one key at a time.',
+      fields: [{ name: 'text', label: 'Text', type: 'textarea' }],
+      action: 'Type it',
+    });
+    if (!answer) return;
+    text = answer.text;
+  }
   if (text) vnc?.sendText(text);
+  else toast('The clipboard has no text.');
 }
 
-function bindConsoleControls(vm, body, screen) {
+function bindConsoleControls(vm, body) {
   bindConsoleTabs(body, vm);
   $('#vnc-popout').onclick = () => popOutConsole(vm);
-  $('#vnc-fullscreen').onclick = () => toggleFullscreen(screen);
   const applyScale = (mode) => vnc?.setScale(mode);
   body.querySelectorAll('[name=vnc-scale-mode]').forEach((input) => {
     input.onchange = () => { if (input.checked) applyScale(input.value); };
   });
   $('#vnc-paste').onclick = pasteConsoleText;
+  const keysMenu = body.querySelector('.send-keys');
+  keysMenu.addEventListener('focusout', (e) => { if (!keysMenu.contains(e.relatedTarget)) keysMenu.open = false; });
+  keysMenu.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && keysMenu.open) { e.stopPropagation(); keysMenu.open = false; keysMenu.querySelector('summary').focus(); }
+  });
   body.querySelectorAll('[data-send-keys]').forEach((button) => {
     button.onclick = () => {
+      keysMenu.open = false;
       const key = button.dataset.sendKeys;
       if (key === 'cad') return vnc?.ctrlAltDel();
       return vnc?.sendChord(chordFor(key));
@@ -124,63 +253,76 @@ function bindConsoleControls(vm, body, screen) {
 
 export async function connectVNC(vm, body) {
   if (!vm.running) {
-    body.innerHTML = `<p class="console-msg">VM is not running — start it to open the console.</p>`;
+    stoppedNotice(body, { status: vm.status, start: () => vmAction(vm, 'start') });
     return;
   }
-  body.innerHTML = `${consoleTabStrip(vm)}
-    <div class="toolbar console-bar">
-      <button class="btn sm" id="vnc-popout" title="Open this console in its own browser window">Pop out</button>
-      <button class="btn sm" id="vnc-fullscreen" title="Fullscreen (Esc to leave)">${icon('expand')} Fullscreen</button>
+  const key = (id, label) => `<button role="menuitem" data-send-keys="${id}">${label}</button>`;
+  body.innerHTML = `${consoleTabStrip(vm)}${stage('vnc', vm, `
       <fieldset class="console-scale" aria-label="Console scale">
         <label class="console-opt"><input type="radio" name="vnc-scale-mode" id="vnc-scale" value="fit" checked> Fit</label>
         <label class="console-opt"><input type="radio" name="vnc-scale-mode" id="vnc-one" value="one"> 1:1</label>
         <label class="console-opt" title="Ask the guest to match the window (needs guest support)">
-          <input type="radio" name="vnc-scale-mode" id="vnc-resize" value="remote"> Remote resize</label>
+          <input type="radio" name="vnc-scale-mode" id="vnc-resize" value="remote"> Resize the guest</label>
       </fieldset>
-      <button class="btn sm" id="vnc-paste">Paste as text</button>
+      <button class="btn sm" id="vnc-paste" title="Type the clipboard into the guest">Paste as text</button>
       <details class="send-keys"><summary class="btn sm">Send keys</summary>
         <div class="send-keys-menu" role="menu">
-          <button role="menuitem" data-send-keys="cad">Ctrl+Alt+Del</button>
-          ${[1, 2, 3, 4, 5, 6, 7].map((f) => `<button role="menuitem" data-send-keys="f${f}">Ctrl+Alt+F${f}</button>`).join('')}
-          <button role="menuitem" data-send-keys="print">PrtSc</button>
+          ${key('cad', 'Ctrl+Alt+Del')}
+          ${key('esc', 'Esc')}${key('super', 'Windows / Super')}${key('print', 'PrtSc')}
+          ${[1, 2, 3, 4, 5, 6, 7].map((f) => key(`f${f}`, `Ctrl+Alt+F${f}`)).join('')}
+          ${key('release', 'Ctrl+Alt')}${key('fullscreen', 'Ctrl+Alt+Enter')}${key('end', 'Ctrl+Alt+End')}
         </div>
       </details>
-    </div>
-    <div id="vnc-screen"><p class="console-msg">Connecting…</p></div>`;
+      <button class="btn sm" id="vnc-popout" title="Open this console in its own browser window">Pop out</button>`)}`;
+  const { screen } = bindStage('vnc', () => vnc, { cad: () => vnc?.ctrlAltDel() });
+  screen.innerHTML = '<p class="console-msg">Connecting…</p>';
+  const mine = generation;
   try {
-    const screen = $('#vnc-screen');
-    vnc = await openVNC(screen, vm);
-    bindConsoleControls(vm, body, screen);
-    vnc.on('connect', () => {
+    const session = await openVNC(screen, vm);
+    // The operator went elsewhere while the client loaded.
+    if (mine !== generation || !screen.isConnected) { session.close(); return; }
+    vnc = session;
+    bindConsoleControls(vm, body);
+    session.on('connect', () => {
+      connected = true;
       screen.dataset.connected = 'true';
       screen.setAttribute('aria-label', `${vm.name} console connected`);
+      // Opening a console is asking to use it, so typing works at once, unless
+      // the operator is in a field, a dialog or on the tabs by keyboard.
+      if (!document.activeElement?.closest('input, textarea, select, dialog, .tabs')) session.focus();
     });
-    vnc.on('disconnect', () => {
-      if (state.tab === 'console') {
-        screen.innerHTML = `<p class="console-msg">Console disconnected.<br>
-          <button class="btn sm" id="vnc-reconnect" style="margin-top:10px">${icon('play')} Reconnect</button></p>`;
-        const b = $('#vnc-reconnect');
-        if (b) b.onclick = () => connectVNC(vm, body);
-      }
+    session.on('disconnect', () => {
+      if (session !== vnc) return; // closed by us
+      connected = false;
+      const now = findVM(vmKey(vm)) || vm;
+      if (!now.running) { connectVNC(now, body); return; } // it has stopped
+      screen.dataset.connected = 'false';
+      screen.innerHTML = `<div class="console-msg"><p>The console is disconnected.</p>
+        <button class="btn sm" id="vnc-reconnect">${icon('restart')} Reconnect</button></div>`;
+      $('#vnc-reconnect').onclick = () => connectVNC(vm, body);
     });
   } catch (e) {
-    body.innerHTML = `<p class="console-msg">VNC failed: ${esc(e.message)}</p>`;
+    body.innerHTML = `<p class="console-msg">The console failed to open: ${esc(e.message)}</p>`;
   }
 }
 
-export function connectTTY(vm, body) {
+export function connectTTY(vm, body, { what = 'VM', start = () => vmAction(vm, 'start') } = {}) {
   if (!vm.running) {
-    body.innerHTML = `<p class="console-msg">VM is not running — start it to open the serial console.</p>`;
+    stoppedNotice(body, { status: vm.status, what, start });
     return;
   }
-  body.innerHTML = `
-    <div class="toolbar console-bar">
-      <button class="btn sm" id="tty-fullscreen" title="Fullscreen (Esc to leave)">${icon('expand')} Fullscreen</button>
-    </div>
-    <div id="tty-screen"></div>
-    <p class="hint" style="color:var(--muted);font-size:.78rem">Serial console via virtctl — hit Enter if blank.</p>`;
-  $('#tty-fullscreen').onclick = () => toggleFullscreen($('#tty-screen'));
-  tty = openTTY($('#tty-screen'), vm);
+  body.innerHTML = stage('tty', vm, `
+      <button class="btn sm" id="tty-reconnect" hidden>${icon('restart')} Reconnect</button>
+      <span class="muted">Press Enter if the screen is blank.</span>`);
+  const { screen } = bindStage('tty', () => tty);
+  tty = openTTY(screen, vm, {
+    onClose: () => { connected = false; $('#tty-reconnect').hidden = false; },
+  });
+  connected = true;
+  $('#tty-reconnect').onclick = () => {
+    tty?.close();
+    connectTTY(vm, body, { what, start });
+  };
 }
 
 // Bumped every time the consoles are torn down. A caller holding on to the
@@ -189,10 +331,19 @@ export function connectTTY(vm, body) {
 let generation = 0;
 export const consoleGeneration = () => generation;
 
+// Is a guest on screen right now? A guest that is told to stop keeps its
+// console until the connection ends, so that its shutdown can be watched.
+let connected = false;
+export const consoleConnected = () => connected;
+
 export function disconnectConsoles() {
   generation++;
-  vnc?.close();
-  vnc = null;
+  connected = false;
+  fitWatch?.disconnect();
+  fitWatch = null;
+  const old = vnc;
+  vnc = null; // first, so that its disconnect is not reported as a failure
+  old?.close();
   tty?.close();
   tty = null;
   rdp?.close();
@@ -201,47 +352,37 @@ export function disconnectConsoles() {
 
 // ── RDP console (IronRDP via RDCleanPath) ────────────────────────
 
-export function connectRDP(vm, body) {
+export async function connectRDP(vm, body) {
   if (!vm.running) {
-    body.innerHTML = '<p class="console-msg">VM is stopped. Start it to connect via RDP.</p>';
+    stoppedNotice(body, { status: vm.status, start: () => vmAction(vm, 'start') });
     return;
   }
-
-  body.innerHTML = `
-    <div class="console-bar">
-      <label class="console-opt" style="margin-right:12px">
-        <input type="checkbox" id="rdp-scale" checked> Scale to fit
-      </label>
-      <button class="btn sm" id="rdp-fullscreen">${icon('expand')} Fullscreen</button>
-      <button class="btn sm" id="rdp-ctrlaltdel">Ctrl+Alt+Del</button>
-    </div>
-    <div id="rdp-screen" style="background:#000;border:1px solid var(--border);border-radius:var(--radius);min-height:400px;display:flex;align-items:center;justify-content:center">
-      <p class="console-msg">Initializing RDP…</p>
-    </div>`;
-
-  const screen = $('#rdp-screen');
-  // Prompt for credentials.
-  const username = prompt('RDP username:', '');
-  if (username === null) { screen.innerHTML = '<p class="console-msg">RDP cancelled.</p>'; return; }
-  const password = prompt('RDP password:', '');
-  if (password === null) { screen.innerHTML = '<p class="console-msg">RDP cancelled.</p>'; return; }
-
-  screen.innerHTML = '';
-  rdp = openRDP(screen, vm, {
-    username,
-    password,
-    onFail: (e) => {
-      screen.innerHTML = `<p class="console-msg">RDP connection failed: ${esc(e.message || String(e))}</p>`;
-    },
-  });
-
-  // Fullscreen toggles the container.
-  $('#rdp-fullscreen').onclick = () => {
-    if (document.fullscreenElement) {
-      document.exitFullscreen();
-    } else {
-      screen.requestFullscreen();
-    }
-  };
+  body.innerHTML = stage('rdp', vm, '<button class="btn sm" id="rdp-ctrlaltdel">Send Ctrl+Alt+Del</button>');
+  const { screen } = bindStage('rdp', () => rdp, { cad: () => rdp?.ctrlAltDel() });
   $('#rdp-ctrlaltdel').onclick = () => rdp?.ctrlAltDel();
+  const again = (text) => {
+    screen.innerHTML = `<div class="console-msg"><p>${esc(text)}</p>
+      <button class="btn sm" id="rdp-retry">Sign in…</button></div>`;
+    $('#rdp-retry').onclick = () => { rdp?.close(); rdp = null; connectRDP(vm, body); };
+  };
+
+  screen.innerHTML = '<p class="console-msg">Waiting for you to sign in…</p>';
+  const answer = await ask({
+    title: `Sign in to ${vm.name}`,
+    note: 'Corral does not store the password.',
+    fields: [
+      { name: 'username', label: 'User name', autocomplete: 'username' },
+      { name: 'password', label: 'Password', type: 'password', autocomplete: 'current-password', optional: true },
+    ],
+    action: 'Connect',
+  });
+  if (!screen.isConnected) return;
+  if (!answer) { again('Not connected.'); return; }
+  screen.innerHTML = '';
+  try {
+    rdp = openRDP(screen, vm, {
+      ...answer,
+      onFail: (e) => again(`The connection failed: ${e.message || String(e)}`),
+    });
+  } catch (e) { again(`The connection failed: ${e.message || String(e)}`); }
 }

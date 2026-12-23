@@ -4,6 +4,7 @@ import { api, sendJSON } from './api.js';
 import { refresh } from './refresh.js';
 import { icon } from './icons.js';
 import { state } from './state.js';
+import { confirmAction } from './ui/ask.js';
 import { $, esc, toast } from './ui/dom.js';
 import { setOptions } from './ui/select.js';
 
@@ -146,7 +147,7 @@ function wizardRenderCards() {
   grid.querySelectorAll('[data-rmsrc]').forEach((b) => {
     b.onclick = async (e) => {
       e.stopPropagation();
-      if (!confirm(`Remove custom source "${b.dataset.rmsrc}"?`)) return;
+      if (!await confirmAction({ title: `Remove the source "${b.dataset.rmsrc}"?`, note: 'Guests made from it are not touched.', action: 'Remove', danger: true })) return;
       try { await api(`/api/sources/${encodeURIComponent(b.dataset.rmsrc)}`, { method: 'DELETE' }); }
       catch (err) { toast(err.message); return; }
       wizardLoad();

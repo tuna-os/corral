@@ -22,9 +22,13 @@ export async function renderDoctor(main) {
     catch (e) { toast(e.message); }
     renderDoctor(main);
   };
-  $('#doc-list').innerHTML = `<table><tbody>
-    ${checks.map((c) => `<tr>
-      <td style="width:1.5rem">${c.ok ? '<span class="dot on"></span>' : '<span class="dot off"></span>'}</td>
+  // What needs attention comes first; the rest keeps the order it came in.
+  const sorted = [...checks].sort((a, b) => Number(a.ok) - Number(b.ok));
+  const bad = checks.filter((c) => !c.ok).length;
+  $('#doc-list').innerHTML = `<p class="doc-sum">${bad ? `${bad} of ${checks.length} checks need attention.` : `All ${checks.length} checks passed.`}</p>
+    <table class="doc-table"><tbody>
+    ${sorted.map((c) => `<tr>
+      <td><span class="pill ${c.ok ? 'on' : 'bad'}">${c.ok ? 'OK' : 'Missing'}</span></td>
       <td><strong ${c.ok ? '' : 'class="doc-broken"'}>${esc(c.name)}</strong></td>
       <td class="${c.ok ? 'muted' : 'doc-broken'}">${esc(c.detail)}</td>
       <td>${!c.ok && c.fixable ? `<button class="btn sm" data-fix="${esc(c.name)}">Fix</button>` : ''}</td>

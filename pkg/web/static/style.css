@@ -182,7 +182,7 @@ body > header {
   border-bottom: 1px solid var(--border);
   flex-shrink: 0;
 }
-.brand { font-size: 1.05rem; }
+.brand { font-size: 1.05rem; white-space: nowrap; }
 .brand span { color: var(--muted); font-size: .85rem; margin-left: 8px; }
 .spacer { flex: 1; }
 
@@ -265,7 +265,8 @@ body.resizing { user-select: none; cursor: col-resize; }
    min-width of 0 a flex item refuses to shrink below its text and pushes the
    row past the sidebar edge instead. */
 .tree-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tree-item .muted { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* The name wins: the detail beside it gives up its room first. */
+.tree-item .muted { flex: 0 1000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .tree-item:hover { background: var(--panel-2); }
 .tree-item.selected { background: var(--accent); color: #14100b; font-weight: 600; }
 .tree-item.lvl-1 { margin-left: 16px; }
@@ -317,6 +318,8 @@ main {
 }
 .pill.on  { color: var(--green); border-color: var(--green); }
 .pill.off { color: var(--muted); }
+.pill.mid { color: var(--yellow); border-color: var(--yellow); }
+.pill.bad { color: var(--red); border-color: var(--red); }
 
 .toolbar { display: flex; gap: 8px; flex-wrap: wrap; margin-left: auto; }
 
@@ -336,7 +339,8 @@ body.read-only .pool-actions,
 body.read-only .toolbar,
 body.read-only .hp-action,
 body.read-only .bulkbar button[data-bulk],
-body.read-only .menu-mutate { display: none !important; }
+body.read-only .menu-mutate,
+body.read-only .mutate { display: none !important; }
 
 .btn {
   display: inline-flex;
@@ -357,6 +361,25 @@ body.read-only .menu-mutate { display: none !important; }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: #14100b; font-weight: 600; }
 .btn.primary:hover { background: var(--accent-2); }
 .btn.danger:hover { border-color: var(--red); color: var(--red); }
+/* The button that does it, inside a dialog that asks. */
+.btn.danger.solid { border-color: var(--red); color: var(--red); }
+.btn.danger.solid:hover, .btn.danger.solid:focus-visible { background: var(--red); color: var(--bg); }
+.btn.ghost { background: none; border-color: transparent; }
+.btn:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* Selects outside a dialog, drawn like the buttons beside them. */
+main select {
+  background: var(--panel-2);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 4px 8px;
+  font: inherit;
+  font-size: .82rem;
+}
+main select:hover { border-color: var(--muted); }
+main a { color: inherit; text-decoration-color: var(--accent); }
+main input[type="color"] { width: 44px; height: 30px; padding: 2px; cursor: pointer; vertical-align: middle; }
 .btn:disabled { opacity: .45; cursor: default; }
 .icon-btn {
   display: none;
@@ -372,6 +395,9 @@ body.read-only .menu-mutate { display: none !important; }
   overflow-x: auto;
 }
 .tab {
+  background: none;
+  border: 0;
+  font: inherit;
   padding: 8px 16px;
   cursor: pointer;
   color: var(--muted);
@@ -379,6 +405,7 @@ body.read-only .menu-mutate { display: none !important; }
   white-space: nowrap;
 }
 .tab:hover { color: var(--text); }
+.tab:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .tab.active { color: var(--accent); border-bottom-color: var(--accent); }
 
 .cards { display: flex; gap: 14px; flex-wrap: wrap; margin-bottom: 18px; }
@@ -429,6 +456,7 @@ td.check input, th.check input { cursor: pointer; vertical-align: middle; }
 .grid-plain { display: block; width: 100%; height: 38px; padding: 0 18px 0 10px; color: var(--muted); text-transform: uppercase; letter-spacing: .04em; line-height: 38px; }
 /* Row actions sit flush and quiet until the row is hovered or holds focus,
    so a long list does not read as a wall of buttons. */
+tr.row-selected > td { background: color-mix(in srgb, var(--accent) 12%, transparent); }
 .row-acts { display: inline-flex; gap: 4px; }
 .row-acts .btn.sm { padding: 2px 6px; opacity: .55; transition: opacity .12s ease; }
 tr:hover .row-acts .btn.sm, tr:focus-within .row-acts .btn.sm { opacity: 1; }
@@ -437,7 +465,7 @@ tr:hover .row-acts .btn.sm, tr:focus-within .row-acts .btn.sm { opacity: 1; }
 @media (hover: none) { .row-acts .btn.sm { opacity: 1; } }
 .grid-resizer { position: absolute; top: 4px; right: 0; bottom: 4px; width: 8px; border-right: 2px solid var(--border); cursor: col-resize; }
 .grid-resizer:hover, .grid-resizer:focus-visible { border-color: var(--accent); outline: 0; }
-.grid-filters input { width: calc(100% - 8px); margin: 3px 4px 5px; padding: 5px 7px; font-size: .75rem; }
+.grid-filters input { width: calc(100% - 8px); margin: 3px 4px 5px; padding: 5px 7px; font-size: .75rem; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: 5px; }
 .grid-spacer { pointer-events: none; }
 .grid-spacer td { height: inherit; padding: 0; border: 0; }
 .grid-columns, .grid-views { position: relative; }
@@ -477,7 +505,7 @@ dl.props {
   margin: 0;
 }
 dl.props dt { color: var(--muted); }
-dl.props dd { margin: 0; word-break: break-all; }
+dl.props dd { margin: 0; overflow-wrap: anywhere; }
 
 /* Tags: chips on rows/detail + a filter bar above the datacenter list. */
 .chip {
@@ -508,14 +536,17 @@ dl.props dd { margin: 0; word-break: break-all; }
 .tagbar .muted { font-size: .82rem; margin-right: 4px; }
 #vm-tags { display: flex; align-items: center; flex-wrap: wrap; gap: 2px; }
 
-#vnc-screen, #tty-screen {
+/* --console-h is what is left of the page; console.js measures it. */
+#vnc-screen, #tty-screen, #rdp-screen {
   background: #000;
   border: 1px solid var(--border);
   border-radius: var(--radius);
-  height: calc(100vh - 240px);
-  min-height: 300px;
+  height: var(--console-h, calc(100vh - 240px));
   overflow: hidden;
 }
+/* Who gets the keys: the guest, while its screen has this ring. */
+.console-stage.typing > :is(#vnc-screen, #tty-screen, #rdp-screen) { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+.console-off { padding-top: 60px; }
 #tty-screen { padding: 6px; }
 .console-msg { color: var(--muted); padding: 24px; text-align: center; }
 
@@ -783,7 +814,12 @@ body.tree-collapsed #tree-resizer:focus-visible { background: var(--accent); }
 .console-tab button { color: inherit; background: none; border: 0; padding: 6px 8px; cursor: pointer; }
 .console-tab .console-tab-close { color: var(--muted); padding-left: 2px; }
 .console-tab .console-tab-close:hover { color: var(--red); }
-.console-bar { margin: 0 0 10px 0; align-items: center; gap: 8px; }
+.console-stage { position: relative; }
+.console-bar { display: flex; flex-wrap: wrap; margin: 0 0 10px 0; align-items: center; gap: 8px; }
+.console-bar .muted { font-size: .8rem; }
+.console-name { display: none; }
+.console-focus { margin-left: auto; color: var(--muted); font-size: .8rem; outline: none; }
+.console-stage.typing .console-focus { color: var(--text); }
 .console-scale { display: inline-flex; gap: 8px; border: 0; padding: 0; margin: 0; }
 .console-opt {
   color: var(--muted); font-size: .82rem;
@@ -804,16 +840,29 @@ body.tree-collapsed #tree-resizer:focus-visible { background: var(--accent); }
 .send-keys-menu button:hover, .send-keys-menu button:focus { background: var(--panel-2); }
 body.console-popout > header, body.console-popout #tree,
 body.console-popout #tree-resizer, body.console-popout #task-panel,
-body.console-popout .page-head, body.console-popout .tabs { display: none; }
+body.console-popout .guest-head { display: none; }
 body.console-popout .layout { display: block; height: 100vh; }
 body.console-popout main { width: 100%; height: 100vh; padding: 10px; }
-body.console-popout #vnc-screen { height: calc(100vh - 100px); }
 /* Fill the display in browser fullscreen; noVNC's scaleViewport and xterm's
-   fit addon handle the rest. */
-#vnc-screen:fullscreen, #tty-screen:fullscreen {
-  width: 100vw; height: 100vh;
-  border: none; border-radius: 0;
+   fit addon handle the rest. The bar waits above the top edge until the
+   pointer gets there, or until the keyboard moves into it. */
+.console-stage:fullscreen { width: 100vw; height: 100vh; background: #000; }
+.console-stage:fullscreen > :is(#vnc-screen, #tty-screen, #rdp-screen) { height: 100vh; border: 0; border-radius: 0; box-shadow: none; }
+.console-stage:fullscreen .console-bar {
+  position: absolute; z-index: 5; top: 0; left: 0; right: 0; margin: 0;
+  padding: 8px 12px; background: var(--panel); border-bottom: 1px solid var(--border);
+  transform: translateY(-100%); transition: transform .15s ease;
 }
+.console-stage:fullscreen.show-bar .console-bar,
+.console-stage:fullscreen .console-bar:focus-within { transform: none; }
+.console-stage:fullscreen .console-name { display: inline; }
+.console-hint {
+  position: absolute; z-index: 4; top: 72px; left: 50%; transform: translateX(-50%);
+  max-width: 90vw; padding: 10px 16px; border-radius: var(--radius);
+  background: var(--panel); color: var(--text); border: 1px solid var(--border);
+  font-size: .9rem; pointer-events: none;
+}
+@media (prefers-reduced-motion: reduce) { .console-stage:fullscreen .console-bar { transition: none; } }
 
 pre.yaml {
   background: var(--panel);
@@ -863,6 +912,12 @@ dialog .row { display: flex; gap: 10px; }
 dialog .row label { flex: 1; }
 dialog .hint { color: var(--muted); font-size: .78rem; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 14px; }
+
+.ask-dialog { max-width: 460px; }
+.ask-dialog h2 { margin: 0 0 10px; font-size: 1.05rem; overflow-wrap: anywhere; }
+.ask-dialog .hint { margin: -6px 0 12px; }
+.ask-dialog textarea { font-family: monospace; resize: vertical; }
+.ask-problem { margin: 0; color: var(--red); font-size: .85rem; }
 
 .pick-dialog h3 { margin: 0 0 8px; font-size: 1.05rem; }
 .pick-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
@@ -1046,6 +1101,17 @@ tr.ev-warn td { color: var(--yellow); }
   flex: 0 1 auto; min-width: 0; text-align: left;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .mv-open:hover, .mv-open:focus { color: var(--accent); text-decoration: underline; }
+.mv-title .muted { flex: 0 1000 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: normal; }
+/* The name has the whole bar. The controls appear over its end when the tile
+   is in use, by pointer, keyboard or touch. */
+.mv-title { position: relative; min-height: 34px; }
+.mv-controls {
+  position: absolute; top: 0; right: 0; bottom: 0; padding: 0 6px 0 10px;
+  display: flex; align-items: center; gap: 4px; background: var(--panel-2); opacity: 0;
+}
+.mv-tile:hover .mv-controls, .mv-tile:focus-within .mv-controls { opacity: 1; }
+@media (hover: none) { .mv-controls { position: static; opacity: 1; } }
+.mv-size-label { margin: 0; }
 .mv-size-label { color: var(--muted); font-size: .72rem; font-weight: normal; }
 .mv-size { max-width: 76px; font-size: .72rem; }
 .mv-screen {
@@ -1096,7 +1162,6 @@ tr.ev-warn td { color: var(--yellow); }
   main { padding: 14px; }
   dl.props { grid-template-columns: 1fr; gap: 2px; }
   dl.props dt { margin-top: 8px; }
-  #vnc-screen, #tty-screen { height: 60vh; }
   .toolbar { margin-left: 0; }
 
   /* A guest's toolbar is eleven buttons. With their labels they wrapped onto
@@ -1326,6 +1391,7 @@ tbody tr:focus-visible {
   to { opacity: 1; transform: scale(1); }
 }
 
+.menu-heading { padding: 6px 10px 4px; font-size: .75rem; font-weight: 600; color: var(--muted); }
 .menu-item {
   display: flex;
   align-items: center;
@@ -1415,3 +1481,12 @@ tbody tr:focus-visible {
 .pdoc-source { margin-bottom: 14px; }
 .ext-added { margin-bottom: 18px; }
 .ext-added li { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; padding: 3px 0; }
+
+/* Cluster health. */
+.doc-sum { margin: 0 0 10px; font-weight: 600; }
+.doc-table td:first-child { width: 6rem; }
+
+/* The image library, while a file is held over it. */
+#dc-library.drop-file { outline: 2px dashed var(--accent); outline-offset: 6px; border-radius: var(--radius); }
+.hw-edit .check-line { flex-direction: row; align-items: center; gap: 8px; font-size: .9rem; color: var(--text); }
+.check-line input { width: auto; vertical-align: -2px; accent-color: var(--accent); }

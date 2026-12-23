@@ -14,6 +14,7 @@
 // Both libraries are classic scripts loaded ahead of this module (see
 // index.html), so they are globals here — no build step (ADR-0004).
 
+import { ask, confirmAction } from './ui/ask.js';
 import { pollWhileVisible } from './ui/visibility.js';
 
 const GridStack = globalThis.GridStack;
@@ -407,9 +408,14 @@ export function mountDashboard(root, { scope, widgets, layout }) {
     `<option value="${esc(d.id)}"${d.id === board ? ' selected' : ''}>${esc(d.name)}</option>`).join('');
   boardSel.onchange = () => { setCurrentDashboard(scope, boardSel.value); remount(); };
 
-  root.querySelector('.dash-new').onclick = () => {
-    const name = (prompt('Name for the new dashboard:', '') || '').trim();
-    if (!name) return;
+  root.querySelector('.dash-new').onclick = async () => {
+    const answer = await ask({
+      title: 'New dashboard',
+      fields: [{ name: 'name', label: 'Name', placeholder: 'Capacity' }],
+      action: 'Create',
+    });
+    if (!answer) return;
+    const { name } = answer;
     // An id derived from the clock, because two dashboards may share a name
     // and the id is what the storage keys are built from.
     const id = `d${Date.now().toString(36)}`;
@@ -419,10 +425,15 @@ export function mountDashboard(root, { scope, widgets, layout }) {
     remount();
   };
 
-  root.querySelector('.dash-rename').onclick = () => {
+  root.querySelector('.dash-rename').onclick = async () => {
     const current = dashboards(scope).find((d) => d.id === board);
-    const name = (prompt('Rename this dashboard:', current?.name || '') || '').trim();
-    if (!name) return;
+    const answer = await ask({
+      title: 'Rename this dashboard',
+      fields: [{ name: 'name', label: 'Name', value: current?.name || '' }],
+      action: 'Rename',
+    });
+    if (!answer) return;
+    const { name } = answer;
     saveDashboards(scope, dashboards(scope).map((d) => (d.id === board ? { ...d, name } : d)));
     remount();
   };
@@ -431,9 +442,14 @@ export function mountDashboard(root, { scope, widgets, layout }) {
   // The last one cannot go: a scope with no dashboard has no screen to draw.
   delBtn.disabled = list.length < 2;
   delBtn.title = delBtn.disabled ? 'A scope keeps at least one dashboard' : '';
-  delBtn.onclick = () => {
+  delBtn.onclick = async () => {
     const current = dashboards(scope).find((d) => d.id === board);
-    if (!confirm(`Delete the dashboard "${current?.name || board}"? Its arrangement goes with it.`)) return;
+    if (!await confirmAction({
+      title: `Delete the dashboard "${current?.name || board}"?`,
+      note: 'Its arrangement goes with it. No guest is touched.',
+      action: 'Delete',
+      danger: true,
+    })) return;
     clearLayout(scope, board);
     clearDensity(scope, board);
     const rest = dashboards(scope).filter((d) => d.id !== board);

@@ -406,12 +406,14 @@ test.describe('Corral web UI', () => {
 
     await openVM(page, vm); // re-render so Stop is enabled
     await page.click('#content .toolbar [data-act="stop"]');
+    await page.click('.ask-dialog[open] .ask-go');
     expect(await waitFor(() => vmStatus(vm) === 'Stopped', 120_000, 4000, `${vm} Stopped`)).toBe(true);
     expect(await waitFor(() => vmiPhase(vm) === '', 60_000, 3000, `VMI ${vm} gone after stop`)).toBe(true);
 
     await openVM(page, vm);
-    page.once('dialog', (d) => d.accept());
     await page.click('#content .toolbar [data-act="delete"]');
+    await page.fill('.confirm-destroy[open] .confirm-input', vm);
+    await page.click('.confirm-destroy[open] .confirm-go');
     expect(await waitFor(() => !vmExists(vm), 60_000, 3000, `${vm} deleted`)).toBe(true);
   });
 
@@ -665,14 +667,14 @@ test.describe('Corral web UI', () => {
     await openVM(page, vm);
     await clickTab(page, 'console');
     await expect(page.locator('#vnc-screen canvas')).toBeVisible({ timeout: 30_000 });
-    await expect(page.locator('#tab-body')).not.toContainText('VNC failed');
+    await expect(page.locator('#tab-body')).not.toContainText('failed to open');
 
     // Console controls: scaling toggles present, fullscreen actually engages.
     await expect(page.locator('#vnc-scale')).toBeChecked();
     await expect(page.locator('#vnc-resize')).not.toBeChecked();
     await page.click('#vnc-fullscreen');
     await delay(800);
-    expect(await page.evaluate(() => document.fullscreenElement?.id || '')).toBe('vnc-screen');
+    expect(await page.evaluate(() => document.fullscreenElement?.id || '')).toBe('vnc-stage');
     // Headless Chromium ignores the Escape shortcut — exit via the API and
     // confirm the canvas no longer covers the page.
     await page.evaluate(() => document.exitFullscreen());
@@ -683,7 +685,7 @@ test.describe('Corral web UI', () => {
     await expect(page.locator('#tty-screen .xterm')).toBeVisible({ timeout: 30_000 });
     await page.click('#tty-fullscreen');
     await delay(800);
-    expect(await page.evaluate(() => document.fullscreenElement?.id || '')).toBe('tty-screen');
+    expect(await page.evaluate(() => document.fullscreenElement?.id || '')).toBe('tty-stage');
     await page.evaluate(() => document.exitFullscreen());
     await delay(500);
 

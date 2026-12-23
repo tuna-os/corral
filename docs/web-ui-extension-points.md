@@ -156,8 +156,17 @@ give it. The action then needs a deliberate look at what is on screen. For one
 object, that identifier is its name. For a selection of many it is the word
 `delete`, because one name is the wrong thing to ask for.
 
-Leave everything else on a plain `confirm()`. A dialog that always demands a
-typed answer teaches people to answer without a look, which defeats it.
+For everything else that stops or removes something, call `confirmAction()`
+from `ui/ask.js` with `danger: true`. Cancel then has the focus. A dialog that
+always demands a typed answer teaches people to answer without a look, which
+defeats it.
+
+When an action needs a name, a size or a choice, call `ask()` from the same
+module. Do not use the browser's `prompt()` and `confirm()`. They cannot show a
+list, hide a password or say which answer is wrong.
+
+To stop, restart or delete several VMs, call `bulkAction()` from `bulk.js`. It
+asks once with the count and names each guest that failed.
 
 For an action over many objects, collect each failure with what the API said
 and hand the list to `reportFailures()` in `ui/dom.js`. Nobody can act on a count in

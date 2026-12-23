@@ -40,7 +40,8 @@ images on a KubeVirt cluster (`scripts/boot-gate.sh` in tunaOS).
 
 ## Roadmap (dependency order)
 
-Phases 1 to 3 are done (see the Done list). Phase 4 is not planned.
+Phases 1 to 3 are done (see the Done list). Phase 4 is not planned. Desktop
+clients come later.
 
 ### Phase 4: Launch and outreach
 
@@ -65,6 +66,18 @@ maintainer can reopen an issue with the `approved-direction` label.
   VMware, Nutanix, XenServer/XCP-ng and VirtualBox stay Tier 3.
 - VDI surfaces without an end-to-end test stay Preview: the `corral vdi`
   CLI, ephemeral and container pools, USB redirection and device checks.
+
+### Later: desktop clients
+
+Each client uses the HTTP API of `corral web` ([docs/api.md](docs/api.md))
+and follows the [client gestures](docs/client-gestures.md).
+
+| Item | Issue | Depends on |
+|------|-------|------------|
+| Experimental cross-platform client on Rune ([`desktop/`](desktop/README.md)) | #884 | — |
+| Native client for GNOME | #884 | Decisions in #884 |
+| Native client for macOS | #884 | Decisions in #884 |
+| Native client for Windows | #884 | Decisions in #884 |
 
 ---
 

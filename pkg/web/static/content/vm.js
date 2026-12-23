@@ -4,7 +4,7 @@ import { registerScreen } from '../ui/screens.js';
 import { api, sendJSON, vmKey, vmURL } from '../api.js';
 import { markRendered, select } from '../router.js';
 import { refresh } from '../refresh.js';
-import { connectRDP, connectTTY, connectVNC, consoleGeneration, disconnectConsoles } from '../console.js';
+import { connectRDP, connectTTY, connectVNC, consoleConnected, consoleGeneration, disconnectConsoles } from '../console.js';
 import { watchBuild } from '../create.js';
 import { timeChart } from '../dashboard.js';
 import { icon } from '../icons.js';
@@ -12,7 +12,9 @@ import { state } from '../state.js';
 import { bindBreadcrumb, breadcrumb } from '../ui/breadcrumb.js';
 import { openMenuFrom } from '../ui/menu.js';
 import { bindTags, tagChips } from '../tags.js';
+import { ask, confirmAction, confirmPower, sizeProblem } from '../ui/ask.js';
 import { $, esc, toast } from '../ui/dom.js';
+import { bindTabs, tabStrip } from '../ui/tabs.js';
 import { NO_SAMPLES } from './datacenter.js';
 import { confirmDestroy } from '../ui/confirm.js';
 
@@ -99,12 +101,12 @@ export function renderVM(main, vm) {
   // pop-out carries no tree context otherwise.
   const trail = [
     { label: 'Datacenter', go: () => select({ type: 'dc' }) },
-    vm.node
+    vm.node && vm.node !== '—' // what the server sends for a guest on no node
       ? { label: vm.node, go: () => select({ type: 'node', name: vm.node }) }
       : (vm.namespace ? { label: vm.namespace, go: () => select({ type: 'namespace', name: vm.namespace }) } : null),
     { label: vm.name },
   ];
-  main.innerHTML = `
+  const head = `
     ${breadcrumb(trail)}
     <div class="page-head">
       <h1>${icon('cube')} ${esc(vm.name)}</h1>
@@ -117,11 +119,22 @@ export function renderVM(main, vm) {
         ${overflow.map(btn).join('')}
       </div>
     </div>
-    <div class="tabs">
-      ${tabs.map(([id, label]) =>
-        `<div class="tab ${state.tab === id ? 'active' : ''}" data-tab="${id}">${label}</div>`).join('')}
-    </div>
-    <div id="tab-body"></div>`;
+    ${tabStrip(tabs, state.tab, 'tab', `${vm.name} views`)}`;
+
+  // A live console is a WebSocket attached to a canvas. Rebuilding #tab-body
+  // would drop both every five seconds, and even moving it in the page takes
+  // the keyboard away from the guest and leaves full screen. So while the same
+  // console is open only the part above it is redrawn.
+  //
+  // One that is not connected is drawn again when the VM starts or stops, so a
+  // console that waits for a start connects when it happens. The console
+  // generation goes up each time disconnectConsoles() runs, so a dead canvas
+  // is never kept.
+  const want = `${vmKey(vm)}:${state.tab}`;
+  const keep = !!liveBody && main.contains(liveBody) && liveFor === want && liveGen === consoleGeneration()
+    && (consoleConnected() || liveRunning === !!vm.running);
+  if (keep) main.querySelector('.guest-head').innerHTML = head;
+  else main.innerHTML = `<div class="guest-head">${head}</div><div id="tab-body" role="tabpanel" aria-label="${esc(state.tab)}"></div>`;
 
   bindBreadcrumb(main, trail);
   main.querySelectorAll('[data-act]').forEach((b) => {
@@ -143,34 +156,18 @@ export function renderVM(main, vm) {
       })));
     };
   }
-  main.querySelectorAll('[data-tab]').forEach((t) => {
-    t.onclick = () => { disconnectConsoles(); state.tab = t.dataset.tab; renderVM(main, vm); markRendered(); };
-  });
+  bindTabs(main, 'tab', (id) => { disconnectConsoles(); state.tab = id; renderVM(main, vm); markRendered(); });
+  if (keep) return;
 
-  // A live console is a WebSocket attached to a canvas, and rebuilding
-  // #tab-body would drop both and reconnect — every five seconds. app.js used
-  // to avoid that by not rendering the content pane at all while a console tab
-  // was open, which froze the whole VM page: status, usage, everything stopped
-  // updating until you left the tab.
-  //
-  // Instead the element the console is mounted in is kept and moved into the
-  // freshly rendered page, so the connection is never touched and the rest of
-  // the page around it stays live. The cache is keyed by VM and tab, and
-  // checked against the console generation: every deliberate switch calls
-  // disconnectConsoles() first, which bumps it, so a stale body can never be
-  // mistaken for a connected one.
-  const want = `${vmKey(vm)}:${state.tab}`;
-  const fresh = $('#tab-body');
-  if (liveBody && liveFor === want && liveGen === consoleGeneration() && fresh !== liveBody) {
-    fresh.replaceWith(liveBody);
-    return;
-  }
   liveBody = null;
+  // A console of the run that has just ended.
+  if (LIVE_TABS.has(state.tab)) disconnectConsoles();
   renderTab(vm);
   if (LIVE_TABS.has(state.tab)) {
     liveBody = $('#tab-body');
     liveFor = want;
     liveGen = consoleGeneration();
+    liveRunning = !!vm.running;
   }
 }
 
@@ -179,6 +176,7 @@ const LIVE_TABS = new Set(['console', 'terminal', 'rdp']);
 let liveBody = null;
 let liveFor = '';
 let liveGen = -1;
+let liveRunning = false;
 
 function renderTab(vm) {
   const body = $('#tab-body');
@@ -247,6 +245,8 @@ function renderTab(vm) {
   }
 }
 
+const DOING = { start: 'Starting', stop: 'Stopping', restart: 'Restarting', pause: 'Pausing', unpause: 'Resuming' };
+
 export async function vmAction(vm, act) {
   if (act === 'delete') {
     if (!await confirmDestroy({
@@ -272,17 +272,24 @@ export async function vmAction(vm, act) {
   }
   if (act === 'export') return exportVM(vm);
   if (act === 'upgrade') {
-    const ref = prompt('Rebuild from which bootc image?\nLeave blank to pull the latest of the current image, or enter a new image to switch.', '');
-    if (ref === null) return; // cancelled
+    const answer = await ask({
+      title: `Upgrade ${vm.name}?`,
+      note: 'Corral builds its disk again from the image, and the VM restarts.',
+      fields: [{ name: 'image', label: 'Image', optional: true, placeholder: 'quay.io/me/image:tag', hint: 'Leave empty for the latest version of the image it has now.' }],
+      action: 'Upgrade',
+    });
+    if (!answer) return;
     try {
-      const res = await sendJSON(vmURL(vm, '/bootc/rebuild'), { image: ref.trim() });
+      const res = await sendJSON(vmURL(vm, '/bootc/rebuild'), { image: answer.image });
       if (res.task) watchBuild(res.task, vm.name);
     } catch (e) { toast(e.message); }
     return;
   }
+  if (!await confirmPower(act, vm.name)) return;
   try {
     await api(vmURL(vm, `/${act}`), { method: 'POST' });
-  } catch (e) { toast(e.message); }
+    toast(`${DOING[act] || act} ${vm.name}…`);
+  } catch (e) { toast(`${vm.name}: ${e.message}`); }
   setTimeout(refresh, 800);
 }
 
@@ -386,10 +393,18 @@ function pickNode(vm, eligible, preselect = null) {
 }
 
 export async function cloneVM(vm) {
-  const target = prompt(`Clone ${vm.name} to a new VM named:`, `${vm.name}-clone`);
-  if (!target) return;
+  const answer = await ask({
+    title: `Clone ${vm.name}`,
+    fields: [{
+      name: 'target', label: 'Name of the new VM', value: `${vm.name}-clone`,
+      check: (v) => (state.vms.some((x) => x.name === v && x.namespace === vm.namespace) ? `There is already a VM called ${v}.` : ''),
+    }],
+    action: 'Clone',
+  });
+  if (!answer) return;
+  const { target } = answer;
   try {
-    await post(vm, '/clone', { target: target.trim() });
+    await post(vm, '/clone', { target });
     toast(`Cloning ${vm.name} → ${target}…`);
   } catch (e) { toast(e.message); }
   setTimeout(refresh, 1500);
@@ -574,23 +589,32 @@ async function renderHardware(vm, body) {
     setTimeout(refresh, 800);
   };
   $('#hw-adddisk').onclick = async () => {
-    const size = prompt('New disk size (e.g. 10Gi):', '10Gi');
-    if (!size) return;
-    try { await post(vm, '/volumes', { size: size.trim() }); toast('Disk added'); }
+    const answer = await ask({
+      title: `Add a disk to ${vm.name}`,
+      fields: [{ name: 'size', label: 'Size', value: '10Gi', check: sizeProblem }],
+      action: 'Add disk',
+    });
+    if (!answer) return;
+    try { await post(vm, '/volumes', { size: answer.size }); toast('Disk added'); }
     catch (e) { toast(e.message); }
     setTimeout(() => renderHardware(vm, body), 800);
   };
   body.querySelectorAll('[data-expand]').forEach((b) => {
     b.onclick = async () => {
-      const size = prompt(`Grow ${b.dataset.expand} to:`, '');
-      if (!size) return;
-      try { await post(vm, '/expand', { pvc: b.dataset.expand, size: size.trim() }); toast('Expanding…'); }
+      const answer = await ask({
+        title: `Grow ${b.dataset.expand}`,
+        note: 'A disk can grow, and cannot shrink again.',
+        fields: [{ name: 'size', label: 'New size', placeholder: '40Gi', check: sizeProblem }],
+        action: 'Grow',
+      });
+      if (!answer) return;
+      try { await post(vm, '/expand', { pvc: b.dataset.expand, size: answer.size }); toast('Expanding…'); }
       catch (e) { toast(e.message); }
     };
   });
   body.querySelectorAll('[data-rmvol]').forEach((b) => {
     b.onclick = async () => {
-      if (!confirm(`Detach ${b.dataset.rmvol}?`)) return;
+      if (!await confirmAction({ title: `Detach ${b.dataset.rmvol} from ${vm.name}?`, note: 'The guest loses this disk at once. Unmount it in the guest first.', action: 'Detach', danger: true })) return;
       try {
         await api(vmURL(vm, `/volumes/${b.dataset.rmvol}`), { method: 'DELETE' });
         toast('Detached');
@@ -600,9 +624,13 @@ async function renderHardware(vm, body) {
   });
   const addNic = $('#hw-addnic');
   if (addNic) addNic.onclick = async () => {
-    const nad = prompt(`Attach a NIC on which network?\nAvailable: ${state.availableNADs.join(', ')}`, state.availableNADs[0] || '');
-    if (!nad) return;
-    try { await post(vm, '/nics', { nad: nad.trim() }); toast('NIC added'); }
+    const answer = await ask({
+      title: `Add a network card to ${vm.name}`,
+      fields: [{ name: 'nad', label: 'Network', type: 'select', options: state.availableNADs, value: state.availableNADs[0] }],
+      action: 'Add NIC',
+    });
+    if (!answer) return;
+    try { await post(vm, '/nics', { nad: answer.nad }); toast('NIC added'); }
     catch (e) { toast(e.message); }
     setTimeout(() => renderHardware(vm, body), 800);
   };
@@ -840,13 +868,19 @@ async function renderSnapshots(vm, body) {
 
   body.querySelectorAll('[data-restore]').forEach((b) => {
     b.onclick = async () => {
-      if (!confirm(`Restore ${vm.name} from ${b.dataset.restore}? The VM must be stopped first.`)) return;
+      if (!await confirmAction({
+        title: `Restore ${vm.name} from ${b.dataset.restore}?`,
+        note: `Everything written since this snapshot is lost.${vm.running ? ' The VM runs now: stop it first, or the restore fails.' : ''}`,
+        action: 'Restore',
+        danger: true,
+      })) return;
       try { await post(vm, `/snapshots/${b.dataset.restore}/restore`, {}); toast('Restoring…'); }
       catch (e) { toast(e.message); }
     };
   });
   body.querySelectorAll('[data-delsnap]').forEach((b) => {
     b.onclick = async () => {
+      if (!await confirmAction({ title: `Delete the snapshot ${b.dataset.delsnap}?`, note: `${vm.name} keeps its current disk.`, action: 'Delete', danger: true })) return;
       try {
         await api(vmURL(vm, `/snapshots/${b.dataset.delsnap}`), { method: 'DELETE' });
         toast('Deleted');
