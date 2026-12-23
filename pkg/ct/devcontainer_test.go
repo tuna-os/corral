@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -439,5 +440,58 @@ func TestCreate_HostMountNeedsPermission(t *testing.T) {
 		if calls := fake.Calls(); len(calls) != 0 {
 			t.Errorf("backend %q: nothing should be created, got %v", backend, calls)
 		}
+	}
+}
+
+func TestResolveMounts_NamesAreUniqueValidAndStable(t *testing.T) {
+	long := strings.Repeat("a", 80)
+	sources := []string{
+		"a-b", "a_b", "A.B", "/a/b", "a/b", "a-b-", "-a-b",
+		"/", ".", "_", "-", "é",
+		long, long + "b", strings.Repeat("a", 57), strings.Repeat("a", 58),
+		strings.Repeat("a", 45) + "_" + strings.Repeat("b", 40), // the cut lands after a separator
+	}
+	cfg := &DevContainerConfig{}
+	for i, s := range sources {
+		cfg.Mounts = append(cfg.Mounts, fmt.Sprintf("source=%s,target=/m%d,type=volume", s, i))
+	}
+	mounts, err := cfg.ResolveMounts(false)
+	if err != nil {
+		t.Fatalf("ResolveMounts: %v", err)
+	}
+	again, err := cfg.ResolveMounts(false)
+	if err != nil {
+		t.Fatalf("ResolveMounts, second call: %v", err)
+	}
+
+	dnsLabel := regexp.MustCompile(`^[a-z0-9]([-a-z0-9]*[a-z0-9])?$`)
+	seen := map[string]string{}
+	for i, m := range mounts {
+		if prev, dup := seen[m.Name]; dup {
+			t.Errorf("sources %q and %q share the name %q", prev, sources[i], m.Name)
+		}
+		seen[m.Name] = sources[i]
+		if len(m.Name) > 63 || !dnsLabel.MatchString(m.Name) {
+			t.Errorf("source %q: name %q (%d characters) is not a DNS label", sources[i], m.Name, len(m.Name))
+		}
+		if m.PVCName != m.Name {
+			t.Errorf("source %q: PVC name %q differs from volume name %q", sources[i], m.PVCName, m.Name)
+		}
+		if again[i].Name != m.Name {
+			t.Errorf("source %q: name changed between calls: %q, %q", sources[i], m.Name, again[i].Name)
+		}
+	}
+}
+
+// A source that is already a valid name keeps the PVC that earlier releases
+// created for it, so an upgrade does not leave its data behind.
+func TestResolveMounts_ValidSourceKeepsItsName(t *testing.T) {
+	cfg := &DevContainerConfig{Mounts: []string{"source=node-modules,target=/deps,type=volume"}}
+	mounts, err := cfg.ResolveMounts(false)
+	if err != nil {
+		t.Fatalf("ResolveMounts: %v", err)
+	}
+	if got := mounts[0].PVCName; got != "mount-node-modules" {
+		t.Errorf("PVCName = %q, want mount-node-modules", got)
 	}
 }

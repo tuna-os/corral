@@ -1,6 +1,8 @@
 package ct
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -365,7 +367,7 @@ func parseMount(s string) (*DevContainerMount, error) {
 	if source == "" {
 		return nil, fmt.Errorf("mount %q has no source", s)
 	}
-	m.Name = "mount-" + sanitizeVolumeName(source)
+	m.Name = mountName(source)
 	switch mountType {
 	case "bind":
 		m.HostPath = source
@@ -375,6 +377,31 @@ func parseMount(s string) (*DevContainerMount, error) {
 		return nil, fmt.Errorf("unsupported mount type %q in %q", mountType, s)
 	}
 	return m, nil
+}
+
+// maxNameLen is the longest DNS label, the limit for a pod volume name.
+const maxNameLen = 63
+
+// mountName returns the pod volume name, and the PVC name, for a mount source.
+// It depends only on source, so a second `ct create` finds the same PVC. A
+// source that is already a valid name is used as it is. Any other source loses
+// information when it is sanitized, so a hash of the original keeps it unique.
+func mountName(source string) string {
+	const prefix = "mount-"
+	readable := sanitizeVolumeName(source)
+	if readable == source && !strings.HasSuffix(source, "-") && len(prefix+source) <= maxNameLen {
+		return prefix + source
+	}
+	sum := sha256.Sum256([]byte(source))
+	suffix := hex.EncodeToString(sum[:5])
+	if limit := maxNameLen - len(prefix) - len("-") - len(suffix); len(readable) > limit {
+		readable = readable[:limit]
+	}
+	readable = strings.Trim(readable, "-")
+	if readable == "" {
+		return prefix + suffix
+	}
+	return prefix + readable + "-" + suffix
 }
 
 func sanitizeVolumeName(s string) string {
