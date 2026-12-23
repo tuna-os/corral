@@ -323,7 +323,7 @@ function isLocalTarget() {
 function updateSourceFields(pvcWant = '') {
   const backend = selectedCreateBackend();
   const local = backend === 'qemu';
-  const fileBacked = backend === 'qemu' || backend === 'libvirt';
+  const fileBacked = backend === 'qemu' || backend === 'libvirt' || backend === 'talos';
   const kube = backend === 'kubevirt';
   const srcSel = document.querySelector('[name=sourceType]');
   // File-backed hypervisors accept ISO/qcow2; Incus accepts image aliases;
@@ -340,14 +340,18 @@ function updateSourceFields(pvcWant = '') {
     '#create-form [name=instancetype]', '#create-form [name=preference]',
     '#create-form [name=cloudInit]', '#sshkey-field input']) {
     const el = document.querySelector(sel);
-    if (el) el.closest('label').hidden = !kube;
+    // Talos takes the guest seed too, but none of the cluster placement.
+    const seed = backend === 'talos' && /cloudInit|sshkey/.test(sel);
+    if (el) el.closest('label').hidden = !kube && !seed;
   }
 
   const type = srcSel.value;
   $('#catalog-field').hidden = type !== 'catalog';
   $('#source-field').hidden = type === 'catalog' || type === 'pvc';
   $('#pvc-source-field').hidden = type !== 'pvc';
-  $('#create-hint').textContent = fileBacked
+  $('#create-hint').textContent = backend === 'talos'
+    ? 'Talos VM. Source can be a URL (downloaded once, then uploaded to the content library) or the name of a file already in the library. The VM is created stopped.'
+    : fileBacked
     ? `${backend} VM. Source can be a path on the Corral web host or a URL (downloaded once, then cached). Cloud-init is not yet unified for this backend.`
     : backend === 'incus'
       ? 'Enter an Incus image alias such as images:ubuntu/24.04. Corral creates a virtual-machine instance on this remote.'
@@ -355,9 +359,10 @@ function updateSourceFields(pvcWant = '') {
   if (fileBacked) {
     const srcInput = document.querySelector('[name=source]');
     if (srcInput) {
+      const onHost = backend === 'talos' ? 'library-file' : '/path/on/this/host';
       srcInput.placeholder = type === 'iso'
-        ? '/path/on/this/host.iso or https://…/installer.iso'
-        : '/path/on/this/host.qcow2 or https://…/image.qcow2';
+        ? `${onHost}.iso or https://…/installer.iso`
+        : `${onHost}.qcow2 or https://…/image.qcow2`;
       srcInput.removeAttribute('list');
     }
     return Promise.resolve();

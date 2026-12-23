@@ -134,6 +134,7 @@ func Scan() Report {
 		unprobed("vsphere", "vSphere", "configure a vsphere context, then corral doctor --context NAME"),
 		unprobed("xen", "Xen", "configure a xen context, then corral doctor --context NAME"),
 		unprobed("nutanix", "Nutanix", "configure a nutanix context, then corral doctor --context NAME"),
+		probeTalos(),
 	}}
 }
 

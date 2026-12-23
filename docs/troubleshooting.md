@@ -80,6 +80,7 @@ also when you do not use that feature.
 
 - Incus: see [Incus setup](incus-backend-setup.md#4-verify).
 - libvirt: see [libvirt setup](libvirt-backend-setup.md#4-verify).
+- Talos Hypervisor: see [Talos setup](talos-backend-setup.md#troubleshooting).
 - Proxmox: `API token` fails when the context has no token. Set
   `CORRAL_PROXMOX_TOKEN`, or add `proxmox.token` to the context.
 - Proxmox: `API token accepted` fails when the cluster refuses the token.

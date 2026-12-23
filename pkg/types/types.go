@@ -263,6 +263,10 @@ func CapabilitiesForBackend(backend string) InstanceCapabilities {
 		// enforce this agreement with the matrix.
 		return InstanceCapabilities{Start: true, Stop: true, Delete: true,
 			Snapshots: true, Migrate: true}
+	case "talos":
+		// The inventory narrows TTY and VNC per VM: Talos attaches a console
+		// only when the VM's document enables it.
+		return InstanceCapabilities{Start: true, Stop: true, Delete: true, TTY: true, VNC: true}
 	default:
 		return InstanceCapabilities{}
 	}

@@ -64,7 +64,8 @@ func List(ctx context.Context) Result {
 					if vms[i].Capabilities.SSH {
 						vms[i].Endpoints["ssh"] = net.JoinHostPort(vms[i].IP, "22")
 					}
-					if vms[i].Capabilities.VNC {
+					// A Talos guest's display is on its host, behind talosctl.
+					if vms[i].Capabilities.VNC && target.Backend != "talos" {
 						vms[i].Endpoints["vnc"] = net.JoinHostPort(vms[i].IP, "5900")
 					}
 					if vms[i].Capabilities.RDP {

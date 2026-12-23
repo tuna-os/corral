@@ -37,7 +37,7 @@ const (
 )
 
 // Backends are the compute backends, in the order tables should show them.
-var Backends = []string{"kubevirt", "qemu", "incus", "libvirt", "proxmox", "virtualbox", "vsphere", "xen", "nutanix"}
+var Backends = []string{"kubevirt", "qemu", "incus", "libvirt", "proxmox", "virtualbox", "vsphere", "xen", "nutanix", "talos"}
 
 // Operation is one capability-bearing thing Corral does to an instance.
 type Operation struct {
@@ -104,6 +104,7 @@ var Matrix = map[string]map[string]Entry{
 		"vsphere":    {Shipped, "container view over VirtualMachine, pkg/vsphere.List — one call for the whole estate"},
 		"xen":        {Shipped, "VM.get_all plus VM.get_record per VM, pkg/xen.List — host names and disk sizes joined in"},
 		"nutanix":    {Shipped, "GET /vmm/{ver}/ahv/config/vms, pkg/nutanix.List — OData pages cover the whole estate"},
+		"talos":      {Shipped, "talosctl get virtualmachinespecs + virtualmachinestatuses, pkg/talos.List — every VM the host declares, not only Corral's"},
 	},
 	"create": {
 		"kubevirt":   {Shipped, "pkg/web/create_*.go, cmd/create.go"},
@@ -115,6 +116,7 @@ var Matrix = map[string]map[string]Entry{
 		"vsphere":    {Possible, "CloneVM and OVF deploy exist natively; Corral has no creator wiring them yet"},
 		"xen":        {Possible, "VM.create exists natively; Corral has no creator wiring it yet"},
 		"nutanix":    {Possible, "VM create exists in vmm natively; Corral has no creator wiring it yet"},
+		"talos":      {Shipped, "a VirtualMachineConfig patch from an ISO or disk image, pkg/talos.Create; refuses a name whose old disks are still in the pool, because Talos adopts them"},
 	},
 	"start": {
 		"kubevirt":   {Shipped, "virtctl start"},
@@ -126,6 +128,7 @@ var Matrix = map[string]map[string]Entry{
 		"vsphere":    {Shipped, "PowerOnVM"},
 		"xen":        {Shipped, "VM.start with paused and force clear — a plain boot, never a forced one"},
 		"nutanix":    {Shipped, "POST $actions/power-on — a plain boot, never a forced one"},
+		"talos":      {Shipped, "talosctl hypervisor start — holds until the host reboots, then the document's powerState applies"},
 	},
 	"stop": {
 		"kubevirt":   {Shipped, "virtctl stop"},
@@ -137,6 +140,7 @@ var Matrix = map[string]map[string]Entry{
 		"vsphere":    {Shipped, "ShutdownGuest, falling back to PowerOff when the guest ignores the request"},
 		"xen":        {Shipped, "VM.clean_shutdown, falling back to VM.hard_shutdown when the guest ignores the request"},
 		"nutanix":    {Shipped, "POST $actions/shutdown, falling back to $actions/power-off when the guest ignores the request"},
+		"talos":      {Shipped, "talosctl hypervisor stop — an ACPI request; a guest that ignores it stays up"},
 	},
 	"restart": {
 		"kubevirt":   {Shipped, "virtctl restart"},
@@ -148,6 +152,7 @@ var Matrix = map[string]map[string]Entry{
 		"vsphere":    {Shipped, "ResetVM — the backend's own reset, not stop-then-start"},
 		"xen":        {Shipped, "VM.clean_reboot with VM.hard_reboot fallback — a real reboot, not stop-then-start"},
 		"nutanix":    {Shipped, "POST $actions/reboot with $actions/power-cycle fallback — a real reboot, not stop-then-start"},
+		"talos":      {Shipped, "talosctl hypervisor reboot"},
 	},
 	"pause": {
 		"kubevirt":   {Shipped, "virtctl pause / unpause"},
@@ -159,6 +164,7 @@ var Matrix = map[string]map[string]Entry{
 		"vsphere":    {Shipped, "SuspendVM with PowerOn resume, the guest frozen to memory"},
 		"xen":        {Shipped, "VM.suspend with VM.resume, the guest frozen to memory"},
 		"nutanix":    {Unsupported, "no suspend endpoint in the vmm reference; PAUSED is system-set, not API-driven"},
+		"talos":      {Unsupported, "Talos 1.15 accepts powerState: suspended in a document and then fails the VM with unsupported power state; talosctl has no suspend"},
 	},
 	"delete": {
 		"kubevirt":   {Shipped, "kubectl delete vm"},
@@ -170,6 +176,7 @@ var Matrix = map[string]map[string]Entry{
 		"vsphere":    {Shipped, "Destroy, powering off first because vCenter refuses a running guest"},
 		"xen":        {Shipped, "VM.destroy of the halted guest plus VDI.destroy per attached disk"},
 		"nutanix":    {Shipped, "power-off first, then DELETE with the ETag; pkg/nutanix.Destroy"},
+		"talos":      {Shipped, "forced stop, then a $patch: delete of the document; the disks stay in the storage pool and Corral names them"},
 	},
 	"ssh": {
 		"kubevirt":   {Shipped, "virtctl ssh"},
@@ -181,6 +188,7 @@ var Matrix = map[string]map[string]Entry{
 		"vsphere":    {Possible, "the guest address via VMware Tools, then plain ssh — no address discovery is wired yet"},
 		"xen":        {Possible, "the guest address via guest metrics, then plain ssh — no address discovery is wired yet"},
 		"nutanix":    {Possible, "the NIC address sits in inventory, then plain ssh — no address discovery is wired yet"},
+		"talos":      {Possible, "the guest agent's address is already in inventory; plain ssh to it needs a wired client"},
 	},
 	"tty": {
 		"kubevirt":   {Shipped, "virtctl console, web ttyBridge"},
@@ -192,6 +200,7 @@ var Matrix = map[string]map[string]Entry{
 		"vsphere":    {Possible, "the serial port is redirectable to host or network; Corral has no console bridge for it"},
 		"xen":        {Possible, "vt100 console objects serve the guest console natively; Corral wires no bridge to them"},
 		"nutanix":    {Possible, "console tokens exist ($actions/generate-console-token); Corral wires no viewer or bridge"},
+		"talos":      {Shipped, "talosctl hypervisor console over a PTY, when the document enables the serial console"},
 	},
 	"vnc": {
 		"kubevirt":   {Shipped, "virtctl vnc --proxy-only, noVNC in the browser"},
@@ -203,6 +212,7 @@ var Matrix = map[string]map[string]Entry{
 		"vsphere":    {Possible, "MKS/webmks tickets exist (AcquireTicket); Corral wires no viewer or bridge to them"},
 		"xen":        {Possible, "rfb console objects hand out display locations; Corral wires no viewer or bridge to them"},
 		"nutanix":    {Possible, "console tokens exist ($actions/generate-console-token); Corral wires no viewer or bridge"},
+		"talos":      {Shipped, "talosctl hypervisor vnc on a loopback port, pkg/talos.DialVNC, when the document enables VNC"},
 	},
 	"rdp": {
 		"kubevirt":   {Shipped, "port-forward + IronRDP, ADR-0002"},
@@ -214,6 +224,7 @@ var Matrix = map[string]map[string]Entry{
 		"vsphere":    {Possible, "same probe and bridge via the guest address"},
 		"xen":        {Possible, "same probe and bridge via the guest address"},
 		"nutanix":    {Unsupported, "the v4 reference proves no per-VM console endpoint; nothing to bridge"},
+		"talos":      {Possible, "same probe and bridge via the guest agent's address"},
 	},
 	"metrics": {
 		"kubevirt":   {Shipped, "kubectl top pod, metrics-server"},
@@ -225,6 +236,7 @@ var Matrix = map[string]map[string]Entry{
 		"vsphere":    {Possible, "performance manager counters; no sampler is wired yet"},
 		"xen":        {Possible, "VM_metrics and host_metrics counters; no sampler is wired yet"},
 		"nutanix":    {Possible, "v4 stats and v1 REST counters exist; no sampler is wired yet"},
+		"talos":      {Unsupported, "talosctl 1.15 reports no per-VM usage"},
 	},
 	"snapshots": {
 		"kubevirt":   {Shipped, "VirtualMachineSnapshot, pkg/snapshot.KubeVirt"},
@@ -236,6 +248,7 @@ var Matrix = map[string]map[string]Entry{
 		"vsphere":    {Shipped, "Create/Remove/RevertSnapshot, pkg/snapshot.Vsphere — a running capture carries RAM but nothing quiesced, so it reports crash consistency unless the tools quiesced it"},
 		"xen":        {Shipped, "VM.snapshot/revert/destroy, pkg/snapshot.Xen — XenAPI snapshots without quiesce, so a running capture reports crash consistency and a halted one offline"},
 		"nutanix":    {Shipped, "vmm vm-recovery-point create/delete plus $actions/revert, pkg/snapshot.Nutanix — crash-consistent only, never filesystem"},
+		"talos":      {Unsupported, "Talos Hypervisor 1.15 has no snapshot API; the separate product Talos Director has one"},
 	},
 	"migrate": {
 		"kubevirt":   {Shipped, "VirtualMachineInstanceMigration"},
@@ -247,6 +260,7 @@ var Matrix = map[string]map[string]Entry{
 		"vsphere":    {Shipped, "RelocateVM/vMotion, and CanMigrate as a real precondition check"},
 		"xen":        {Shipped, "VM.pool_migrate, and CanMigrate as a real precondition check"},
 		"nutanix":    {Shipped, "POST $actions/migrate-to-host with a host extId ($actions/migrate is cross-cluster); CanMigrate approximates from power state"},
+		"talos":      {Unsupported, "a VM belongs to one host's machine configuration; migration is a Talos Director feature"},
 	},
 	"clone": {
 		"kubevirt":   {Shipped, "VirtualMachineClone"},
@@ -258,6 +272,7 @@ var Matrix = map[string]map[string]Entry{
 		"vsphere":    {Shipped, "CloneVM, full by default so a clone does not depend on its parent"},
 		"xen":        {Shipped, "VM.clone, full by default so a clone does not depend on its parent"},
 		"nutanix":    {Shipped, "POST $actions/clone, full by default so a clone does not depend on its parent"},
+		"talos":      {Unsupported, "no clone API, and no way to copy or download a pool volume"},
 	},
 	"template": {
 		"kubevirt":   {Shipped, "corral.dev/template label"},
@@ -269,6 +284,7 @@ var Matrix = map[string]map[string]Entry{
 		"vsphere":    {Shipped, "MarkAsTemplate — native, and one-way: unmarking is refused with the reason"},
 		"xen":        {Possible, "VM.set_is_a_template marks natively; Corral has no templater wiring it yet"},
 		"nutanix":    {Unsupported, "no template-mark endpoint proven in the v4 reference; clone covers the golden-image path"},
+		"talos":      {Unsupported, "no VM template; a content library image is the golden image"},
 	},
 	"scale": {
 		"kubevirt":   {Shipped, "patch domain cpu/memory, hotplug where migratable"},
@@ -280,6 +296,7 @@ var Matrix = map[string]map[string]Entry{
 		"vsphere":    {Shipped, "ReconfigVM cores/memory; the config's hot-add flags say whether it applies live"},
 		"xen":        {Possible, "VCPUs and memory set calls exist natively; nothing drives them yet"},
 		"nutanix":    {Possible, "PUT config updates cores and memory natively; nothing drives them yet"},
+		"talos":      {Shipped, "a VirtualMachineConfig patch while stopped, pkg/talos.Scale — Talos would cut the power of a running guest"},
 	},
 	"volumes": {
 		"kubevirt":   {Shipped, "addvolume / removevolume, DataVolumes"},
@@ -291,6 +308,7 @@ var Matrix = map[string]map[string]Entry{
 		"vsphere":    {Possible, "reconfig device attach and detach; nothing drives them yet"},
 		"xen":        {Possible, "VBD plug/unplug and VDI create exist natively; nothing drives them yet"},
 		"nutanix":    {Possible, "disk device endpoints exist in vmm natively; nothing drives them yet"},
+		"talos":      {Possible, "a patch adds a disk, but removing one needs an edit of the whole document"},
 	},
 	"expand": {
 		"kubevirt":   {Shipped, "PVC resize where the storage class allows"},
@@ -302,6 +320,7 @@ var Matrix = map[string]map[string]Entry{
 		"vsphere":    {Possible, "virtual disk extend via reconfig; nothing drives it yet"},
 		"xen":        {Possible, "VDI.resize grows a disk natively; nothing drives it yet"},
 		"nutanix":    {Possible, "disk update exists in vmm natively; nothing drives it yet"},
+		"talos":      {Possible, "a patch with a larger disk size, while the VM is stopped; Talos never shrinks"},
 	},
 	"gpu": {
 		"kubevirt":   {Shipped, "GPU device plugin, pkg/web/gpu.go"},
@@ -313,6 +332,7 @@ var Matrix = map[string]map[string]Entry{
 		"vsphere":    {Possible, "PCI passthrough via reconfig device attach; experimental and host-limited"},
 		"xen":        {Possible, "PCI device assignment exists natively; experimental and host-limited"},
 		"nutanix":    {Unsupported, "no GPU passthrough endpoint proven in the v4 reference"},
+		"talos":      {Unsupported, "VirtualMachineConfig has no host device field in 1.15"},
 	},
 	"export": {
 		"kubevirt":   {Shipped, "virtctl vmexport, qcow2 or raw.gz — pkg/export.KubeVirt"},
@@ -324,6 +344,7 @@ var Matrix = map[string]map[string]Entry{
 		"vsphere":    {Shipped, "NFC lease on a temporary snapshot (ExportSnapshot), so a running guest keeps running; qemu-img converts the VMDK — quiesced with VMware Tools, crash-consistent without — pkg/export.VSphere"},
 		"xen":        {Shipped, "GET /export streams an XVA archive of a halted or suspended VM; a running VM is refused — pkg/export.Xen"},
 		"nutanix":    {Shipped, "Prism Central builds an OVA (vmm v4.1 content/ovas), Corral downloads it and deletes it from the catalog; needs apiVersion v4.1+ — pkg/export.Nutanix"},
+		"talos":      {Unsupported, "no way to download a pool volume"},
 	},
 	"events": {
 		"kubevirt":   {Shipped, "kubectl get events for the VM and its launcher pod"},
@@ -335,6 +356,7 @@ var Matrix = map[string]map[string]Entry{
 		"vsphere":    {Possible, "the event manager keeps per-VM history; no reader is wired yet"},
 		"xen":        {Possible, "the event class records pool activity; Corral wires no reader for it yet"},
 		"nutanix":    {Possible, "the prism task list records activity; Corral wires no per-VM reader for it yet"},
+		"talos":      {Unsupported, "no per-VM event history; talosctl events streams what the host does next"},
 	},
 	"tags": {
 		"kubevirt":   {Shipped, "corral.dev/tag.<name> labels"},
@@ -346,6 +368,7 @@ var Matrix = map[string]map[string]Entry{
 		"vsphere":    {Possible, "vSphere tags exist natively; nothing drives them yet"},
 		"xen":        {Possible, "the VM record carries tags natively; Corral has no tagger writing them yet"},
 		"nutanix":    {Shipped, "categories, not free-form tags: key=value resolves to the category extId, then associate/disassociate-categories with If-Match; Corral never creates a category — pkg/nutanix.SetCategory"},
+		"talos":      {Unsupported, "VirtualMachineConfig has no labels"},
 	},
 	"ports": {
 		"kubevirt":   {Shipped, "port-proxy Service on the tailnet, ApplyProxy"},
@@ -357,6 +380,7 @@ var Matrix = map[string]map[string]Entry{
 		"vsphere":    {Unsupported, "the guest is bridged; vSphere has no per-VM port mapping to drive"},
 		"xen":        {Unsupported, "the guest is bridged; Xen has no per-VM port mapping to drive"},
 		"nutanix":    {Unsupported, "no per-VM port mapping in the v4 reference; Corral manages none"},
+		"talos":      {Unsupported, "no port mapping; the guest is on the host's link"},
 	},
 	"containers": {
 		"kubevirt":   {Shipped, "pet-pod CTs, ADR-0005, pkg/ct"},
@@ -368,6 +392,7 @@ var Matrix = map[string]map[string]Entry{
 		"vsphere":    {Unsupported, "a hypervisor, not a container runtime"},
 		"xen":        {Unsupported, "a hypervisor, not a container runtime"},
 		"nutanix":    {Unsupported, "a hypervisor, not a container runtime"},
+		"talos":      {Unsupported, "Corral drives only the hypervisor side of Talos"},
 	},
 }
 

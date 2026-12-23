@@ -19,6 +19,7 @@ import (
 	"github.com/tuna-os/corral/pkg/qemu"
 	"github.com/tuna-os/corral/pkg/snapshot"
 	"github.com/tuna-os/corral/pkg/sources"
+	"github.com/tuna-os/corral/pkg/talos"
 	"github.com/tuna-os/corral/pkg/types"
 )
 
@@ -300,6 +301,8 @@ func snapshotRef(r *http.Request) types.InstanceRef {
 			context = config.LibvirtURI()
 		}
 		return types.InstanceRef{Backend: "libvirt", Context: context, Name: name}
+	case talos.Namespace:
+		return types.InstanceRef{Backend: "talos", Context: talos.NewClient(context).Node, Name: name}
 	default:
 		if context == "" {
 			context = config.KubeContext()

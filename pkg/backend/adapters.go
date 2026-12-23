@@ -27,6 +27,7 @@ import (
 	"github.com/tuna-os/corral/pkg/proxmoxbe"
 	"github.com/tuna-os/corral/pkg/qemu"
 	"github.com/tuna-os/corral/pkg/rfb"
+	"github.com/tuna-os/corral/pkg/talos"
 	"github.com/tuna-os/corral/pkg/types"
 	"github.com/tuna-os/corral/pkg/virtualbox"
 	"github.com/tuna-os/corral/pkg/vsphere"
@@ -77,6 +78,10 @@ func init() {
 		// authenticates per request, so resolving alone never dials, and
 		// the families a backend implements are a property of its type.
 		return nutanixAdapter{context: ref.Context}, nil
+	})
+	Register("talos", func(ref types.InstanceRef) (Adapter, error) {
+		// No dial: NewClient only reads the context's settings.
+		return talosAdapter{client: talos.NewClient(ref.Context)}, nil
 	})
 }
 

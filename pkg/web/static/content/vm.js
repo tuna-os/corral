@@ -253,12 +253,15 @@ export async function vmAction(vm, act) {
       title: `Delete ${vm.name}?`,
       identifier: vm.name,
       label: `Type ${vm.name} to confirm`,
-      note: 'This destroys the guest and its disks. There is no undo.',
+      note: vm.backend === 'talos'
+        ? 'This powers the guest off and removes it. Its disks stay in the storage pool.'
+        : 'This destroys the guest and its disks. There is no undo.',
     })) return;
     try {
       let target = vmURL(vm);
       if (vm.backend === 'libvirt') target += `${target.includes('?') ? '&' : '?'}destroyStorage=true`;
-      await api(target, { method: 'DELETE' });
+      const res = await api(target, { method: 'DELETE' });
+      if (res?.notice) toast(res.notice);
       select({ type: 'dc' });
     } catch (e) { toast(e.message); }
     return refresh();

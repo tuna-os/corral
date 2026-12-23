@@ -116,7 +116,7 @@ tests each backend.
 |---|---|---|---|
 | Tier 1 | A real backend runs in CI on each push to `main`. | KubeVirt, Incus, libvirt, local QEMU | [ci.yml](../.github/workflows/ci.yml) job `e2e-kind` (kind with emulated KubeVirt), [e2e-incus.yml](../.github/workflows/e2e-incus.yml) (Incus, libvirt and QEMU) |
 | Tier 2 | Unit tests and fixture tests. No live backend in CI. | Proxmox VE | `pkg/proxmoxbe` tests |
-| Tier 3 | A proposal or a work in progress. | vSphere, Nutanix, XenServer, VirtualBox | [RFC-0003](rfc/0003-enterprise-backends.md), #507, [manual pass](runbooks/enterprise-backends-manual-pass.md) |
+| Tier 3 | A proposal or a work in progress. | vSphere, Nutanix, XenServer, VirtualBox, Talos Hypervisor | [RFC-0003](rfc/0003-enterprise-backends.md), #507, [manual pass](runbooks/enterprise-backends-manual-pass.md), [ADR-0014](adr/0014-talos-hypervisor-backend.md) |
 
 Rules:
 

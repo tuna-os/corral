@@ -63,6 +63,9 @@ func RunContexts(contexts []config.ContextConfig) []Check {
 			// No runner: this backend speaks REST with per-request auth,
 			// so the probe is one cheap list page rather than a login.
 			checks = nutanixChecks(target.Name)
+		case "talos":
+			runner = base
+			checks = talosChecks(target.Context)
 		default:
 			checks = []Check{{Name: "Backend supported", Detail: fmt.Sprintf("unknown backend %q", target.Backend), Severity: "required"}}
 		}

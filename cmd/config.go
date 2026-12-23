@@ -45,7 +45,7 @@ Example config.yaml:
 }
 
 var configSetBackendCmd = &cobra.Command{
-	Use:   "set-default-backend <qemu|kubevirt|incus|libvirt>",
+	Use:   "set-default-backend <backend>",
 	Short: "Set the backend used by unqualified create commands",
 	Long: `Set the backend unqualified create commands default to.
 
@@ -56,7 +56,7 @@ stored here in config.yaml; otherwise "qemu".
 
 The value is written to config.yaml (default.backend), not to a remote
 cluster or a VM. Accepted backends: qemu, kubevirt, incus, libvirt,
-virtualbox, vsphere, xen, nutanix.`,
+virtualbox, vsphere, xen, nutanix, talos.`,
 	Example: `  corral config set-default-backend incus   # future unqualified creates default to incus
   corral config get-default-backend         # confirm what it stored`,
 	Args: cobra.ExactArgs(1), RunE: func(_ *cobra.Command, args []string) error { return config.SetDefaultBackend(args[0]) },

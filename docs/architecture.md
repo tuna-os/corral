@@ -118,7 +118,7 @@ deploy/           On-cluster manifests
 docs/             Documentation
 ├── api.md           REST API reference
 ├── architecture.md  This file
-├── adr/             Architecture Decision Records (0001-0013)
+├── adr/             Architecture Decision Records (0001-0014)
 ├── deployment-modes.md  web reachability, authentication, and supervision modes
 ├── backend-*.md     backend support, parity, and setup guides
 ├── testing.md, troubleshooting.md, user-guide.md

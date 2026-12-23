@@ -70,6 +70,33 @@ type ContextConfig struct {
 	// environment, so a config file that lands in a dotfiles repo does not
 	// carry cluster credentials with it.
 	Nutanix *NutanixContextConfig `yaml:"nutanix,omitempty" json:"nutanix,omitempty"`
+	// Talos carries what a Talos Hypervisor host needs beyond its node
+	// address, and is only read when Backend is "talos". It holds no
+	// secret: the client certificate stays in the talosconfig file, which
+	// talosctl reads itself.
+	Talos *TalosContextConfig `yaml:"talos,omitempty" json:"talos,omitempty"`
+}
+
+// TalosContextConfig is one Talos Hypervisor host's settings (ADR-0014).
+type TalosContextConfig struct {
+	// Talosconfig is the client configuration file; empty means talosctl's
+	// own search order (TALOSCONFIG, then ~/.talos/config).
+	Talosconfig string `yaml:"talosconfig,omitempty" json:"talosconfig,omitempty"`
+	// TalosContext is the context inside that file; empty means its current
+	// context.
+	TalosContext string `yaml:"talosContext,omitempty" json:"talosContext,omitempty"`
+	// Pool is the StoragePoolConfig that new disks go to. Optional when the
+	// host has exactly one.
+	Pool string `yaml:"pool,omitempty" json:"pool,omitempty"`
+	// Library is the ContentLibraryConfig that images come from. Optional
+	// when the host has exactly one.
+	Library string `yaml:"library,omitempty" json:"library,omitempty"`
+	// Link is the host network link a new guest attaches to, such as "eth0",
+	// or "none" for a guest without a network. Corral never guesses it.
+	Link string `yaml:"link,omitempty" json:"link,omitempty"`
+	// Attachment is how the guest attaches to Link: "macvtap" (Talos's
+	// default) or "bridge".
+	Attachment string `yaml:"attachment,omitempty" json:"attachment,omitempty"`
 }
 
 // ProxmoxContextConfig is one PVE cluster's access details (ADR-0009).
@@ -223,7 +250,9 @@ func AddContext(c ContextConfig) error {
 	// token) lives in the environment, never in this block.
 	// nutanix is remote-only: Context is the Prism Central VIP, and the
 	// secret (password or API key) lives in the environment, never here.
-	case "qemu", "kubevirt", "incus", "libvirt", "proxmox", "virtualbox", "vsphere", "xen", "nutanix":
+	// talos is remote-only: Context is the node address of one hypervisor
+	// host, and the client certificate lives in the talosconfig file.
+	case "qemu", "kubevirt", "incus", "libvirt", "proxmox", "virtualbox", "vsphere", "xen", "nutanix", "talos":
 	default:
 		return fmt.Errorf("unsupported backend %q", c.Backend)
 	}
@@ -317,9 +346,9 @@ func DefaultBackend() string {
 
 func SetDefaultBackend(backend string) error {
 	switch backend {
-	case "qemu", "kubevirt", "incus", "libvirt", "virtualbox", "vsphere", "xen", "nutanix":
+	case "qemu", "kubevirt", "incus", "libvirt", "virtualbox", "vsphere", "xen", "nutanix", "talos":
 	default:
-		return fmt.Errorf("unsupported backend %q (want qemu, kubevirt, incus, libvirt, virtualbox, vsphere, xen, or nutanix)", backend)
+		return fmt.Errorf("unsupported backend %q (want qemu, kubevirt, incus, libvirt, virtualbox, vsphere, xen, nutanix, or talos)", backend)
 	}
 	return mutate(func(cfg *Config) (*Config, error) {
 		cfg.Default.Backend = backend

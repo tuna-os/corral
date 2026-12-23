@@ -81,7 +81,7 @@ with --force. The scan never dials hosts you have not configured.`,
 				}
 			}
 		}
-		fmt.Println("\nRemote backends (proxmox, vsphere, xen, nutanix) need a host and credentials — add them explicitly:")
+		fmt.Println("\nRemote backends (proxmox, vsphere, xen, nutanix, talos) need a host and credentials — add them explicitly:")
 		fmt.Println("  corral context add <name> --backend proxmox --context <pve-host>")
 		return nil
 	},

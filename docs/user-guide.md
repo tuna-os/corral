@@ -57,6 +57,7 @@ Corral with a built-in fake fleet. Then pick the backend that you have.
 | KubeVirt | [kubevirt-proxmox-setup.md](kubevirt-proxmox-setup.md) |
 | Incus | [incus-backend-setup.md](incus-backend-setup.md) |
 | libvirt | [libvirt-backend-setup.md](libvirt-backend-setup.md) |
+| Talos Hypervisor | [talos-backend-setup.md](talos-backend-setup.md) |
 | Proxmox VE | The commands below, and [ADR-0009](adr/0009-proxmox-backend.md) |
 
 **Local QEMU/KVM** — a VM on this machine, under a systemd user unit:
@@ -105,6 +106,18 @@ Corral reads the Proxmox token from `CORRAL_PROXMOX_TOKEN`, or from
 `proxmox.token` in the context entry of `~/.config/corral/config.yaml`.
 `corral create NAME --context pve --iso local:iso/debian.iso` creates a VM on
 Proxmox. The ISO must already be on a PVE storage, named by its volume id.
+
+**Talos Hypervisor** — the VMs of one Talos 1.15 host:
+
+```bash
+corral context add hv1 --backend talos --context 10.0.0.5
+corral doctor --context hv1
+corral list
+```
+
+Corral runs `talosctl` and needs a few settings before it can create a VM. See
+[talos-backend-setup.md](talos-backend-setup.md).
+
 A backend that the CLI cannot create on (VirtualBox, vSphere, Xen, Nutanix)
 stops with `create is not supported on backend NAME from the CLI`; Corral
 never creates the VM on a different backend instead.

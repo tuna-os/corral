@@ -12,6 +12,7 @@ import (
 	"github.com/tuna-os/corral/pkg/kubevirt"
 	"github.com/tuna-os/corral/pkg/libvirt"
 	"github.com/tuna-os/corral/pkg/shell"
+	"github.com/tuna-os/corral/pkg/talos"
 )
 
 // consoleDialer is the seam vncBridge/rdpBridge open their connections
@@ -37,6 +38,8 @@ func vncBridge(ws *websocket.Conn) {
 		conn, err = dialLocalVNC(name)
 	} else if ns == "libvirt" {
 		conn, err = libvirt.NewClient(ws.Request().URL.Query().Get("context")).DialVNC(name)
+	} else if ns == talos.Namespace {
+		conn, err = talos.NewClient(rURLContext(ws.Request())).DialVNC(name)
 	} else if context := ws.Request().URL.Query().Get("context"); context != "" {
 		conn, err = (kubevirt.RealConsoleDialer{Context: context}).Dial(ns, name, kubevirt.VNC)
 	} else {
@@ -74,6 +77,14 @@ func ttyBridge(ws *websocket.Conn) {
 			remote = config.IncusRemote()
 		}
 		bridgeConsolePTY(ws, exec.Command("incus", "exec", remote+":"+name, "--", "bash"))
+		return
+	}
+	if ns == talos.Namespace {
+		cmd, err := talos.NewClient(rURLContext(ws.Request())).ConsoleCommand(name)
+		if err != nil {
+			return
+		}
+		bridgeConsolePTY(ws, cmd)
 		return
 	}
 

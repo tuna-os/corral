@@ -202,12 +202,15 @@ export function bindVMTable(root, list) {
         // so this asks for the word instead, and lists every guest above it.
         // The gate is there to make the operator read the list, which a
         // single default-focused OK button never did.
+        const kept = sel.some((v) => v.backend === 'talos');
         if (!await confirmDestroy({
-          title: `Delete ${plural} and their disks?`,
+          title: `Delete ${plural}${kept ? '' : ' and their disks'}?`,
           identifier: 'delete',
           label: 'Type delete to confirm',
           items: sel.map((v) => v.name),
-          note: 'Every guest listed above loses its disks. There is no undo.',
+          note: kept
+            ? 'Talos guests keep their disks in the storage pool. Every other guest listed above loses its disks. There is no undo.'
+            : 'Every guest listed above loses its disks. There is no undo.',
         })) return;
       } else if (!confirm(`${verb} ${plural}?`)) return;
       // Keep what the API said about each guest, not just a tally. "2 failed"
@@ -223,7 +226,8 @@ export function bindVMTable(root, list) {
           else if (act === 'delete') {
             let target = vmURL(vm);
             if (vm.backend === 'libvirt') target += `${target.includes('?') ? '&' : '?'}destroyStorage=true`;
-            await api(target, { method: 'DELETE' });
+            const res = await api(target, { method: 'DELETE' });
+            if (res?.notice) toast(res.notice);
             state.selectedVMKeys.delete(vmKey(vm));
           } else await api(vmURL(vm, `/${act}`), { method: 'POST' });
           ok += 1;

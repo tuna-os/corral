@@ -38,6 +38,7 @@ type palette struct {
 	ok, warn, danger, pending      color.Color
 	headerFG                       color.Color
 	kubevirt, qemu, incus, libvirt color.Color
+	talos                          color.Color
 }
 
 func newPalette(isDark bool) palette {
@@ -67,6 +68,7 @@ func newPalette(isDark bool) palette {
 		qemu:     pick(lipgloss.Color("#1A7F37"), lipgloss.Color("#3FB950")),
 		incus:    pick(lipgloss.Color("#BC4C00"), lipgloss.Color("#FFA657")),
 		libvirt:  pick(lipgloss.Color("#6639BA"), lipgloss.Color("#D2A8FF")),
+		talos:    pick(lipgloss.Color("#BF3989"), lipgloss.Color("#F778BA")),
 	}
 }
 
@@ -80,6 +82,8 @@ func (p palette) backend(name string) color.Color {
 		return p.incus
 	case "libvirt":
 		return p.libvirt
+	case "talos":
+		return p.talos
 	default:
 		return p.muted
 	}

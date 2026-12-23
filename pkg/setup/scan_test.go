@@ -254,7 +254,7 @@ func TestScanUnprobedBackendsNotConfigured(t *testing.T) {
 	isolate(t)
 	SetRunner(newTestRunner())
 	r := Scan()
-	for _, b := range []string{"virtualbox", "vsphere", "xen", "nutanix"} {
+	for _, b := range []string{"virtualbox", "vsphere", "xen", "nutanix", "talos"} {
 		if got := verdict(t, r, b); got.Verdict != VerdictNotConfigured {
 			t.Fatalf("%s = %v, want NOT_CONFIGURED", b, got.Verdict)
 		}
@@ -316,7 +316,7 @@ func TestScanMarksWhichBackendsAreOffered(t *testing.T) {
 	r := Scan()
 	want := map[string]bool{
 		"qemu": false, "incus": true, "libvirt": true, "kubevirt": true, "proxmox": false,
-		"virtualbox": false, "vsphere": false, "xen": false, "nutanix": false,
+		"virtualbox": false, "vsphere": false, "xen": false, "nutanix": false, "talos": false,
 	}
 	for b, offer := range want {
 		if got := verdict(t, r, b); got.Offerable != offer {

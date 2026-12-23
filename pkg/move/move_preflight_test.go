@@ -19,12 +19,12 @@ import (
 // export.Supported itself is a pure switch, so the backends without an export
 // adapter are refused without touching anything.
 
-// TestPreflightNineBackendRefusalTable pins which of the nine backends can be
+// TestPreflightBackendRefusalTable pins which of the ten backends can be
 // a move source or destination, so adding a backend (or an adapter) visibly
 // moves its row.
-func TestPreflightNineBackendRefusalTable(t *testing.T) {
-	if len(backend.Backends) != 9 {
-		t.Fatalf("backend.Backends has %d entries, want 9: %v", len(backend.Backends), backend.Backends)
+func TestPreflightBackendRefusalTable(t *testing.T) {
+	if len(backend.Backends) != 10 {
+		t.Fatalf("backend.Backends has %d entries, want 10: %v", len(backend.Backends), backend.Backends)
 	}
 	newStub(t)
 

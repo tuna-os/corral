@@ -15,7 +15,7 @@ var (
 var contextCmd = &cobra.Command{
 	Use:     "context",
 	Aliases: []string{"ctx"},
-	Short:   "Manage the local, Kubernetes, Incus, libvirt, Proxmox, VirtualBox, vSphere, Xen, and Nutanix contexts aggregated by Corral",
+	Short:   "Manage the local, Kubernetes, Incus, libvirt, Proxmox, VirtualBox, vSphere, Xen, Nutanix, and Talos contexts aggregated by Corral",
 }
 
 var contextGetCmd = &cobra.Command{
@@ -44,7 +44,8 @@ var contextAddCmd = &cobra.Command{
 	Use:   "add <name>",
 	Short: "Add or update an inventory context",
 	Example: `  corral context add local --backend qemu
-  corral context add prod --backend kubevirt --context prod-cluster`,
+  corral context add prod --backend kubevirt --context prod-cluster
+  corral context add hv1 --backend talos --context 10.0.0.5`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(_ *cobra.Command, args []string) error {
 		return config.AddContext(config.ContextConfig{Name: args[0], Backend: contextBackend, Context: contextValue})
@@ -80,8 +81,8 @@ var contextListCmd = &cobra.Command{
 }
 
 func init() {
-	contextAddCmd.Flags().StringVarP(&contextBackend, "backend", "b", "", "Backend: qemu, kubevirt, incus, libvirt, proxmox, virtualbox, vsphere, xen, or nutanix")
-	contextAddCmd.Flags().StringVar(&contextValue, "context", "", "kubeconfig context, Incus remote, libvirt URI, VirtualBox context label, vCenter host, Xen pool master, or Prism Central VIP")
+	contextAddCmd.Flags().StringVarP(&contextBackend, "backend", "b", "", "Backend: qemu, kubevirt, incus, libvirt, proxmox, virtualbox, vsphere, xen, nutanix, or talos")
+	contextAddCmd.Flags().StringVar(&contextValue, "context", "", "kubeconfig context, Incus remote, libvirt URI, VirtualBox context label, vCenter host, Xen pool master, Prism Central VIP, or Talos node address")
 	_ = contextAddCmd.MarkFlagRequired("backend")
 	contextCmd.AddCommand(contextGetCmd, contextUseCmd, contextAddCmd, contextRemoveCmd, contextListCmd)
 	rootCmd.AddCommand(contextCmd)
