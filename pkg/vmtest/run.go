@@ -221,27 +221,17 @@ func (r *Runner) execute(spec *Spec, result *Result, artifacts string, out io.Wr
 	frames.stop()
 	result.Frames = frames.frames()
 
-	sshReachable := result.ReadyBy == readyBySSH
-	if !sshReachable {
-		// The marker gate does not prove SSH works. Try it anyway, because
-		// everything below needs it, the boot ID that binds the final frame
-		// included, and "ready but unreachable" is worth reporting as itself.
-		if err := r.VM.WaitSSH(spec.Name, spec.SSHUser, keys.PrivatePath, 60*time.Second); err == nil {
-			sshReachable = true
-		} else {
-			result.Note("the guest reported ready on its console but SSH did not answer: %v", err)
-		}
-	}
+	// What is left of the timeout, which the boot, the SSH wait and the wait for
+	// a first paint share.
+	remaining := func() time.Duration { return spec.Timeout.Duration() - r.Clock.Now().Sub(bootStarted) }
+	sshReachable := r.reachSSH(spec, keys, result, remaining())
 	bootID := func() string {
 		if !sshReachable {
 			return ""
 		}
 		return r.Probes.BootID(spec, keys)
 	}
-	// The boot, the SSH wait above and the wait for a first paint share one
-	// timeout.
-	paintBudget := spec.Timeout.Duration() - r.Clock.Now().Sub(bootStarted)
-	r.capture(spec, artifacts, labelReady, paintBudget, result, progress, bootID)
+	r.capture(spec, artifacts, labelReady, remaining(), result, progress, bootID)
 	result.BootID = result.Capture.BootID
 	if video, err := r.Evidence.AssembleVideo(spec, artifacts); err != nil {
 		result.Note("no timelapse: %v", err)
@@ -281,6 +271,32 @@ func (r *Runner) execute(spec *Spec, result *Result, artifacts string, out io.Wr
 	// verdict decides the run's outcome from what was already collected; it
 	// touches nothing on the host.
 	return verdict(spec, result, sshReachable)
+}
+
+// sshGrace is the longest a guest that is ready by its console may take to
+// answer SSH.
+const sshGrace = time.Minute
+
+// reachSSH reports whether SSH answers in a ready guest. The marker gate does
+// not prove that it does, and "ready but unreachable" is worth reporting as
+// itself.
+//
+// Only a run that asked for something that needs SSH waits for it, within what
+// remains of the timeout. Any other run makes one attempt: an image with no sshd
+// is not held up, and one that answers still gives its boot ID and diagnostics.
+func (r *Runner) reachSSH(spec *Spec, keys Keypair, result *Result, remaining time.Duration) bool {
+	if result.ReadyBy == readyBySSH {
+		return true
+	}
+	var wait time.Duration // 0 is a single attempt
+	if len(spec.Checks) > 0 || spec.Screenshots.RequirePaint || result.Layer.Derived {
+		wait = max(0, min(sshGrace, remaining))
+	}
+	if err := r.VM.WaitSSH(spec.Name, spec.SSHUser, keys.PrivatePath, wait); err != nil {
+		result.Note("the guest reported ready on its console but SSH did not answer: %v", err)
+		return false
+	}
+	return true
 }
 
 // verdict decides Run's outcome from the state already collected in result,

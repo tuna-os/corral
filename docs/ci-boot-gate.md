@@ -198,8 +198,13 @@ catches it and somebody has to look at a picture.
 the capture, and fails the run when it cannot: nothing else shows which boot
 the frame is from. To require paint from an image with no sshd, add a layer,
 for example `--user tester`. The layer enables the image's sshd, and the
-receipt then names a derived image. With `--ready-marker`, corral takes the last
-screen after SSH answers, or after it waits 60 seconds for SSH.
+receipt then names a derived image.
+
+With `--ready-marker`, corral tries SSH before it takes the last screen. It
+waits for SSH only when the run needs it: for `--check`, `--require-paint`,
+guest assertions or a derived image. That wait is at most 60 seconds, and at
+most the rest of `--timeout`. In all other runs corral tries SSH one time. When
+SSH does not answer, the run has no diagnostics and no boot ID, and can still pass.
 
 A guest can be ready before its desktop has painted. While the screen is blank,
 corral captures `ready.png` again every second, until something shows or the

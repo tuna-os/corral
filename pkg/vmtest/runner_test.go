@@ -1,6 +1,7 @@
 package vmtest
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -56,6 +57,10 @@ type fakeHost struct {
 	now           time.Time
 	// captureBudget is how long the last CaptureFinal was allowed to retry.
 	captureBudget time.Duration
+	// sshWaits are the timeouts WaitSSH was given.
+	sshWaits []time.Duration
+	// bootTime is how long WaitReady takes; 0 means 42 seconds.
+	bootTime time.Duration
 }
 
 func (f *fakeHost) call(name string) { f.calls = append(f.calls, name) }
@@ -85,7 +90,7 @@ func (f *fakeHost) BuildAndImport(*Spec, Layered, Keypair, func(string)) (bootc.
 func (f *fakeHost) Start(string) error { f.call("start"); return f.startErr }
 func (f *fakeHost) WaitReady(_ *Spec, _ Keypair, result *Result, _ func(string)) error {
 	f.call("wait-ready")
-	f.now = f.now.Add(42 * time.Second)
+	f.now = f.now.Add(cmp.Or(f.bootTime, 42*time.Second))
 	if f.readyErr == nil {
 		result.ReadyBy = f.readyBy
 	}
@@ -94,8 +99,12 @@ func (f *fakeHost) WaitReady(_ *Spec, _ Keypair, result *Result, _ func(string))
 func (f *fakeHost) SSHEndpoint(string) (qemu.Endpoint, error) {
 	return qemu.Endpoint{Host: "127.0.0.1", Port: 2222}, nil
 }
-func (f *fakeHost) WaitSSH(string, string, string, time.Duration) error {
+func (f *fakeHost) WaitSSH(_, _, _ string, timeout time.Duration) error {
 	f.call("wait-ssh")
+	f.sshWaits = append(f.sshWaits, timeout)
+	if f.sshErr != nil {
+		f.now = f.now.Add(timeout)
+	}
 	return f.sshErr
 }
 func (f *fakeHost) Delete(string) error { f.call("delete"); return f.deleteErr }
@@ -442,5 +451,59 @@ func TestRecordInRegistryStoresLocalCredentialsWithoutOverwritingAnotherTarget(t
 	}
 	if entry, ok := store.GetRef(foreign); !ok || entry.Password != "preserved" {
 		t.Fatalf("inventory-based retirement removed another target: %+v (found %v)", entry, ok)
+	}
+}
+
+// Only an operation that needs SSH is worth waiting for it, and the wait is
+// part of --timeout. Otherwise SSH gets one attempt (a timeout of 0), so a
+// console-gated guest with no sshd is not held up, and one that has it still
+// gives its boot ID and diagnostics.
+func TestRunner_MarkerReadySSHWait(t *testing.T) {
+	const timeout = 5 * time.Minute
+	for _, tc := range []struct {
+		name     string
+		alter    func(*Spec, *fakeHost)
+		bootTime time.Duration
+		want     time.Duration
+	}{
+		{name: "nothing needs SSH", want: 0},
+		{name: "a check", want: time.Minute, alter: func(s *Spec, _ *fakeHost) { s.Checks = []string{"true"} }},
+		{name: "a guest assertion", want: time.Minute, alter: func(s *Spec, _ *fakeHost) { s.GuestAssertions = &GuestAssertions{ID: "test"} }},
+		{name: "required paint", want: time.Minute, alter: func(s *Spec, _ *fakeHost) { s.Screenshots.RequirePaint = true }},
+		{name: "a derived image", want: time.Minute, alter: func(_ *Spec, h *fakeHost) { h.derived = true }},
+		{name: "less than a minute left", bootTime: timeout - 10*time.Second, want: 10 * time.Second,
+			alter: func(s *Spec, _ *fakeHost) { s.Checks = []string{"true"} }},
+		{name: "no time left", bootTime: timeout + time.Second, want: 0,
+			alter: func(s *Spec, _ *fakeHost) { s.Checks = []string{"true"} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			host := &fakeHost{readyBy: readyByMarker, sshErr: errors.New("refused"), now: time.Unix(1_000_000, 0), bootTime: tc.bootTime}
+			spec := &Spec{Name: "vt", Bootc: "img", Artifacts: t.TempDir(), Timeout: Duration(timeout)}
+			if tc.alter != nil {
+				tc.alter(spec, host)
+			}
+
+			result, err := host.runner().Run(spec, nil)
+
+			if !slices.Equal(host.sshWaits, []time.Duration{tc.want}) {
+				t.Errorf("SSH waits = %v, want one of %v", host.sshWaits, tc.want)
+			}
+			// What the boot and the SSH wait used is not there for the paint.
+			if want := timeout - cmp.Or(tc.bootTime, 42*time.Second) - tc.want; host.captureBudget != want {
+				t.Errorf("paint budget = %v, want %v", host.captureBudget, want)
+			}
+			if tc.alter == nil && (err != nil || result.ExitCode != ExitOK) {
+				t.Errorf("a marker-only run with no sshd: exit %d, err %v", result.ExitCode, err)
+			}
+		})
+	}
+}
+
+func TestRunner_MarkerOnlyStillUsesAnSSHThatAnswers(t *testing.T) {
+	const boot = "11111111-1111-1111-1111-111111111111"
+	host := &fakeHost{readyBy: readyByMarker, bootIDs: []string{boot}}
+	result, err := host.runner().Run(&Spec{Name: "vt", Bootc: "img", Artifacts: t.TempDir()}, nil)
+	if err != nil || result.BootID != boot || !slices.Contains(host.calls, "diagnostics") {
+		t.Errorf("err %v, boot %q, calls %v", err, result.BootID, host.calls)
 	}
 }
