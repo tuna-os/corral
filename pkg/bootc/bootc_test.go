@@ -623,10 +623,10 @@ func TestFetch_DoesNotPullALocalReference(t *testing.T) {
 	t.Cleanup(func() { SetRunner(shell.Real{}) })
 
 	var progress []string
-	if err := (LocalBuilder{}).fetch("localhost/corral-vmtest/gate:latest", func(m string) {
+	if source, err := (LocalBuilder{}).fetch("localhost/corral-vmtest/gate:latest", func(m string) {
 		progress = append(progress, m)
-	}); err != nil {
-		t.Fatalf("fetch: %v", err)
+	}); err != nil || source != SourceLocal {
+		t.Fatalf("fetch = %q, %v; want %q", source, err, SourceLocal)
 	}
 	if len(fake.Calls()) != 0 {
 		t.Errorf("a localhost/ reference needs no commands at all, ran %v", fake.Calls())
@@ -646,10 +646,10 @@ func TestFetch_ToleratesAFailedPullWhenTheImageIsLocal(t *testing.T) {
 	fake.AddPrefixResponse("podman image exists", "", nil)
 
 	var progress []string
-	if err := (LocalBuilder{}).fetch("example.com/os:1", func(m string) {
+	if source, err := (LocalBuilder{}).fetch("example.com/os:1", func(m string) {
 		progress = append(progress, m)
-	}); err != nil {
-		t.Fatalf("fetch should carry on with a local copy: %v", err)
+	}); err != nil || source != SourceLocal {
+		t.Fatalf("fetch = %q, %v; want it to carry on with a local copy and say so", source, err)
 	}
 	var noted bool
 	for _, msg := range progress {
@@ -670,9 +670,28 @@ func TestFetch_FailsWhenThePullFailsAndNothingIsLocal(t *testing.T) {
 	fake.AddPrefixResponse("podman pull", "manifest unknown", errors.New("exit 125"))
 	fake.AddPrefixResponse("podman image exists", "", errors.New("exit 1"))
 
-	err := (LocalBuilder{}).fetch("example.com/nope:1", nil)
+	_, err := (LocalBuilder{}).fetch("example.com/nope:1", nil)
 	if err == nil || !strings.Contains(err.Error(), "manifest unknown") {
 		t.Fatalf("expected the pull failure to fail the fetch, got %v", err)
+	}
+}
+
+// Only a pull that a registry served makes the image a registry's.
+func TestFetch_ReportsTheSourceOfAPull(t *testing.T) {
+	fake := shell.NewFake()
+	SetRunner(fake)
+	t.Cleanup(func() { SetRunner(shell.Real{}) })
+	fake.AddPrefixResponse("podman pull", "", nil)
+	for image, want := range map[string]ImageSource{
+		"example.com/os:1":          SourceRegistry,
+		"docker://example.com/os:1": SourceRegistry,
+		"localhost:5000/os:1":       SourceRegistry,
+		"oci:/tmp/layout":           SourceLocal,
+		"docker-archive:/tmp/a.tar": SourceLocal,
+	} {
+		if got, err := (LocalBuilder{}).fetch(image, nil); err != nil || got != want {
+			t.Errorf("fetch(%q) = %q, %v; want %q", image, got, err, want)
+		}
 	}
 }
 

@@ -312,7 +312,7 @@ func (o *vmtestOptions) bind(cmd *cobra.Command) {
 	f.StringVar(&o.publish, "publish", "", "Directory for evidence that is safe to upload: a redacted allowlist of the artifacts, plus receipt.json")
 	f.DurationVar(&o.interval, "screenshot-interval", vmtest.DefaultFrameInterval, "Time between boot screenshots (0 or less turns capture off)")
 	f.BoolVar(&o.video, "video", false, "Assemble the boot screenshots into a WebM timelapse (needs ffmpeg)")
-	f.BoolVar(&o.paint, "require-paint", false, "Fail unless a frame from this run shows the guest painted something — for desktop images")
+	f.BoolVar(&o.paint, "require-paint", false, "Fail unless a frame from this run and boot shows the guest painted something — for desktop images (needs SSH)")
 	f.BoolVar(&o.rm, "rm", false, "Delete the VM when the run finishes (default: leave it running to test)")
 	f.BoolVar(&o.sudo, "sudo", false, "Run podman under sudo — bootc install needs root")
 	f.StringVar(&o.engine, "layer-engine", vmtest.EngineAuto, "What generates the layer's Containerfile: auto, remora, or builtin")

@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 )
 
@@ -83,47 +84,53 @@ func clearEvidence(artifacts string) error {
 type publication struct {
 	dir  string
 	root *os.Root
+	// artifacts is where content that is not evidence is moved to.
+	artifacts string
 }
 
 func (p *publication) close() { _ = p.root.Close() }
 
 // openPublication creates the directory, or empties one an earlier run
-// published to. It refuses a directory that holds anything else: the caller
-// uploads all of it, and corral cannot vouch for files it did not write.
+// published to. It refuses a directory that holds anything else, and moves that
+// out first: a caller may upload the directory whatever corral says about it,
+// and corral cannot vouch for files it did not write.
 func openPublication(dir, artifacts string) (*publication, error) {
 	dir, err := filepath.Abs(dir)
 	if err != nil {
 		return nil, err
 	}
 	if info, err := os.Lstat(dir); err == nil && !info.IsDir() {
-		return nil, fmt.Errorf("the publication path %s is not a directory", dir)
+		return nil, errors.Join(fmt.Errorf("the publication path %s is not a directory", dir),
+			setAside(filepath.Dir(dir), []string{filepath.Base(dir)}, artifacts, filepath.Dir(dir)))
 	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, fmt.Errorf("creating the publication directory: %w", err)
 	}
-	if nested, err := overlap(dir, artifacts); err != nil {
+	around, inside, err := overlap(dir, artifacts)
+	if err != nil {
 		return nil, err
-	} else if nested {
-		return nil, fmt.Errorf("the publication directory %s and the artifact directory %s must not contain each other", dir, artifacts)
+	}
+	overlapErr := fmt.Errorf("the publication directory %s and the artifact directory %s must not contain each other", dir, artifacts)
+	if around {
+		// Everything in it may be the caller's working files. Leave them.
+		return nil, fmt.Errorf("%w: do not upload %s", overlapErr, dir)
 	}
 	root, err := os.OpenRoot(dir)
 	if err != nil {
 		return nil, err
 	}
-	p := &publication{dir: dir, root: root}
+	p := &publication{dir: dir, root: root, artifacts: artifacts}
 	names, err := p.names()
-	unexpected := ""
 	// The old evidence goes even when the directory is then refused: a caller
 	// that uploads it regardless must not find an earlier run's receipt.
 	for _, name := range names {
-		if !publishable(name) {
-			unexpected = name
-		} else if removeErr := root.Remove(name); removeErr != nil {
-			err = errors.Join(err, removeErr)
+		if publishable(name) {
+			err = errors.Join(err, root.Remove(name))
 		}
 	}
-	if err == nil && unexpected != "" {
-		err = fmt.Errorf("the publication directory %s holds %q, which corral does not publish", dir, unexpected)
+	err = errors.Join(err, p.sweep(nil))
+	if inside {
+		err = errors.Join(overlapErr, err)
 	}
 	if err != nil {
 		p.close()
@@ -132,20 +139,81 @@ func openPublication(dir, artifacts string) (*publication, error) {
 	return p, nil
 }
 
-// overlap reports whether either directory is, or is inside, the other.
-func overlap(a, b string) (bool, error) {
-	a, err := filepath.EvalSymlinks(a)
-	if err != nil {
-		return false, err
+// overlap reports whether dir is or contains other, and whether it is inside
+// other.
+func overlap(dir, other string) (around, inside bool, err error) {
+	if dir, err = filepath.EvalSymlinks(dir); err != nil {
+		return false, false, err
 	}
-	if b, err = filepath.EvalSymlinks(b); err != nil {
-		return false, err
+	if other, err = filepath.EvalSymlinks(other); err != nil {
+		return false, false, err
 	}
-	inside := func(parent, child string) bool {
+	contains := func(parent, child string) bool {
 		rel, err := filepath.Rel(parent, child)
 		return err == nil && filepath.IsLocal(rel)
 	}
-	return inside(a, b) || inside(b, a), nil
+	return contains(dir, other), contains(other, dir), nil
+}
+
+// sweep moves everything that is not one of the published files out of the
+// directory. Finding anything is an error, moved or not.
+func (p *publication) sweep(published []ReceiptItem) error {
+	held, err := p.root.Stat(".")
+	if err != nil {
+		return err
+	}
+	parent, base := filepath.Split(p.dir)
+	switch at, err := os.Lstat(p.dir); {
+	case errors.Is(err, fs.ErrNotExist):
+		return fmt.Errorf("the publication directory %s was removed during the run", p.dir)
+	case err != nil:
+		return err
+	case !os.SameFile(held, at):
+		return errors.Join(fmt.Errorf("the publication directory %s was replaced during the run", p.dir),
+			setAside(parent, []string{base}, p.artifacts, parent))
+	}
+	names, err := p.names()
+	if err != nil {
+		return err
+	}
+	unexpected := slices.DeleteFunc(names, func(name string) bool {
+		return slices.ContainsFunc(published, func(item ReceiptItem) bool { return item.Name == name })
+	})
+	if len(unexpected) == 0 {
+		return nil
+	}
+	return errors.Join(fmt.Errorf("the publication directory %s held %q, which corral did not publish", p.dir, unexpected),
+		setAside(p.dir, unexpected, p.artifacts, parent))
+}
+
+// setAside moves the named entries of dir into a new private directory under
+// the first of parents that can take them; a rename cannot cross filesystems.
+// It moves and never deletes, because the files may be the only copy of
+// something the caller named by mistake.
+func setAside(dir string, names []string, parents ...string) error {
+	var problems []error
+	for _, parent := range parents {
+		to, err := os.MkdirTemp(parent, "unpublished-")
+		if err != nil {
+			problems = append(problems, err)
+			continue
+		}
+		var left []string
+		for _, name := range names {
+			if err := os.Rename(filepath.Join(dir, name), filepath.Join(to, name)); err != nil {
+				problems = append(problems, err)
+				left = append(left, name)
+			}
+		}
+		if len(left) == 0 {
+			return nil
+		}
+		if len(left) == len(names) {
+			problems = append(problems, os.Remove(to))
+		}
+		names = left
+	}
+	return fmt.Errorf("%q could not be moved out of %s, so do not upload it: %w", names, dir, errors.Join(problems...))
 }
 
 func (p *publication) names() ([]string, error) {
@@ -167,6 +235,11 @@ func (p *publication) export(spec *Spec, result *Result, artifacts string) error
 	redact := newRedactor(spec)
 	var files []ReceiptItem
 	var problems []error
+	// The directory was empty when the run began. Whatever is in it now is not
+	// corral's, whatever its name.
+	if err := p.sweep(nil); err != nil {
+		problems = append(problems, err)
+	}
 	add := func(name string, data []byte, truncated bool) {
 		if err := p.write(name, data); err != nil {
 			problems = append(problems, err)
@@ -206,14 +279,8 @@ func (p *publication) export(spec *Spec, result *Result, artifacts string) error
 		}
 	}
 
-	names, err := p.names()
-	if err != nil {
+	if err := p.sweep(files); err != nil {
 		problems = append(problems, err)
-	}
-	for _, name := range names {
-		if !publishable(name) || name == ReceiptFile {
-			problems = append(problems, fmt.Errorf("unexpected file %q in the publication directory", name))
-		}
 	}
 
 	exportErr := errors.Join(problems...)
@@ -223,7 +290,7 @@ func (p *publication) export(spec *Spec, result *Result, artifacts string) error
 	if exportErr != nil {
 		evidence.Status, evidence.Detail = AssertionFailed, redact.clip(exportErr.Error(), maxDetail)
 		if final.ExitCode == ExitOK {
-			_ = final.fail(ExitEvidence, exportErr)
+			exportErr = final.fail(ExitEvidence, exportErr)
 		}
 	}
 	receipt := newReceipt(spec, &final, redact, files)
@@ -258,8 +325,7 @@ func (p *publication) write(name string, data []byte) error {
 	}
 	if err != nil {
 		// Half a file is not evidence.
-		_ = p.root.Remove(name)
-		return fmt.Errorf("publishing %s: %w", name, err)
+		return fmt.Errorf("publishing %s: %w", name, errors.Join(err, p.root.Remove(name)))
 	}
 	return nil
 }

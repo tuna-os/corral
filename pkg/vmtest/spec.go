@@ -202,7 +202,8 @@ type Screenshots struct {
 	// Skipped, with a note in the result, when ffmpeg is absent.
 	Video bool `yaml:"video"`
 	// RequirePaint fails the run unless a final frame captured by this run
-	// shows something painted: a blank, missing or unreadable one fails. Use it for a
+	// shows something painted: a blank, missing or unreadable one fails, and so
+	// does one that SSH cannot tie to the boot. Use it for a
 	// desktop image, where an unpainted screen is the failure that a passing
 	// SSH probe hides.
 	RequirePaint bool `yaml:"requirePaint"`

@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tuna-os/corral/pkg/bootc"
 	"github.com/tuna-os/corral/pkg/fleet"
 	"github.com/tuna-os/corral/pkg/image/build"
 	"github.com/tuna-os/corral/pkg/qemu"
@@ -46,7 +47,8 @@ type fakeHost struct {
 	bootIDs    []string
 	identities map[string]build.Identity
 	// layerImage is the derived image's tag; empty reuses the base's.
-	layerImage string
+	layerImage  string
+	imageSource bootc.ImageSource
 	// diagnose writes what the guest's diagnostics would.
 	diagnose func(artifacts string)
 
@@ -74,9 +76,9 @@ func (f *fakeHost) Layer(spec *Spec, _, dir string, _ func(string)) (Layered, er
 	}
 	return Layered{Image: image, Base: spec.Bootc, Derived: f.derived, ContextDir: dir}, f.layerErr
 }
-func (f *fakeHost) BuildAndImport(*Spec, Layered, Keypair, func(string)) error {
+func (f *fakeHost) BuildAndImport(*Spec, Layered, Keypair, func(string)) (bootc.ImageSource, error) {
 	f.call("import")
-	return f.importErr
+	return f.imageSource, f.importErr
 }
 func (f *fakeHost) Start(string) error { f.call("start"); return f.startErr }
 func (f *fakeHost) WaitReady(_ *Spec, _ Keypair, result *Result, _ func(string)) error {

@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/tuna-os/corral/pkg/bootc"
 	"github.com/tuna-os/corral/pkg/image/build"
 	"github.com/tuna-os/corral/pkg/qemu"
 )
@@ -63,6 +64,9 @@ type Result struct {
 	// when container storage could not say.
 	Original build.Identity `json:"original"`
 	Tested   build.Identity `json:"tested"`
+	// ImageSource is where the installed image came from. A registry reference
+	// is no proof: a pull that fails falls back to the copy on this host.
+	ImageSource bootc.ImageSource `json:"imageSource,omitempty"`
 
 	Started  time.Time `json:"started"`
 	Finished time.Time `json:"finished"`

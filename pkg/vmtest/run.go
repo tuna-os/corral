@@ -83,6 +83,9 @@ func (r *Runner) Run(spec *Spec, out io.Writer) (*Result, error) {
 		}
 	}()
 
+	// First, so that a refusal below does not leave an earlier run's raw logs
+	// in a directory the caller may upload.
+	clearErr := clearEvidence(artifacts)
 	var published *publication
 	if spec.Publish != "" {
 		if published, err = openPublication(spec.Publish, artifacts); err != nil {
@@ -90,8 +93,8 @@ func (r *Runner) Run(spec *Spec, out io.Writer) (*Result, error) {
 		}
 		defer published.close()
 	}
-	if err := clearEvidence(artifacts); err != nil {
-		return result, result.fail(ExitHost, err)
+	if clearErr != nil {
+		return result, result.fail(ExitHost, clearErr)
 	}
 
 	// execute has cleaned up after itself by the time it returns, so the
@@ -167,7 +170,7 @@ func (r *Runner) execute(spec *Spec, result *Result, artifacts string, out io.Wr
 		return result.fail(ExitLayer, err)
 	}
 
-	if err := r.Image.BuildAndImport(spec, layered, keys, progress); err != nil {
+	if result.ImageSource, err = r.Image.BuildAndImport(spec, layered, keys, progress); err != nil {
 		code := ExitBuild
 		if strings.Contains(err.Error(), "creating the VM") {
 			code = ExitStart
@@ -217,8 +220,20 @@ func (r *Runner) execute(spec *Spec, result *Result, artifacts string, out io.Wr
 	// is not worth the disk.
 	frames.stop()
 	result.Frames = frames.frames()
+
+	sshReachable := result.ReadyBy == readyBySSH
+	if !sshReachable {
+		// The marker gate does not prove SSH works. Try it anyway, because
+		// everything below needs it, the boot ID that binds the final frame
+		// included, and "ready but unreachable" is worth reporting as itself.
+		if err := r.VM.WaitSSH(spec.Name, spec.SSHUser, keys.PrivatePath, 60*time.Second); err == nil {
+			sshReachable = true
+		} else {
+			result.Note("the guest reported ready on its console but SSH did not answer: %v", err)
+		}
+	}
 	bootID := func() string {
-		if result.ReadyBy != readyBySSH {
+		if !sshReachable {
 			return ""
 		}
 		return r.Probes.BootID(spec, keys)
@@ -234,18 +249,6 @@ func (r *Runner) execute(spec *Spec, result *Result, artifacts string, out io.Wr
 
 	if path, err := r.Evidence.CopySerialLog(spec.Name, artifacts); err == nil {
 		result.SerialLog = path
-	}
-
-	sshReachable := result.ReadyBy == readyBySSH
-	if !sshReachable {
-		// The marker gate does not prove SSH works. Try it anyway, because
-		// everything below needs it and "ready but unreachable" is worth
-		// reporting as itself.
-		if err := r.VM.WaitSSH(spec.Name, spec.SSHUser, keys.PrivatePath, 60*time.Second); err == nil {
-			sshReachable = true
-		} else {
-			result.Note("the guest reported ready on its console but SSH did not answer: %v", err)
-		}
 	}
 
 	if layered.Derived {
@@ -346,8 +349,9 @@ func Preflight(spec *Spec) (notes []string, err error) {
 	return notes, nil
 }
 
-// buildAndImport turns the image into this VM's disk.
-func buildAndImport(spec *Spec, layered Layered, keys Keypair, progress func(string)) error {
+// buildAndImport turns the image into this VM's disk, and says where the image
+// came from.
+func buildAndImport(spec *Spec, layered Layered, keys Keypair, progress func(string)) (bootc.ImageSource, error) {
 	builder := bootc.LocalBuilder{Sudo: spec.Sudo}
 	workDir := filepath.Join(qemu.VMHome(), "cache", "vmtest")
 	dest := filepath.Join(workDir, spec.Name+".raw")
@@ -362,7 +366,7 @@ func buildAndImport(spec *Spec, layered Layered, keys Keypair, progress func(str
 		Kargs: spec.kargs(),
 	}, progress)
 	if err != nil {
-		return err
+		return "", err
 	}
 	// The disk is consumed by Import, which converts it into the backend's own
 	// storage; what is left is a copy nothing reads again.
@@ -373,7 +377,7 @@ func buildAndImport(spec *Spec, layered Layered, keys Keypair, progress func(str
 	if qemu.Exists(spec.Name) {
 		report(progress, "replacing the existing VM named %s", spec.Name)
 		if err := qemu.Delete(spec.Name); err != nil {
-			return fmt.Errorf("creating the VM: replacing %s: %w", spec.Name, err)
+			return built.Source, fmt.Errorf("creating the VM: replacing %s: %w", spec.Name, err)
 		}
 	}
 	target := bootc.QEMUTarget{}
@@ -383,9 +387,9 @@ func buildAndImport(spec *Spec, layered Layered, keys Keypair, progress func(str
 		// BIOS one beside it, so UEFI is the firmware every image boots on.
 		UEFI: qemu.UEFIAvailable(),
 	}); err != nil {
-		return fmt.Errorf("creating the VM: %w", err)
+		return built.Source, fmt.Errorf("creating the VM: %w", err)
 	}
-	return nil
+	return built.Source, nil
 }
 
 // recordInRegistry retains scoped credentials for the actual local VM. Backend

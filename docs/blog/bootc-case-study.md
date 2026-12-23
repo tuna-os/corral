@@ -69,7 +69,7 @@ For a desktop image with no sshd, gate on the console:
 
 ```bash
 corral vmtest desk --bootc "$IMAGE" --rm \
-  --ready-marker 'Reached target Graphical' --require-paint
+  --ready-marker 'Reached target Graphical'
 ```
 
 The pipeline promotes the tag only after `corral vmtest` exits 0.

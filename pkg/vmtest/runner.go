@@ -4,6 +4,7 @@ import (
 	"io"
 	"time"
 
+	"github.com/tuna-os/corral/pkg/bootc"
 	"github.com/tuna-os/corral/pkg/image/build"
 	"github.com/tuna-os/corral/pkg/qemu"
 )
@@ -20,9 +21,10 @@ type ImagePreparer interface {
 	Preflight(spec *Spec) (notes []string, err error)
 	Keypair(dir string) (Keypair, error)
 	Layer(spec *Spec, authorizedKeys, dir string, progress func(string)) (Layered, error)
-	// BuildAndImport creates the VM. An error that contains "creating the
+	// BuildAndImport creates the VM, and reports where the image it installed
+	// came from. An error that contains "creating the
 	// VM" is reported as ExitStart; any other as ExitBuild.
-	BuildAndImport(spec *Spec, layered Layered, keys Keypair, progress func(string)) error
+	BuildAndImport(spec *Spec, layered Layered, keys Keypair, progress func(string)) (bootc.ImageSource, error)
 	// Identity resolves an image already in local storage.
 	Identity(spec *Spec, image string) (build.Identity, error)
 }
@@ -108,7 +110,7 @@ func (hostImage) Keypair(dir string) (Keypair, error)    { return EnsureKeypair(
 func (hostImage) Layer(spec *Spec, authorizedKeys, dir string, progress func(string)) (Layered, error) {
 	return BuildLayer(spec, authorizedKeys, dir, progress)
 }
-func (hostImage) BuildAndImport(spec *Spec, layered Layered, keys Keypair, progress func(string)) error {
+func (hostImage) BuildAndImport(spec *Spec, layered Layered, keys Keypair, progress func(string)) (bootc.ImageSource, error) {
 	return buildAndImport(spec, layered, keys, progress)
 }
 

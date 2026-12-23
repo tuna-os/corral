@@ -248,7 +248,7 @@ code.
 
 **Required paint needs proof.** A frame counts only when this run captured it
 in this boot, and the file reads back as a painted image. A missing or stale
-frame fails like a blank one (`pkg/vmtest/paint.go`).
+frame, or a guest whose boot ID SSH cannot read, fails like a blank one (`pkg/vmtest/paint.go`).
 
 **Artifacts are operational; `publish` is the boundary.** Only an allowlist of
 redacted, bounded files goes to the publication directory, with a versioned

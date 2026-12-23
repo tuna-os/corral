@@ -28,6 +28,8 @@ const (
 	CaptureEmpty       CaptureStatus = "empty"
 	CaptureStale       CaptureStatus = "stale"
 	CaptureUnsupported CaptureStatus = "unsupported"
+	// CaptureUnbound is a painted frame that nothing ties to the tested boot.
+	CaptureUnbound CaptureStatus = "unbound"
 )
 
 // ErrCaptureUnsupported is what an EvidenceCollector returns when its transport
@@ -49,7 +51,8 @@ type Capture struct {
 	Detail string `json:"detail,omitempty"`
 
 	RunID string `json:"runId"`
-	// BootID is the guest kernel's boot ID, when SSH could read it.
+	// BootID is the guest kernel's boot ID, read over SSH both before and after
+	// the capture. Empty when either read failed.
 	BootID     string    `json:"bootId,omitempty"`
 	CapturedAt time.Time `json:"capturedAt"`
 
@@ -99,8 +102,10 @@ func (r *Runner) capture(spec *Spec, artifacts, label string, result *Result, bo
 		return
 	}
 	after := bootID()
-	record.BootID = after
-	if before != "" && after != "" && before != after {
+	switch {
+	case before == after:
+		record.BootID = after
+	case before != "" && after != "":
 		refuse(CaptureStale, "the guest rebooted during the capture (boot %s, then %s)", before, after)
 		return
 	}
@@ -117,6 +122,12 @@ func (r *Runner) capture(spec *Spec, artifacts, label string, result *Result, bo
 	record.Width, record.Height, record.StdDev = measured.Width, measured.Height, measured.StdDev
 	if measured.Blank() {
 		refuse(CaptureBlank, "nothing was painted (framebuffer deviation %.4f, at or under %.2f)", measured.StdDev, qemu.BlankStdDev)
+		return
+	}
+	// A guest that never became ready has no SSH to ask, and its frame is a
+	// diagnostic, not proof of anything.
+	if record.BootID == "" && label == labelReady {
+		refuse(CaptureUnbound, "the guest's boot ID could not be read over SSH before and after the capture")
 		return
 	}
 	record.Status = CaptureOK

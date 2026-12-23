@@ -74,12 +74,18 @@ corral does not publish the frames of the boot or the timelapse. It can redact
 text, but not pixels, and a frame can show a passphrase prompt in use. SSH
 state, build contexts, disks and `result.json` also stay on the machine.
 
-Redaction removes the passwords and file contents in the spec, and text with
+Redaction removes the passwords and file contents in the spec, the values that
+its commands and kernel arguments give to names such as `token`, and text with
 the shape of a credential. It cannot know a secret that the guest prints in
 some other form. Do not print secrets in hooks or checks.
 
 `DIR` and the artifact directory must not contain each other. corral empties a
 directory that it published to before, and refuses one that holds other files.
+It moves those files to an `unpublished-*` directory, so that an upload step
+that runs anyway does not take them. That directory is in the artifact
+directory, or next to `DIR` when the two are on different filesystems. When
+`DIR` is or contains the artifact directory, corral moves nothing: do not
+upload it. An invalid spec also stops the run before corral touches `DIR`.
 When corral cannot publish the evidence, a run that passed becomes exit 10. A
 run that failed keeps its first failure.
 
@@ -95,7 +101,9 @@ The receipt (`corral.vmtest.receipt/v1`) states:
 - `missing`: each identity that corral could not find.
 
 `image.shippedImage.qualified` is true only when corral installed the image
-from the registry with no derived layer, and knows its ID and digest. A run
+from the registry with no derived layer, and knows its ID and digest. When the
+pull fails and corral uses the copy in local storage, `testedSource` is
+`local-storage` and the claim is false. A run
 with `--user`, `--package` or `--post-boot` tests a derived image. Do not
 report it as a test of the image that shipped.
 
@@ -166,8 +174,7 @@ A production desktop image ships sshd in a disabled state. No SSH probe can
 gate such an image. Gate on the console instead:
 
 ```bash
-corral vmtest desk --bootc "$IMAGE" --ready-marker 'Reached target Graphical' \
-  --require-paint
+corral vmtest desk --bootc "$IMAGE" --ready-marker 'Reached target Graphical'
 ```
 
 `--ready-marker` waits for a regular expression on the guest's serial console.
@@ -177,6 +184,13 @@ draws is the failure an SSH probe hides. The run also fails when the frame is
 missing, unreadable, empty, or not from this run and boot. The error names the
 cause. Without this flag, no exit code
 catches it and somebody has to look at a picture.
+
+`--require-paint` needs SSH. corral reads the guest's boot ID before and after
+the capture, and fails the run when it cannot: nothing else shows which boot
+the frame is from. To require paint from an image with no sshd, add a layer,
+for example `--user tester`. The layer enables the image's sshd, and the
+receipt then names a derived image. With `--ready-marker`, corral takes the last
+screen after SSH answers, or after it waits 60 seconds for SSH.
 
 Paint is a point-in-time measurement, not proof of guest initialization or
 that a later screenshot will remain painted. QEMU's initial host-rendered

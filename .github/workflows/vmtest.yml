@@ -221,13 +221,23 @@ jobs:
       # the last screen are what turn "it did not boot" into a cause.
       #
       # Only what corral published. vmtest-out/ and vmtest-guest-out/ hold raw
-      # logs and host paths, and do not leave the runner.
+      # logs and host paths, and do not leave the runner. The files are named
+      # one by one, so nothing else in the directory goes with them, even when
+      # corral failed before it could clean it. A test in pkg/vmtest keeps this
+      # list the same as corral's own.
       - name: Upload the evidence
         if: always()
         uses: actions/upload-artifact@v7.0.2
         with:
           name: vmtest-evidence
-          path: vmtest-evidence/
+          path: |
+            vmtest-evidence/*/receipt.json
+            vmtest-evidence/*/serial.log
+            vmtest-evidence/*/failed-units.txt
+            vmtest-evidence/*/bootc-status.json
+            vmtest-evidence/*/journal-warnings.txt
+            vmtest-evidence/*/ready.png
+            vmtest-evidence/*/failure.png
           retention-days: 14
 
       - name: Summarise

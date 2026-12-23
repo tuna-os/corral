@@ -56,7 +56,9 @@ func TestRequirePaint(t *testing.T) {
 		want    CaptureStatus
 	}{
 		{name: "a painted frame", screen: painted, bootIDs: []string{bootA}, want: CaptureOK},
-		{name: "a painted frame from a guest with no boot ID", screen: painted, want: CaptureOK},
+		{name: "a guest whose boot ID cannot be read", screen: painted, want: "unbound"},
+		{name: "a boot ID that is only readable after the capture", screen: painted, bootIDs: []string{"", bootA}, want: "unbound"},
+		{name: "a boot ID that is only readable before the capture", screen: painted, bootIDs: []string{bootA, ""}, want: "unbound"},
 		{name: "a capture error", want: CaptureError,
 			screen: func(*testing.T, string) (*qemu.Frame, error) { return nil, errors.New("no QMP socket") }},
 		{name: "no frame and no error", want: CaptureMissing,
@@ -130,6 +132,40 @@ func TestRequirePaint_WrongRunOrMoment(t *testing.T) {
 		if err := paintFailure(&Result{RunID: "this", Capture: c}); err == nil || !strings.Contains(err.Error(), "stale") {
 			t.Errorf("capture %+v: err = %v, want stale", c, err)
 		}
+	}
+}
+
+// A guest that is ready by its console says nothing about its boot. The frame is
+// bound to one over SSH, or it is not evidence.
+func TestRequirePaint_ConsoleMarkerIsBoundToTheBoot(t *testing.T) {
+	const boot = "11111111-1111-1111-1111-111111111111"
+	for _, tc := range []struct {
+		name    string
+		sshErr  error
+		bootIDs []string
+		want    CaptureStatus
+	}{
+		{"SSH gives the boot ID", nil, []string{boot}, CaptureOK},
+		{"the guest rebooted", nil, []string{boot, "22222222-2222-2222-2222-222222222222"}, CaptureStale},
+		{"SSH gives no boot ID", nil, nil, "unbound"},
+		{"SSH never answers", errors.New("refused"), []string{boot}, "unbound"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			host := &fakeHost{readyBy: readyByMarker, sshErr: tc.sshErr, bootIDs: tc.bootIDs,
+				capture: func(path string) (*qemu.Frame, error) { return writeFrame(t, path, true), nil }}
+			spec := &Spec{Name: "vt", Bootc: "img", Artifacts: t.TempDir(), Screenshots: Screenshots{RequirePaint: true}}
+			result, err := host.runner().Run(spec, nil)
+			if result.Capture == nil || result.Capture.Status != tc.want {
+				t.Fatalf("capture = %+v, want %q", result.Capture, tc.want)
+			}
+			if tc.want == CaptureOK {
+				if err != nil || result.Capture.BootID != boot || result.BootID != boot {
+					t.Errorf("err %v, capture %+v, boot %q", err, result.Capture, result.BootID)
+				}
+			} else if err == nil || result.ExitCode != ExitBlank {
+				t.Errorf("exit %d, err %v; want exit %d", result.ExitCode, err, ExitBlank)
+			}
+		})
 	}
 }
 

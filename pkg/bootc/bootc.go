@@ -71,7 +71,21 @@ type BuildResult struct {
 	// "ostree" or "composefs". Reported because it determines the root
 	// filesystem and the bootloader layout.
 	Backend string `json:"backend,omitempty"`
+	// Source is where the installed image came from. Empty when the builder
+	// does not say.
+	Source ImageSource `json:"source,omitempty"`
 }
+
+// ImageSource is where a build got its image.
+type ImageSource string
+
+const (
+	// SourceRegistry is an image that this build pulled from a registry.
+	SourceRegistry ImageSource = "registry"
+	// SourceLocal is an image from this host: a local reference, a derived
+	// image, or the stored copy used when a pull failed.
+	SourceLocal ImageSource = "local-storage"
+)
 
 // Builder turns a bootc container image into a bootable disk.
 type Builder interface {

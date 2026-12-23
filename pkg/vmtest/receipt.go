@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/tuna-os/corral/pkg/bootc"
 	"github.com/tuna-os/corral/pkg/image/build"
 )
 
@@ -92,7 +93,9 @@ type ReceiptImage struct {
 	// TestedReference is empty when the run failed before an image was ready.
 	TestedReference string         `json:"testedReference,omitempty"`
 	Tested          build.Identity `json:"tested"`
-	Derived         bool           `json:"derived"`
+	// TestedSource is where the installed image came from.
+	TestedSource bootc.ImageSource `json:"testedSource,omitempty"`
+	Derived      bool              `json:"derived"`
 	// Modifications is everything that differs from the image as published.
 	Modifications []string     `json:"modifications"`
 	Shipped       ShippedClaim `json:"shippedImage"`
@@ -166,7 +169,8 @@ func newReceipt(spec *Spec, result *Result, redact redactor, files []ReceiptItem
 		Image: ReceiptImage{
 			Requested: clip(spec.Bootc), Original: result.Original,
 			TestedReference: clip(result.Layer.Image), Tested: result.Tested,
-			Derived: result.Layer.Derived, Modifications: modifications(spec, clip),
+			TestedSource: result.ImageSource,
+			Derived:      result.Layer.Derived, Modifications: modifications(spec, clip),
 			Shipped: shippedClaim(spec, result),
 		},
 		Verdict:    ReceiptVerdict{Status: result.Status, ExitCode: result.ExitCode, Failure: clip(result.Failure)},
@@ -201,6 +205,7 @@ func newReceipt(spec *Spec, result *Result, redact redactor, files []ReceiptItem
 		{"image.original.digest", receipt.Image.Original.Digest},
 		{"image.tested.id", receipt.Image.Tested.ID},
 		{"image.tested.digest", receipt.Image.Tested.Digest},
+		{"image.testedSource", string(receipt.Image.TestedSource)},
 	} {
 		if identity.value == "" || identity.value == "unknown" {
 			receipt.Missing = append(receipt.Missing, identity.name)
@@ -214,10 +219,12 @@ func shippedClaim(spec *Spec, result *Result) ShippedClaim {
 	switch {
 	case result.Layer.Derived || spec.needsLayer():
 		return ShippedClaim{Reason: "a derived image was tested, not the published one"}
-	case strings.HasPrefix(spec.Bootc, "localhost/") || strings.HasPrefix(spec.Bootc, "containers-storage:"):
-		return ShippedClaim{Reason: "the image is from local storage, not from a registry"}
+	case result.ImageSource == bootc.SourceLocal:
+		return ShippedClaim{Reason: "the image came from local storage, not from a registry"}
 	case result.Original.ID == "" || result.Original.Digest == "" || result.Tested != result.Original:
 		return ShippedClaim{Reason: "the image's identity is missing or does not match"}
+	case result.ImageSource != bootc.SourceRegistry:
+		return ShippedClaim{Reason: "it is not known where the image came from"}
 	}
 	return ShippedClaim{Qualified: true, Reason: "the published image was installed with no derived layer"}
 }

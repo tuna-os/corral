@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tuna-os/corral/pkg/bootc"
 	"github.com/tuna-os/corral/pkg/image/build"
 	"github.com/tuna-os/corral/pkg/qemu"
 )
@@ -46,7 +47,7 @@ func publishSpec(t *testing.T) *Spec {
 
 // publishHost is a run that passes and paints.
 func publishHost(t *testing.T) *fakeHost {
-	return &fakeHost{readyBy: readyBySSH, now: time.Unix(1_000_000, 0),
+	return &fakeHost{readyBy: readyBySSH, now: time.Unix(1_000_000, 0), imageSource: bootc.SourceRegistry,
 		bootIDs:    []string{"11111111-1111-1111-1111-111111111111"},
 		identities: map[string]build.Identity{"quay.io/x/y:latest": testIdentity("a"), "localhost/derived": testIdentity("b")},
 		capture:    func(path string) (*qemu.Frame, error) { return writeFrame(t, path, true), nil }}
@@ -139,8 +140,12 @@ func TestPublish_ShippedImageClaim(t *testing.T) {
 		{"no identity", func(_ *Spec, h *fakeHost) { h.identities = nil }, "image.original.digest", "identity is missing"},
 		{"built locally", func(s *Spec, h *fakeHost) {
 			s.Bootc = "localhost/mine"
-			h.identities[s.Bootc] = testIdentity("c")
+			h.identities[s.Bootc], h.imageSource = testIdentity("c"), bootc.SourceLocal
 		}, "", "local storage"},
+		// The reference and the identity both look published. The pull failed.
+		{"a stored copy used when the pull failed", func(_ *Spec, h *fakeHost) { h.imageSource = bootc.SourceLocal },
+			"", "local storage"},
+		{"unknown source", func(_ *Spec, h *fakeHost) { h.imageSource = "" }, "image.testedSource", "not known where"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			spec, host := publishSpec(t), publishHost(t)
@@ -253,32 +258,42 @@ func TestPublish_ExportFailureFailsAPassingRun(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
 		plant func(t *testing.T, spec *Spec, artifacts string)
-		// noReceipt marks the case where the receipt itself is what fails.
-		noReceipt bool
 	}{
 		{"a symlinked log", func(t *testing.T, _ *Spec, artifacts string) {
 			if err := os.Symlink(outside, filepath.Join(artifacts, "serial.log")); err != nil {
 				t.Fatal(err)
 			}
-		}, false},
+		}},
 		{"a symlinked directory", func(t *testing.T, _ *Spec, artifacts string) {
 			dir := t.TempDir()
 			mustWrite(t, filepath.Join(dir, "failed-units.txt"), sentinelRaw)
 			if err := os.Symlink(dir, filepath.Join(artifacts, "diagnostics")); err != nil {
 				t.Fatal(err)
 			}
-		}, false},
+		}},
 		{"a frame replaced after its capture", func(t *testing.T, _ *Spec, artifacts string) {
 			mustWrite(t, filepath.Join(artifacts, "ready.png"), sentinelRaw)
-		}, false},
+		}},
 		{"an unexpected file", func(t *testing.T, spec *Spec, _ string) {
-			mustWrite(t, filepath.Join(spec.Publish, "id_ed25519"), "x")
-		}, false},
+			mustWrite(t, filepath.Join(spec.Publish, "id_ed25519"), sentinelRaw)
+		}},
+		{"an unexpected directory", func(t *testing.T, spec *Spec, _ string) {
+			mustWrite(t, filepath.Join(spec.Publish, "ssh", "id_ed25519"), sentinelRaw)
+		}},
+		{"a planted log", func(t *testing.T, spec *Spec, _ string) {
+			mustWrite(t, filepath.Join(spec.Publish, "serial.log"), sentinelRaw)
+		}},
+		{"a replaced publication directory", func(t *testing.T, spec *Spec, _ string) {
+			if err := os.Rename(spec.Publish, spec.Publish+".old"); err != nil {
+				t.Fatal(err)
+			}
+			mustWrite(t, filepath.Join(spec.Publish, "id_ed25519"), sentinelRaw)
+		}},
 		{"a planted receipt", func(t *testing.T, spec *Spec, _ string) {
 			if err := os.Symlink(outside, filepath.Join(spec.Publish, ReceiptFile)); err != nil {
 				t.Fatal(err)
 			}
-		}, true},
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			spec, host := publishSpec(t), publishHost(t)
@@ -290,19 +305,142 @@ func TestPublish_ExportFailureFailsAPassingRun(t *testing.T) {
 			if data, err := os.ReadFile(outside); err != nil || string(data) != sentinelRaw {
 				t.Errorf("a file outside the directory was written: %q, %v", data, err)
 			}
-			if tc.noReceipt {
-				return
+			assertAbsent(t, spec.Publish, sentinelRaw)
+			if tc.name == "a replaced publication directory" {
+				return // The receipt is in the directory that was taken away.
 			}
 			receipt := readReceipt(t, spec)
 			if receipt.Verdict.ExitCode != ExitEvidence || assertionOf(receipt, "evidence-published").Status != AssertionFailed {
 				t.Errorf("the receipt hides the failure: %+v", receipt)
 			}
-			for _, name := range publishedNames(t, spec.Publish) {
-				if data, _ := os.ReadFile(filepath.Join(spec.Publish, name)); strings.Contains(string(data), sentinelRaw) {
-					t.Errorf("%s carries content from outside the allowlist", name)
+		})
+	}
+}
+
+// assertAbsent fails when an upload of dir would carry the sentinel. It follows
+// symlinks, as actions/upload-artifact does. No directory is nothing to upload.
+func assertAbsent(t *testing.T, dir, sentinel string) {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		path := filepath.Join(dir, entry.Name())
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.IsDir() {
+			assertAbsent(t, path, sentinel)
+			continue
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(string(data), sentinel) {
+			t.Errorf("%s would be uploaded with the sentinel in it", path)
+		}
+	}
+}
+
+// A refusal does not stop a workflow from uploading the directory anyway, so
+// what corral refused must be out of it, and must not be lost.
+func TestPublish_RefusalLeavesNothingToUpload(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		plant func(t *testing.T, s *Spec)
+	}{
+		{"a file", func(t *testing.T, s *Spec) { mustWrite(t, filepath.Join(s.Publish, "id_ed25519"), sentinelRaw) }},
+		{"a nested directory", func(t *testing.T, s *Spec) {
+			mustWrite(t, filepath.Join(s.Publish, "a", "b", "id_ed25519"), sentinelRaw)
+		}},
+		{"a directory with an allowlisted name", func(t *testing.T, s *Spec) {
+			mustWrite(t, filepath.Join(s.Publish, "serial.log", "id_ed25519"), sentinelRaw)
+		}},
+		{"a publication path that is a file", func(t *testing.T, s *Spec) { mustWrite(t, s.Publish, sentinelRaw) }},
+		{"a publication path that is a symlink", func(t *testing.T, s *Spec) {
+			mustWrite(t, filepath.Join(filepath.Dir(s.Publish), "elsewhere", "id_ed25519"), sentinelRaw)
+			if err := os.Symlink("elsewhere", s.Publish); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"a directory inside the artifact directory", func(t *testing.T, s *Spec) {
+			s.Publish = filepath.Join(s.Artifacts, "publish")
+			mustWrite(t, filepath.Join(s.Publish, "id_ed25519"), sentinelRaw)
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec, host := publishSpec(t), publishHost(t)
+			tc.plant(t, spec)
+			result, err := host.runner().Run(spec, nil)
+			if err == nil || result.ExitCode != ExitSpec || len(host.calls) != 0 {
+				t.Fatalf("exit %d, err %v, calls %v; want a refusal before any work", result.ExitCode, err, host.calls)
+			}
+			if info, err := os.Stat(spec.Publish); err == nil && !info.IsDir() {
+				t.Errorf("%s is still there to upload", spec.Publish)
+			} else {
+				assertAbsent(t, spec.Publish, sentinelRaw)
+			}
+			found := false
+			walkErr := filepath.WalkDir(filepath.Dir(spec.Artifacts), func(path string, d os.DirEntry, err error) error {
+				if err != nil || !d.Type().IsRegular() {
+					return err
 				}
+				data, err := os.ReadFile(path)
+				found = found || string(data) == sentinelRaw
+				return err
+			})
+			if walkErr != nil || !found {
+				t.Errorf("the refused content was destroyed, not moved (walk: %v)", walkErr)
 			}
 		})
+	}
+}
+
+// A rename cannot cross filesystems, so there is a second place to move to, and
+// an error that says so when neither works.
+func TestSetAside_Fallback(t *testing.T) {
+	root := t.TempDir()
+	dir, missing := filepath.Join(root, "publish"), filepath.Join(root, "missing")
+	mustWrite(t, filepath.Join(dir, "disk.raw"), sentinelRaw)
+	if err := setAside(dir, []string{"disk.raw"}, missing); err == nil || !strings.Contains(err.Error(), "do not upload") {
+		t.Errorf("err = %v, want a warning not to upload", err)
+	}
+	if err := setAside(dir, []string{"disk.raw"}, missing, root); err != nil {
+		t.Fatal(err)
+	}
+	assertAbsent(t, dir, sentinelRaw)
+	if moved, err := filepath.Glob(filepath.Join(root, "unpublished-*", "disk.raw")); err != nil || len(moved) != 1 {
+		t.Errorf("moved = %v, %v", moved, err)
+	}
+}
+
+// The workflow names each file it uploads, so a file corral never saw, in a
+// job that failed before corral ran, does not go either.
+func TestPublish_WorkflowUploadsOnlyTheAllowlist(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", "vmtest.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, upload, found := strings.Cut(string(data), "name: vmtest-evidence\n")
+	upload, _, ended := strings.Cut(upload, "retention-days:")
+	if !found || !ended {
+		t.Fatal("the upload step is not where this test looks for it")
+	}
+	want := []string{"path:", "|", "vmtest-evidence/*/" + ReceiptFile}
+	for _, text := range publishedText {
+		want = append(want, "vmtest-evidence/*/"+text.name)
+	}
+	for _, frame := range publishedFrames {
+		want = append(want, "vmtest-evidence/*/"+frame)
+	}
+	got := strings.Fields(upload)
+	slices.Sort(got)
+	slices.Sort(want)
+	if !slices.Equal(got, want) {
+		t.Errorf("the workflow uploads %v, want %v", got, want)
 	}
 }
 
@@ -368,6 +506,55 @@ func TestPublish_TextIsBoundedAfterRedaction(t *testing.T) {
 	if files := readReceipt(t, spec).Files; !files[0].Truncated {
 		t.Errorf("files = %+v, want the truncation recorded", files)
 	}
+}
+
+// What a spec file holds is secret however short it is, on a line of its own
+// or as the value of a key.
+func TestRedactor_ShortAndAssignedValues(t *testing.T) {
+	redact := newRedactor(&Spec{
+		Files: []File{{Path: "/etc/x", Content: "abc123\n[Unit]\nenabled=true\npin: 'q7w8'\npassword:\n" +
+			"{\"a\": \"zx81\", \"b\": \"long-enough-value\"}\n-----BEGIN OPENSSH PRIVATE KEY-----\n}\n"}},
+		Kargs:     []string{"rd.luks.passphrase=karg77", "quiet"},
+		ExtraRun:  []string{"API_TOKEN=run88 fetch"},
+		Provision: []Provision{{Script: "export DB_PASSWORD='hook 99'\nMODE=fast"}},
+		Checks:    []string{"login --token=chk55"},
+	})
+	for _, tc := range []struct{ in, gone string }{
+		{"the code is abc123", "abc123"},
+		{"abc123 abc123\nabc123", "abc123"},
+		{"pin was q7w8.", "q7w8"},
+		{"got zx81, then long-enough-value", "zx81"},
+		{"got zx81, then long-enough-value", "long-enough-value"},
+		{"cmdline karg77", "karg77"},
+		{"sent run88", "run88"},
+		{"sent hook 99", "hook 99"},
+		{"sent chk55", "chk55"},
+		// Known text must not hide the shape of somebody else's secret.
+		{"password: other-secret", "other-secret"},
+		{"-----BEGIN OPENSSH PRIVATE KEY-----\n" + sentinelKeyBody, sentinelKeyBody},
+	} {
+		if got := redact.text(tc.in); strings.Contains(got, tc.gone) {
+			t.Errorf("text(%q) = %q, which still holds %q", tc.in, got, tc.gone)
+		}
+	}
+	for _, kept := range []string{"xabc1234 is another word", "it is true } and quiet", "running in fast mode"} {
+		if got := redact.text(kept); got != kept {
+			t.Errorf("text(%q) = %q, want it unchanged", kept, got)
+		}
+	}
+}
+
+func TestPublish_ShortFileSecretIsRedacted(t *testing.T) {
+	spec, host := publishSpec(t), publishHost(t)
+	spec.Files = []File{{Path: "/etc/pin", Content: "abc123\n"}}
+	host.derived, host.layerImage, host.hook = true, "localhost/derived", &HookResult{Ran: true}
+	host.diagnose = func(artifacts string) {
+		mustWrite(t, filepath.Join(artifacts, "serial.log"), "booting\nabc123\n")
+	}
+	if _, err := host.runner().Run(spec, nil); err != nil {
+		t.Fatal(err)
+	}
+	assertAbsent(t, spec.Publish, "abc123")
 }
 
 func TestGuestBootID_RejectsAnythingButAnID(t *testing.T) {
