@@ -52,3 +52,13 @@ test('Control+Command+F is full screen on a Mac only', () => {
   assert.deepEqual(play(keys, { mac: true }), ['fullscreen']);
   assert.deepEqual(play(keys), []);
 });
+
+test('R8: another way to let go can be chosen, and the first then goes to the guest', () => {
+  const right = { release: 'right-ctrl' };
+  assert.deepEqual(play([down('ControlRight'), up('ControlRight')], right), ['release']);
+  assert.deepEqual(play([down('ControlRight'), down('KeyC'), up('KeyC'), up('ControlRight')], right), []);
+  assert.deepEqual(play([...CA, up('AltLeft'), up('ControlLeft')], right), []);
+  const three = { release: 'ctrl-alt-shift' };
+  assert.deepEqual(play([...CA, up('AltLeft'), up('ControlLeft')], three), []);
+  assert.deepEqual(play([...CA, down('ShiftLeft'), up('ShiftLeft'), up('AltLeft'), up('ControlLeft')], three), ['release']);
+});

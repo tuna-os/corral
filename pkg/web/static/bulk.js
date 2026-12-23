@@ -14,6 +14,26 @@ const VERBS = { start: 'Start', stop: 'Stop', restart: 'Restart', snapshot: 'Sna
 
 export const countVMs = (n) => `${n} VM${n === 1 ? '' : 's'}`;
 
+/** Live-migrate several VMs to one node (D4). `skipped` says why others stay. */
+export async function migrateVMs(vms, node, skipped = []) {
+  const stay = skipped.map((s) => s.reason);
+  if (!await confirmAction({
+    title: `Migrate ${countVMs(vms.length)} to ${node}?`,
+    items: vms.map((v) => v.name),
+    note: ['They keep running while they move.', ...stay.map((r) => `${r}.`)].join(' '),
+    action: 'Migrate',
+  })) return;
+  const failures = [];
+  await Promise.all(vms.map(async (vm) => {
+    try { await post(vm, '/migrate', { targetNode: node }); }
+    catch (e) { failures.push({ name: vm.name, error: e.message }); }
+  }));
+  const ok = vms.length - failures.length;
+  if (ok) toast(`Migrating ${countVMs(ok)} to ${node}. Tasks shows the progress.`);
+  reportFailures(`Migrate: ${failures.length} of ${vms.length} failed`, failures);
+  setTimeout(() => refresh(), 800);
+}
+
 export async function bulkAction(vms, act) {
   if (!vms.length) return;
   const verb = VERBS[act];

@@ -6,7 +6,8 @@ import { findVM, vmKey } from './api.js';
 import { markRendered, renderContent } from './router.js';
 import { openRDP } from './console/rdp.js';
 import { openTTY } from './console/tty.js';
-import { bindChords } from './console/chords.js';
+import { bindChords, RELEASE } from './console/chords.js';
+import { bindKeyBar, keyBarMarkup, showZoom, wantKeyBar } from './console/keybar.js';
 import { chordFor, openVNC } from './console/vnc.js';
 import { vmAction } from './content/vm.js';
 import { icon } from './icons.js';
@@ -14,6 +15,7 @@ import { state } from './state.js';
 import { renderTree } from './tree.js';
 import { ask } from './ui/ask.js';
 import { $, esc, toast } from './ui/dom.js';
+import { pref } from './ui/prefs.js';
 
 // The open sessions. One console tab shows at a time, but each kind is held
 // on its own so disconnectConsoles() can close whatever is open.
@@ -24,15 +26,23 @@ let rdp = null;
 // ── Consoles ──────────────────────────────────────────────────────
 
 const mac = /Mac|iPhone|iPad/.test(navigator.platform);
-const KEYS = mac
-  ? { release: 'left Control+Option', fullscreen: 'Control+Command+F' }
-  : { release: 'left Ctrl+left Alt', fullscreen: 'Ctrl+Alt+Enter' };
+const KEYS = {
+  get release() { return RELEASE[pref('release')][mac ? 'mac' : 'label']; },
+  fullscreen: mac ? 'Control+Command+F' : 'Ctrl+Alt+Enter',
+};
 
-// toggleFullscreen puts el into (or out of) browser fullscreen.
+// toggleFullscreen puts el into (or out of) browser fullscreen. Safari on an
+// iPhone has none for an element, so there the console fills the page instead.
 function toggleFullscreen(el) {
   if (document.fullscreenElement) document.exitFullscreen();
-  else el.requestFullscreen?.();
+  else if (el.requestFullscreen) el.requestFullscreen();
+  else {
+    el.classList.toggle('filled');
+    el.dispatchEvent(new Event('fullscreenchange'));
+    window.dispatchEvent(new Event('resize'));
+  }
 }
+const isFull = (el) => document.fullscreenElement === el || el.classList.contains('filled');
 // Element fullscreen fires no window resize, but noVNC's scaling keys off it.
 document.addEventListener('fullscreenchange', () => window.dispatchEvent(new Event('resize')));
 
@@ -46,7 +56,7 @@ const unlockKeys = () => navigator.keyboard?.unlock?.();
 // The bar above a console and the screen under it are one element, the stage,
 // and the stage is what goes full screen: the bar then comes back when the
 // pointer reaches the top edge.
-function stage(kind, vm, controls) {
+function stage(kind, vm, controls, { keys = true } = {}) {
   return `<div class="console-stage" id="${kind}-stage">
     <div class="console-bar">
       <strong class="console-name">${esc(vm.name)}</strong>
@@ -56,6 +66,7 @@ function stage(kind, vm, controls) {
     </div>
     <div id="${kind}-screen"></div>
     <div class="console-hint" hidden></div>
+    ${keys && wantKeyBar() ? keyBarMarkup({ pointer: kind === 'vnc' }) : ''}
   </div>`;
 }
 
@@ -69,7 +80,8 @@ function bindStage(kind, session, { cad } = {}) {
   const full = $(`#${kind}-fullscreen`);
 
   const say = (typing) => {
-    note.textContent = typing ? `Keys go to the guest. Press ${KEYS.release} to let go.` : 'Click the screen to type in the guest.';
+    note.textContent = el.querySelector('.key-bar') ? ''
+      : typing ? `Keys go to the guest. Press ${KEYS.release} to let go.` : 'Click the screen to type in the guest.';
     el.classList.toggle('typing', typing);
   };
   say(false);
@@ -85,23 +97,24 @@ function bindStage(kind, session, { cad } = {}) {
     },
     fullscreen: () => toggleFullscreen(el),
     cad: () => (cad ? cad() : undefined),
-  }, { mac });
+  }, { mac, release: pref('release') });
+  const keyBar = bindKeyBar(el, session);
 
   let hintTimer = null;
   el.addEventListener('fullscreenchange', () => {
-    const on = document.fullscreenElement === el;
+    const on = isFull(el);
     full.querySelector('span').textContent = on ? 'Leave full screen' : 'Full screen';
     clearTimeout(hintTimer);
     hint.hidden = !on;
     if (!on) { unlockKeys(); el.classList.remove('show-bar'); return; }
     lockKeys();
-    hint.textContent = canLock()
+    hint.textContent = el.querySelector('.key-bar') ? 'To leave full screen, tap Controls in the bar below.' : canLock()
       ? `Press ${KEYS.fullscreen} to leave full screen, or hold Esc. The bar is at the top edge.`
       : `Press Esc or ${KEYS.fullscreen} to leave full screen. This browser keeps Esc for itself: use Send keys to send it to the guest.`;
     hintTimer = setTimeout(() => { hint.hidden = true; }, 6000);
   });
   el.addEventListener('pointermove', (e) => {
-    if (document.fullscreenElement !== el) return;
+    if (!isFull(el) || e.pointerType === 'touch') return;
     if (e.clientY <= 3) el.classList.add('show-bar');
     else if (e.clientY > el.querySelector('.console-bar').offsetHeight + 24) el.classList.remove('show-bar');
   }, true);
@@ -118,16 +131,19 @@ function bindStage(kind, session, { cad } = {}) {
   // fold and the page never scrolls under a wheel meant for the guest.
   const main = $('#content');
   const size = () => {
-    if (!screen.isConnected || document.fullscreenElement) return;
+    if (!screen.isConnected || isFull(el)) return;
     const top = screen.getBoundingClientRect().top - main.getBoundingClientRect().top + main.scrollTop;
     const below = parseFloat(getComputedStyle(main).paddingBottom) || 0;
-    screen.style.setProperty('--console-h', `${Math.max(240, Math.floor(main.clientHeight - top - below - 2))}px`);
+    const bar = el.querySelector('.key-bar')?.offsetHeight || 0;
+    screen.style.setProperty('--console-h', `${Math.max(240, Math.floor(main.clientHeight - top - below - bar - 2))}px`);
   };
   fitWatch?.disconnect();
   fitWatch = new ResizeObserver(size);
   fitWatch.observe(main);
   size();
-  return { el, screen };
+  const keys = el.querySelector('.key-bar');
+  if (keys) fitWatch.observe(keys);
+  return { el, screen, keyBar };
 }
 
 // What a console tab shows while its guest is off. Starting it is offered here
@@ -236,6 +252,7 @@ function bindConsoleControls(vm, body) {
     input.onchange = () => { if (input.checked) applyScale(input.value); };
   });
   $('#vnc-paste').onclick = pasteConsoleText;
+  $('#vnc-zoom').onclick = () => { vnc?.view.resetZoom(); vnc?.focus(); };
   const keysMenu = body.querySelector('.send-keys');
   keysMenu.addEventListener('focusout', (e) => { if (!keysMenu.contains(e.relatedTarget)) keysMenu.open = false; });
   keysMenu.addEventListener('keydown', (e) => {
@@ -256,14 +273,16 @@ export async function connectVNC(vm, body) {
     stoppedNotice(body, { status: vm.status, start: () => vmAction(vm, 'start') });
     return;
   }
+  const on = (mode) => (pref('scale') === mode ? 'checked' : '');
   const key = (id, label) => `<button role="menuitem" data-send-keys="${id}">${label}</button>`;
   body.innerHTML = `${consoleTabStrip(vm)}${stage('vnc', vm, `
       <fieldset class="console-scale" aria-label="Console scale">
-        <label class="console-opt"><input type="radio" name="vnc-scale-mode" id="vnc-scale" value="fit" checked> Fit</label>
-        <label class="console-opt"><input type="radio" name="vnc-scale-mode" id="vnc-one" value="one"> 1:1</label>
+        <label class="console-opt"><input type="radio" name="vnc-scale-mode" id="vnc-scale" value="fit" ${on('fit')}> Fit</label>
+        <label class="console-opt"><input type="radio" name="vnc-scale-mode" id="vnc-one" value="one" ${on('one')}> 1:1</label>
         <label class="console-opt" title="Ask the guest to match the window (needs guest support)">
-          <input type="radio" name="vnc-scale-mode" id="vnc-resize" value="remote"> Resize the guest</label>
+          <input type="radio" name="vnc-scale-mode" id="vnc-resize" value="remote" ${on('remote')}> Resize the guest</label>
       </fieldset>
+      <button class="btn sm" id="vnc-zoom" title="Show the whole screen again" hidden></button>
       <button class="btn sm" id="vnc-paste" title="Type the clipboard into the guest">Paste as text</button>
       <details class="send-keys"><summary class="btn sm">Send keys</summary>
         <div class="send-keys-menu" role="menu">
@@ -274,15 +293,17 @@ export async function connectVNC(vm, body) {
         </div>
       </details>
       <button class="btn sm" id="vnc-popout" title="Open this console in its own browser window">Pop out</button>`)}`;
-  const { screen } = bindStage('vnc', () => vnc, { cad: () => vnc?.ctrlAltDel() });
+  const { screen, keyBar } = bindStage('vnc', () => vnc, { cad: () => vnc?.ctrlAltDel() });
   screen.innerHTML = '<p class="console-msg">Connecting…</p>';
   const mine = generation;
   try {
-    const session = await openVNC(screen, vm);
+    const session = await openVNC(screen, vm, { onZoom: (z) => { showZoom(z); keyBar.onZoom(z); } });
     // The operator went elsewhere while the client loaded.
     if (mine !== generation || !screen.isConnected) { session.close(); return; }
     vnc = session;
     bindConsoleControls(vm, body);
+    session.setScale(pref('scale'));
+    keyBar.opened();
     session.on('connect', () => {
       connected = true;
       screen.dataset.connected = 'true';
@@ -314,11 +335,12 @@ export function connectTTY(vm, body, { what = 'VM', start = () => vmAction(vm, '
   body.innerHTML = stage('tty', vm, `
       <button class="btn sm" id="tty-reconnect" hidden>${icon('restart')} Reconnect</button>
       <span class="muted">Press Enter if the screen is blank.</span>`);
-  const { screen } = bindStage('tty', () => tty);
+  const { screen, keyBar } = bindStage('tty', () => tty);
   tty = openTTY(screen, vm, {
     onClose: () => { connected = false; $('#tty-reconnect').hidden = false; },
   });
   connected = true;
+  keyBar.opened();
   $('#tty-reconnect').onclick = () => {
     tty?.close();
     connectTTY(vm, body, { what, start });
@@ -357,7 +379,7 @@ export async function connectRDP(vm, body) {
     stoppedNotice(body, { status: vm.status, start: () => vmAction(vm, 'start') });
     return;
   }
-  body.innerHTML = stage('rdp', vm, '<button class="btn sm" id="rdp-ctrlaltdel">Send Ctrl+Alt+Del</button>');
+  body.innerHTML = stage('rdp', vm, '<button class="btn sm" id="rdp-ctrlaltdel">Send Ctrl+Alt+Del</button>', { keys: false });
   const { screen } = bindStage('rdp', () => rdp, { cad: () => rdp?.ctrlAltDel() });
   $('#rdp-ctrlaltdel').onclick = () => rdp?.ctrlAltDel();
   const again = (text) => {

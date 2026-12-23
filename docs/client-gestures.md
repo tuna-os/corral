@@ -229,31 +229,32 @@ mode for each device rest on general knowledge. No source above states them.
 
 ### Web dashboard
 
-`scripts/ui-smoke.mjs` checks the rules marked with a star in a desktop
-browser. The rest was read from the code. Nobody has tested the touch rules on
-a device for this page. Rules not listed here are not checked yet.
+`scripts/ui-smoke.mjs` checks the rules marked with a star, in Chromium. For
+the touch rules it sends touch events at the size of a phone and of a tablet,
+and reads what goes to the guest. Nobody has tried them on a real device, or in
+Safari or Firefox. The rest was read from the code. Rules not listed here are
+not checked yet.
 
 | Rule | Web dashboard |
 |------|---------------|
 | F1, F2\*, F3\*, F4\*, F5\*, F6\*, F9\*, F10, F11\*, F12\* | Present. |
 | F7 | Present, with a Select item in the menu. |
-| F8 | **Missing.** The console has a Pop out button. |
+| F8\* | Present, and in the menu as Open in a new tab. |
 | D1, D2, D3, D6, D7 | Present. |
-| D4 | **Missing.** A drag moves one guest. |
+| D4\* | Present for nodes and pools. A backend takes one guest at a time, because each move has its own plan to read. |
 | D5 | Present. A file dropped on the image library opens the upload dialog. |
 | P1, P2\*, P3\*, P4\*, P5\*, P6\* | Present. |
 | C4, C7, A1 | Present. The bar above the console says who has the keyboard and how to let go. |
 | R1\*, R2\*, R3 to R7 | Present. |
-| R8 | **Missing.** |
-| Z3 | **Differs.** A pinch goes to the guest as `Ctrl`+wheel. |
+| R8\* | Present, in Settings. The choices are left `Ctrl`+left `Alt`, right `Ctrl`, and left `Ctrl`+`Alt`+`Shift`. |
+| Z2\*, Z3\*, Z4 | Present. A pinch is told from `Ctrl`+wheel by whether the key is down. |
 | S1 | Present in browsers with Keyboard Lock. In others `Esc` leaves full screen, and the hint says so. |
 | S2\*, S3 | Present. |
 | K1, K2, K3 | Present. |
 | X2, X3, X6, X7 | Present. |
 | A2\* | Present, in Settings. |
-| T4, T7 to T11 | **Missing.** There is no trackpad mode and no key bar. |
-
-Touch has the largest gap.
+| T1 to T5\*, T6, T7 to T11\*, A3\* | Present. A bar below the console has the keys and the one-finger controls. |
+| M1 | A multiview tile takes no touch gestures of its own. Open the console for those. |
 
 ### Rune client
 

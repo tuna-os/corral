@@ -1,9 +1,19 @@
-// Settings screen: theme and branding.
+// Settings screen: how Corral looks and behaves in this browser, and the
+// branding that the server gives everyone.
+//
+// Everything above "Server branding" is this browser's own and takes effect at
+// once. The branding is a form with a Save button, because it changes the page
+// for everybody.
 
 import { registerScreen } from '../ui/screens.js';
 import { api, sendJSON } from '../api.js';
 import { icon } from '../icons.js';
-import { setSingleKeys, singleKeys } from '../palette.js';
+import { RELEASE } from '../console/chords.js';
+import { touchMode } from '../console/keybar.js';
+import { setSingleKeys, openShortcuts, singleKeys } from '../palette.js';
+import { confirmAction } from '../ui/ask.js';
+import { resetDialogSizes } from '../ui/dialogs.js';
+import { download, exportSettings, forgetSettings, importSettings, motionOK, parseSettings, pref, setPref } from '../ui/prefs.js';
 import {
   customAccent,
   DENSITIES,
@@ -17,11 +27,26 @@ import {
 import { resetWorkspaceLayout } from '../ui/workspace.js';
 import { $, esc, toast } from '../ui/dom.js';
 
-// ── Settings: theme, preferences & branding ───────────────────────
-// Live-preview settings form: changes apply to the page immediately;
-// Save persists to config.yaml via PUT /api/theme.
+// Changes to the branding show on the page at once; Save persists them to
+// config.yaml via PUT /api/theme.
 
 let themePreview = null; // <style> element for live preview
+
+const mac = /mac/i.test(navigator.platform);
+const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+
+// One row: what it is, the control, and a line on what it does.
+const row = (name, control, note = '') => `<div class="set-row">
+  <div class="set-what"><span class="set-name">${name}</span>${note ? `<span class="muted">${note}</span>` : ''}</div>
+  <div class="set-control">${control}</div></div>`;
+
+// A choice of a few, as one control. `attr` is the data attribute of a button.
+const choice = (label, attr, options, current) => `<div class="seg" role="radiogroup" aria-label="${label}">
+  ${options.map(([value, text]) => `<button type="button" class="btn sm seg-btn" role="radio" data-${attr}="${value}"
+    aria-checked="${value === current}" tabindex="${value === current ? 0 : -1}">${text}</button>`).join('')}</div>`;
+const prefChoice = (name, label, options, current = pref(name)) => choice(label, `pref-${name.toLowerCase()}`, options, current);
+
+const PREF_ROWS = ['motion', 'textSize', 'scale', 'touchMode', 'keyBar'];
 
 export async function renderSettings(main) {
   let theme;
@@ -40,73 +65,130 @@ export async function renderSettings(main) {
   const currentAccent = customAccent() || theme.accent;
   const isCustomAccent = !!customAccent();
 
+  const sections = [
+    ['look', 'Appearance', `
+      ${row('Colour scheme', choice('Colour scheme', 'theme-mode', MODES.map((m) => [m, cap(m)]), themeMode()), 'System follows this device.')}
+      ${row('Accent colour', `<input type="color" id="set-accent" value="${esc(currentAccent)}" aria-label="Accent colour">
+        <span class="swatches">${presets.map(([hex, label]) =>
+          `<button type="button" class="preset" data-hex="${esc(hex)}" aria-pressed="${hex === currentAccent}" aria-label="${esc(label)}" title="${esc(label)}" style="background:${esc(hex)}"></button>`).join('')}</span>
+        <button class="btn sm" id="set-reset-accent" ${isCustomAccent ? '' : 'disabled'}>Reset to server default</button>`,
+        `<span id="accent-note">${isCustomAccent ? 'Custom accent saved in this browser.' : 'Using server default accent.'}</span>`)}
+      ${row('Text size', prefChoice('textSize', 'Text size', [['90', 'Small'], ['100', 'Normal'], ['115', 'Large'], ['130', 'Larger']]))}
+      ${row('Table density', choice('Table density', 'density-mode', DENSITIES.map((d) => [d, cap(d)]), densityMode()), 'The height of rows in tables and lists.')}
+      ${row('Animations', prefChoice('motion', 'Animations', [['system', 'System'], ['full', 'On'], ['reduced', 'Off']]), 'System follows the reduced motion setting of this device.')}`],
+    ['console', 'Consoles', `
+      ${row('Let go of the keyboard', `<select id="set-release" aria-label="Keys that let go of the keyboard">${Object.entries(RELEASE).map(([id, r]) =>
+        `<option value="${id}"${id === pref('release') ? ' selected' : ''}>${esc(cap(r[mac ? 'mac' : 'label']))}</option>`).join('')}</select>`,
+        'Press and release these to move the keys from the guest back to this page. Consoles that are open now keep the old keys.')}
+      ${row('Screen size', prefChoice('scale', 'Screen size', [['fit', 'Fit'], ['one', '1:1'], ['remote', 'Resize the guest']]), 'How a console opens. The bar above a console changes it for that one.')}
+      ${row('Touch', prefChoice('touchMode', 'Touch', [['', 'Automatic'], ['direct', 'Direct'], ['trackpad', 'Trackpad']]),
+        `Direct: a finger clicks where it lands. Trackpad: a finger moves the cursor, and a tap clicks. Automatic is ${touchMode() === 'trackpad' && !pref('touchMode') ? 'Trackpad' : 'by size: Trackpad on a phone, Direct on a tablet'}.`)}
+      ${row('Key bar', prefChoice('keyBar', 'Key bar', [['auto', 'On touch screens'], ['always', 'Always'], ['never', 'Never']]), 'Esc, Ctrl, Alt, arrows and function keys, below a console.')}`],
+    ['keys', 'Keyboard', `
+      ${row('Single-key shortcuts', `<label class="switch"><input type="checkbox" role="switch" id="set-single-keys" aria-label="Single-key shortcuts" ${singleKeys() ? 'checked' : ''}><span></span></label>`,
+        'Such as <kbd>c</kbd> for the console and <kbd>/</kbd> for the filter. <kbd>Ctrl+K</kbd> always works.')}
+      ${row('All shortcuts', '<button class="btn sm" id="set-shortcuts">Show the list</button>', 'Or press <kbd>?</kbd> anywhere.')}
+      ${row('Menus', '', 'Right-click, long-press, or press <kbd>Shift+F10</kbd> on any guest, node, pool or image for what can be done with it.')}`],
+    ['space', 'Workspace', `
+      ${row('Layout', `<button class="btn sm" id="set-reset-workspace">${icon('restart')} Reset workspace layout</button>`, 'The usual sidebar width and dock height, with every panel visible.')}
+      ${row('Dialogs', '<button class="btn sm" id="set-reset-dialogs">Reset dialog sizes</button>', 'Drag a dialog by its title to move it, or by its corner to resize it.')}
+      ${row('Settings file', `<button class="btn sm" id="set-export">${icon('download')} Export</button>
+        <button class="btn sm" id="set-import">Import…</button><input type="file" id="set-import-file" accept=".json,application/json" hidden>`,
+        'Dashboards, columns, saved views and everything above, to take to another browser. It holds no passwords.')}
+      ${row('Start again', '<button class="btn sm danger" id="set-forget">Forget everything…</button>', 'Puts this browser back to how Corral ships.')}`],
+    ['server', 'Server branding', `
+      <p class="muted set-lede">For everyone who uses this server. Nothing changes for them until you save.</p>
+      ${row('Title', `<input id="set-brand-title" aria-label="Title" value="${esc(theme.brand_title)}" placeholder="Corral">`)}
+      ${row('Emoji', `<input id="set-brand-emoji" aria-label="Emoji" value="${esc(theme.brand_emoji)}" placeholder="🤠" maxlength="4" style="width:80px">`)}
+      ${row('Subtitle', `<input id="set-brand-subtitle" aria-label="Subtitle" value="${esc(theme.brand_subtitle)}" placeholder="Virtual Environment">`)}
+      <div class="set-row set-tall"><div class="set-what"><span class="set-name">Custom CSS</span><span class="muted">Added to every page. The accent colour above is saved with it.</span></div>
+        <textarea id="set-css" rows="8" aria-label="Custom CSS" spellcheck="false" placeholder="/* Custom CSS injected into every page */">${esc(theme.custom_css)}</textarea></div>
+      <div class="dialog-actions set-actions">
+        <span class="muted" id="set-status" role="status"></span>
+        <button class="btn" id="set-reset-css" ${theme.custom_css ? '' : 'disabled'}>Clear the CSS</button>
+        <button class="btn primary" id="set-save">${icon('download')} Save server branding</button>
+      </div>`],
+  ];
+
   main.innerHTML = `
     <div class="page-head"><h1>${icon('cog')} Settings</h1></div>
-
-    <h2 class="section">${icon('cog')} Appearance</h2>
-    <div class="hw-edit" style="align-items:center;margin-bottom:12px">
-      <label style="min-width:120px">Colour scheme</label>
-      <div class="seg" role="radiogroup" aria-label="Colour scheme">
-        ${MODES.map((m) => `<button type="button" class="btn sm seg-btn" role="radio" data-theme-mode="${m}"
-          aria-checked="${m === themeMode() ? 'true' : 'false'}">${m === 'system' ? 'System' : m === 'light' ? 'Light' : 'Dark'}</button>`).join('')}
-      </div>
-      <span class="muted">System follows this device. Remembered in this browser only.</span>
-    </div>
-
-    <div class="hw-edit" style="align-items:center">
-      <label style="min-width:120px">Table density</label>
-      <div class="seg" role="radiogroup" aria-label="Table density">
-        ${DENSITIES.map((d) => `<button type="button" class="btn sm seg-btn" role="radio" data-density-mode="${d}"
-          aria-checked="${d === densityMode() ? 'true' : 'false'}">${d.charAt(0).toUpperCase() + d.slice(1)}</button>`).join('')}
-      </div>
-      <span class="muted">Controls row padding and font sizing in tables and inventory grids.</span>
-    </div>
-
-    <h2 class="section">${icon('terminal')} Keyboard</h2>
-    <div class="hw-edit" style="align-items:center">
-      <label class="check-line"><input type="checkbox" id="set-single-keys" ${singleKeys() ? 'checked' : ''}> Single-key shortcuts</label>
-      <span class="muted">Such as <kbd>c</kbd> for the console and <kbd>/</kbd> for the filter. <kbd>Ctrl+K</kbd> always works.</span>
-    </div>
-
-    <h2 class="section">Accent colour</h2>
-    <div class="hw-edit" style="align-items:center">
-      <label>Colour <input type="color" id="set-accent" value="${esc(currentAccent)}"></label>
-      <div style="display:flex;gap:8px;flex-wrap:wrap">
-        ${presets.map(([hex, label]) =>
-          `<button class="btn sm preset" data-hex="${esc(hex)}" style="${hex === currentAccent ? 'border-color:' + esc(hex) + ';outline:1px solid ' + esc(hex) : ''}">${esc(label)}</button>`).join('')}
-      </div>
-      <button class="btn sm" id="set-reset-accent" ${isCustomAccent ? '' : 'disabled'}>Reset to server default</button>
-      <span class="muted" id="accent-note">${isCustomAccent ? 'Custom accent saved in this browser.' : 'Using server default accent.'}</span>
-    </div>
-
-    <h2 class="section">Workspace & Display Preferences</h2>
-    <div class="hw-edit" style="align-items:center">
-      <button class="btn sm" id="set-reset-workspace">${icon('restart')} Reset workspace layout</button>
-      <span class="muted">Restores default sidebar width, dock height, and panel visibility.</span>
-    </div>
-
-    <h2 class="section">Documentation & Reference</h2>
-    <div style="background:var(--panel);border:1px solid var(--border);border-radius:var(--radius);padding:14px;margin-bottom:20px;font-size:0.86rem;line-height:1.6">
-      <p><strong>Context Menus:</strong> Right-click or touch long-press (500ms) on any inventory row (VMs, containers, storage disks, catalog images, nodes, pools, or desktops) to open quick actions. Keyboard shortcuts: <kbd>ContextMenu</kbd> key or <kbd>Shift+F10</kbd>.</p>
-      <p><strong>Command Palette:</strong> Press <kbd>Ctrl+K</kbd> / <kbd>Cmd+K</kbd> or click <em>Search</em> in the header to jump to resources, switch tree views, toggle theme, or run actions.</p>
-      <p><strong>Branding vs User Preferences:</strong> Appearance, density, and local accent customization are remembered per browser in <code>localStorage</code>. Server branding and default accent below are stored cluster-wide via <code>PUT /api/theme</code>.</p>
-    </div>
-
-    <h2 class="section">Server Branding (Cluster-wide)</h2>
-    <div class="hw-edit">
-      <label>Title <input id="set-brand-title" value="${esc(theme.brand_title)}" placeholder="Corral"></label>
-      <label>Emoji <input id="set-brand-emoji" value="${esc(theme.brand_emoji)}" placeholder="🤠" maxlength="4" style="width:80px"></label>
-      <label>Subtitle <input id="set-brand-subtitle" value="${esc(theme.brand_subtitle)}" placeholder="Virtual Environment" style="width:200px"></label>
-    </div>
-
-    <h2 class="section">Server Custom CSS (Cluster-wide)</h2>
-    <textarea id="set-css" rows="10" style="width:100%;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:var(--radius);padding:10px;font-family:monospace;font-size:.85rem" placeholder="/* Custom CSS injected into every page */">${esc(theme.custom_css)}</textarea>
-
-    <div class="dialog-actions" style="justify-content:flex-start;margin-top:16px">
-      <button class="btn primary" id="set-save">${icon('download')} Save server branding</button>
-      <button class="btn" id="set-reset-css" ${theme.custom_css ? '' : 'disabled'}>Reset CSS</button>
-      <span class="muted" style="margin-left:12px;font-size:.82rem" id="set-status"></span>
+    <div class="settings">
+      <nav class="set-nav" aria-label="Settings sections">${sections.map(([id, title]) => `<a href="#set-${id}" data-set-go="${id}">${title}</a>`).join('')}</nav>
+      <div class="set-body">${sections.map(([id, title, html]) =>
+        `<section class="set-card" id="set-${id}" aria-labelledby="set-${id}-title"><h2 id="set-${id}-title" tabindex="-1">${title}</h2>${html}</section>`).join('')}</div>
     </div>`;
+
+  // The address is a route here, so the links scroll instead of changing it.
+  const navTo = (id) => main.querySelectorAll('[data-set-go]').forEach((a) => {
+    if (a.dataset.setGo === id) a.setAttribute('aria-current', 'true'); else a.removeAttribute('aria-current');
+  });
+  main.querySelectorAll('[data-set-go]').forEach((a) => {
+    a.onclick = (e) => {
+      e.preventDefault();
+      const id = a.dataset.setGo;
+      $(`#set-${id}`).scrollIntoView({ block: 'start', behavior: motionOK() ? 'smooth' : 'auto' });
+      $(`#set-${id}-title`).focus({ preventScroll: true });
+      navTo(id);
+    };
+  });
+  navTo('look');
+  const seen = new Map();
+  const watch = new IntersectionObserver((entries) => {
+    for (const e of entries) seen.set(e.target.id.slice(4), e.isIntersecting);
+    const first = sections.find(([id]) => seen.get(id));
+    if (first) navTo(first[0]);
+  }, { root: main, rootMargin: '0px 0px -60% 0px' });
+  main.querySelectorAll('.set-card').forEach((s) => watch.observe(s));
+
+  // A group of radio buttons is one stop for Tab, and the arrows choose in it.
+  main.querySelectorAll('.seg').forEach((seg) => {
+    const buttons = [...seg.querySelectorAll('.seg-btn')];
+    seg.addEventListener('click', (e) => {
+      const b = e.target.closest('.seg-btn');
+      if (b) buttons.forEach((o) => { o.setAttribute('aria-checked', String(o === b)); o.tabIndex = o === b ? 0 : -1; });
+    });
+    seg.addEventListener('keydown', (e) => {
+      const by = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
+      if (!by) return;
+      e.preventDefault();
+      const next = buttons[(buttons.indexOf(document.activeElement) + by + buttons.length) % buttons.length];
+      next.focus();
+      next.click();
+    });
+  });
+  for (const name of PREF_ROWS) {
+    const attr = `data-pref-${name.toLowerCase()}`;
+    main.querySelectorAll(`[${attr}]`).forEach((b) => { b.onclick = () => setPref(name, b.getAttribute(attr)); });
+  }
+  $('#set-release').onchange = (e) => setPref('release', e.target.value);
+  $('#set-shortcuts').onclick = openShortcuts;
+  $('#set-reset-dialogs').onclick = resetDialogSizes;
+
+  $('#set-export').onclick = () => download('corral-settings.json', exportSettings());
+  $('#set-import').onclick = () => $('#set-import-file').click();
+  $('#set-import-file').onchange = async (e) => {
+    const file = e.target.files[0];
+    e.target.value = '';
+    if (!file) return;
+    try { parseSettings(await file.text()); } catch (err) { toast(err.message); return; }
+    if (!await confirmAction({
+      title: `Use the settings in ${file.name}?`,
+      note: 'They replace the settings of the same name in this browser. The page then loads again.',
+      action: 'Import',
+    })) return;
+    importSettings(await file.text());
+    location.reload();
+  };
+  $('#set-forget').onclick = async () => {
+    if (!await confirmAction({
+      title: 'Forget everything Corral remembers in this browser?',
+      note: 'Your dashboards, columns, saved views, shortcuts and colours go. No guest is touched, and the server keeps its branding. Export them first if you may want them back.',
+      action: 'Forget',
+      danger: true,
+    })) return;
+    forgetSettings();
+    location.reload();
+  };
 
   // Live preview: update CSS custom properties and branding on every change.
   const accent = $('#set-accent');
@@ -143,24 +225,12 @@ export async function renderSettings(main) {
 
   // Density mode selector.
   main.querySelectorAll('[data-density-mode]').forEach((b) => {
-    b.onclick = () => {
-      setDensityMode(b.dataset.densityMode);
-      main.querySelectorAll('[data-density-mode]').forEach(
-        (o) => o.setAttribute('aria-checked', o === b ? 'true' : 'false'),
-      );
-    };
+    b.onclick = () => setDensityMode(b.dataset.densityMode);
   });
 
   // Preset swatches.
   main.querySelectorAll('[data-theme-mode]').forEach((b) => {
-    b.onclick = () => {
-      setThemeMode(b.dataset.themeMode);
-      // Only the pressed state changes, so update it in place: re-rendering
-      // the screen would take focus off the control that was just used.
-      main.querySelectorAll('[data-theme-mode]').forEach(
-        (o) => o.setAttribute('aria-checked', o === b ? 'true' : 'false'),
-      );
-    };
+    b.onclick = () => setThemeMode(b.dataset.themeMode);
   });
 
   const onAccentChanged = (val) => {
@@ -169,29 +239,19 @@ export async function renderSettings(main) {
     const isCustom = !!customAccent();
     $('#set-reset-accent').disabled = !isCustom;
     $('#accent-note').textContent = isCustom ? 'Custom accent saved in this browser.' : 'Using server default accent.';
+    main.querySelectorAll('.preset').forEach((p) => p.setAttribute('aria-pressed', String(p.dataset.hex === accent.value)));
   };
 
   main.querySelectorAll('.preset').forEach((b) => {
     b.onclick = () => {
       accent.value = b.dataset.hex;
       onAccentChanged(b.dataset.hex);
-      // Highlight the active preset.
-      main.querySelectorAll('.preset').forEach((p) => p.style.outline = '');
-      b.style.outline = `1px solid ${b.dataset.hex}`;
-      b.style.borderColor = b.dataset.hex;
     };
   });
 
   $('#set-reset-accent').onclick = () => {
-    setCustomAccent('');
     accent.value = theme.accent;
-    updatePreview();
-    main.querySelectorAll('.preset').forEach((p) => {
-      p.style.outline = p.dataset.hex === theme.accent ? `1px solid ${theme.accent}` : '';
-      p.style.borderColor = p.dataset.hex === theme.accent ? theme.accent : '';
-    });
-    $('#set-reset-accent').disabled = true;
-    $('#accent-note').textContent = 'Using server default accent.';
+    onAccentChanged('');
     toast('Accent reset to server default');
   };
 
@@ -205,7 +265,6 @@ export async function renderSettings(main) {
   title.oninput = updatePreview;
   emoji.oninput = updatePreview;
   subtitle.oninput = updatePreview;
-  css.oninput = updatePreview;
 
   // Save.
   $('#set-save').onclick = async () => {
@@ -239,6 +298,7 @@ export async function renderSettings(main) {
     updatePreview();
   };
   css.oninput = () => {
+    updatePreview();
     $('#set-reset-css').disabled = !css.value.trim();
   };
 

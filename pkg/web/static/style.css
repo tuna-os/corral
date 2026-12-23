@@ -53,7 +53,7 @@
   --accent: #f0883e;
   --accent-2: #d9742e;
   --radius: 8px;
-  font-size: 15px;
+  font-size: calc(15px * var(--text-scale, 1)); /* a setting; the page is in rem, so all of it follows */
 }
 
 /* Follow the operating system unless the operator has chosen for themselves. */
@@ -131,12 +131,21 @@
    operating system's screen. Animation that conveys nothing is simply turned
    off rather than shortened. */
 @media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after {
+  :root:not([data-motion="full"]) *,
+  :root:not([data-motion="full"]) :is(*::before, *::after) {
     animation-duration: .001ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: .001ms !important;
     scroll-behavior: auto !important;
   }
+}
+/* The same, asked for in Settings. Settings can also ask for motion on a
+   system that turns it off, which is what the :not() above is for. */
+:root[data-motion="reduced"] *, :root[data-motion="reduced"] *::before, :root[data-motion="reduced"] *::after {
+  animation-duration: .001ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: .001ms !important;
+  scroll-behavior: auto !important;
 }
 
 /* Scrollbars — theme them everywhere; the browser defaults render as chunky
@@ -186,12 +195,15 @@ body > header {
 .brand span { color: var(--muted); font-size: .85rem; margin-left: 8px; }
 .spacer { flex: 1; }
 
-.layout { display: flex; flex: 1; min-height: 0; }
+.layout { display: flex; flex: 1; min-height: 0; position: relative; }
 
 /* The content pane is the only thing that scrolls. min-height:0 is what lets a
    flex item shrink below its content; without it the pane sizes to its content
    and the scroll moves to the document. */
 #content {
+  /* What is placed inside it scrolls with it. Without this a hidden label far
+     down the page made the document taller than the window. */
+  position: relative;
   /* Focused only by the skip link, so it must not paint a ring of its own. */
   outline: none;
   flex: 1;
@@ -627,8 +639,7 @@ dl.props dd { margin: 0; overflow-wrap: anywhere; }
 
 /* The dashboard picker. The three buttons sit tight to the select so the row
    reads as one control rather than four. */
-.dash-pick select { max-width: 180px; }
-.dash-toolbar .dash-new, .dash-toolbar .dash-rename, .dash-toolbar .dash-delete { padding: 2px 8px; }
+.dash-select { max-width: 220px; }
 .dash-toolbar .btn[disabled] { opacity: .45; cursor: not-allowed; }
 
 /* Failures from a bulk action: each guest and what the API said, because the
@@ -651,7 +662,8 @@ dl.props dd { margin: 0; overflow-wrap: anywhere; }
 .confirm-destroy .btn[disabled] { opacity: .45; cursor: not-allowed; }
 
 .dash-toolbar { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-bottom: 6px; font-size: .85rem; }
-.dash-toolbar select { margin-left: 6px; }
+.dash-density select { margin-left: 6px; }
+.dash-toolbar .dash-hint { flex-basis: 100%; }
 .dash-hint { font-size: .78rem; }
 .grid-stack { margin: 0 -5px 18px; }
 .widget {
@@ -670,8 +682,9 @@ dl.props dd { margin: 0; overflow-wrap: anywhere; }
   padding: 6px 8px 6px 12px;
   border-bottom: 1px solid var(--border);
   font-size: .85rem; font-weight: 600;
-  cursor: move; user-select: none;
 }
+.dash-editing .widget-head { cursor: move; user-select: none; }
+.dash-editing .widget { border-style: dashed; }
 .widget-head:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .widget-head .spacer { flex: 1; }
 .widget-menu-btn {
@@ -846,23 +859,22 @@ body.console-popout main { width: 100%; height: 100vh; padding: 10px; }
 /* Fill the display in browser fullscreen; noVNC's scaleViewport and xterm's
    fit addon handle the rest. The bar waits above the top edge until the
    pointer gets there, or until the keyboard moves into it. */
-.console-stage:fullscreen { width: 100vw; height: 100vh; background: #000; }
-.console-stage:fullscreen > :is(#vnc-screen, #tty-screen, #rdp-screen) { height: 100vh; border: 0; border-radius: 0; box-shadow: none; }
-.console-stage:fullscreen .console-bar {
+.console-stage:is(:fullscreen, .filled) { width: 100vw; height: 100vh; background: #000; }
+.console-stage:is(:fullscreen, .filled) > :is(#vnc-screen, #tty-screen, #rdp-screen) { height: 100vh; border: 0; border-radius: 0; box-shadow: none; }
+.console-stage:is(:fullscreen, .filled) .console-bar {
   position: absolute; z-index: 5; top: 0; left: 0; right: 0; margin: 0;
   padding: 8px 12px; background: var(--panel); border-bottom: 1px solid var(--border);
   transform: translateY(-100%); transition: transform .15s ease;
 }
-.console-stage:fullscreen.show-bar .console-bar,
-.console-stage:fullscreen .console-bar:focus-within { transform: none; }
-.console-stage:fullscreen .console-name { display: inline; }
+.console-stage:is(:fullscreen, .filled).show-bar .console-bar,
+.console-stage:is(:fullscreen, .filled) .console-bar:focus-within { transform: none; }
+.console-stage:is(:fullscreen, .filled) .console-name { display: inline; }
 .console-hint {
   position: absolute; z-index: 4; top: 72px; left: 50%; transform: translateX(-50%);
   max-width: 90vw; padding: 10px 16px; border-radius: var(--radius);
   background: var(--panel); color: var(--text); border: 1px solid var(--border);
   font-size: .9rem; pointer-events: none;
 }
-@media (prefers-reduced-motion: reduce) { .console-stage:fullscreen .console-bar { transition: none; } }
 
 pre.yaml {
   background: var(--panel);
@@ -1126,8 +1138,8 @@ tr.ev-warn td { color: var(--yellow); }
 
 /* ── Mobile ─────────────────────────────────────────────── */
 @media (max-width: 760px) {
-  .icon-btn { display: block; }
   .brand span { display: none; }
+  .btn-long { display: none; }
   /* Header: keep the create buttons on one line and finger-sized. */
   body > header { padding: 8px 10px; gap: 8px; }
   /* The palette button is the only way into the command palette without a
@@ -1144,21 +1156,6 @@ tr.ev-warn td { color: var(--yellow); }
   /* Wide tables scroll sideways instead of crushing/clipping columns. */
   main table { display: block; overflow-x: auto; }
   main th, main td { white-space: nowrap; }
-  #tree {
-    position: fixed;
-    top: 49px;
-    bottom: 0;
-    left: 0;
-    z-index: 40;
-    transform: translateX(-100%);
-    transition: transform .18s ease;
-    width: min(300px, 85vw);
-    box-shadow: 4px 0 24px var(--shadow);
-  }
-  #tree.open { transform: translateX(0); }
-  /* The sidebar is a drawer at this width: fixed, so there is nothing to
-     drag against. */
-  #tree-resizer { display: none; }
   main { padding: 14px; }
   dl.props { grid-template-columns: 1fr; gap: 2px; }
   dl.props dt { margin-top: 8px; }
@@ -1176,41 +1173,8 @@ tr.ev-warn td { color: var(--yellow); }
   .toolbar .btn.act-more { display: none; }
   .btn-overflow { display: inline-flex; }
 
-  /* Dashboard on a phone. The grid is one column here (see dashboard.js), so
-     the widgets are full width and the figures stop wrapping into their own
-     borders. */
   .dash-hint { display: none; } /* describes dragging with a pointer */
   .dash-toolbar { gap: 8px; }
-  /* One column also means the grid's row height is the wrong measure. A
-     widget sized for three rows beside two others becomes a tall, almost
-     empty box when it has the full width to itself: four lines of capacity
-     figures in 240px of panel, and a long scroll past nothing to reach the
-     next widget. So the items stop being positioned and simply stack, each
-     as tall as it needs.
-     This gives up dragging at this width, which is the right trade: the drag
-     hint is already hidden here, and rearranging a grid by touch on a 420px
-     screen was never the point of it. */
-  .dash-narrow .grid-stack { height: auto !important; }
-  .dash-narrow .grid-stack > .grid-stack-item {
-    position: static !important;
-    width: 100% !important;
-    height: auto !important;
-    min-height: 0 !important;
-    transform: none !important;
-    margin: 0 0 10px !important;
-    inset: auto !important;
-  }
-  .dash-narrow .grid-stack-item-content {
-    position: static !important;
-    inset: auto !important;
-    height: auto !important;
-  }
-  /* The body already scrolls (.widget-body overflow:auto), and now that the
-     item is content-height that scroll applies to width only: a table too wide
-     for the screen slides sideways instead of crushing "win11-desktop" to
-     "win11-deskto". A chart has no content height of its own, so it is given
-     one. */
-  .dash-narrow .dash-chart { min-height: 140px; }
 }
 
 /* ── Pool View: drag-and-drop tree (ADR-0008) and the move dialog (ADR-0010) ── */
@@ -1490,3 +1454,298 @@ tbody tr:focus-visible {
 #dc-library.drop-file { outline: 2px dashed var(--accent); outline-offset: 6px; border-radius: var(--radius); }
 .hw-edit .check-line { flex-direction: row; align-items: center; gap: 8px; font-size: .9rem; color: var(--text); }
 .check-line input { width: auto; vertical-align: -2px; accent-color: var(--accent); }
+
+/* ── Motion ─────────────────────────────────────────────────────── */
+/* Short, and only on things that appear or change place, so that the eye can
+   follow where they came from. Nothing waits for an animation. */
+@keyframes fade-in { from { opacity: 0; } }
+@keyframes rise-in { from { opacity: 0; transform: translateY(10px) scale(.985); } }
+@keyframes sheet-in { from { transform: translateY(100%); } }
+@keyframes toast-in { from { opacity: 0; transform: translateX(24px); } }
+dialog[open] { animation: rise-in .18s cubic-bezier(.2, .8, .3, 1); }
+dialog[open]::backdrop { animation: fade-in .18s ease; }
+.modal { animation: fade-in .18s ease; }
+.modal-card { animation: rise-in .18s cubic-bezier(.2, .8, .3, 1); }
+.toast { animation: toast-in .2s cubic-bezier(.2, .8, .3, 1); }
+.send-keys[open] > .send-keys-menu, .widget-menu:not([hidden]), details[open] > .grid-menu { animation: context-menu-in .1s ease-out; }
+.btn, .tab, .chip, .tree-item, .seg-btn { transition: background-color .12s ease, border-color .12s ease, color .12s ease; }
+.btn:active:not(:disabled) { transform: translateY(1px); }
+.meter > span { transition: width .4s ease; }
+.tree-item.flash { animation: fade-in .5s ease 2; }
+
+/* ── Dialogs that move and resize ───────────────────────────────── */
+dialog.placed { margin: 0; right: auto; bottom: auto; }
+dialog.sized { max-width: none; max-height: none; }
+dialog h2, dialog h3 { user-select: none; }
+@media (min-width: 761px) {
+  dialog:not(#palette) > :is(h2, h3):first-child, dialog > :first-child > :is(h2, h3):first-child { cursor: move; touch-action: none; }
+}
+.dialog-grip {
+  display: block; position: sticky; bottom: -22px; z-index: 2; /* past the padding, into the corner */
+  width: 26px; height: 26px; margin: -6px -20px -20px auto; padding: 0;
+  border: 0; border-radius: 0 0 10px 0; cursor: nwse-resize; touch-action: none; opacity: .55;
+  background: linear-gradient(135deg, transparent 55%, var(--muted) 55% 61%, transparent 61% 71%, var(--muted) 71% 77%, transparent 77%);
+}
+.dialog-grip:hover, .dialog-grip:focus-visible { opacity: 1; }
+.dialog-grip:focus-visible { outline: 2px solid var(--accent); outline-offset: -3px; }
+/* The room that a larger dialog gives goes to what was cramped. */
+dialog.sized > form, dialog.sized > div:not(.dialog-actions) { min-height: calc(100% - 26px); display: flex; flex-direction: column; }
+dialog.sized > form > *, dialog.sized > div > * { flex: none; }
+dialog.sized label:has(textarea) { flex: 1; display: flex; flex-direction: column; }
+dialog.sized label > textarea { flex: 1; }
+dialog.sized pre { max-height: none !important; }
+#build-dialog.sized { display: flex; flex-direction: column; }
+#build-dialog.sized:not([open]) { display: none; }
+#build-dialog.sized pre { flex: 1; min-height: 0 !important; }
+#build-dialog.sized .dialog-grip { align-self: flex-end; flex: none; }
+.modal-card { resize: both; overflow: auto; }
+
+/* ── Tabs that do not fit scroll, and fade where there is more ──── */
+.tabs { overflow-x: auto; scrollbar-width: none; }
+.tabs::-webkit-scrollbar { display: none; }
+.tab { flex: none; }
+.tabs.more-right { mask-image: linear-gradient(to left, transparent, #000 36px); }
+.tabs.more-left { mask-image: linear-gradient(to right, transparent, #000 36px); }
+.tabs.more-left.more-right { mask-image: linear-gradient(to right, transparent, #000 36px calc(100% - 36px), transparent); }
+
+/* ── A guest's toolbar fits the page, not the window ────────────── */
+.guest-head { container-type: inline-size; }
+@container (max-width: 940px) {
+  .toolbar .btn.act-more { display: none; }
+  .btn-overflow { display: inline-flex; }
+}
+@container (max-width: 700px) {
+  .toolbar .btn .btn-label { display: none; }
+}
+
+/* ── Consoles on a touch screen ─────────────────────────────────── */
+.vnc-port { width: 100%; height: 100%; overflow: hidden; touch-action: none; }
+.vnc-zoom { width: 100%; height: 100%; }
+.touch-cursor {
+  position: absolute; left: 0; top: 0; z-index: 3; width: 18px; height: 24px; pointer-events: none;
+  background: #fff; clip-path: polygon(0 0, 0 86%, 24% 66%, 44% 100%, 60% 93%, 42% 60%, 74% 60%);
+  filter: drop-shadow(0 0 1px #000) drop-shadow(0 0 1px #000);
+}
+#vnc-screen { position: relative; overflow: hidden; }
+.key-bar { display: flex; flex-direction: column; gap: 4px; padding: 6px 0; user-select: none; -webkit-user-select: none; }
+.key-row { display: flex; gap: 4px; overflow-x: auto; scrollbar-width: none; }
+.key-row[hidden] { display: none; }
+.key-bar button {
+  flex: 1 0 auto; min-width: 42px; min-height: 40px; padding: 0 10px; font: inherit; font-size: .85rem;
+  display: inline-flex; align-items: center; justify-content: center; white-space: nowrap;
+  color: var(--text); background: var(--panel); border: 1px solid var(--border); border-radius: 7px; cursor: pointer; touch-action: manipulation;
+}
+.key-bar button:active { background: var(--border); }
+.key-bar button[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: #14100b; font-weight: 600; }
+.key-bar .icon { width: 20px; height: 20px; }
+.key-bar [data-kb="bar"] { display: none; }
+.console-stage:is(:fullscreen, .filled) .key-bar [data-kb="bar"] { display: inline-flex; }
+/* 16px, or iOS zooms the page to it. It is there for the keyboard only. */
+.kb-input { position: absolute; bottom: 0; left: 0; width: 1px; height: 1px; padding: 0; border: 0; opacity: 0; font-size: 16px; resize: none; }
+.console-stage.filled { position: fixed; inset: 0; z-index: 60; background: #000; }
+.console-stage:is(:fullscreen, .filled, .kb-open):has(.key-bar) { display: flex; flex-direction: column; background: var(--bg); }
+.console-stage:is(:fullscreen, .filled, .kb-open):has(.key-bar) > :is(#vnc-screen, #tty-screen, #rdp-screen) { flex: 1; height: auto; min-height: 0; }
+.console-stage:is(:fullscreen, .filled) .key-bar { padding: 6px max(6px, env(safe-area-inset-right)) max(6px, env(safe-area-inset-bottom)) max(6px, env(safe-area-inset-left)); }
+/* While the on-screen keyboard is up: exactly the part of the page above it. */
+.console-stage.kb-open { position: fixed; z-index: 60; left: 0; right: 0; top: var(--vv-top); height: var(--vv-h); }
+.console-stage.kb-open .console-bar { display: none; }
+
+.drag-count { position: fixed; top: -100px; left: 0; padding: 6px 12px; border-radius: 999px; background: var(--accent); color: #14100b; font-weight: 600; font-size: .85rem; }
+
+/* ── The sidebar is a drawer on a phone and an upright tablet ───── */
+@media (max-width: 900px) {
+  .icon-btn { display: block; }
+  #tree {
+    position: absolute; inset: 0 auto 0 0; z-index: 40;
+    width: min(320px, 85vw);
+    transform: translateX(-100%); visibility: hidden;
+    transition: transform .2s cubic-bezier(.2, .8, .3, 1), visibility 0s .2s;
+    box-shadow: 4px 0 24px var(--shadow);
+  }
+  #tree.open { transform: none; visibility: visible; transition: transform .2s cubic-bezier(.2, .8, .3, 1), visibility 0s; }
+  body.tree-collapsed #tree { display: block; }
+  #tree-resizer { display: none; }
+  .layout::before {
+    content: ''; position: absolute; inset: 0; z-index: 39; pointer-events: none;
+    background: rgba(0, 0, 0, .5); opacity: 0; transition: opacity .2s ease;
+  }
+  .layout:has(#tree.open)::before { opacity: 1; pointer-events: auto; }
+}
+
+/* ── Fingers ────────────────────────────────────────────────────── */
+@media (pointer: coarse) {
+  .btn { min-height: 40px; }
+  .btn.sm, .seg .seg-btn, main select, .grid-toolbar select { min-height: 38px; }
+  .btn.xs { min-height: 30px; min-width: 30px; }
+  .tree-item { padding-top: 10px; padding-bottom: 10px; }
+  .menu-item { padding: 11px 12px; font-size: .95rem; }
+  .widget-menu button { padding: 11px 12px; }
+  .widget-menu-btn { min-width: 40px; min-height: 36px; }
+  .dock-tab { min-height: 34px; }
+  .dialog-grip { width: 38px; height: 38px; }
+  .chip.filter { padding: 7px 14px; }
+  input[type="checkbox"] { width: 20px; height: 20px; }
+  /* iOS zooms the page into a field with smaller text. */
+  input:not([type="checkbox"]):not([type="radio"]):not([type="color"]), select, textarea { font-size: max(16px, 1rem) !important; }
+}
+
+/* ── Phones ─────────────────────────────────────────────────────── */
+@media (max-width: 760px) {
+  body > header .whoami .who-name { display: none; }
+  body > header { padding-left: max(10px, env(safe-area-inset-left)); padding-right: max(10px, env(safe-area-inset-right)); }
+  #task-panel { padding-bottom: env(safe-area-inset-bottom); }
+
+  /* A dialog is a sheet: it comes from the edge that the thumb is at. */
+  dialog:not(#palette) {
+    width: 100vw !important; max-width: none; height: auto !important; max-height: 92dvh;
+    margin: auto 0 0; inset: auto 0 0; padding: 18px 16px max(18px, env(safe-area-inset-bottom));
+    border-radius: 16px 16px 0 0; border-width: 1px 0 0;
+  }
+  dialog[open]:not(#palette) { animation: sheet-in .24s cubic-bezier(.2, .8, .3, 1); }
+  .dialog-grip { display: none; }
+  dialog .dialog-actions, dialog .pick-actions {
+    position: sticky; bottom: calc(-1 * max(18px, env(safe-area-inset-bottom))); z-index: 1; margin: 14px -16px -18px; padding: 10px 16px max(14px, env(safe-area-inset-bottom)); background: var(--panel);
+  }
+  .dialog-actions .btn, .pick-actions .btn { flex: 1; justify-content: center; }
+  dialog .row { flex-wrap: wrap; }
+  dialog .row label { flex: 1 1 140px; }
+  #palette { width: 100vw; max-width: none; margin: 0; border-radius: 0 0 14px 14px; }
+  .modal-card { width: 100vw; max-width: none; align-self: flex-end; border-radius: 16px 16px 0 0; resize: none; max-height: 92dvh; }
+
+  /* So is a menu. */
+  .context-menu {
+    inset: auto 0 0 !important; max-width: none; max-height: 75dvh; overflow-y: auto;
+    border-radius: 16px 16px 0 0; padding: 10px 10px max(12px, env(safe-area-inset-bottom));
+    box-shadow: 0 0 0 100vmax rgba(0, 0, 0, .5); animation: sheet-in .2s cubic-bezier(.2, .8, .3, 1);
+  }
+  .context-menu .menu-item { padding: 13px 12px; font-size: 1rem; }
+
+  .toast { left: 12px; right: 12px; bottom: calc(52px + env(safe-area-inset-bottom)); max-width: none; animation-name: rise-in; }
+
+  /* The list of guests, as cards: a table this wide shows its first two
+     columns and hides the state of the guest behind a sideways scroll. */
+  .data-grid:not(.grid-virtual) .grid-scroll { overflow: visible; max-height: none; border: 0; }
+  .data-grid:not(.grid-virtual) :is(table, tbody) { display: block; width: 100%; min-width: 0; }
+  .grid-toolbar { flex-wrap: wrap; }
+  .data-grid:not(.grid-virtual) :is(colgroup, thead) { display: none; }
+  .data-grid:not(.grid-virtual) tbody tr {
+    display: flex; flex-wrap: wrap; align-items: center; gap: 2px 0; margin-bottom: 8px; padding: 6px 8px;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 10px;
+  }
+  .data-grid:not(.grid-virtual) tbody tr.row-selected { border-color: var(--accent); }
+  .data-grid:not(.grid-virtual) tbody td { display: block; width: auto; height: auto; padding: 3px 6px; border: 0; background: none; white-space: normal; font-size: .82rem; color: var(--muted); }
+  .data-grid:not(.grid-virtual) tbody td.check { flex: 0 0 34px; }
+  .data-grid:not(.grid-virtual) tbody td[data-col="name"] { flex: 1 1 calc(100% - 160px); min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 1rem; font-weight: 600; color: var(--text); }
+  .data-grid:not(.grid-virtual) tbody td[data-col="actions"] { flex: 0 0 auto; order: 1; }
+  .data-grid:not(.grid-virtual) tbody td:not(.check):not([data-col="name"]):not([data-col="actions"]) { order: 2; }
+  .data-grid:not(.grid-virtual) tbody td[data-col="status"] { padding-left: 12px; color: var(--text); }
+  .data-grid:not(.grid-virtual) tbody td[data-label]::before { content: attr(data-label) ' '; opacity: .75; }
+  .data-grid:not(.grid-virtual) tbody td.blank { display: none; }
+  .dash-narrow .dash-density { display: none; }
+  /* Zoom and full screen are what a phone needs above a console. */
+  .console-bar .console-scale, .console-bar #vnc-popout { display: none; }
+  .wiz-grid { grid-template-columns: repeat(2, minmax(0, 1fr)) !important; }
+  .grid-density, .grid-export, .grid-columns { display: none; }
+  .grid-toolbar .grid-phone { display: flex; }
+}
+.grid-phone { display: none; flex: 1 1 100%; min-width: 0; max-width: 100%; gap: 8px; }
+.grid-phone input { flex: 1; min-width: 0; padding: 8px 10px; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius); }
+.grid-phone select { flex: 0 1 42%; min-width: 0; }
+.grid-result-count { white-space: nowrap; }
+@media (max-width: 760px) { .grid-toolbar .grid-phone { display: flex; } }
+
+/* ── Dashboards ─────────────────────────────────────────────────── */
+.dash-empty { padding: 32px 16px; margin: 0 0 14px; text-align: center; border: 1px dashed var(--border); border-radius: var(--radius); }
+.dash-empty[hidden] { display: none; }
+@keyframes widget-new { from { box-shadow: 0 0 0 3px var(--accent); transform: scale(.96); opacity: .3; } to { box-shadow: 0 0 0 0 transparent; } }
+.widget-new > .widget { animation: widget-new .6s ease-out; }
+.note-text { white-space: pre-wrap; overflow-wrap: anywhere; font-size: .92rem; line-height: 1.5; }
+.state-table { width: 100%; }
+.meter > span.on { background: var(--green); }
+.meter > span.mid { background: var(--yellow); }
+.meter > span.off { background: var(--muted); }
+.meter > span.bad, .dot.bad { background: var(--red); }
+.widget-gallery { width: min(760px, 94vw); }
+.widget-gallery .gallery-find { margin: 0 0 12px; }
+.gallery { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px; }
+.gallery-card {
+  display: flex; flex-direction: column; gap: 5px; padding: 12px 14px; text-align: left; font: inherit; font-size: .84rem;
+  color: var(--text); background: var(--panel-2); border: 1px solid var(--border); border-radius: 10px; cursor: pointer;
+  transition: border-color .12s ease, transform .12s ease;
+}
+.gallery-card[hidden] { display: none; }
+.gallery-card strong { font-size: .95rem; }
+.gallery-card:hover:not(:disabled), .gallery-card:focus-visible { border-color: var(--accent); outline: none; transform: translateY(-1px); }
+.gallery-card:disabled { opacity: .5; cursor: default; }
+.gallery-note { margin-top: auto; font-size: .74rem; color: var(--muted); }
+
+/* A narrow page flows the widgets in one column, or two. The grid keeps its own
+   arrangement; see dashboard.js. */
+.dash-flow .grid-stack { display: grid !important; height: auto !important; min-height: 0 !important; margin: 0 0 18px; gap: 10px; grid-template-columns: minmax(0, 1fr); }
+.dash-two .grid-stack { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--gap); }
+.dash-flow .grid-stack > .grid-stack-item {
+  position: static !important; inset: auto !important; width: auto !important; height: auto !important;
+  min-height: 0 !important; transform: none !important; margin: 0 !important;
+}
+.dash-two .grid-stack > .grid-stack-item { grid-column: span var(--span); height: calc(var(--rows) * var(--cell)) !important; min-height: 100% !important; }
+.dash-flow .grid-stack > .grid-stack-item > .grid-stack-item-content { position: static !important; inset: auto !important; width: auto !important; height: 100% !important; }
+.dash-flow .ui-resizable-handle { display: none !important; }
+/* One column: each widget is as tall as what is in it, within reason. A chart
+   has no height of its own, so it is given one. */
+.dash-narrow .widget-body { max-height: 420px; }
+.dash-narrow .dash-chart { min-height: 140px; }
+main .dash-narrow .widget-body table { display: table; width: 100%; }
+
+/* ── Settings ───────────────────────────────────────────────────── */
+.settings { display: grid; grid-template-columns: 170px minmax(0, 820px); gap: 26px; align-items: start; }
+.set-nav { position: sticky; top: 0; display: flex; flex-direction: column; gap: 2px; }
+.set-nav a { padding: 8px 12px; border-radius: var(--radius); color: var(--muted); text-decoration: none; font-size: .9rem; }
+.set-nav a:hover { background: var(--panel-2); color: var(--text); }
+.set-nav a[aria-current] { background: var(--panel-2); color: var(--text); font-weight: 600; box-shadow: inset 3px 0 var(--accent); }
+.set-card { padding: 4px 18px 8px; margin-bottom: 18px; background: var(--panel); border: 1px solid var(--border); border-radius: 12px; scroll-margin-top: 8px; }
+.set-card h2 { margin: 12px 0 4px; font-size: 1.02rem; outline: none; }
+.set-lede { margin: 0 0 6px; font-size: .84rem; }
+.set-row { display: flex; align-items: center; justify-content: space-between; gap: 12px 24px; padding: 13px 0; border-top: 1px solid var(--border); }
+.set-card h2 + .set-row { border-top: 0; }
+.set-what { flex: 1 1 240px; min-width: 0; display: flex; flex-direction: column; gap: 3px; }
+.set-name { font-weight: 600; font-size: .92rem; }
+.set-what .muted { font-size: .82rem; line-height: 1.45; }
+.set-control { flex: 0 1 auto; display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; }
+.set-control:empty { display: none; }
+.set-row input:not([type]), .set-row textarea, .set-control select {
+  padding: 8px 10px; background: var(--bg); color: var(--text); border: 1px solid var(--border); border-radius: var(--radius); font: inherit; font-size: .9rem;
+}
+.set-tall { flex-direction: column; align-items: stretch; }
+.set-tall .set-what { flex: none; }
+.set-row textarea { width: 100%; font-family: monospace; font-size: .85rem; resize: vertical; }
+.set-actions { padding-bottom: 8px; align-items: center; }
+.set-actions #set-status { margin-right: auto; font-size: .82rem; }
+.swatches { display: inline-flex; gap: 6px; }
+.preset { width: 26px; height: 26px; padding: 0; border-radius: 50%; border: 2px solid var(--panel); outline: 1px solid var(--border); cursor: pointer; transition: transform .12s ease; }
+.preset:hover { transform: scale(1.12); }
+.preset[aria-pressed="true"], .preset:focus-visible { outline: 2px solid var(--text); }
+.switch { position: relative; display: inline-flex; }
+.switch input { position: absolute; inset: 0; width: 100% !important; height: 100% !important; margin: 0; opacity: 0; cursor: pointer; }
+.switch span { width: 44px; height: 26px; border-radius: 999px; background: var(--border); transition: background-color .15s ease; }
+.switch span::after { content: ''; display: block; width: 20px; height: 20px; margin: 3px; border-radius: 50%; background: #fff; transition: transform .15s ease; }
+.switch input:checked + span { background: var(--accent); }
+.switch input:checked + span::after { transform: translateX(18px); }
+.switch input:focus-visible + span { outline: 2px solid var(--text); outline-offset: 2px; }
+@media (max-width: 1000px) {
+  .settings { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .set-nav { flex-direction: row; overflow-x: auto; scrollbar-width: none; z-index: 5; margin: 0 -4px; padding: 6px 4px; background: var(--bg); }
+  .set-nav a { flex: none; }
+  .set-nav a[aria-current] { box-shadow: inset 0 -3px var(--accent); }
+  .set-card { scroll-margin-top: 58px; }
+}
+@media (max-width: 760px) {
+  .set-row { flex-direction: column; align-items: stretch; }
+  .set-row:has(.switch) { flex-direction: row; align-items: center; }
+  .set-what { flex: 0 1 auto; }
+  .set-control { justify-content: flex-start; }
+  .set-control .seg { display: flex; width: 100%; }
+  .set-control .seg-btn { flex: 1; padding-left: 6px; padding-right: 6px; justify-content: center; }
+  .set-control input:not([type]) { width: 100% !important; }
+  .set-actions { flex-wrap: wrap; }
+  .set-actions #set-status { flex-basis: 100%; }
+}

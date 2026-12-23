@@ -16,15 +16,18 @@ import { applyRoute, renderContent, select } from './router.js';
 import { loadCapabilities, loadWhoami } from './session.js';
 import { state } from './state.js';
 import { focusTreeFilter, nextTreeView, renderTree, setTreeView, treeRow, treeView, vmRow } from './tree.js';
+import { initDialogs } from './ui/dialogs.js';
 import { $, esc, toast } from './ui/dom.js';
 import { attachContextMenu } from './ui/menu.js';
 import { initInteractionTracking, onSettled } from './ui/interaction.js';
+import { applyPrefs } from './ui/prefs.js';
 import { onRouteChange } from './ui/route.js';
 import { cycleThemeMode, initThemePreferences, themeMode } from './ui/theme.js';
 import { onPageVisible, pageHidden } from './ui/visibility.js';
 import { initWorkspace, resetWorkspaceLayout, toggleTree } from './ui/workspace.js';
 
 initThemePreferences();
+applyPrefs();
 
 // openVM selects a VM and, optionally, one of its tabs. "console" means the
 // best console the VM has: VNC when it has one, the serial terminal if not.
@@ -54,6 +57,7 @@ async function openPool(path) {
 // ── Boot ──────────────────────────────────────────────────────────
 
 initWorkspace();
+initDialogs();
 initInteractionTracking();
 // The poll skips a render while the operator is mid-gesture; this is what runs
 // it once they let go, so a change that landed during a drag is not held until
@@ -63,7 +67,9 @@ onSettled(() => {
   refresh();
 });
 $('#btn-menu').innerHTML = icon('menu');
-$('#btn-create').innerHTML = `${icon('plus')} Create VM`;
+$('#btn-create').innerHTML = `${icon('plus')}<span><span class="btn-long">Create </span>VM</span>`;
+$('#btn-create-ct').innerHTML = '<span><span class="btn-long">Create </span>CT</span>';
+for (const [id, name] of [['#btn-create', 'Create VM'], ['#btn-create-ct', 'Create CT']]) $(id).setAttribute('aria-label', name);
 $('#btn-palette').innerHTML = `${icon('search')}<span class="btn-label">Search</span>`;
 $('#btn-palette').onclick = () => openPalette();
 

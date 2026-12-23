@@ -8,6 +8,7 @@ import { capabilityLayout, capabilityWidgets } from '../ui/capabilities.js';
 import { $, esc } from '../ui/dom.js';
 import { bindCTTable, ctTable } from './ct.js';
 import { chartWidget, topVMsWidget } from './datacenter.js';
+import { commonWidgets } from './widgets.js';
 import { bindVMTable, vmTable } from './vm-table.js';
 
 // The node page shares one saved layout across nodes; the widgets are built
@@ -23,8 +24,9 @@ const NODE_LAYOUT = [
 function nodeWidgets(name) {
   const hist = `/api/nodes/${encodeURIComponent(name)}/metrics/history`;
   return {
+    ...commonWidgets(),
     info: {
-      title: 'Node', w: 4, h: 3,
+      title: 'Node', about: 'The state and version of this node.', w: 4, h: 3,
       render(body) {
         const n = state.nodes.find((x) => x.name === name);
         body.innerHTML = `<dl class="kv">

@@ -73,6 +73,18 @@ describe('openTTY', () => {
     };
   });
 
+  test('the key bar sends keys, and its Ctrl holds for one typed character', () => {
+    const tty = openTTY(screen, { namespace: 'ns', name: 'vm1' });
+    const sent = () => sockets[0].sent.splice(0).map((d) => new TextDecoder().decode(d));
+    let mods = { ctrl: true };
+    tty.onType(() => { const m = mods; mods = {}; return m; });
+    tty.pressKey('up', {});
+    terms[0].dataFn('c');
+    terms[0].dataFn('c');
+    assert.deepEqual(sent(), ['\x1b[A', '\x03', 'c']);
+    tty.close();
+  });
+
   test('connects the VM serial socket and types into it', () => {
     openTTY(screen, { namespace: 'ns', name: 'vm1', context: 'lab' });
     assert.equal(sockets[0].url, 'ws://corral.test/api/tty/ns/vm1?context=lab');

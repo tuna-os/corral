@@ -78,6 +78,7 @@ function guestTile(vm) {
   };
   attachContextMenu(li, () => vmRowMenu(vm));
   makeDraggable(li, vm);
+  li.dataset.open = `vm:${vmKey(vm)}`;
   // The guest object is in the signature, not only its name: the handlers
   // above close over it, so a reused tile must not hold an older one.
   return keyed(li, `vm:${vmKey(vm)}`, [vm]);

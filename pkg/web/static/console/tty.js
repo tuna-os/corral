@@ -5,6 +5,7 @@
 
 import { wsURL } from '../api.js';
 import { confirmAction } from '../ui/ask.js';
+import { terminalKey, terminalText } from './keys.js';
 
 const isMac = () => /Mac|iPhone|iPad/.test(navigator.platform);
 
@@ -76,14 +77,17 @@ export function openTTY(screen, vm, { onClose } = {}) {
     term.write('\r\n\x1b[33m[disconnected]\x1b[0m\r\n');
     onClose?.();
   };
-  term.onData((d) => {
-    if (ws.readyState === WebSocket.OPEN) ws.send(enc.encode(d));
-  });
+  const send = (d) => { if (ws.readyState === WebSocket.OPEN) ws.send(enc.encode(d)); };
+  // The key bar holds a modifier for the next key, wherever that is typed.
+  let takeMods = () => ({});
+  term.onData((d) => send(terminalText(d, takeMods())));
   term.focus();
 
   return {
     focus: () => term.focus(),
     blur: () => term.blur(),
+    pressKey(name, mods) { send(terminalKey(name, mods, { application: !!term.modes?.applicationCursorKeysMode })); },
+    onType(fn) { takeMods = fn; },
     close() {
       closed = true;
       resize.disconnect();

@@ -110,6 +110,9 @@ function encode(route) {
   return params.toString().replace(/%2F/g, '/').replace(/%3A/g, ':');
 }
 
+/** The address of one screen, for a link or a new tab. */
+export const hrefFor = (route) => `${location.pathname}#${encodePlace(route)}`;
+
 // Write the address, but only when it actually changed.
 //
 // Every render calls this, including the ones the 5-second poll causes, so a

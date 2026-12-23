@@ -104,6 +104,13 @@ export function mountGrid(host, options) {
         </select>
       </label>
       <span class="grid-result-count muted" aria-live="polite"></span>
+      <div class="grid-phone">
+        <input type="search" class="grid-find" placeholder="Filter ${columns[0].label}" aria-label="Filter ${columns[0].label}">
+        <select class="grid-sort-select" aria-label="Sort by">
+          <option value="">Sort by…</option>
+          ${columns.filter((c) => !c.plain).flatMap((c) => [`<option value="${c.id}:asc">${c.label} ▲</option>`, `<option value="${c.id}:desc">${c.label} ▼</option>`]).join('')}
+        </select>
+      </div>
     </div><div class="grid-scroll"><table><colgroup></colgroup><thead></thead><tbody></tbody></table></div>`;
 
   const scroll = host.querySelector('.grid-scroll');
@@ -253,6 +260,10 @@ export function mountGrid(host, options) {
     if (densitySel && densitySel.value !== state.density) densitySel.value = state.density;
     const result = filteredRows();
     host.querySelector('.grid-result-count').textContent = `${result.length} of ${rows.length}`;
+    // The phone's controls show the same filter and sort as the headers do.
+    const find = host.querySelector('.grid-find');
+    if (document.activeElement !== find) find.value = state.filters[columns[0].id] || '';
+    host.querySelector('.grid-sort-select').value = state.sort[0] ? `${state.sort[0].id}:${state.sort[0].dir}` : '';
     colgroup.replaceChildren();
     const selectCol = document.createElement('col'); selectCol.style.width = '38px'; colgroup.appendChild(selectCol);
     cols.forEach((col) => { const el = document.createElement('col'); el.style.width = `${state.widths[col.id] || col.width || 140}px`; colgroup.appendChild(el); });
@@ -300,6 +311,7 @@ export function mountGrid(host, options) {
     // object, and a reused node must not keep pointing at an older one.
     const desired = [];
     const virtual = result.length > 500;
+    host.classList.toggle('grid-virtual', virtual);
     const rowHeight = rowHeightFor(state.density);
     const count = virtual ? Math.ceil(scroll.clientHeight / rowHeight) + 8 : result.length;
     const shown = virtual ? result.slice(viewportStart, viewportStart + count) : result;
@@ -341,7 +353,12 @@ export function mountGrid(host, options) {
       };
       const checkCell = document.createElement('td'); checkCell.className = 'check'; const check = document.createElement('input'); check.type = 'checkbox'; check.className = options.checkClass || 'grid-check'; check.checked = selected.has(rowKey(row)); check.setAttribute('aria-label', `Select ${rowKey(row)}`); check.onchange = () => { check.checked ? selected.add(rowKey(row)) : selected.delete(rowKey(row)); onSelectionChange?.(selected); syncSelection(); }; checkCell.appendChild(check); tr.appendChild(checkCell);
       options.decorateRow?.(tr, row);
-      cols.forEach((col) => { const td = document.createElement('td'); const rendered = col.render?.(row); if (rendered instanceof Node) td.appendChild(rendered); else td.textContent = rendered ?? valueFor(row, col) ?? ''; tr.appendChild(td); });
+      cols.forEach((col) => { const td = document.createElement('td'); const rendered = col.render?.(row); if (rendered instanceof Node) td.appendChild(rendered); else td.textContent = rendered ?? valueFor(row, col) ?? ''; tr.appendChild(td);
+        // On a phone the row is a card, where a value has no header above it.
+        td.dataset.col = col.id;
+        if (!col.plain && !['name', 'status'].includes(col.id)) td.dataset.label = col.label;
+        td.classList.toggle('blank', !col.plain && ['', '—'].includes(td.textContent.trim()));
+      });
       desired.push(keyed(tr, `row:${rowKey(row)}`, [row, cols.map((c) => c.id), selected.has(rowKey(row))]));
     });
     if (virtual && viewportStart + shown.length < result.length) { const spacer = document.createElement('tr'); spacer.className = 'grid-spacer'; spacer.style.height = `${(result.length - viewportStart - shown.length) * rowHeight}px`; desired.push(keyed(spacer, 'spacer:bottom', spacer.style.height)); }
@@ -378,6 +395,13 @@ export function mountGrid(host, options) {
     target.focus();
     target.scrollIntoView({ block: 'nearest' });
   }
+
+  host.querySelector('.grid-find').oninput = (event) => { state.filters[columns[0].id] = event.target.value; viewportStart = 0; persist(); render(); };
+  host.querySelector('.grid-sort-select').onchange = (event) => {
+    const [sortID, dir] = event.target.value.split(':');
+    state.sort = sortID ? [{ id: sortID, dir }] : [];
+    persist(); render();
+  };
 
   host.querySelector('.grid-density-select').onchange = (event) => {
     state.density = event.target.value;

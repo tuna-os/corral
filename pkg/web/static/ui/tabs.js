@@ -22,11 +22,27 @@ export function tabForKey(key, at, count) {
   }
 }
 
+// A strip that is too narrow for its tabs scrolls. A render makes a new one, so
+// the tab that is open is brought back into view, and the edges say where more
+// tabs are.
+function keepInView(strip) {
+  const at = strip.querySelector('[aria-selected="true"]');
+  if (at) strip.scrollLeft = at.offsetLeft - strip.offsetLeft - (strip.clientWidth - at.offsetWidth) / 2;
+  const edges = () => {
+    strip.classList.toggle('more-left', strip.scrollLeft > 4);
+    strip.classList.toggle('more-right', strip.scrollLeft + strip.clientWidth < strip.scrollWidth - 4);
+  };
+  strip.onscroll = edges;
+  edges();
+}
+
 /** Call onPick(id) for a click or a key. onPick may rebuild the whole strip. */
 export function bindTabs(root, attr, onPick) {
   const sel = `[data-${attr}]`;
   const tabs = [...root.querySelectorAll(sel)];
   const idOf = (el) => el.getAttribute(`data-${attr}`);
+  const strip = tabs[0]?.closest('.tabs');
+  if (strip) keepInView(strip);
   tabs.forEach((tab, at) => {
     tab.onclick = () => onPick(idOf(tab));
     tab.onkeydown = (e) => {

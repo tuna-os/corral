@@ -601,7 +601,7 @@ Run `corral web`, then open the Proxmox-style web UI on port 8006 of `localhost`
 - **Datacenter Tree**: Navigate through all VMs, CTs, and Incus instances across local and cluster nodes.
 - **Live CPU & Memory Sparklines**: Real-time load graphs for each VM.
 - **Tag Filters**: Filter instances by custom tags (`prod`, `dev`, `desktop`).
-- **Mobile Responsive**: Manage your VM fleet from your mobile browser.
+- **Phones and tablets**: The layout, the dialogs and the console controls change to fit a small screen and a finger.
 - **Theme & Brand**: Customize accent colours and the header brand, and inject custom CSS. Use CLI flags, a config file, or the built-in Settings page.
 
 ![Mobile Dashboard](screenshots/dashboard-mobile.png)
@@ -619,20 +619,40 @@ keys `g` then `t` open the topology from anywhere.
 #### Several dashboards
 
 A Datacenter or node screen can hold more than one dashboard. Use the picker
-above the widgets to switch, and New to add one. Each dashboard keeps its own
+above the widgets to switch, and the `⋯` menu beside it to add one. Each dashboard keeps its own
 arrangement and its own density. So you can keep one screen for capacity and
 another for a failure you need to chase.
 
-Rename changes the name of the current dashboard. Delete removes it and its
-arrangement; the widgets stay available under Add widget. A screen always
-keeps at least one dashboard, so the last one does not delete.
+The `⋯` button beside the picker also has Duplicate, Rename and Delete. Delete
+removes the dashboard and its arrangement. A screen always keeps at least one
+dashboard, so the last one does not delete.
 
 Dashboards live in your own browser, like the rest of the layout. corral
-shares them with nobody.
+shares them with nobody. To give one to somebody else, use Export to a file,
+and let them use Import from a file.
+
+#### Build a dashboard
+
+1. Open the `⋯` menu above the widgets and choose New dashboard.
+2. Choose what to start from: the usual widgets, a template for capacity or
+   for trouble, a copy, or nothing.
+3. Choose Add widget. Some widgets ask what to show. For example, a guest list
+   can show only the stopped guests with one tag. You can add such a widget
+   more than once.
+4. Drag a title bar to move a widget, and its corner to resize it. The keyboard
+   does the same: focus a title bar and use the arrow keys, with `Shift` to
+   resize. The `⋯` menu of a widget changes its settings and its title.
+5. Choose Done. Undo changes puts the dashboard back as it was before Edit.
+
+To change a dashboard later, choose Edit. Outside Edit nothing moves, so a drag
+or a scroll cannot spoil the arrangement.
+
+A tablet shows the widgets in two columns and a phone in one. That does not
+change the arrangement for a larger screen.
 
 #### Dashboard density
 
-The Density control above a dashboard sets how much room each widget takes:
+In Edit, the Density control sets how much room each widget takes:
 Compact, Cosy or Roomy. Compact fits more on one screen. Each dashboard keeps
 its own choice, and Reset layout puts it back with the arrangement.
 
@@ -677,6 +697,9 @@ With the mouse, double-click a guest to open its console. `Ctrl`-click or
 `Shift`-click selects several guests, and a right-click on one of them opens a
 menu for all of them.
 
+The middle button opens a guest in a new tab. If you drag one guest of a
+selection onto a node or a pool, all of the selection goes there.
+
 A console gets every key, except these three:
 
 | Key | Action |
@@ -685,8 +708,34 @@ A console gets every key, except these three:
 | `Ctrl+Alt+Enter` | Enter or leave full screen (`Control+Command+F` on macOS) |
 | `Ctrl+Alt+End` | Send `Ctrl+Alt+Del` |
 
+Settings can change the first of them.
+
 In a terminal, `Ctrl+Shift+C` copies and `Ctrl+Shift+V` pastes. The
 [gesture rules](client-gestures.md) have the full list.
+
+#### A console on a phone or a tablet
+
+| Fingers | On a tablet (Direct) | On a phone (Trackpad) |
+|---|---|---|
+| Tap | Click there | Click at the cursor |
+| Tap with two, or three | Right click, or middle click | The same |
+| Drag | Drag with the left button | Move the cursor |
+| Drag with two | Scroll | Scroll |
+| Hold | Right click | Hold the left button, to drag |
+| Pinch | Zoom | Zoom |
+| Drag with three | Move the zoomed view | The same |
+
+The bar below the console switches between the two modes. It also has the
+on-screen keyboard, the keys that a touch keyboard lacks, and a button for each
+gesture that needs more than one finger. `Ctrl`, `Alt`, `Shift` and `Super`
+stay down for the next key.
+
+#### Move and resize a dialog
+
+Drag a dialog by its title to see what is behind it. Drag its corner to resize
+it, or focus the corner and use the arrow keys. Corral remembers the size.
+
+#### Find things faster
 
 You can also narrow the palette by a field. Type `node=corral-1` to see only
 the guests on that node, or `status=stopped` to see the stopped ones. The
@@ -725,10 +774,14 @@ web:
 ```
 
 **Settings page** (web UI → Settings in the sidebar):
-- Colour picker with preset swatches (Orange, Blue, Green, Purple, Red, Amber)
+- Appearance: colour scheme, accent colour, text size, table density and animations
+- Consoles: the keys that let go of the keyboard, the screen size, the touch mode and the key bar
+- Workspace: reset the layout, and export or import all settings of this browser
+
+These stay in your browser and apply at once. Server branding is for everyone:
 - Brand title, emoji, and subtitle fields with live header preview
 - Custom CSS textarea that injects styles immediately as you type
-- Save button persists to `config.yaml`
+- Save button persists it, with the accent colour, to `config.yaml`
 
 Precedence: CLI flags > config.yaml > built-in defaults (🤠 Corral, orange
 accent).

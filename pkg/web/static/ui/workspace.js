@@ -25,19 +25,22 @@ const splitters = [];
  * to undo the customisation, so this is the same "Reset layout" the dashboard
  * widgets already offer, for the workspace itself.
  */
-export function resetWorkspaceLayout() {
+export function resetWorkspaceLayout({ quiet = false } = {}) {
   for (const sp of splitters) sp.reset();
   if (treeCollapse) treeCollapse.toggle(false); // a hidden pane is the thing hardest to get back
   // The dock is an Alpine island and owns its own open state, so it is asked
   // rather than reached into.
   document.dispatchEvent(new CustomEvent('corral:reset-layout'));
-  toast('Workspace layout reset');
+  if (!quiet) toast('Workspace layout reset');
 }
 
 /** Collapse or restore the sidebar. Exported for the header button. */
 export function toggleTree(force) {
   return treeCollapse ? treeCollapse.toggle(force) : false;
 }
+
+/** Is the sidebar a drawer here? On phones, and on a tablet held upright. */
+const drawer = () => window.matchMedia('(max-width: 900px)').matches;
 
 /** Close the mobile drawer, after a pick in it. */
 export function closeDrawer() { $('#tree').classList.remove('open'); }
@@ -88,7 +91,16 @@ export function initWorkspace() {
   // The header's menu button: the drawer on a narrow screen, collapse on a
   // wide one.
   $('#btn-menu').onclick = () => {
-    if (window.innerWidth <= 760) $('#tree').classList.toggle('open');
+    if (drawer()) $('#tree').classList.toggle('open');
     else toggleTree();
   };
+  // The drawer lies over the page, so a tap beside it or Escape puts it away.
+  document.addEventListener('pointerdown', (e) => {
+    if (drawer() && tree.classList.contains('open') && !e.target.closest('#tree, #btn-menu, .context-menu, dialog')) closeDrawer();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape' || !drawer() || !tree.classList.contains('open') || document.querySelector('dialog[open], .context-menu')) return;
+    closeDrawer();
+    $('#btn-menu').focus();
+  });
 }

@@ -581,6 +581,17 @@ check(
   await item('capacity').waitFor({ timeout: 30000 }).catch(() => {});
   check(await page.locator('#dc-dash .grid-stack-item').count() >= 6, 'dashboard-layout: Datacenter opens with a widget grid');
 
+  // Until somebody presses Edit, a drag moves nothing.
+  const still = await node('capacity');
+  const calm = await item('capacity').locator('.widget-head').boundingBox();
+  await page.mouse.move(calm.x + 30, calm.y + 10);
+  await page.mouse.down();
+  await page.mouse.move(calm.x + 430, calm.y + 10, { steps: 8 });
+  await page.mouse.up();
+  check((await node('capacity')).x === still.x && await page.locator('#dc-dash .widget-menu-btn').count() === 0,
+    'dashboard-layout: outside Edit, dragging a title bar moves nothing');
+  await page.click('#dc-dash .dash-edit');
+
   const gridBox = await page.locator('#dc-dash .grid-stack').boundingBox();
   const colW = gridBox ? gridBox.width / 12 : 100;
 
@@ -1605,8 +1616,10 @@ check(
   await page.waitForTimeout(1200);
 
   // Arrange something so there is a saved layout worth protecting.
+  await page.click('#dc-dash .dash-edit');
   await page.locator('#content .widget-head').first().focus();
   for (let i = 0; i < 3; i++) await page.keyboard.press('ArrowRight');
+  await page.click('#dc-dash .dash-done');
   await page.waitForTimeout(900);
   const KEY = 'corral.dashboard.datacenter';
   const savedWide = await page.evaluate((k) => localStorage.getItem(k), KEY);
@@ -1661,14 +1674,14 @@ check(
   const darkCtx = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: 'dark' });
   const darkPage = await darkCtx.newPage();
   await darkPage.goto(BASE);
-  await darkPage.waitForSelector('#tree [data-vm-key]', { timeout: 30000 });
+  await darkPage.waitForSelector('#tree [data-vm-key]', { state: 'attached', timeout: 30000 });
   const darkBg = await bgOf(darkPage);
   const darkAccent = await accentOf(darkPage);
 
   const lightCtx = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: 'light' });
   const lightPage = await lightCtx.newPage();
   await lightPage.goto(BASE);
-  await lightPage.waitForSelector('#tree [data-vm-key]', { timeout: 30000 });
+  await lightPage.waitForSelector('#tree [data-vm-key]', { state: 'attached', timeout: 30000 });
   const lightBg = await bgOf(lightPage);
   const lightAccent = await accentOf(lightPage);
 
@@ -1695,7 +1708,7 @@ check(
   await lightPage.waitForTimeout(600);
   check(await bgOf(lightPage) === darkBg, 'colour-scheme: Dark overrides a light desktop');
   await lightPage.reload();
-  await lightPage.waitForSelector('#tree [data-vm-key]', { timeout: 30000 });
+  await lightPage.waitForSelector('#tree [data-vm-key]', { state: 'attached', timeout: 30000 });
   check(await bgOf(lightPage) === darkBg, 'colour-scheme: the choice survives a reload');
 
   // Back to following the system, which is the default state.
@@ -1717,7 +1730,7 @@ check(
 {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.goto(BASE);
-  await page.waitForSelector('#tree [data-vm-key]', { timeout: 30000 });
+  await page.waitForSelector('#tree [data-vm-key]', { state: 'attached', timeout: 30000 });
   await page.waitForTimeout(600);
 
   // Bypass blocks: the first stop must skip the fleet, not start it.
@@ -1766,7 +1779,7 @@ check(
   const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, reducedMotion: 'reduce' });
   const pg = await ctx.newPage();
   await pg.goto(BASE);
-  await pg.waitForSelector('#tree [data-vm-key]', { timeout: 30000 });
+  await pg.waitForSelector('#tree [data-vm-key]', { state: 'attached', timeout: 30000 });
   const durations = await pg.evaluate(() => [...document.querySelectorAll('.skip-link, #tree')]
     .map((el) => getComputedStyle(el).transitionDuration));
   check(
@@ -1784,7 +1797,7 @@ check(
 {
   await page.setViewportSize({ width: 420, height: 820 });
   await page.goto(BASE);
-  await page.waitForSelector('#tree [data-vm-key]', { timeout: 30000 });
+  await page.waitForSelector('#tree [data-vm-key]', { state: 'attached', timeout: 30000 });
   await page.click('#btn-menu');
   await page.waitForTimeout(400);
   await page.locator('#tree [data-vm-key]').first().click();
@@ -2325,6 +2338,7 @@ check(
   await page.waitForSelector('#dc-dash .grid-stack-item', { timeout: 30000 });
   await page.waitForTimeout(800);
 
+  await page.click('#dc-dash .dash-edit');
   check(
     await page.locator('#dc-dash .dash-density-select').count() === 1,
     'dash-density: the dashboard offers a density control',
@@ -2354,7 +2368,7 @@ check(
 
   // The choice is kept, per dashboard, like the layout beside it.
   await page.reload();
-  await page.waitForSelector('#dc-dash .dash-density-select', { timeout: 30000 });
+  await page.click('#dc-dash .dash-edit', { timeout: 30000 });
   await page.waitForTimeout(900);
   check(
     await page.inputValue('#dc-dash .dash-density-select') === 'roomy',
@@ -2712,13 +2726,21 @@ check(
   );
   const first = await page.locator('#dc-dash .dash-select option').count();
   check(first >= 1, `named-dashboards: it starts with one (${first})`);
+  // Everything about the dashboards themselves is behind one button.
+  const manage = async (label) => {
+    await page.click('#dc-dash .dash-menu');
+    const it = page.locator('.context-menu .menu-item', { hasText: label });
+    await it.waitFor({ timeout: 3000 });
+    return it;
+  };
   check(
-    await page.locator('#dc-dash .dash-delete').isDisabled(),
+    await (await manage('Delete…')).isDisabled(),
     'named-dashboards: the only dashboard will not delete',
   );
+  await page.keyboard.press('Escape');
 
   // Create one.
-  await page.click('#dc-dash .dash-new');
+  await (await manage('New dashboard…')).click();
   await page.fill('dialog.ask-dialog[open] [name="name"]', 'Capacity');
   await page.keyboard.press('Enter');
   await page.waitForTimeout(1200);
@@ -2731,9 +2753,10 @@ check(
     'named-dashboards: and the page switches to it',
   );
   check(
-    !(await page.locator('#dc-dash .dash-delete').isDisabled()),
+    !(await (await manage('Delete…')).isDisabled()),
     'named-dashboards: with two, delete becomes available',
   );
+  await page.keyboard.press('Escape');
 
   // The point of the feature: this dashboard's density is its own.
   await page.selectOption('#dc-dash .dash-density-select', 'compact');
@@ -2776,7 +2799,7 @@ check(
   // Clean up: delete the one this check made, so the next run starts level.
   await page.selectOption('#dc-dash .dash-select', { label: 'Capacity' });
   await page.waitForTimeout(900);
-  await page.click('#dc-dash .dash-delete');
+  await (await manage('Delete…')).click();
   await page.click('dialog.ask-dialog[open] .ask-go');
   await page.waitForTimeout(1200);
   check(
@@ -3198,9 +3221,11 @@ check(
   const widgetId = 'plugin:demo-ui/spend';
   check(await page.locator(`#dc-dash .grid-stack-item[gs-id="${widgetId}"]`).count() === 0,
     'plugin-ui: installing a plugin does not put its widget on the dashboard');
-  const offered = await page.locator('#dc-dash .dash-add select option').allTextContents();
+  await page.click('#dc-dash .dash-edit');
+  await page.click('#dc-dash .dash-add');
+  const offered = await page.locator('.widget-gallery .gallery-card strong').allTextContents();
   check(offered.includes('Cloud spend'), `plugin-ui: the widget waits in Add widget (${offered.join(', ')})`);
-  await page.selectOption('#dc-dash .dash-add select', widgetId);
+  await page.click(`.widget-gallery [data-add="${widgetId}"]`);
   const widget = page.locator(`#dc-dash .grid-stack-item[gs-id="${widgetId}"]`);
   await widget.locator('.pdoc-rows').waitFor({ timeout: 10000 });
   const text = await widget.locator('.widget-body').textContent();
@@ -3449,6 +3474,301 @@ check(await page.locator('body.read-only').count() === 0, 'read-only gate: the s
   check(await dp.locator('#task-detail[open]').count() === 0, 'dock-tasks: Escape closes the task record');
   check(errs.length === 0, `dock-tasks: no errors (${errs.join('; ').slice(0, 120)})`);
   await dp.close();
+}
+
+// ── touch-console ─────────────────────────────────────────────────
+// T1 to T11 and Z3 of docs/client-gestures.md: real touch events on a phone and
+// a tablet, and what reaches the guest, read from the VNC messages.
+{
+  const spy = () => {
+    window.rfb = [];
+    const send = WebSocket.prototype.send;
+    WebSocket.prototype.send = function (data) {
+      if (this.url.includes('/api/vnc') && typeof data !== 'string') {
+        const u = new Uint8Array(data.buffer || data, data.byteOffset || 0, data.byteLength);
+        for (let i = 0; i < u.length;) {
+          if (u[i] === 5 && u.length - i >= 6) { window.rfb.push(`mouse ${u[i + 1]}`); i += 6; }
+          else if (u[i] === 4 && u.length - i >= 8) { window.rfb.push(`${u[i + 1] ? 'down' : 'up'} ${((u[i + 6] << 8) | u[i + 7]).toString(16)}`); i += 8; }
+          else break;
+        }
+      }
+      return send.call(this, data);
+    };
+  };
+  for (const [name, size] of [['phone', { width: 390, height: 844 }], ['tablet', { width: 820, height: 1180 }]]) {
+    const ctx = await browser.newContext({ viewport: size, screen: size, hasTouch: true, isMobile: true });
+    await ctx.addInitScript(spy);
+    const p = await ctx.newPage();
+    p.on('pageerror', (e) => pageErrors.push(e.message));
+    await p.goto(BASE);
+    await p.waitForSelector('#tree [data-guest="web-prod"]', { state: 'attached', timeout: 30000 });
+    await p.click('#btn-menu');
+    await p.locator('#tree [data-guest="web-prod"]').click();
+    await p.click('[data-tab="console"]');
+    await p.waitForSelector('#vnc-screen[data-connected="true"] canvas', { timeout: 15000 });
+    const cdp = await ctx.newCDPSession(p);
+    const touch = (type, pts = []) => cdp.send('Input.dispatchTouchEvent', { type, touchPoints: pts.map(([x, y], id) => ({ x, y, id })) });
+    const box = await p.locator('#vnc-screen').boundingBox();
+    const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+    const sent = async () => { await p.waitForTimeout(250); return p.evaluate(() => window.rfb.splice(0)); };
+    const pressed = (list) => [...new Set(list.filter((m) => m.startsWith('mouse') && m !== 'mouse 0'))].join();
+    const tap = async (...pts) => { await touch('touchStart', pts); await touch('touchEnd'); return pressed(await sent()); };
+    const drag = async (pts, to) => {
+      await touch('touchStart', pts);
+      for (let i = 1; i <= 8; i++) { await touch('touchMove', pts.map(([a, b], n) => [a + (to[n][0] * i) / 8, b + (to[n][1] * i) / 8])); await p.waitForTimeout(16); }
+      await touch('touchEnd');
+      return sent();
+    };
+    await sent();
+    const mode = await p.locator('[data-kb="mode"]').textContent();
+    check(mode === (name === 'phone' ? 'Trackpad' : 'Direct'), `touch-console: a ${name} starts in ${mode} mode (T9)`);
+    const taps = [await tap([x, y]), await tap([x, y], [x + 50, y]), await tap([x - 50, y], [x, y], [x + 50, y])];
+    check(taps.join() === 'mouse 1,mouse 4,mouse 2', `touch-console: ${name}: one, two and three fingers tap left, right and middle (T1 to T3: ${taps.join()})`);
+    const moved = await drag([[x, y]], [[40, 30]]);
+    check(moved.length > 1 && pressed(moved) === (name === 'phone' ? '' : 'mouse 1'), `touch-console: ${name}: a drag ${name === 'phone' ? 'moves the cursor' : 'holds the left button'} (T4)`);
+    const scrolled = await drag([[x - 20, y], [x + 20, y]], [[0, -90], [0, -90]]);
+    check(pressed(scrolled) === 'mouse 16', `touch-console: ${name}: two fingers scroll (T5: ${pressed(scrolled)})`);
+    const pinched = await drag([[x - 20, y], [x + 20, y]], [[-50, 0], [50, 0]]);
+    const zoom = parseInt(await p.locator('[data-kb="fit"]').textContent(), 10);
+    check(zoom > 150 && !pressed(pinched), `touch-console: ${name}: a pinch zooms the view and the guest hears nothing (T7, Z3: ${zoom}%)`);
+    const at = () => p.locator('.vnc-port').evaluate((el) => el.scrollLeft);
+    const from = await at();
+    await drag([[x - 30, y], [x, y], [x + 30, y]], [[-60, 0], [-60, 0], [-60, 0]]);
+    check(await at() > from + 30, `touch-console: ${name}: three fingers move the zoomed view (T8)`);
+    await p.screenshot({ path: `${SHOTS}/touch-console-${name}.png` });
+    await p.click('[data-kb="fit"]');
+    await sent();
+    await p.click('[data-mod="ctrl"]');
+    await p.click('[data-key="right"]');
+    check((await sent()).join() === 'down ffe3,down ff53,up ff53,up ffe3', `touch-console: ${name}: the bar holds Ctrl for one key (T11)`);
+    await p.click('[data-kb="type"]');
+    await p.keyboard.type('ls');
+    await p.keyboard.press('Backspace');
+    check((await sent()).filter((k) => k.startsWith('down')).join() === 'down 6c,down 73,down ff08', `touch-console: ${name}: the on-screen keyboard types in the guest (T10)`);
+    await p.click('[data-kb="right"]');
+    check(await tap([x, y]) === 'mouse 4' && await tap([x, y]) === 'mouse 1', `touch-console: ${name}: one finger can right-click, once (A3)`);
+    await ctx.close();
+  }
+
+  // A trackpad pinch arrives as a wheel with Ctrl that nobody holds.
+  const p = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  await p.addInitScript(spy);
+  await p.goto(BASE);
+  await p.locator('#tree [data-guest="web-prod"]').click({ timeout: 30000 });
+  await p.click('[data-tab="console"]');
+  await p.waitForSelector('#vnc-screen[data-connected="true"] canvas', { timeout: 15000 });
+  await p.waitForTimeout(300);
+  const wheel = () => p.locator('#vnc-screen canvas').evaluate((el) => {
+    const b = el.getBoundingClientRect();
+    window.rfb.length = 0;
+    for (let i = 0; i < 4; i++) el.dispatchEvent(new WheelEvent('wheel', { clientX: b.x + 200, clientY: b.y + 150, deltaY: -30, ctrlKey: true, bubbles: true, cancelable: true }));
+    return window.rfb.join();
+  });
+  check(await wheel() === '' && await p.locator('#vnc-zoom').isVisible(), 'touch-console: a trackpad pinch zooms the view and sends nothing (Z3)');
+  await p.click('#vnc-zoom');
+  await p.keyboard.down('Control');
+  check((await wheel()).includes('mouse 8') && !(await p.locator('#vnc-zoom').isVisible()), 'touch-console: Ctrl and the wheel still go to the guest (Z2)');
+  await p.keyboard.up('Control');
+  check(await p.locator('.key-bar').count() === 0, 'touch-console: a mouse gets no key bar');
+  await p.close();
+}
+
+// ── dialogs that move and resize ──────────────────────────────────
+{
+  const p = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  p.on('pageerror', (e) => pageErrors.push(e.message));
+  await p.goto(BASE);
+  await p.waitForSelector('#tree [data-vm-key]', { timeout: 30000 });
+  const dlg = p.locator('#create-dialog');
+  const box = () => dlg.boundingBox();
+  const pull = async (loc, dx, dy) => {
+    const b = await loc.boundingBox();
+    await p.mouse.move(b.x + b.width / 2, b.y + b.height / 2);
+    await p.mouse.down();
+    await p.mouse.move(b.x + b.width / 2 + dx, b.y + b.height / 2 + dy, { steps: 6 });
+    await p.mouse.up();
+  };
+  await p.click('#btn-create');
+  await p.waitForTimeout(400);
+  const first = await box();
+  await pull(dlg.locator('.dialog-grip'), 90, 40);
+  const larger = await box();
+  check(Math.abs(larger.width - first.width - 90) < 3 && Math.abs(larger.x - first.x) < 2,
+    `dialogs: the corner resizes, and the other corner stays (${Math.round(first.width)} → ${Math.round(larger.width)}px)`);
+  await pull(dlg.locator('h2').first(), -120, 30);
+  const moved = await box();
+  check(Math.abs(moved.x - larger.x + 120) < 3 && moved.width === larger.width, 'dialogs: the title moves it');
+  await pull(dlg.locator('h2').first(), -2000, -2000);
+  const edge = await box();
+  check(edge.x >= 0 && edge.y >= 0, 'dialogs: it cannot leave the window');
+  await p.keyboard.press('Escape');
+  await p.reload();
+  await p.waitForSelector('#tree [data-vm-key]', { timeout: 30000 });
+  await p.click('#btn-create');
+  await p.waitForTimeout(400);
+  const again = await box();
+  check(Math.abs(again.width - larger.width) < 2, 'dialogs: the size is there after a reload');
+  await dlg.locator('.dialog-grip').focus();
+  await p.keyboard.press('ArrowLeft');
+  check((await box()).width < again.width, 'dialogs: arrow keys resize it too');
+  await p.keyboard.press('Home');
+  check(Math.abs((await box()).width - first.width) < 2, 'dialogs: Home puts the usual size back');
+  await p.setViewportSize({ width: 390, height: 844 });
+  await p.waitForTimeout(400);
+  const sheet = await box();
+  check(sheet.x === 0 && Math.round(sheet.width) === 390 && Math.round(sheet.y + sheet.height) === 844 && !(await dlg.locator('.dialog-grip').isVisible()),
+    'dialogs: on a phone it is a sheet at the bottom of the screen');
+  await p.close();
+}
+
+// ── dashboard-builder ─────────────────────────────────────────────
+{
+  const p = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  p.on('pageerror', (e) => pageErrors.push(e.message));
+  await p.goto(BASE);
+  await p.waitForSelector('#dc-dash .grid-stack-item', { timeout: 30000 });
+  const menu = async (label) => { await p.click('#dc-dash .dash-menu'); await p.locator('.context-menu .menu-item', { hasText: label }).click(); };
+  const titles = () => p.locator('#dc-dash .widget-title').allTextContents();
+  const add = async (type, fields = {}) => {
+    await p.click('#dc-dash .dash-add');
+    await p.click(`.widget-gallery [data-add="${type}"]`);
+    for (const [k, v] of Object.entries(fields)) {
+      const f = p.locator(`.ask-dialog [name="${k}"]`);
+      if (await f.evaluate((el) => el.tagName) === 'SELECT') await f.selectOption(v); else await f.fill(v);
+    }
+    await p.click('.ask-dialog .ask-go');
+  };
+  await menu('New dashboard…');
+  await p.fill('.ask-dialog [name="name"]', 'On call');
+  await p.selectOption('.ask-dialog [name="from"]', 'empty');
+  await p.click('.ask-dialog .ask-go');
+  check((await titles()).length === 0 && await p.locator('.dash-empty').isVisible(), 'dashboard-builder: a dashboard can start with nothing, and says so');
+  await add('guests', { state: 'running' });
+  await add('guests', { state: 'stopped', title: 'Asleep' });
+  await add('note', { text: 'Call Sam <b>first</b> https://example.com/runbook' });
+  const have = await titles();
+  check(have.join() === 'Running guests,Asleep,Note', `dashboard-builder: one widget can be there twice, each set up on its own (${have.join(', ')})`);
+  const note = p.locator('#dc-dash .grid-stack-item', { hasText: 'Call Sam' });
+  check(await note.locator('b').count() === 0 && await note.locator('a[href="https://example.com/runbook"]').count() === 1, 'dashboard-builder: a note is text, with its links');
+  await p.locator('#dc-dash .grid-stack-item', { hasText: 'Asleep' }).locator('.widget-menu-btn').click();
+  await p.locator('.widget-menu:not([hidden]) [data-wact="settings"]').click();
+  await p.fill('.ask-dialog [name="title"]', 'Off');
+  await p.click('.ask-dialog .ask-go');
+  check((await titles()).includes('Off'), 'dashboard-builder: the settings of a widget can be changed later');
+  await p.screenshot({ path: `${SHOTS}/dashboard-builder.png` });
+  await p.click('#dc-dash .dash-done');
+  await p.reload();
+  await p.waitForSelector('#dc-dash .grid-stack-item', { timeout: 30000 });
+  check((await titles()).join() === 'Running guests,Off,Note' && await p.locator('.dash-edit').isVisible(), 'dashboard-builder: it is all there after a reload');
+
+  const [file] = await Promise.all([p.waitForEvent('download'), menu('Export to a file')]);
+  const path = await file.path();
+  await p.click('#dc-dash .dash-edit');
+  await p.locator('.widget-menu-btn').first().click();
+  await p.locator('.widget-menu:not([hidden]) [data-wact="remove"]').click();
+  check((await titles()).length === 2, 'dashboard-builder: a widget can be removed');
+  await p.click('#dc-dash .dash-undo');
+  check((await titles()).length === 3, 'dashboard-builder: Undo changes brings it back');
+  await p.click('#dc-dash .dash-done');
+  await menu('Import from a file…');
+  await p.setInputFiles('.dash-import', path);
+  await p.waitForFunction(() => document.querySelectorAll('.dash-select option').length === 3, null, { timeout: 5000 }).catch(() => {});
+  check(file.suggestedFilename() === 'corral-on-call.json' && (await titles()).join() === 'Running guests,Off,Note', 'dashboard-builder: a file carries a dashboard to another browser');
+  await p.close();
+}
+
+// ── settings, on this browser ─────────────────────────────────────
+{
+  const p = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  p.on('pageerror', (e) => pageErrors.push(e.message));
+  await p.goto(BASE);
+  await p.click('#tree >> text=Settings', { timeout: 30000 });
+  await p.waitForSelector('.settings', { timeout: 10000 });
+  const rootSize = () => p.evaluate(() => parseFloat(getComputedStyle(document.documentElement).fontSize));
+  const normal = await rootSize();
+  await p.click('[data-pref-textsize="130"]');
+  check(await rootSize() > normal * 1.25, 'settings: text size changes the whole page');
+  await p.click('[data-pref-textsize="100"]');
+  await p.click('[data-pref-motion="reduced"]');
+  check(await p.locator('.btn').first().evaluate((el) => parseFloat(getComputedStyle(el).transitionDuration)) < 0.01, 'settings: animations can be turned off');
+  await p.selectOption('#set-release', 'right-ctrl');
+  await p.fill('#set-css', 'body { --probe: 1 }');
+  check(await p.evaluate(() => getComputedStyle(document.body).getPropertyValue('--probe').trim()) === '1', 'settings: custom CSS shows before it is saved');
+  await p.locator('#tree [data-guest="web-prod"]').click();
+  await p.click('[data-tab="console"]');
+  await p.waitForSelector('#vnc-screen[data-connected="true"] canvas', { timeout: 15000 });
+  await p.locator('#vnc-screen canvas').click();
+  const typing = () => p.locator('.console-stage.typing').count();
+  await p.keyboard.down('ControlLeft'); await p.keyboard.down('AltLeft');
+  await p.keyboard.up('AltLeft'); await p.keyboard.up('ControlLeft');
+  await p.waitForTimeout(200); // a console lets go just after the key event
+  const kept = await typing();
+  await p.keyboard.press('ControlRight');
+  await p.waitForFunction(() => !document.querySelector('.console-stage.typing'), null, { timeout: 5000 }).catch(() => {});
+  check(kept === 1 && await typing() === 0, 'settings: another key can let go of the console (R8)');
+  await p.click('#tree >> text=Settings');
+  await p.click('#set-forget');
+  await p.click('.ask-dialog .ask-go');
+  await p.waitForSelector('.settings', { timeout: 30000 });
+  check(await p.inputValue('#set-release') === 'ctrl-alt', 'settings: Forget everything puts the defaults back');
+  await p.close();
+}
+
+// ── tablets and phones ────────────────────────────────────────────
+{
+  const ctx = await browser.newContext({ viewport: { width: 820, height: 1180 }, hasTouch: true });
+  const p = await ctx.newPage();
+  p.on('pageerror', (e) => pageErrors.push(e.message));
+  await p.goto(BASE);
+  await p.waitForSelector('#dc-dash .grid-stack-item', { timeout: 30000 });
+  await p.waitForTimeout(500);
+  const wide = () => p.evaluate(() => { const c = document.querySelector('#content'); return c.scrollWidth - c.clientWidth; });
+  const columns = () => p.evaluate(() => new Set([...document.querySelectorAll('#dc-dash .grid-stack-item')].map((e) => Math.round(e.getBoundingClientRect().x))).size);
+  check(await columns() === 2 && await wide() <= 0, 'tablet: the dashboard is two columns, and nothing sticks out');
+  check(!(await p.locator('#tree').isVisible()), 'tablet: held upright, the sidebar is a drawer');
+  await p.click('#btn-menu');
+  await p.waitForTimeout(350);
+  await p.touchscreen.tap(700, 700);
+  await p.waitForTimeout(350);
+  check(!(await p.locator('#tree').isVisible()), 'tablet: a tap beside the drawer closes it');
+  await p.screenshot({ path: `${SHOTS}/tablet.png` });
+  await p.setViewportSize({ width: 390, height: 844 });
+  await p.waitForTimeout(500);
+  const cards = await p.evaluate(() => [...document.querySelectorAll('#dc-rest .data-grid tbody tr')].map((r) => r.getBoundingClientRect()).every((b) => b.left >= 0 && b.right <= innerWidth));
+  check(cards && await wide() <= 0, 'phone: the list of guests is cards that fit the screen');
+  await p.fill('.grid-find', 'web');
+  check(await p.locator('#dc-rest .data-grid tbody tr[data-key]').count() < 4, 'phone: the list can be filtered');
+  await p.fill('.grid-find', '');
+  await p.screenshot({ path: `${SHOTS}/phone.png` });
+  await ctx.close();
+}
+
+// ── new tab and several at once (F8, D4) ──────────────────────────
+{
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+  const p = await ctx.newPage();
+  p.on('pageerror', (e) => pageErrors.push(e.message));
+  await p.goto(BASE);
+  await p.waitForSelector('#content .vm-check', { timeout: 30000 });
+  const [tab] = await Promise.all([ctx.waitForEvent('page'), p.locator('#content tr[data-key$="/db-prod"] td').nth(3).click({ button: 'middle' })]);
+  await tab.locator('.page-head h1', { hasText: 'db-prod' }).waitFor({ timeout: 15000 }).catch(() => {});
+  check(await tab.locator('.page-head h1', { hasText: 'db-prod' }).count() === 1 && await p.locator('#dc-dash').count() === 1,
+    'new-tab: a middle-click opens the guest in a new tab and leaves this one (F8)');
+  await tab.close();
+
+  const fleet = await (await fetch(`${BASE}api/vms`)).json();
+  const two = fleet.filter((v) => v.backend === 'kubevirt' && v.ready && v.node).slice(0, 2);
+  const target = ['corral-1', 'corral-2', 'corral-3'].find((n) => two.every((v) => v.node !== n));
+  const posts = [];
+  await p.route('**/migrate*', (r) => { posts.push([new URL(r.request().url()).pathname, r.request().postDataJSON().targetNode]); r.fulfill({ status: 200, contentType: 'application/json', body: '{}' }); });
+  for (const v of two) await p.locator(`#tree [data-guest="${v.name}"] .tree-vm-check`).check();
+  await p.locator(`#tree [data-guest="${two[0].name}"]`).dragTo(p.locator(`#tree .tree-item[data-rkey="node:${target}"]`));
+  const asked = await p.locator('.ask-dialog h2').textContent({ timeout: 5000 }).catch(() => '');
+  check(asked === `Migrate 2 VMs to ${target}?`, `drag-many: dragging one of a selection takes them all, and asks once (D4: ${asked})`);
+  await p.click('.ask-dialog .ask-go').catch(() => {});
+  await p.waitForTimeout(500);
+  check(posts.length === 2 && posts.every(([, n]) => n === target), 'drag-many: each of them migrates');
+  await ctx.close();
 }
 
 check(pageErrors.length === 0, `no JS page errors (${pageErrors.join('; ').slice(0, 200)})`);
