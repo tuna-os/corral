@@ -7,12 +7,15 @@ use crate::api::{self, Client, Result as ApiResult};
 use crate::config::{self, Config};
 use crate::console::{Console, Kind, Status};
 use crate::form::Form;
+use crate::input::Release;
 use crate::model::*;
+use crate::widgets::{Dash, Data};
 use crate::wire;
 use rune::{AppHandle, PointerPress, TextEdit};
 use rune_kit::{PaneState, SortDir, TableState};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
@@ -32,6 +35,41 @@ pub enum Screen {
     Extensions,
     Multiview,
     Settings,
+    Topology,
+    Namespace(String),
+    /// A page that a plugin declares: the plugin and the item.
+    Plugin(String, String),
+}
+
+/// What a context menu is about, besides guests.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Target {
+    Ct(String),
+    Node(String),
+    Namespace(String),
+    Pool(String),
+    /// Guests that are in no pool.
+    NoPool,
+    Volume(DataVolume),
+    Image(String),
+    Host(String),
+    Desktop(String),
+    VdiPool(String),
+}
+
+/// A guest with a window of its own.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GuestWindow {
+    pub key: String,
+    pub guest: String,
+    pub kind: Kind,
+}
+
+/// The first window's key, as the toolkit names it.
+pub const MAIN: &str = "main";
+
+pub fn window_of(tx: &rune::Tx) -> String {
+    tx.window_key().unwrap_or(MAIN).to_string()
 }
 
 pub const VM_TABS: [&str; 7] = [
@@ -83,6 +121,7 @@ pub struct Fleet {
     pub hosts: Vec<Host>,
     pub folders: Vec<Folder>,
     pub tasks: Vec<TaskEntry>,
+    pub theme: Theme,
 }
 
 /// Facts about the open guest, container or node, each loaded on its own.
@@ -92,6 +131,8 @@ pub struct Detail {
     pub spec: Option<Value>,
     pub history: Vec<Sample>,
     pub guest: Option<Value>,
+    /// The guest answers on its Remote Desktop port.
+    pub rdp: Option<bool>,
     pub events: Vec<Value>,
     pub snapshots: Option<Vec<Snapshot>>,
     pub snap_schedule: SnapSchedule,
@@ -102,16 +143,13 @@ pub struct Detail {
 /// Lists that belong to one screen.
 #[derive(Default)]
 pub struct Lists {
-    pub history: Vec<Sample>,
-    pub top: Vec<TopVm>,
+    pub presets: Presets,
     pub checks: Option<Vec<Check>>,
     pub images: Vec<Image>,
     pub volumes: Vec<DataVolume>,
     pub sources: Vec<Value>,
     pub plugins: Vec<Value>,
     pub plugin_uis: Vec<PluginUi>,
-    /// The document that a plugin sent, with its title.
-    pub document: Option<(String, Value)>,
     pub vdi_pools: Option<Vec<VdiPool>>,
     pub desktops: Vec<VdiDesktop>,
     pub error: Option<String>,
@@ -136,9 +174,17 @@ pub struct State {
     pub screen: Screen,
     pub back: Vec<Screen>,
     pub filter: TextEdit,
+    /// The guest table shows templates instead of guests.
+    pub templates: bool,
+    /// Filters the tree in the sidebar.
+    pub tree_filter: TextEdit,
+    /// Sections of the tree that a person closed.
+    pub closed: HashSet<String>,
     /// The guests that the table shows, filtered and in order.
     pub vm_rows: Vec<Vm>,
     pub vm_table: TableState,
+    /// Guests that a person picked in the tree with Ctrl. The table keeps its own.
+    pub picked: Vec<String>,
     pub ct_rows: Vec<Ct>,
     pub ct_table: TableState,
     pub sidebar: PaneState,
@@ -150,28 +196,49 @@ pub struct State {
     pub open_select: Option<String>,
     /// The guests that the open menu is about, and where it opened.
     pub menu: Option<(Vec<String>, PointerPress)>,
+    pub target: Option<(Target, PointerPress)>,
     pub more: bool,
     pub palette: Option<TextEdit>,
     pub palette_at: usize,
     pub notices: Vec<Notice>,
     pub watches: Vec<Watch>,
-    pub show_tasks: bool,
+    /// The task whose whole message shows.
+    pub open_task: Option<String>,
+    /// The events of the guest that the dock shows, and which guest that is.
+    pub dock_events: (String, Vec<Value>),
+    pub shortcuts: bool,
+    /// The last key was `g`, so the next one names a page.
+    pub after_g: bool,
+    /// The columns or the saved views of the guest table are open.
+    pub table_menu: Option<&'static str>,
+
+    /// What the widgets asked for, by path.
+    pub data: HashMap<String, Result<Data, String>>,
+    pub dash: Dash,
 
     pub consoles: Vec<Console>,
-    /// The console that gets the keyboard, by its id.
-    pub focused_console: Option<u64>,
-    pub full_screen: bool,
-    /// When the full-screen hint started to show.
-    pub hint_since: Option<Instant>,
-    pub chart_hover: [Option<usize>; 2],
-    /// The menu of keys to send is open.
-    pub keys_menu: bool,
+    pub windows: Vec<GuestWindow>,
+    pub window_handles: HashMap<String, rune::WindowHandle>,
+    /// The window that a person used last. Dialogs and messages show there.
+    pub active: String,
+    /// The windows that show a console in full screen.
+    pub full_screen: HashSet<String>,
+    /// Where and when the full-screen hint started to show.
+    pub hint_since: Option<(String, Instant)>,
+    /// The chart and the point under the pointer.
+    pub chart_hover: Option<(String, usize)>,
+    /// The console whose menu of keys to send is open.
+    pub keys_menu: Option<u64>,
+    /// Where a person moved the open dialog to.
+    pub dialog_at: [f32; 2],
     /// Takes edits for a dialog that has just closed.
     pub scratch: TextEdit,
 }
 
 impl State {
     pub fn new(handle: Option<AppHandle<State>>, config: Config) -> Self {
+        let mut sidebar = PaneState::new(config.sidebar_width).range(200.0, 420.0);
+        sidebar.set_open(!config.sidebar_hidden);
         Self {
             handle,
             connect: Connect {
@@ -193,30 +260,58 @@ impl State {
             screen: Screen::Overview,
             back: Vec::new(),
             filter: TextEdit::new(""),
+            templates: false,
+            tree_filter: TextEdit::new(""),
+            closed: HashSet::new(),
             vm_rows: Vec::new(),
             vm_table: TableState::new().key("guests").multi_select(true),
+            picked: Vec::new(),
             ct_rows: Vec::new(),
             ct_table: TableState::new().key("containers").multi_select(true),
-            sidebar: PaneState::new(248.0).range(200.0, 420.0),
+            sidebar,
             vm_tab: 0,
             detail: Detail::default(),
             lists: Lists::default(),
             form: None,
             open_select: None,
             menu: None,
+            target: None,
             more: false,
             palette: None,
             palette_at: 0,
             notices: Vec::new(),
             watches: Vec::new(),
-            show_tasks: false,
+            open_task: None,
+            dock_events: Default::default(),
+            shortcuts: false,
+            after_g: false,
+            table_menu: None,
+            data: HashMap::new(),
+            dash: Dash::default(),
             consoles: Vec::new(),
-            focused_console: None,
-            full_screen: false,
+            windows: Vec::new(),
+            window_handles: HashMap::new(),
+            active: MAIN.into(),
+            full_screen: HashSet::new(),
             hint_since: None,
-            chart_hover: [None; 2],
-            keys_menu: false,
+            chart_hover: None,
+            keys_menu: None,
+            dialog_at: [0.0; 2],
             scratch: TextEdit::new(""),
+        }
+    }
+
+    /// Uses the settings that a widget of the toolkit holds itself.
+    pub fn apply_config(&mut self) {
+        self.sidebar.set_open(!self.config.sidebar_hidden);
+        self.sidebar.set_width(self.config.sidebar_width);
+        for (id, _) in crate::ui::COLUMNS {
+            let hidden = self.config.hidden_columns.iter().any(|c| c == id);
+            self.vm_table.set_column_hidden(*id, hidden);
+        }
+        let keys = Release::named(&self.config.release);
+        for c in &mut self.consoles {
+            c.keyboard.release_with(keys);
         }
     }
 
@@ -455,11 +550,18 @@ impl State {
                     Ok((client, who, caps, contexts, stored)) => {
                         s.connect.token = TextEdit::new("");
                         s.config.server = client.base().to_string();
+                        s.config.signed_in = true;
                         s.save_config();
                         if let Some(e) = stored {
                             s.notify(Tone::Bad, "The token was not saved", e);
                         }
                         (s.client, s.who, s.caps, s.contexts) = (Some(client), who, caps, contexts);
+                        s.apply_config();
+                        s.fetch::<PluginUis>("/api/plugins/ui", |s, r| {
+                            s.lists.plugin_uis = r.unwrap_or_default().plugins;
+                            // A dashboard can hold widgets of a plugin.
+                            s.load();
+                        });
                         s.go(Screen::Overview);
                         s.refresh();
                     }
@@ -471,12 +573,25 @@ impl State {
     pub fn sign_out(&mut self) {
         self.epoch += 1;
         self.consoles.clear();
+        // To disconnect also means: do not connect again at the next start.
+        self.config.signed_in = false;
+        self.save_config();
         let (handle, config) = (self.handle.take(), self.config.clone());
+        let windows = std::mem::take(&mut self.windows);
         *self = Self {
             epoch: self.epoch,
             next_id: self.next_id,
+            windows,
             ..Self::new(handle, config)
         };
+    }
+
+    /// Connects to the server of the last time, if that is what the settings
+    /// say. If it fails, the first page says why.
+    pub fn start(&mut self) {
+        if self.config.auto_connect && self.config.signed_in {
+            self.sign_in();
+        }
     }
 
     pub fn forget_token(&mut self) {
@@ -516,6 +631,7 @@ impl State {
                     let nodes = t.spawn(|| c.get::<Vec<Node>>("/api/nodes"));
                     let hosts = t.spawn(|| c.get::<Hosts>("/api/hostpower"));
                     let folders = t.spawn(|| c.get::<Folders>("/api/folders"));
+                    let theme = t.spawn(|| c.get::<Theme>("/api/theme"));
                     let tasks = c.get::<Vec<TaskEntry>>("/api/tasklog");
                     // Only the guests are essential. A server without Kubernetes has no nodes, for example.
                     let vms = vms.join().unwrap_or_else(|_| {
@@ -536,6 +652,7 @@ impl State {
                             .unwrap_or_default()
                             .folders,
                         tasks: tasks.unwrap_or_default(),
+                        theme: theme.join().ok().and_then(Result::ok).unwrap_or_default(),
                     })
                 })
             },
@@ -557,6 +674,7 @@ impl State {
     pub fn tick(&mut self) {
         self.notices
             .retain(|n| n.tone == Tone::Bad || n.born.elapsed() < Duration::from_secs(6));
+        self.keep_sidebar();
         if self.client.is_some() {
             self.refresh();
             self.load();
@@ -570,7 +688,7 @@ impl State {
             .fleet
             .vms
             .iter()
-            .filter(|v| v.matches(&filter))
+            .filter(|v| v.is_template == self.templates && v.matches(&filter))
             .cloned()
             .collect();
         let (col, dir) = self
@@ -586,6 +704,7 @@ impl State {
                 "mem" => quantity(&a.mem).total_cmp(&quantity(&b.mem)),
                 "ip" => a.ip.cmp(&b.ip),
                 "backend" => a.backend.cmp(&b.backend),
+                "namespace" => a.namespace.cmp(&b.namespace),
                 _ => a.name.cmp(&b.name),
             };
             // Equal guests keep one order, so the table does not jump at each refresh.
@@ -607,24 +726,60 @@ impl State {
             .collect();
         self.ct_rows.sort_by(|a, b| a.name.cmp(&b.name));
         // A guest that is gone must not stay selected: a bulk action would name it.
-        let gone: Vec<String> = self
-            .vm_table
-            .selected()
-            .filter(|k| self.vm(k).is_none())
-            .map(str::to_string)
-            .collect();
-        if !gone.is_empty() {
-            let keep: Vec<String> = self
-                .vm_table
-                .selected()
-                .filter(|k| !gone.iter().any(|g| g == k))
-                .map(str::to_string)
-                .collect();
-            self.vm_table.reset_selection();
-            if let [one] = keep.as_slice() {
-                self.vm_table.select(one.clone());
+        let picked = self.selection();
+        let keep: Vec<String> = picked.iter().filter(|k| self.vm(k).is_some()).cloned().collect();
+        if keep.len() != picked.len() {
+            self.clear_selection();
+            match keep.as_slice() {
+                [one] => self.vm_table.select(one.clone()),
+                _ => self.picked = keep,
             }
         }
+    }
+
+    /// A menu or a list of choices is open, and the letters are for it.
+    pub fn menu_open(&self) -> bool {
+        self.open_select.is_some()
+            || self.more
+            || self.table_menu.is_some()
+            || self.keys_menu.is_some()
+            || self.dash.menu.is_some()
+            || self.dash.gallery.is_some()
+    }
+
+    /// The guests that are selected, in the tree or in the table.
+    pub fn selection(&self) -> Vec<String> {
+        if self.picked.is_empty() {
+            self.vm_table.selected().map(str::to_string).collect()
+        } else {
+            self.picked.clone()
+        }
+    }
+
+    /// The selection if this guest is in it, or else only this guest.
+    pub fn with_selection(&self, key: &str) -> Vec<String> {
+        let keys = self.selection();
+        if keys.iter().any(|k| k == key) {
+            keys
+        } else {
+            vec![key.into()]
+        }
+    }
+
+    /// Adds a guest to the selection, or takes it out.
+    pub fn toggle_guest(&mut self, key: &str) {
+        self.picked = self.selection();
+        if self.picked.iter().any(|k| k == key) {
+            self.picked.retain(|k| k != key);
+        } else {
+            self.picked.push(key.into());
+        }
+        self.vm_table.reset_selection();
+    }
+
+    pub fn clear_selection(&mut self) {
+        self.picked.clear();
+        self.vm_table.reset_selection();
     }
 
     pub fn vm(&self, key: &str) -> Option<&Vm> {
@@ -645,6 +800,7 @@ impl State {
 
     pub fn go(&mut self, screen: Screen) {
         if self.screen != screen {
+            self.dash.leave();
             let old = std::mem::replace(&mut self.screen, screen);
             self.back.push(old);
             if self.back.len() > 50 {
@@ -659,6 +815,7 @@ impl State {
 
     pub fn go_back(&mut self) {
         if let Some(screen) = self.back.pop() {
+            self.dash.leave();
             self.screen = screen;
             self.vm_tab = 0;
             self.show();
@@ -674,40 +831,32 @@ impl State {
     /// Prepares the page that has just opened.
     fn show(&mut self) {
         self.lists.error = None;
-        self.lists.document = None;
-        self.chart_hover = [None; 2];
-        (self.more, self.keys_menu, self.open_select) = (false, false, None);
+        self.chart_hover = None;
+        (self.more, self.keys_menu, self.open_select) = (false, None, None);
+        (self.table_menu, self.target) = (None, None);
         self.keep_consoles();
         self.load();
     }
 
     /// Loads what the open page needs besides the fleet.
     pub fn load(&mut self) {
+        if self.config.dock == "events" {
+            self.load_dock_events();
+        }
+        if self.config.tree == "storage" && self.screen != Screen::Storage {
+            self.load_storage();
+        }
         let screen = self.screen.clone();
         match screen {
-            Screen::Overview => {
-                self.fetch("/api/metrics/history", |s, r| {
-                    s.lists.history = r.unwrap_or_default()
-                });
-                self.fetch("/api/metrics/top?by=cpu&limit=8", |s, r| {
-                    s.lists.top = r.unwrap_or_default()
-                });
-                if self.lists.checks.is_none() {
-                    self.load_checks();
+            Screen::Overview | Screen::Node(_) => {
+                for path in self.widget_paths() {
+                    self.load_data(path);
                 }
             }
+            Screen::Plugin(plugin, id) => self.load_data(crate::widgets::plugin_path(&plugin, &id)),
             Screen::Doctor => self.load_checks(),
-            Screen::Node(n) => {
-                self.new_detail(format!("node/{n}"));
-                let path = format!("/api/nodes/{}/metrics/history", api::escape(&n));
-                self.load_detail(path, |d, v| d.history = v);
-            }
             Screen::Vm(k) => self.load_vm(&k),
-            Screen::Storage => {
-                self.list("/api/images", |l, v| l.images = v);
-                self.list("/api/datavolumes", |l, v| l.volumes = v);
-                self.list("/api/sources", |l, v| l.sources = v);
-            }
+            Screen::Storage => self.load_storage(),
             Screen::Extensions => {
                 self.fetch("/api/plugins", |s, r| s.lists.plugins = r.unwrap_or_default());
                 self.fetch::<PluginUis>("/api/plugins/ui", |s, r| {
@@ -732,6 +881,55 @@ impl State {
             Ok(c) => s.lists.checks = Some(c),
             Err(e) => s.lists.error = Some(e.message),
         });
+    }
+
+    pub fn load_storage(&mut self) {
+        self.list("/api/images", |l, v| l.images = v);
+        self.list("/api/datavolumes", |l, v| l.volumes = v);
+        self.list("/api/sources", |l, v| l.sources = v);
+    }
+
+    /// Loads what a widget shows. An error keeps the last good answer.
+    pub fn load_data(&mut self, path: String) {
+        let at = path.clone();
+        self.fetch::<Value>(path, move |s, r| {
+            let read = r
+                .map_err(|e| e.message)
+                .and_then(|v| Data::read(&at, v).ok_or("The server sent something unknown.".into()));
+            match (read, s.data.get(&at)) {
+                (Err(_), Some(Ok(_))) => {}
+                (read, _) => {
+                    s.data.insert(at, read);
+                }
+            }
+        });
+    }
+
+    /// The guest that the dock's events are about: the one on the page, or the
+    /// one that is selected.
+    pub fn dock_guest(&self) -> Option<&Vm> {
+        self.open_vm().or_else(|| {
+            let picked = self.selection();
+            picked
+                .first()
+                .filter(|_| picked.len() == 1)
+                .and_then(|k| self.vm(k))
+        })
+    }
+
+    pub fn load_dock_events(&mut self) {
+        let vm = self.dock_guest().filter(|v| v.is_kubevirt()).cloned();
+        let key = vm.as_ref().map(Vm::key).unwrap_or_default();
+        if self.dock_events.0 != key {
+            self.dock_events = (key.clone(), Vec::new());
+        }
+        if let Some(vm) = vm {
+            self.fetch::<Option<Vec<Value>>>(api::vm_path(&vm, "/events"), move |s, r| {
+                if s.dock_events.0 == key {
+                    s.dock_events.1 = r.ok().flatten().unwrap_or_default();
+                }
+            });
+        }
     }
 
     fn list<T: DeserializeOwned + Default + Send + 'static>(
@@ -781,6 +979,9 @@ impl State {
         match VM_TABS[self.vm_tab] {
             "Summary" => {
                 self.load_detail(path("/metrics/history"), |d, v| d.history = v);
+                if vm.capabilities.rdp && vm.running {
+                    self.load_detail(path("/rdp"), |d, v: Value| d.rdp = v["open"].as_bool());
+                }
                 if kube {
                     self.load_detail(path("/events"), |d, v| d.events = v);
                     if vm.agent_connected {
@@ -823,6 +1024,8 @@ impl State {
     pub fn ask(&mut self, mut form: Form) {
         form.id = self.id();
         self.menu = None;
+        self.target = None;
+        self.dialog_at = [0.0; 2];
         self.more = false;
         self.open_select = None;
         self.form = Some(form);
@@ -847,49 +1050,79 @@ impl State {
 
     // ── Consoles ────────────────────────────────────────────────
 
-    /// The consoles that the open page shows.
-    fn wanted_consoles(&self) -> Vec<(Vm, Kind)> {
-        match &self.screen {
+    /// The consoles that the open pages show, each with its window.
+    fn wanted_consoles(&self) -> Vec<(Vm, Kind, String)> {
+        let mut want: Vec<(Vm, Kind, String)> = self
+            .windows
+            .iter()
+            .filter_map(|w| Some((self.vm(&w.guest)?.clone(), w.kind, w.key.clone())))
+            .collect();
+        let page: Vec<(Vm, Kind)> = match &self.screen {
             Screen::Vm(k) => {
                 let kind = match VM_TABS[self.vm_tab] {
-                    "Console" => Kind::Display,
-                    "Terminal" => Kind::Terminal,
-                    _ => return Vec::new(),
+                    "Console" => Some(Kind::Display),
+                    "Terminal" => Some(Kind::Terminal),
+                    _ => None,
                 };
-                self.vm(k).map(|v| (v.clone(), kind)).into_iter().collect()
+                kind.zip(self.vm(k))
+                    .map(|(kind, v)| (v.clone(), kind))
+                    .into_iter()
+                    .collect()
             }
             Screen::Ct(k) if self.vm_tab == 1 => self
                 .ct(k)
                 .map(|c| (c.as_guest(), Kind::Terminal))
                 .into_iter()
                 .collect(),
-            Screen::Multiview => self
-                .fleet
-                .vms
-                .iter()
-                .filter(|v| v.running && v.capabilities.vnc && !v.is_paused())
-                .take(9)
-                .map(|v| (v.clone(), Kind::Display))
-                .collect(),
+            Screen::Multiview => self.wall().into_iter().map(|v| (v, Kind::Display)).collect(),
             _ => Vec::new(),
+        };
+        // A guest whose console has its own window does not connect twice.
+        for (vm, kind) in page {
+            if !want.iter().any(|w| w.0.key() == vm.key() && w.1 == kind) {
+                want.push((vm, kind, MAIN.into()));
+            }
         }
+        want
     }
 
-    /// Opens the consoles that the page shows and closes the others.
-    fn keep_consoles(&mut self) {
-        let wanted = self.wanted_consoles();
-        self.consoles.retain(|c| {
-            wanted
-                .iter()
-                .any(|(v, kind)| v.key() == c.vm.key() && *kind == c.kind)
+    /// The guests of Multiview, in the order that a person gave them.
+    pub fn wall(&self) -> Vec<Vm> {
+        let mut vms: Vec<Vm> = self
+            .fleet
+            .vms
+            .iter()
+            .filter(|v| v.running && v.capabilities.vnc && !v.is_paused())
+            .cloned()
+            .collect();
+        let order = &self.config.wall_order;
+        vms.sort_by_key(|v| {
+            let key = v.key();
+            order.iter().position(|k| *k == key).unwrap_or(order.len())
         });
-        self.focused_console = self
-            .focused_console
-            .filter(|id| self.consoles.iter().any(|c| c.id == *id));
-        if self.consoles.is_empty() {
-            self.full_screen = false;
-        }
-        for (vm, kind) in wanted {
+        vms.truncate(9);
+        vms
+    }
+
+    /// Opens the consoles that the pages show and closes the others.
+    pub fn keep_consoles(&mut self) {
+        let wanted = self.wanted_consoles();
+        self.consoles.retain_mut(|c| {
+            let place = wanted
+                .iter()
+                .find(|(v, kind, _)| v.key() == c.vm.key() && *kind == c.kind);
+            let Some((_, _, window)) = place else { return false };
+            if c.window != *window {
+                // The connection stays. Only the place where it shows changes.
+                c.release();
+                c.focused = false;
+                c.window.clone_from(window);
+            }
+            true
+        });
+        let shown: HashSet<&String> = self.consoles.iter().map(|c| &c.window).collect();
+        self.full_screen.retain(|w| shown.contains(w));
+        for (vm, kind, window) in wanted {
             let open = self
                 .consoles
                 .iter()
@@ -900,14 +1133,20 @@ impl State {
                 vm.capabilities.tty
             };
             if !open && can && vm.running {
-                self.open_console(vm, kind);
+                self.open_console(vm, kind, window);
             }
         }
     }
 
-    pub fn open_console(&mut self, vm: Vm, kind: Kind) {
+    pub fn open_console(&mut self, vm: Vm, kind: Kind, window: String) {
         let id = self.id();
         let mut console = Console::new(id, vm, kind);
+        console.window = window;
+        console
+            .keyboard
+            .release_with(Release::named(&self.config.release));
+        console.actual_size = self.config.display == "actual";
+        console.resize_at_start = self.config.display == "resize";
         if let (Some(handle), Some(client)) = (self.handle.clone(), &self.client) {
             let path = api::console_path(if kind == Kind::Display { "vnc" } else { "tty" }, &console.vm);
             let feed = console.feed.clone();
@@ -954,10 +1193,8 @@ impl State {
                                 c.status = Status::Closed(reason);
                                 c.out = None;
                             }
+                            c.focused = false;
                         });
-                        if s.focused_console == Some(id) {
-                            s.focused_console = None;
-                        }
                     });
                 }
                 reply
@@ -976,23 +1213,42 @@ impl State {
         if let Some(i) = self.consoles.iter().position(|c| c.id == id) {
             let old = self.consoles.remove(i);
             let vm = self.vm(&old.vm.key()).cloned().unwrap_or(old.vm);
-            self.open_console(vm, old.kind);
+            self.open_console(vm, old.kind, old.window);
         }
     }
 
-    pub fn focused(&mut self) -> Option<&mut Console> {
-        let id = self.focused_console?;
-        self.consoles.iter_mut().find(|c| c.id == id)
+    /// The console that has the keyboard in one window.
+    pub fn focused(&mut self, window: &str) -> Option<&mut Console> {
+        self.consoles.iter_mut().find(|c| c.focused && c.window == window)
     }
 
     /// A console got or lost the keyboard.
     pub fn console_focus(&mut self, id: u64, on: bool) {
-        if on {
-            self.focused_console = Some(id);
-        } else if self.focused_console == Some(id) {
-            self.on_console(id, Console::release);
-            self.focused_console = None;
+        self.on_console(id, |c| {
+            if !on {
+                c.release();
+            }
+            c.focused = on;
+        });
+    }
+
+    // ── Windows ─────────────────────────────────────────────────
+
+    /// The guest's window, if it has one.
+    pub fn window_for(&self, guest: &str) -> Option<&GuestWindow> {
+        self.windows.iter().find(|w| w.guest == guest)
+    }
+
+    /// A window closed. Its console closes with it, or goes back to the page
+    /// that shows the same guest.
+    pub fn window_closed(&mut self, key: &str) {
+        self.windows.retain(|w| w.key != key);
+        self.window_handles.remove(key);
+        self.full_screen.remove(key);
+        if self.active == key {
+            self.active = MAIN.into();
         }
+        self.keep_consoles();
     }
 }
 

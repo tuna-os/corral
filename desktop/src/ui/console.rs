@@ -2,18 +2,15 @@
 //! screen. The rules C, R, Z, S, K, X and M in docs/client-gestures.md.
 
 use super::*;
-use crate::console::{Console, Kind, Status};
+use crate::console::{Console, Kind, Status, Sticky};
 use crate::form::Form;
-use crate::input::{ALT, CTRL, DELETE, PRINT, f_key, press_together, type_text};
-use crate::state::Tone;
-use rune::{Cursor, Phase, PointerButton, Span, TextStyle};
+use crate::input::{ALT, CTRL, DELETE, PRINT, Release, f_key, press_together, type_text};
+use crate::state::{GuestWindow, Tone};
+use crate::touch::{self, Action, Mode};
+use rune::{Cursor, Key, KeyEvent, Modifier, Phase, PhysicalInput, PhysicalKeyCode, PointerButton};
+use rune::{SharedWindowSpec, Span, TextStyle, TouchPhase};
 use rune_kit::{Menu, MenuItem};
-use std::time::Instant;
-
-#[cfg(target_os = "macos")]
-pub const RELEASE: &str = "Control+Option";
-#[cfg(not(target_os = "macos"))]
-pub const RELEASE: &str = "left Ctrl+left Alt";
+use std::time::{Duration, Instant};
 
 #[cfg(target_os = "macos")]
 const LEAVE: &str = "Control+Command+F";
@@ -56,6 +53,21 @@ pub fn tab(s: &State, k: &Kit, vm: &Vm, layer: &mut Vec<El>) -> El {
     else {
         return page().child(muted(k, "This is off. Start it to use its console."));
     };
+    if c.window != MAIN {
+        let (window, back) = (c.window.clone(), c.window.clone());
+        return page()
+            .child(muted(k, "This console is in its own window."))
+            .child(
+                row()
+                    .gap(8.0)
+                    .child(small(k, "Show the window", "window-show", move |_, tx| {
+                        tx.focus_window(window.clone())
+                    }))
+                    .child(small(k, "Bring it back here", "window-back", move |s, _| {
+                        close_window(s, &back)
+                    })),
+            );
+    }
     col()
         .key(format!("console-tab-{}", c.id))
         .w_full()
@@ -63,18 +75,319 @@ pub fn tab(s: &State, k: &Kit, vm: &Vm, layer: &mut Vec<El>) -> El {
         .min_h(0.0)
         .child(tools(s, c, k, layer))
         .child(surface(s, c, k))
+        .children(key_bar(s, c, k))
+}
+
+// ── A window for one guest ──────────────────────────────────────
+
+/// Opens a guest in its own window, or shows the window that it has.
+pub fn open_window(s: &mut State, guest: &str, tx: &mut Tx) {
+    if let Some(w) = s.window_for(guest) {
+        return tx.focus_window(w.key.clone());
+    }
+    let Some(vm) = s.vm(guest) else { return };
+    let kind = if vm.capabilities.vnc {
+        Kind::Display
+    } else if vm.capabilities.tty {
+        Kind::Terminal
+    } else {
+        let why = format!("The {} backend offers no console for it.", vm.backend);
+        let title = format!("{} has no console", vm.name);
+        return s.notify(Tone::Info, title, why);
+    };
+    let (key, title) = (format!("guest-{guest}"), format!("{} – Corral", vm.name));
+    s.windows.push(GuestWindow {
+        key: key.clone(),
+        guest: guest.into(),
+        kind,
+    });
+    s.keep_consoles();
+    let mut spec = SharedWindowSpec::new(key, title, (1024.0, 720.0), super::guest_view)
+        .min_size((480.0, 320.0))
+        .on_key(crate::keys::window_shortcut)
+        .on_key_capture(crate::keys::capture)
+        .on_key_up_capture(crate::keys::capture_up);
+    spec.on_close = Some(|s: &mut State, tx: &mut Tx| {
+        let key = window_of(tx);
+        s.window_closed(&key);
+    });
+    let handle = tx.open_shared_window(spec);
+    s.window_handles.insert(format!("guest-{guest}"), handle);
+}
+
+/// Closes a guest's window from the page of the first one.
+fn close_window(s: &mut State, key: &str) {
+    if let Some(h) = s.window_handles.remove(key) {
+        h.close();
+    }
+    s.window_closed(key);
+}
+
+pub fn own_window(s: &State, key: &str, k: &Kit, layer: &mut Vec<El>) -> El {
+    let Some(w) = s.windows.iter().find(|w| w.key == key) else {
+        return page().child(muted(k, "This window is closing."));
+    };
+    if s.client.is_none() {
+        return page().child(muted(k, "Not connected. Connect in the first window."));
+    }
+    if let Some(c) = s.consoles.iter().find(|c| c.window == key) {
+        if s.full_screen.contains(key) {
+            return full_screen(s, c, k, layer);
+        }
+        return col()
+            .w_full()
+            .h_full()
+            .child(tools(s, c, k, layer))
+            .child(surface(s, c, k))
+            .children(key_bar(s, c, k));
+    }
+    let Some(vm) = s.vm(&w.guest) else {
+        return page().child(muted(k, "This guest is gone."));
+    };
+    let start = vm.key();
+    page().child(muted(k, format!("{} is off.", vm.name))).child(
+        row().child(
+            Button::new("Start")
+                .variant(ButtonVariant::Submit)
+                .disabled(s.read_only())
+                .on_press(move |s: &mut State| s.act(Act::Start, std::slice::from_ref(&start)))
+                .build(k)
+                .key("console-notice"),
+        ),
+    )
+}
+
+/// A modifier that a person pressed on its own. Only the first window gets
+/// those as keys, so the others take them from the physical keyboard.
+fn modifier_event(input: &PhysicalInput) -> Option<KeyEvent> {
+    let PhysicalInput::Key {
+        key,
+        mods,
+        pressed,
+        repeat: false,
+        ..
+    } = input
+    else {
+        return None;
+    };
+    let modifier = match key {
+        PhysicalKeyCode::ShiftLeft => Modifier::ShiftLeft,
+        PhysicalKeyCode::ShiftRight => Modifier::ShiftRight,
+        PhysicalKeyCode::ControlLeft => Modifier::ControlLeft,
+        PhysicalKeyCode::ControlRight => Modifier::ControlRight,
+        PhysicalKeyCode::AltLeft => Modifier::AltLeft,
+        // The right Alt can be AltGr, which types characters and which the guest must not see.
+        // `Keyboard::down` presses it with the next key if it was a plain Alt.
+        PhysicalKeyCode::AltRight if !pressed => Modifier::AltRight,
+        PhysicalKeyCode::SuperLeft => Modifier::SuperLeft,
+        PhysicalKeyCode::SuperRight => Modifier::SuperRight,
+        _ => return None,
+    };
+    Some(KeyEvent {
+        key: Key::Modifier {
+            modifier,
+            pressed: *pressed,
+        },
+        mods: *mods,
+    })
+}
+
+// ── The bar of keys ─────────────────────────────────────────────
+
+fn key_bar(s: &State, c: &Console, k: &Kit) -> Option<El> {
+    let show = match s.config.key_bar.as_str() {
+        "always" => true,
+        "never" => false,
+        _ => c.touched,
+    };
+    if !show || c.status != Status::Open {
+        return None;
+    }
+    let id = c.id;
+    // Every button gives the keyboard back to the console, so the next key goes there.
+    let b = |label: &str, name: &str, on: bool, f: fn(&mut Console)| {
+        Button::new(label)
+            .variant(if on {
+                ButtonVariant::Submit
+            } else {
+                ButtonVariant::Neutral
+            })
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                s.on_console(id, f);
+                tx.focus(key(id), false);
+            })
+            .build(k)
+            .min_w(40.0)
+            .key(format!("bar-{name}"))
+    };
+    let mut first = row().w_full().gap(6.0).flex_wrap();
+    for m in Sticky::ALL {
+        let f: fn(&mut Console) = match m {
+            Sticky::Ctrl => |c| c.toggle_sticky(Sticky::Ctrl),
+            Sticky::Alt => |c| c.toggle_sticky(Sticky::Alt),
+            Sticky::Super => |c| c.toggle_sticky(Sticky::Super),
+            Sticky::Shift => |c| c.toggle_sticky(Sticky::Shift),
+        };
+        let on = c.sticky.contains(&m);
+        first = first.child(b(m.label(), m.label(), on, f).checked(on));
+    }
+    first = first
+        .child(b("Esc", "Esc", false, |c| c.tap_key(Key::Escape)))
+        .child(b("Tab", "Tab", false, |c| c.tap_key(Key::Tab)))
+        .child(b("←", "Left", false, |c| c.tap_key(Key::Left)).label("Left"))
+        .child(b("↑", "Up", false, |c| c.tap_key(Key::Up)).label("Up"))
+        .child(b("↓", "Down", false, |c| c.tap_key(Key::Down)).label("Down"))
+        .child(b("→", "Right", false, |c| c.tap_key(Key::Right)).label("Right"))
+        .child(b("More", "More", c.more_keys, |c| c.more_keys = !c.more_keys).expanded(c.more_keys));
+    let mut bar = col()
+        .w_full()
+        .key("key-bar")
+        .px(8.0)
+        .py(8.0)
+        .gap(6.0)
+        .fill(k.c.layer_01)
+        .border_sides([1.0, 0.0, 0.0, 0.0], k.c.border_muted)
+        .child(first);
+    if c.more_keys {
+        let mut more = row()
+            .w_full()
+            .gap(6.0)
+            .flex_wrap()
+            .child(b("Home", "Home", false, |c| c.tap_key(Key::Home)))
+            .child(b("End", "End", false, |c| c.tap_key(Key::End)))
+            .child(b("Page up", "PageUp", false, |c| c.tap_key(Key::PageUp)))
+            .child(b("Page down", "PageDown", false, |c| c.tap_key(Key::PageDown)))
+            .child(b("Del", "Del", false, |c| c.tap_key(Key::Delete)));
+        for n in 1..=12u8 {
+            more = more.child(
+                Button::new(format!("F{n}"))
+                    .on_press(move |s: &mut State, tx: &mut Tx| {
+                        s.on_console(id, |c| c.tap_key(Key::Function(n)));
+                        tx.focus(key(id), false);
+                    })
+                    .build(k)
+                    .min_w(40.0)
+                    .key(format!("bar-F{n}")),
+            );
+        }
+        bar = bar.child(more);
+    }
+    if c.kind == Kind::Display {
+        let trackpad = is_trackpad(s, c);
+        let pan = c.touch.mode == Mode::Pan;
+        let turn = Button::new(if trackpad { "Trackpad" } else { "Direct" })
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                s.on_console(id, |c| {
+                    c.touch_mode = Some(!trackpad);
+                    c.touch.mode = Mode::Direct;
+                    if !trackpad {
+                        c.show_cursor();
+                    }
+                });
+                tx.focus(key(id), false);
+            })
+            .build(k)
+            .label(if trackpad {
+                "A finger moves the cursor. Change to direct."
+            } else {
+                "The pointer is under the finger. Change to trackpad."
+            })
+            .key("bar-mode");
+        bar = bar.child(
+            row()
+                .w_full()
+                .gap(6.0)
+                .flex_wrap()
+                .child(turn)
+                .child(b("Right click", "right", false, |c| {
+                    c.click(PointerButton::Secondary, None)
+                }))
+                .child(b("Middle click", "middle", false, |c| {
+                    c.click(PointerButton::Middle, None)
+                }))
+                .child(b("−", "zoom-out", false, |c| c.zoom_step(0.8)).label("Zoom out"))
+                .child(b("100%", "zoom-reset", false, |c| c.reset_view(false)).label("Fit to window"))
+                .child(b("+", "zoom-in", false, |c| c.zoom_step(1.25)).label("Zoom in"))
+                .child(
+                    b("Move view", "pan", pan, |c| {
+                        c.touch.mode = if c.touch.mode == Mode::Pan {
+                            Mode::Direct
+                        } else {
+                            Mode::Pan
+                        }
+                    })
+                    .checked(pan),
+                ),
+        );
+    }
+    Some(bar)
+}
+
+fn is_trackpad(s: &State, c: &Console) -> bool {
+    c.touch_mode.unwrap_or(s.config.touch == "trackpad")
+}
+
+fn on_finger(s: &mut State, id: u64, e: rune::TouchEvent, tx: &mut Tx) -> bool {
+    let now = Duration::from_secs_f64(e.time.max(0.0));
+    let trackpad = s.config.touch == "trackpad";
+    let mut turn = None;
+    s.on_console(id, |c| {
+        let actions = match e.phase {
+            TouchPhase::Started => {
+                c.touched = true;
+                if c.touch.mode != Mode::Pan && !c.touch.busy() {
+                    c.touch.mode = if c.touch_mode.unwrap_or(trackpad) {
+                        Mode::Trackpad
+                    } else {
+                        Mode::Direct
+                    };
+                    if c.touch.mode == Mode::Trackpad {
+                        c.show_cursor();
+                    }
+                }
+                turn = c.touch.start(e.id, e.x, e.y, now);
+                Vec::new()
+            }
+            TouchPhase::Moved => c.touch.slide(e.id, e.x, e.y),
+            TouchPhase::Ended => c.touch.end(e.id, now),
+            _ => c.touch.cancel(),
+        };
+        act_on(c, actions);
+    });
+    if e.phase == TouchPhase::Started {
+        tx.focus(key(id), false);
+    }
+    // A finger that stays still moves nothing, so a clock says when the press is long.
+    if let Some(turn) = turn.filter(|_| s.handle.is_some()) {
+        s.job(
+            |_| std::thread::sleep(touch::HOLD),
+            move |s, ()| {
+                s.on_console(id, |c| {
+                    let actions = c.touch.held(turn);
+                    act_on(c, actions);
+                })
+            },
+        );
+    }
+    true
+}
+
+fn act_on(c: &mut Console, actions: Vec<Action>) {
+    actions.into_iter().for_each(|a| c.finger(a));
 }
 
 /// The bar above a console.
 fn tools(s: &State, c: &Console, k: &Kit, layer: &mut Vec<El>) -> El {
     let id = c.id;
-    let focused = s.focused_console == Some(id) && c.status == Status::Open;
+    let focused = c.focused && c.status == Status::Open;
+    let release = Release::named(&s.config.release);
+    let full = s.full_screen.contains(&c.window);
     // C4: always say where the keyboard goes and how to get it back.
     let hint = match (&c.status, focused) {
         (Status::Connecting, _) => "Connecting…".to_string(),
         (Status::Closed(_), _) => "Disconnected".into(),
-        (_, true) if s.config.release_chord => {
-            format!("Keys go to the guest. Press {RELEASE} to release them.")
+        (_, true) if release != Release::Off => {
+            format!("Keys go to the guest. Press {} to release them.", release.label())
         }
         (_, true) => "Keys go to the guest. Click outside to release them.".into(),
         _ => "Click the console to type in the guest.".into(),
@@ -158,17 +471,19 @@ fn tools(s: &State, c: &Console, k: &Kit, layer: &mut Vec<El>) -> El {
     bar.child(small(k, "Paste as text", "paste", move |s, tx| paste(s, id, tx)))
         .child(small(
             k,
-            if s.full_screen {
-                "Leave full screen"
-            } else {
-                "Full screen"
-            },
+            if full { "Leave full screen" } else { "Full screen" },
             "full-screen",
             move |s, tx| {
-                set_full_screen(s, !s.full_screen, tx);
+                set_full_screen(s, !full, tx);
                 tx.focus_when_shown(key(id), false);
             },
         ))
+        .children((c.window == MAIN).then(|| {
+            let guest = c.vm.key();
+            small(k, "Own window", "own-window", move |s, tx| {
+                open_window(s, &guest, tx)
+            })
+        }))
 }
 
 /// R7: every chord that this computer or this client keeps for itself.
@@ -181,35 +496,40 @@ fn keys_menu(s: &State, id: u64, k: &Kit, layer: &mut Vec<El>) -> El {
     chords.push(("Ctrl+Alt+End".into(), vec![CTRL, ALT, 0xff57]));
     chords.push(("Windows key".into(), vec![0xffeb]));
     let mut menu = Menu::new("keys-menu")
-        .open(s.keys_menu)
-        .on_close(|s: &mut State| s.keys_menu = false)
-        .trigger(small(k, "Send keys", "send-keys", |s, _| {
-            s.keys_menu = !s.keys_menu
+        .open(s.keys_menu == Some(id))
+        .on_close(|s: &mut State| s.keys_menu = None)
+        .trigger(small(k, "Send keys", "send-keys", move |s, _| {
+            s.keys_menu = if s.keys_menu == Some(id) { None } else { Some(id) }
         }));
     for (label, chord) in chords {
         menu = menu.item(MenuItem::new(label).on_select(move |s: &mut State| {
-            s.keys_menu = false;
+            s.keys_menu = None;
             s.on_console(id, |c| c.keys(|_, mut send| press_together(&chord, &mut send)));
         }));
     }
     menu.build(k, layer)
 }
 
+/// Full screen on or off, for the window that asks.
 pub fn set_full_screen(s: &mut State, on: bool, tx: &mut Tx) {
-    s.full_screen = on && !s.consoles.is_empty();
-    if s.full_screen {
-        show_hint(s);
+    let window = window_of(tx);
+    let on = on && s.consoles.iter().any(|c| c.window == window);
+    if on {
+        s.full_screen.insert(window.clone());
+        show_hint(s, window);
+    } else {
+        s.full_screen.remove(&window);
     }
-    tx.set_full_screen(s.full_screen);
+    tx.set_full_screen(on);
 }
 
 /// Shows the bar of the full screen for four seconds.
-fn show_hint(s: &mut State) {
-    s.hint_since = Some(Instant::now());
+fn show_hint(s: &mut State, window: String) {
+    s.hint_since = Some((window, Instant::now()));
     if s.handle.is_some() {
         s.job(
             |_| std::thread::sleep(HINT),
-            |s, ()| s.hint_since = s.hint_since.filter(|t| t.elapsed() < HINT),
+            |s, ()| s.hint_since = s.hint_since.take().filter(|(_, t)| t.elapsed() < HINT),
         );
     }
 }
@@ -254,7 +574,6 @@ fn paste_text(s: &mut State, id: u64, t: String) {
 /// The area that shows the guest and takes the pointer and the keyboard.
 fn surface(s: &State, c: &Console, k: &Kit) -> El {
     let id = c.id;
-    let focused = s.focused_console == Some(id);
     let mut area = el()
         .key(key(id))
         .w_full()
@@ -291,11 +610,19 @@ fn surface(s: &State, c: &Console, k: &Kit) -> El {
                 "To give a guest a disk image, drop it on Storage and images.",
             );
         });
+    if c.window != MAIN {
+        area = area.on_physical_input(|s: &mut State, input, tx| {
+            if let Some(e) = modifier_event(input).filter(|_| tx.key_fallback().is_none()) {
+                crate::keys::capture(s, &e, tx);
+            }
+            false
+        });
+    }
     area = match c.kind {
-        Kind::Display => display(area, c),
+        Kind::Display => display(area, s, c),
         Kind::Terminal => terminal(area, c),
     };
-    if focused && c.status == Status::Open {
+    if c.focused && c.status == Status::Open {
         area = area.child(
             el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
                 .border(2.0, k.c.text_accent)
@@ -365,9 +692,24 @@ fn picture(c: &Console) -> El {
         .inert()
 }
 
-fn display(area: El, c: &Console) -> El {
+/// The cursor that a finger moves. The guest draws its own only sometimes.
+fn cursor(s: &State, c: &Console) -> Option<El> {
+    let (x, y) = c.cursor_point().filter(|_| is_trackpad(s, c))?;
+    Some(
+        el().absolute(x - 7.0, y - 7.0)
+            .size(14.0, 14.0)
+            .radius(7.0)
+            .border(2.0, Color::WHITE)
+            .fill(Color::BLACK.alpha(0.5))
+            .inert(),
+    )
+}
+
+fn display(area: El, s: &State, c: &Console) -> El {
     let id = c.id;
     area.child(picture(c))
+        .children(cursor(s, c))
+        .on_touch(move |s: &mut State, e, tx| on_finger(s, id, e, tx))
         .cursor(Cursor::Crosshair)
         .pointer_buttons([PointerButton::Secondary, PointerButton::Middle])
         .on_drag(move |s: &mut State, d, tx| {
@@ -381,9 +723,12 @@ fn display(area: El, c: &Console) -> El {
                 Phase::Up => s.on_console(id, |c| c.button(button, false, d.x, d.y)),
             }
         })
-        .on_pointer_move_local(move |s: &mut State, e, _| {
-            if s.full_screen && e.window_y < 2.0 && s.hint_since.is_none() {
-                show_hint(s);
+        .on_pointer_move_local(move |s: &mut State, e, tx| {
+            if e.window_y < 2.0 && s.hint_since.is_none() {
+                let window = window_of(tx);
+                if s.full_screen.contains(&window) {
+                    show_hint(s, window);
+                }
             }
             s.on_console(id, |c| c.pointer_move(e.x, e.y));
         })
@@ -409,7 +754,7 @@ fn display(area: El, c: &Console) -> El {
         })
 }
 
-const HINT: std::time::Duration = std::time::Duration::from_secs(4);
+const HINT: Duration = Duration::from_secs(4);
 
 const ANSI: [u32; 16] = [
     0x1c1c1c, 0xe0605a, 0x7cc36e, 0xe3b04b, 0x6a9fe8, 0xc583d6, 0x55bcc0, 0xd6d6d6, 0x7a7a7a, 0xff8780,
@@ -500,6 +845,7 @@ fn terminal(area: El, c: &Console) -> El {
                 Phase::Down => {
                     tx.focus(key(id), false);
                     s.on_console(id, |c| {
+                        c.touched |= d.touch;
                         let (row, col) = c.cell_at(x, y);
                         match clicks {
                             2 => c.term.select_word(row, col),
@@ -563,7 +909,8 @@ pub fn selection(s: &State, id: u64) -> Option<String> {
 
 pub fn full_screen(s: &State, c: &Console, k: &Kit, layer: &mut Vec<El>) -> El {
     // S2 and S3: the bar shows for a moment, and again when the pointer reaches the top edge.
-    if s.hint_since.is_some() || !matches!(c.status, Status::Open) {
+    let hint = s.hint_since.as_ref().is_some_and(|(w, _)| *w == c.window);
+    if hint || !matches!(c.status, Status::Open) {
         let leave = text(format!(
             "Press {LEAVE} to leave full screen. Esc goes to the guest."
         ))
@@ -583,70 +930,153 @@ pub fn full_screen(s: &State, c: &Console, k: &Kit, layer: &mut Vec<El>) -> El {
         );
         layer.extend(inner);
     }
-    col().w_full().h_full().child(surface(s, c, k))
+    col()
+        .w_full()
+        .h_full()
+        .child(surface(s, c, k))
+        .children(key_bar(s, c, k))
 }
 
+/// The sizes of a tile: the name, the label, the width and the height of its picture.
+const SIZES: [(&str, &str, f32, f32); 4] = [
+    ("normal", "Normal", 320.0, 200.0),
+    ("wide", "Wide", 652.0, 200.0),
+    ("tall", "Tall", 320.0, 412.0),
+    ("large", "Large", 652.0, 412.0),
+];
+
 pub fn multiview(s: &State, k: &Kit) -> El {
-    if s.consoles.is_empty() {
+    let wall = s.wall();
+    if wall.is_empty() {
         return page().child(muted(k, "No running guest has a display."));
     }
-    let tiles = s.consoles.iter().map(|c| {
-        let id = c.id;
-        let (open, enter_key) = (c.vm.key(), c.vm.key());
-        let note = match &c.status {
-            Status::Open => "",
-            Status::Connecting => "Connecting…",
-            Status::Closed(_) => "Disconnected",
-        };
-        // M1 to M3: a tile only shows the guest. It takes no keys, and a double-click opens it.
-        col()
-            .key(format!("tile-{id}"))
-            .w(320.0)
-            .radius(8.0)
-            .border(1.0, k.c.border_muted)
-            .clip_rounded(0.0)
-            .hover_fill(k.c.hover)
-            .focusable(true)
-            .label(format!("Display of {}. Press Enter to open it.", c.vm.name))
-            .on_key(move |s: &mut State, e, _| {
-                let enter = e.key == rune::Key::Enter;
-                if enter {
-                    s.open_tab(&enter_key, 1);
-                }
-                enter
-            })
-            .on_double_press(move |s: &mut State| s.open_tab(&open, 1))
-            .child(
-                el().w_full().h(200.0).fill(Color::BLACK).child(
-                    el().w_full()
-                        .h_full()
-                        .pixels_fit(&c.pixels, rune::SurfaceFit::Fit),
-                ),
-            )
-            .child(
-                row()
-                    .w_full()
-                    .px(10.0)
-                    .py(8.0)
-                    .gap(8.0)
-                    .items_center()
-                    .child(dot(k, c.vm.state()))
-                    .child(
-                        text(&*c.vm.name)
-                            .font(k.ty.small_medium)
-                            .color(k.c.text_base)
-                            .grow(1.0),
-                    )
-                    .child(text(note).font(k.ty.small).color(k.c.text_muted)),
-            )
-    });
+    let tiles = wall.iter().map(|vm| tile(s, k, vm));
     scroller(
         "multiview",
         page()
             .child(muted(
                 k,
-                "Double-click a guest to open its console. Paused guests are left out.",
+                "Double-click a guest to open its console. Drag it, or press the arrow keys, to move it. Paused guests are left out.",
             ))
             .child(row().w_full().gap(12.0).flex_wrap().children(tiles)),
     )
+}
+
+fn tile(s: &State, k: &Kit, vm: &Vm) -> El {
+    let c = s
+        .consoles
+        .iter()
+        .find(|c| c.vm.key() == vm.key() && c.kind == Kind::Display);
+    let note = match c.map(|c| (&c.status, c.window.as_str())) {
+        Some((_, w)) if w != MAIN => "In its own window",
+        Some((Status::Open, _)) => "",
+        Some((Status::Connecting, _)) | None => "Connecting…",
+        Some((Status::Closed(_), _)) => "Disconnected",
+    };
+    let size = s.config.wall_sizes.get(&vm.key());
+    let at = SIZES
+        .iter()
+        .position(|z| Some(z.0) == size.map(String::as_str))
+        .unwrap_or(0);
+    let (_, label, w, h) = SIZES[at];
+    let (open, by_key, resize) = (vm.key(), vm.key(), vm.key());
+    let mut shown = el().w_full().h(h).fill(Color::BLACK);
+    if let Some(c) = c {
+        shown = shown.child(
+            el().w_full()
+                .h_full()
+                .pixels_fit(&c.pixels, rune::SurfaceFit::Fit),
+        );
+    }
+    // M1 to M3: a tile only shows the guest. It takes no keys, and a double-click opens it.
+    let e = col()
+        .w(w)
+        .radius(8.0)
+        .border(1.0, k.c.border_muted)
+        .clip_rounded(0.0)
+        .hover_fill(k.c.hover)
+        .focusable(true)
+        .label(format!(
+            "Display of {}. Press Enter to open it, or an arrow key to move it.",
+            vm.name
+        ))
+        .on_key(move |s: &mut State, e, _| {
+            match e.key {
+                Key::Enter => s.open_tab(&by_key, 1),
+                Key::Left => s.wall_step(&by_key, -1),
+                Key::Right => s.wall_step(&by_key, 1),
+                _ => return false,
+            }
+            true
+        })
+        .on_double_press(move |s: &mut State| s.open_tab(&open, 1))
+        .child(shown)
+        .child(
+            row()
+                .w_full()
+                .px(10.0)
+                .py(8.0)
+                .gap(8.0)
+                .items_center()
+                .child(dot(k, vm.state()))
+                .child(
+                    text(&*vm.name)
+                        .font(k.ty.small_medium)
+                        .color(k.c.text_base)
+                        .truncate()
+                        .grow(1.0)
+                        .min_w(0.0),
+                )
+                .child(text(note).font(k.ty.small).color(k.c.text_muted))
+                .child(
+                    small(k, label, &format!("size-{}", vm.key()), move |s, _| {
+                        let next = SIZES[(at + 1) % SIZES.len()].0;
+                        s.config.wall_sizes.insert(resize.clone(), next.into());
+                        s.save_config();
+                    })
+                    .label(format!("Size of the tile: {label}")),
+                ),
+        );
+    let to = vm.key();
+    guest_handlers(s, e, vm.key(), Some(format!("tile-{}", vm.key()))).on_payload_drop_as(
+        move |s: &mut State, d: &Dragged, _, _| {
+            if let Some(from) = d.0.first() {
+                s.wall_move(from, &to);
+            }
+        },
+    )
+}
+
+impl State {
+    /// Puts one guest of Multiview in the place of another.
+    pub fn wall_move(&mut self, from: &str, to: &str) {
+        let mut keys: Vec<String> = self.wall().iter().map(Vm::key).collect();
+        let find = |k: &str| keys.iter().position(|v| v == k);
+        if let (Some(a), Some(b)) = (find(from), find(to)) {
+            let k = keys.remove(a);
+            keys.insert(b, k);
+            // Guests that are off now keep their place after these.
+            keys.extend(
+                self.config
+                    .wall_order
+                    .iter()
+                    .filter(|o| !keys.contains(o))
+                    .cloned()
+                    .collect::<Vec<_>>(),
+            );
+            self.config.wall_order = keys;
+            self.save_config();
+        }
+    }
+
+    fn wall_step(&mut self, key: &str, by: isize) {
+        let keys: Vec<String> = self.wall().iter().map(Vm::key).collect();
+        let to = keys
+            .iter()
+            .position(|k| k == key)
+            .and_then(|i| keys.get(i.checked_add_signed(by)?));
+        if let Some(to) = to.cloned() {
+            self.wall_move(key, &to);
+        }
+    }
 }

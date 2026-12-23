@@ -1,7 +1,7 @@
 //! The parts of Corral's HTTP API that this client reads. Every field has a
 //! default, so a server that is older or newer than the client still loads.
 
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::BTreeMap;
 
 /// Reads `null` as the default. Go writes a nil slice as `null`.
@@ -87,6 +87,27 @@ impl Vm {
         }
     }
 
+    /// The node, or nothing. KubeVirt writes a guest without one as a dash.
+    pub fn place(&self) -> &str {
+        if self.node == "—" { "" } else { &self.node }
+    }
+
+    /// The group that a dashboard counts the guest in. Each guest is in one.
+    pub fn group(&self) -> Group {
+        let s = self.status.to_lowercase();
+        let has = |words: &[&str]| words.iter().any(|w| s.contains(w));
+        if has(&["error", "fail", "crash", "unschedulable"]) {
+            Group::Failed
+        } else {
+            match self.state() {
+                Power::Paused => Group::Paused,
+                Power::On => Group::Running,
+                Power::Changing => Group::Starting,
+                Power::Off => Group::Stopped,
+            }
+        }
+    }
+
     /// True if any of the filter's words fails to match, the guest is hidden.
     pub fn matches(&self, filter: &str) -> bool {
         filter.split_whitespace().all(|word| {
@@ -114,6 +135,25 @@ pub enum Power {
     Off,
     Paused,
     Changing,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Group {
+    Running,
+    Starting,
+    Paused,
+    Stopped,
+    Failed,
+}
+
+impl Group {
+    pub const ALL: [(&str, &str, Group); 5] = [
+        ("running", "Running", Group::Running),
+        ("starting", "Starting", Group::Starting),
+        ("paused", "Paused", Group::Paused),
+        ("stopped", "Stopped", Group::Stopped),
+        ("failed", "Failed", Group::Failed),
+    ];
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
@@ -166,6 +206,28 @@ pub struct Node {
     pub arch: String,
 }
 
+/// How the server names and colours itself. An administrator changes it.
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
+#[serde(default)]
+pub struct Theme {
+    pub accent: String,
+    pub accent_2: String,
+    pub brand_title: String,
+    pub brand_emoji: String,
+    pub brand_subtitle: String,
+    pub custom_css: String,
+}
+
+/// Sizes and presets that a cluster offers for a new guest.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Presets {
+    #[serde(deserialize_with = "nullable")]
+    pub instancetypes: Vec<String>,
+    #[serde(deserialize_with = "nullable")]
+    pub preferences: Vec<String>,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Whoami {
@@ -212,6 +274,8 @@ pub struct Image {
     pub iso: String,
     pub image: String,
     pub source: String,
+    pub variant: String,
+    pub default_user: String,
     pub custom: bool,
 }
 
@@ -223,6 +287,7 @@ pub struct DataVolume {
     pub phase: String,
     pub progress: String,
     pub size: String,
+    pub source: String,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
@@ -384,6 +449,7 @@ pub struct MovePlan {
 pub struct UiItem {
     pub id: String,
     pub title: String,
+    pub refresh_ms: u64,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]

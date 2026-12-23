@@ -4,6 +4,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod api;
+mod boards;
 mod config;
 mod console;
 mod create;
@@ -18,8 +19,10 @@ mod state;
 mod term;
 #[cfg(test)]
 mod tests;
+mod touch;
 mod ui;
 mod vnc;
+mod widgets;
 mod wire;
 
 use rune::{App, AppSpec};
@@ -59,5 +62,11 @@ fn main() {
             clock.update(|s, _| s.tick());
         }
     });
-    app.init(move || State::new(Some(handle), config::load())).run();
+    // The settings say whether to connect at once. The window is there by then.
+    let first = handle.clone();
+    app.init(move || {
+        first.update(|s, _| s.start());
+        State::new(Some(handle), config::load())
+    })
+    .run();
 }
