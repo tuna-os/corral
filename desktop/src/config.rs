@@ -12,6 +12,8 @@ pub struct Config {
     pub appearance: String,
     /// Ctrl+Alt on its own gives the keyboard back.
     pub release_chord: bool,
+    /// Shortcuts of one character, such as `s` and `/` (WCAG 2.1.4).
+    pub single_keys: bool,
 }
 
 impl Default for Config {
@@ -20,6 +22,7 @@ impl Default for Config {
             server: "http://127.0.0.1:8006".into(),
             appearance: "system".into(),
             release_chord: true,
+            single_keys: true,
         }
     }
 }

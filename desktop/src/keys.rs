@@ -106,6 +106,10 @@ pub fn shortcut(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     if tx.text_focused() || e.mods.ctrl || e.mods.alt || e.mods.cmd {
         return false;
     }
+    // A2: one character on its own acts only while the setting allows it.
+    if matches!(e.key, Key::Text(_)) && !s.config.single_keys {
+        return false;
+    }
     let keys: Vec<String> = match &s.screen {
         Screen::Vm(k) => vec![k.clone()],
         Screen::Guests => s.vm_table.selected().map(str::to_string).collect(),

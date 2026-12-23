@@ -1023,6 +1023,24 @@ pub fn settings(s: &State, k: &Kit) -> El {
                         .key("release-chord"),
                 )
                 .child(muted(k, "If this is off, click outside the console to release the keyboard. In full screen, leave full screen first.")),
+        ))
+        .child(card(
+            k,
+            "Shortcuts",
+            col()
+                .w_full()
+                .gap(8.0)
+                .child(
+                    Switch::new(s.config.single_keys)
+                        .label("Shortcuts of a single key")
+                        .on_toggle(|s: &mut State| {
+                            s.config.single_keys = !s.config.single_keys;
+                            s.save_config();
+                        })
+                        .build(k)
+                        .key("single-keys"),
+                )
+                .child(muted(k, "S starts a guest or asks to stop it, and / goes to the filter. Shortcuts with Ctrl or Command always work.")),
         ));
     let c = s.client.as_ref();
     let who = [&s.who.name, &s.who.login]

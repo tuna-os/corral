@@ -110,6 +110,22 @@ fn slash_goes_to_the_filter_and_typing_filters() {
 }
 
 #[test]
+fn single_keys_can_be_turned_off() {
+    let mut rt = client();
+    rt.state.config.single_keys = false;
+    let web = key(&rt.state, "web");
+    click(&mut rt, &web);
+    press(&mut rt, Key::Text("s".into()), Mods::default());
+    assert!(rt.state.form.is_none(), "s does nothing");
+    press(&mut rt, Key::Text("/".into()), Mods::default());
+    press(&mut rt, Key::Text("d".into()), Mods::default());
+    assert_eq!(&*rt.state.filter.text, "", "/ does nothing");
+    // Delete is not a character, so it still asks.
+    press(&mut rt, Key::Delete, Mods::default());
+    assert!(rt.state.form.is_some());
+}
+
+#[test]
 fn the_palette_finds_a_guest_and_enter_opens_it() {
     let mut rt = client();
     let ctrl = Mods {
