@@ -210,10 +210,28 @@ kubectl apply -f https://raw.githubusercontent.com/tuna-os/corral/main/deploy/co
 `deploy/corral-web.yaml` creates a namespace (`corral`), a scoped
 ServiceAccount/ClusterRole (VM lifecycle + subresources, snapshots, exports,
 PVCs, storage/snapshot classes, events, metrics, instancetypes), a Deployment,
-and a Service. **There is no built-in auth** — expose it only on a trusted
-network. The reference manifest annotates the Service for the
-[Tailscale operator](https://tailscale.com/kb/1236/kubernetes-operator); adapt
-to your own Ingress/VPN.
+a Service, an Ingress, and a NetworkPolicy. **There is no built-in auth** —
+expose it only on a trusted network. The Ingress uses
+`ingressClassName: tailscale`, for the
+[Tailscale operator](https://tailscale.com/kb/1236/kubernetes-operator).
+
+The NetworkPolicy `corral-web-only-from-proxy` admits every pod in the
+`tailscale` namespace, not only the operator's proxy pods. It also admits pods
+in the `corral` namespace with the label `app: corral-web-tailscale` (the
+operator-less proxy). Any admitted pod can send the `Tailscale-User-Login`
+identity header that corral-web trusts, so run only trusted workloads in the
+`tailscale` namespace, and limit who can create pods in both namespaces.
+
+The policy needs a CNI that enforces NetworkPolicy (Flannel does not). Without
+one, any pod or guest on the cluster network can reach the Service and forge
+that header.
+
+If you use your own Ingress or VPN, change the policy to admit only its
+pods. The shipped policy blocks pods outside the two sources above. Your proxy
+must also set or remove the `Tailscale-User-Login` header, because corral-web
+trusts it. See
+[ADR-0003](adr/0003-identity-source.md) and
+[Homelab server over VPN](deployment-modes.md#3-homelab-server-over-vpn).
 
 ### CLI / TUI
 

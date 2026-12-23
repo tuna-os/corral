@@ -47,7 +47,10 @@ build or demand OIDC for this slice.
 The server trusts the headers **only** because of a guarantee in the deployment.
 All traffic must arrive via the Tailscale proxy. The Service is also reachable from
 other pods and guests on the cluster network, so `deploy/corral-web.yaml` ships the
-NetworkPolicy `corral-web-only-from-proxy`, which admits only the proxy pods. It takes
+NetworkPolicy `corral-web-only-from-proxy`, which admits every pod in the `tailscale`
+namespace (not only the operator's proxy pods) and pods labelled
+`app: corral-web-tailscale` in the `corral` namespace. Any admitted pod can send headers
+that corral-web trusts, so those pods are inside the trust boundary. The policy takes
 effect only with a CNI that enforces NetworkPolicy (Flannel does not). If corral-web is
 reachable by any other path, this assumption breaks and the gate must move behind a
 proxy that does authentication. Set `CORRAL_ADMINS` as well, so that a request without
