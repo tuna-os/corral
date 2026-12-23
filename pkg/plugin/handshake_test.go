@@ -1,10 +1,12 @@
 package plugin
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"testing"
 )
 
@@ -84,18 +86,28 @@ func TestFirstPartyPluginsAnswerTheHandshake(t *testing.T) {
 		t.Skip("go toolchain not available")
 	}
 
-	// corral-incus is a command, not a marketplace plugin, and corral-bootc
-	// only builds under its own tag — the tagged build is covered by the bootc
-	// job in CI.
-	plugins := []string{"auth", "backup", "gpu", "proxmox", "schedule", "snapsched", "vdi", "windows"}
+	raw, err := os.ReadFile("../../marketplace/index.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var curated Index
+	if err := json.Unmarshal(raw, &curated); err != nil {
+		t.Fatal(err)
+	}
 
 	dir := t.TempDir()
 	t.Setenv("CORRAL_PLUGIN_DIR", dir)
 
-	for _, name := range plugins {
+	for _, entry := range curated.Plugins {
+		name := entry.Name
+		if name == "incus" { // a compatibility binary that is not published
+			continue
+		}
 		t.Run(name, func(t *testing.T) {
 			bin := filepath.Join(dir, "corral-"+name)
-			build := exec.Command("go", "build", "-o", bin, "../../cmd/corral-"+name)
+			// The tag is how publish-plugins builds corral-bootc; the other
+			// plugins have no file that needs it.
+			build := exec.Command("go", "build", "-tags", "bootc", "-o", bin, "../../cmd/corral-"+name)
 			if out, err := build.CombinedOutput(); err != nil {
 				t.Fatalf("building corral-%s: %v\n%s", name, err, out)
 			}
@@ -112,6 +124,11 @@ func TestFirstPartyPluginsAnswerTheHandshake(t *testing.T) {
 			}
 			if meta.Description == "" {
 				t.Error("metadata carries no description")
+			}
+			// The operator consents to what the marketplace lists, before the
+			// binary is on the host to ask.
+			if !slices.Equal(entry.Permissions, meta.Permissions) {
+				t.Errorf("marketplace/index.json lists permissions %q, the plugin declares %q", entry.Permissions, meta.Permissions)
 			}
 		})
 	}
