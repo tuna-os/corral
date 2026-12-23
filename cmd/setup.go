@@ -8,6 +8,7 @@ import (
 
 	"github.com/spf13/cobra"
 	"github.com/tuna-os/corral/pkg/config"
+	"github.com/tuna-os/corral/pkg/plugin"
 	"github.com/tuna-os/corral/pkg/setup"
 )
 
@@ -81,10 +82,33 @@ with --force. The scan never dials hosts you have not configured.`,
 				}
 			}
 		}
+		offerPluginAutoInstall(report, ask)
 		fmt.Println("\nRemote backends (proxmox, vsphere, xen, nutanix, talos) need a host and credentials — add them explicitly:")
 		fmt.Println("  corral context add <name> --backend proxmox --context <pve-host>")
 		return nil
 	},
+}
+
+// offerPluginAutoInstall asks once whether Corral may fetch the plugins made
+// for the working backends when a command needs them. --yes does not answer it:
+// that flag predates the offer, and this consent covers every later install.
+func offerPluginAutoInstall(report setup.Report, ask func(string) bool) {
+	if setupYes || config.PluginAutoInstall() {
+		return
+	}
+	for _, r := range report.Results {
+		names := plugin.ForBackend(r.Backend)
+		if r.Verdict != setup.VerdictReady || len(names) == 0 {
+			continue
+		}
+		fmt.Printf("\n%s has optional commands from tuna-os plugins: %s.\n", r.Backend, strings.Join(names, ", "))
+		if ask("Install a plugin automatically when you first use its command?") {
+			if err := config.SetPluginAutoInstall(true); err != nil {
+				fmt.Println(err)
+			}
+		}
+		return
+	}
 }
 
 func defaultSuffix(r setup.BackendResult) string {
@@ -96,6 +120,6 @@ func defaultSuffix(r setup.BackendResult) string {
 
 func init() {
 	setupCmd.Flags().BoolVar(&setupForce, "force", false, "Replace existing contexts instead of skipping them")
-	setupCmd.Flags().BoolVar(&setupYes, "yes", false, "Accept every offer without prompting")
+	setupCmd.Flags().BoolVar(&setupYes, "yes", false, "Accept every context offer without prompting (does not turn on plugin auto-install)")
 	rootCmd.AddCommand(setupCmd)
 }

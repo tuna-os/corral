@@ -44,6 +44,27 @@ Example config.yaml:
 	},
 }
 
+var configSetPluginAutoInstallCmd = &cobra.Command{
+	Use:   "set-plugin-auto-install <on|off>",
+	Short: "Fetch missing tuna-os plugins without asking when a command needs them",
+	Long: `Turn automatic plugin installation on or off.
+
+When it is on, a command such as "corral bootc" first installs its plugin if
+the plugin is missing. This accepts the permissions of every plugin in the
+built-in marketplace. Corral still verifies the signature of each one. Plugins
+from other marketplaces always need "corral plugin install".
+
+The value is stored in config.yaml (plugins.autoInstall). The
+CORRAL_PLUGIN_AUTO_INSTALL environment variable overrides it.`,
+	Args: cobra.ExactArgs(1), ValidArgs: []string{"on", "off"},
+	RunE: func(_ *cobra.Command, args []string) error {
+		if args[0] != "on" && args[0] != "off" {
+			return fmt.Errorf("want on or off, got %q", args[0])
+		}
+		return config.SetPluginAutoInstall(args[0] == "on")
+	},
+}
+
 var configSetBackendCmd = &cobra.Command{
 	Use:   "set-default-backend <backend>",
 	Short: "Set the backend used by unqualified create commands",
@@ -79,5 +100,5 @@ Explicit backend flags on "corral create" always override this value.`,
 
 func init() {
 	rootCmd.AddCommand(configCmd)
-	configCmd.AddCommand(configSetBackendCmd, configGetBackendCmd)
+	configCmd.AddCommand(configSetPluginAutoInstallCmd, configSetBackendCmd, configGetBackendCmd)
 }

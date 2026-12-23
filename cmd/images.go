@@ -24,7 +24,6 @@ var imagesCmd = &cobra.Command{
 
   - Bootc images (bootable containers: Fedora/CentOS bootc, Universal Blue,
     Bluefin/Aurora/Bazzite) — built into a VM disk by the bootc plugin:
-      corral plugin install bootc
       corral bootc create myvm --image bluefin
 
 --type os or --type bootc shows just one catalog.
@@ -191,7 +190,7 @@ func printCatalogSections(typeFilter string, osImages []catalog.Image, bootcImag
 		fmt.Println()
 	}
 	if showBootc {
-		fmt.Println("Bootc images — corral bootc create myvm --image <name> (needs: corral plugin install bootc)")
+		fmt.Println("Bootc images — corral bootc create myvm --image <name> (uses the bootc plugin)")
 		printBootcCatalog(bootcImages)
 	}
 }

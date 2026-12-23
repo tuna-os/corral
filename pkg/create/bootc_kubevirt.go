@@ -46,7 +46,12 @@ func (r request) runKubevirtBootcCreate(name string) error {
 	// plugin creates the VM stopped; we then handle --start/--wait-ssh below.
 	if !kubevirt.BootcAvailable() {
 		if !plugin.IsInstalled("bootc") {
-			return fmt.Errorf("bootc build needs the bootc plugin: corral plugin install bootc")
+			if r.FetchPlugin == nil {
+				return fmt.Errorf("bootc build needs the bootc plugin: corral plugin install bootc")
+			}
+			if err := r.FetchPlugin("bootc"); err != nil {
+				return err
+			}
 		}
 		if err := plugin.Dispatch("bootc", r.bootcPluginArgs(name, ns, size)); err != nil {
 			return err

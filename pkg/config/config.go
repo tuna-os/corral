@@ -5,6 +5,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync/atomic"
 )
@@ -22,6 +23,32 @@ type Config struct {
 	Libvirt   LibvirtConfig   `yaml:"libvirt"`
 	Contexts  []ContextConfig `yaml:"contexts,omitempty"`
 	Folders   []FolderConfig  `yaml:"folders,omitempty"`
+	Plugins   PluginsConfig   `yaml:"plugins,omitempty"`
+}
+
+// PluginsConfig is the operator's standing consent for plugins.
+type PluginsConfig struct {
+	// AutoInstall lets Corral fetch a missing first-party plugin when a
+	// command needs it, without asking. It never covers other marketplaces.
+	AutoInstall bool `yaml:"autoInstall,omitempty"`
+}
+
+// PluginAutoInstall reports that consent. CORRAL_PLUGIN_AUTO_INSTALL overrides
+// the config file; a value that is not a boolean counts as no consent.
+func PluginAutoInstall() bool {
+	if v := os.Getenv("CORRAL_PLUGIN_AUTO_INSTALL"); v != "" {
+		on, _ := strconv.ParseBool(v)
+		return on
+	}
+	cfg, err := Load("")
+	return err == nil && cfg.Plugins.AutoInstall
+}
+
+func SetPluginAutoInstall(on bool) error {
+	return mutate(func(cfg *Config) (*Config, error) {
+		cfg.Plugins.AutoInstall = on
+		return cfg, nil
+	})
 }
 
 // FolderConfig is one stored folder (ADR-0008): a path and the instance

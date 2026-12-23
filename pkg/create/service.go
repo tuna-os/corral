@@ -72,6 +72,9 @@ type Service struct {
 	KubevirtCreate func(types.CreateOpts) error
 	IncusCreate    func(incus.CreateOpts) error
 	LibvirtCreate  func(types.CreateOpts) error
+	// FetchPlugin installs a plugin that a create needs and the host lacks.
+	// nil means the caller cannot, and the create stops with the remedy.
+	FetchPlugin func(name string) error
 }
 
 // NewService wires existing backend implementations and caller-owned inventory/registry.

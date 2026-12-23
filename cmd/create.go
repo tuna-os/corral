@@ -83,7 +83,7 @@ admin panel). Two ways to fix that (see docs/kubevirt-proxmox-setup.md
       corral create myvm --kubevirt --image fedora --lan-service
 
 Boot a container image as a VM? Install the bootc extension:
-  corral plugin install bootc && corral bootc create myvm --image quay.io/centos-bootc/centos-bootc:stream9
+  corral bootc create myvm --image quay.io/centos-bootc/centos-bootc:stream9
 
 Matched VMs for performance comparisons: create each VM with the same
 --node, --cpu, --mem, and --disk, add --dedicated-cpus, and group the
@@ -151,6 +151,7 @@ func init() {
 // executeCreate adapts CLI/TUI flag state to the reusable create service.
 func executeCreate(name string, kubevirtExplicit bool) error {
 	service := create.NewService(resolveBackend, nil)
+	service.FetchPlugin = fetchPlugin
 	if registryStore != nil {
 		service.Registry = registryStore
 	}

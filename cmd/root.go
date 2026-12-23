@@ -151,7 +151,15 @@ func Execute() {
 	if len(os.Args) > 1 {
 		first := os.Args[1]
 		if first != "" && first[0] != '-' {
-			if c, _, err := rootCmd.Find(os.Args[1:]); (err != nil || c == rootCmd) && plugin.IsInstalled(first) {
+			c, _, err := rootCmd.Find(os.Args[1:])
+			unknown := err != nil || c == rootCmd
+			if unknown && plugin.Fetchable(first) {
+				if err := fetchPlugin(first); err != nil {
+					fmt.Fprintln(os.Stderr, err)
+					os.Exit(1)
+				}
+			}
+			if unknown && plugin.IsInstalled(first) {
 				if err := plugin.Dispatch(first, os.Args[2:]); err != nil {
 					fmt.Fprintln(os.Stderr, err)
 					os.Exit(1)
