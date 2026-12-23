@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/tuna-os/corral/pkg/fleet"
+	"github.com/tuna-os/corral/pkg/image/build"
 	"github.com/tuna-os/corral/pkg/qemu"
 	"github.com/tuna-os/corral/pkg/registry"
 	"github.com/tuna-os/corral/pkg/types"
@@ -39,6 +40,15 @@ type fakeHost struct {
 	hook         *HookResult
 	checks       []CheckResult
 	finalFrame   *qemu.Frame
+	// capture stands in for the screen: it is given the path to write.
+	capture func(path string) (*qemu.Frame, error)
+	// bootIDs are answered in order, and the last one repeats.
+	bootIDs    []string
+	identities map[string]build.Identity
+	// layerImage is the derived image's tag; empty reuses the base's.
+	layerImage string
+	// diagnose writes what the guest's diagnostics would.
+	diagnose func(artifacts string)
 
 	framesStopped int
 	now           time.Time
@@ -58,7 +68,11 @@ func (f *fakeHost) Keypair(dir string) (Keypair, error) {
 func (f *fakeHost) Layer(spec *Spec, _, dir string, _ func(string)) (Layered, error) {
 	f.call("layer")
 	f.layerDir = dir
-	return Layered{Image: spec.Bootc, Base: spec.Bootc, Derived: f.derived, ContextDir: dir}, f.layerErr
+	image := spec.Bootc
+	if f.layerImage != "" {
+		image = f.layerImage
+	}
+	return Layered{Image: image, Base: spec.Bootc, Derived: f.derived, ContextDir: dir}, f.layerErr
 }
 func (f *fakeHost) BuildAndImport(*Spec, Layered, Keypair, func(string)) error {
 	f.call("import")
@@ -89,15 +103,39 @@ func (f *fakeHost) Checks(*Spec, Keypair, func(string)) []CheckResult {
 	f.call("checks")
 	return f.checks
 }
-func (f *fakeHost) Diagnostics(*Spec, Keypair, string) { f.call("diagnostics") }
+func (f *fakeHost) Diagnostics(_ *Spec, _ Keypair, artifacts string) {
+	f.call("diagnostics")
+	if f.diagnose != nil {
+		f.diagnose(artifacts)
+	}
+}
 func (f *fakeHost) StartFrames(*Spec, string) FrameSource {
 	f.call("frames")
 	return &fakeFrames{host: f}
 }
 func (f *fakeHost) CopySerialLog(string, string) (string, error) { return "", errors.New("no log") }
-func (f *fakeHost) CaptureFinal(_ *Spec, _, label string, _ *Result) *qemu.Frame {
+func (f *fakeHost) CaptureFinal(_ *Spec, artifacts, label string) (*qemu.Frame, error) {
 	f.call("capture-" + label)
-	return f.finalFrame
+	if f.capture != nil {
+		return f.capture(filepath.Join(artifacts, label+".png"))
+	}
+	return f.finalFrame, nil
+}
+func (f *fakeHost) BootID(*Spec, Keypair) string {
+	if len(f.bootIDs) == 0 {
+		return ""
+	}
+	id := f.bootIDs[0]
+	if len(f.bootIDs) > 1 {
+		f.bootIDs = f.bootIDs[1:]
+	}
+	return id
+}
+func (f *fakeHost) Identity(_ *Spec, image string) (build.Identity, error) {
+	if id, ok := f.identities[image]; ok {
+		return id, nil
+	}
+	return build.Identity{}, errors.New("no such image: " + image)
 }
 func (f *fakeHost) AssembleVideo(*Spec, string) (string, error) { return "", nil }
 func (f *fakeHost) Record(*Spec, io.Writer)                     { f.call("record") }

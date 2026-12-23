@@ -40,6 +40,7 @@ type vmtestOptions struct {
 	checks      []string
 	postBoot    string
 	artifacts   string
+	publish     string
 	interval    time.Duration
 	video       bool
 	paint       bool
@@ -77,13 +78,18 @@ Artifacts (in --artifacts, default ` + vmtest.DefaultArtifactDir + `):
   timelapse.webm   the boot as a video (--video, needs ffmpeg)
   diagnostics/     failed units, bootc status, journal warnings
 
+The artifact directory is for this machine: its logs are raw. --publish names a
+second directory for CI to upload. It gets receipt.json (what was tested, and
+what each assertion found) and redacted copies of the logs and the last screen.
+
 The private SSH identity is kept outside the artifact directory. With the
 default --keep, the summary prints the command that uses it.
 The temporary image-layer build context is removed after the build and is not uploaded.
 
 Exit codes: 0 passed, 1 bad spec, 2 this host cannot run it, 3 layer build
 failed, 4 disk build failed, 5 VM would not start, 6 never became ready,
-7 post-boot hook failed, 8 a check failed, 9 nothing was ever painted.`,
+7 post-boot hook failed, 8 a check failed, 9 required paint was not proven,
+10 the evidence could not be published.`,
 		Example: `  # A boot gate: does this image come up at all?
   corral vmtest --bootc quay.io/fedora/fedora-bootc:41 --rm
 
@@ -203,6 +209,9 @@ func (o *vmtestOptions) apply(cmd *cobra.Command, spec *vmtest.Spec, args []stri
 	if changed("artifacts") {
 		spec.Artifacts = o.artifacts
 	}
+	if changed("publish") {
+		spec.Publish = o.publish
+	}
 	if changed("screenshot-interval") {
 		spec.Screenshots.Interval = vmtest.Duration(o.interval)
 	}
@@ -259,6 +268,9 @@ func printVMTestSummary(result *vmtest.Result) {
 		fmt.Printf("  delete:     corral delete %s\n", result.Name)
 	}
 	fmt.Printf("  artifacts:  %s\n", result.Artifacts)
+	if result.Published != "" {
+		fmt.Printf("  published:  %s\n", result.Published)
+	}
 	for _, note := range result.Notes {
 		fmt.Printf("  note:       %s\n", note)
 	}
@@ -297,15 +309,17 @@ func (o *vmtestOptions) bind(cmd *cobra.Command) {
 	f.StringArrayVar(&o.checks, "check", nil, "Command that must exit 0 in the guest (repeatable)")
 	f.StringVar(&o.postBoot, "post-boot", "", "Script to run in the guest on boot — a file path, or the script itself")
 	f.StringVar(&o.artifacts, "artifacts", vmtest.DefaultArtifactDir, "Directory for logs, screenshots and result.json")
+	f.StringVar(&o.publish, "publish", "", "Directory for evidence that is safe to upload: a redacted allowlist of the artifacts, plus receipt.json")
 	f.DurationVar(&o.interval, "screenshot-interval", vmtest.DefaultFrameInterval, "Time between boot screenshots (0 or less turns capture off)")
 	f.BoolVar(&o.video, "video", false, "Assemble the boot screenshots into a WebM timelapse (needs ffmpeg)")
-	f.BoolVar(&o.paint, "require-paint", false, "Fail when the guest never painted anything — for desktop images")
+	f.BoolVar(&o.paint, "require-paint", false, "Fail unless a frame from this run shows the guest painted something — for desktop images")
 	f.BoolVar(&o.rm, "rm", false, "Delete the VM when the run finishes (default: leave it running to test)")
 	f.BoolVar(&o.sudo, "sudo", false, "Run podman under sudo — bootc install needs root")
 	f.StringVar(&o.engine, "layer-engine", vmtest.EngineAuto, "What generates the layer's Containerfile: auto, remora, or builtin")
 }
 
 func init() {
+	vmtest.HarnessVersion, vmtest.HarnessCommit, _ = buildInfo()
 	cmd, _ := newVMTestCmd()
 	rootCmd.AddCommand(cmd)
 }

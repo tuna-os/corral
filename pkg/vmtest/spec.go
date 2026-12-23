@@ -129,6 +129,12 @@ type Spec struct {
 	// result.json. Defaults to DefaultArtifactDir.
 	Artifacts string `yaml:"artifacts"`
 
+	// Publish is a directory for the evidence that may leave this machine: an
+	// allowlisted, redacted, size-bounded subset of Artifacts, and a receipt
+	// that says what was tested. Empty publishes nothing. When it is set, a
+	// run whose evidence cannot be published does not pass.
+	Publish string `yaml:"publish"`
+
 	// Keep leaves the VM running when the run finishes, so the caller can run
 	// its own tests against it. This is the default — the point of the command
 	// is to hand over a booting system.
@@ -195,7 +201,8 @@ type Screenshots struct {
 	// Video assembles the captured frames into a WebM timelapse with ffmpeg.
 	// Skipped, with a note in the result, when ffmpeg is absent.
 	Video bool `yaml:"video"`
-	// RequirePaint fails the run when the final frame is blank. Use it for a
+	// RequirePaint fails the run unless a final frame captured by this run
+	// shows something painted: a blank, missing or unreadable one fails. Use it for a
 	// desktop image, where an unpainted screen is the failure that a passing
 	// SSH probe hides.
 	RequirePaint bool `yaml:"requirePaint"`

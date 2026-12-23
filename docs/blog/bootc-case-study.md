@@ -62,8 +62,8 @@ is in [the CI boot gate guide](../ci-boot-gate.md#exit-codes).
 `--user`, `--password` and `--package` go into a thin layer on top of the
 image under test. Corral does not change the published image. Each run writes
 `corral-vmtest-out/` with `result.json`, the serial log and the boot
-screenshots. Upload that directory from CI, and you can diagnose a failure
-without a second run.
+screenshots. From CI, add `--publish DIR` and upload that directory. It holds
+redacted evidence, and you can diagnose a failure without a second run.
 
 For a desktop image with no sshd, gate on the console:
 

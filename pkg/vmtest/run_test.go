@@ -470,8 +470,8 @@ func TestOperatorKey(t *testing.T) {
 // TestVerdict covers the precedence order verdict decides Run's outcome by,
 // entirely off already-collected Result state — no VM, no SSH, no host.
 func TestVerdict(t *testing.T) {
-	blankFrame := &qemu.Frame{StdDev: 0.0}
-	paintedFrame := &qemu.Frame{StdDev: 1.0}
+	blankFrame := &Capture{Label: labelReady, Status: CaptureBlank}
+	paintedFrame := &Capture{Label: labelReady, Status: CaptureOK, StdDev: 1.0}
 
 	for _, tc := range []struct {
 		name          string
@@ -537,7 +537,7 @@ func TestVerdict(t *testing.T) {
 		{
 			name:         "a blank final frame fails only when RequirePaint asked for it",
 			spec:         &Spec{Screenshots: Screenshots{RequirePaint: false}},
-			result:       &Result{FinalFrame: blankFrame},
+			result:       &Result{Capture: blankFrame},
 			sshReachable: true,
 			wantExitCode: ExitOK,
 			wantStatus:   "passed",
@@ -545,7 +545,7 @@ func TestVerdict(t *testing.T) {
 		{
 			name:          "a blank final frame fails when RequirePaint is set",
 			spec:          &Spec{Screenshots: Screenshots{RequirePaint: true}},
-			result:        &Result{FinalFrame: blankFrame},
+			result:        &Result{Capture: blankFrame},
 			sshReachable:  true,
 			wantExitCode:  ExitBlank,
 			wantStatus:    "failed",
@@ -554,7 +554,7 @@ func TestVerdict(t *testing.T) {
 		{
 			name:         "a painted final frame passes even with RequirePaint set",
 			spec:         &Spec{Screenshots: Screenshots{RequirePaint: true}},
-			result:       &Result{FinalFrame: paintedFrame},
+			result:       &Result{Capture: paintedFrame},
 			sshReachable: true,
 			wantExitCode: ExitOK,
 			wantStatus:   "passed",
@@ -562,7 +562,7 @@ func TestVerdict(t *testing.T) {
 		{
 			name:         "a passing check and a painted frame both clear",
 			spec:         &Spec{Checks: []string{"a"}, Screenshots: Screenshots{RequirePaint: true}},
-			result:       &Result{Checks: []CheckResult{{Command: "a", Passed: true}}, FinalFrame: paintedFrame},
+			result:       &Result{Checks: []CheckResult{{Command: "a", Passed: true}}, Capture: paintedFrame},
 			sshReachable: true,
 			wantExitCode: ExitOK,
 			wantStatus:   "passed",

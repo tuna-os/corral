@@ -42,8 +42,9 @@ Add `--rm` for a pure gate, where nothing runs after it.
 ### What it writes
 
 Every run fills an artifact directory (`--artifacts`, default
-`corral-vmtest-out/`). Upload it from CI; a failure is diagnosable without a
-second run. The generated SSH identity is kept in a private temporary directory
+`corral-vmtest-out/`). It is for the machine that ran the test: its logs are
+raw. Do not upload it. From CI, upload the `--publish` directory
+([below](#what-to-upload-from-ci)). The generated SSH identity is kept in a private temporary directory
 outside the artifact directory. With the default `--keep`, use the SSH command
 printed in the summary.
 
@@ -55,6 +56,48 @@ printed in the summary.
 | `ready.png` / `failure.png` | the screen at the moment the run ended |
 | `timelapse.webm` | the boot as a video (`--video`, needs ffmpeg) |
 | `diagnostics/` | failed units, `bootc status`, journal warnings |
+
+### What to upload from CI
+
+`--publish DIR` (`publish:` in the file) writes a second directory that is safe
+to upload. corral copies only the files in this table. It redacts text files
+and keeps at most the last 1 MiB of each:
+
+| File | What it holds |
+|---|---|
+| `receipt.json` | what was tested, and what each assertion found |
+| `serial.log` | the guest console |
+| `ready.png` / `failure.png` | the last screen |
+| `failed-units.txt`, `bootc-status.json`, `journal-warnings.txt` | the diagnostics |
+
+corral does not publish the frames of the boot or the timelapse. It can redact
+text, but not pixels, and a frame can show a passphrase prompt in use. SSH
+state, build contexts, disks and `result.json` also stay on the machine.
+
+Redaction removes the passwords and file contents in the spec, and text with
+the shape of a credential. It cannot know a secret that the guest prints in
+some other form. Do not print secrets in hooks or checks.
+
+`DIR` and the artifact directory must not contain each other. corral empties a
+directory that it published to before, and refuses one that holds other files.
+When corral cannot publish the evidence, a run that passed becomes exit 10. A
+run that failed keeps its first failure.
+
+The receipt (`corral.vmtest.receipt/v1`) states:
+
+- the corral version, the calling repository and commit, and the IDs of the
+  run, the CI attempt and the boot;
+- the image you asked for and the image that corral installed, each with its ID
+  and digest, and a summary of the changes;
+- each assertion as `passed`, `failed`, `not-run`, `not-requested` or
+  `unsupported`. Only `passed` is coverage;
+- the hash and time of the last screen, the warnings, and the cleanup result;
+- `missing`: each identity that corral could not find.
+
+`image.shippedImage.qualified` is true only when corral installed the image
+from the registry with no derived layer, and knows its ID and digest. A run
+with `--user`, `--package` or `--post-boot` tests a derived image. Do not
+report it as a test of the image that shipped.
 
 ### Exit codes
 
@@ -71,7 +114,8 @@ One code per failure class, so a pipeline can branch on the answer:
 | 6 | the guest never became ready |
 | 7 | the post-boot hook failed |
 | 8 | a check failed |
-| 9 | the guest painted nothing, and `--require-paint` was set |
+| 9 | `--require-paint` was set, and no frame from this run shows paint |
+| 10 | the run passed, but `--publish` could not publish its evidence |
 
 Code 2 is the important one. It separates a broken runner from a broken image,
 which is the distinction a red pipeline usually hides.
@@ -129,7 +173,9 @@ corral vmtest desk --bootc "$IMAGE" --ready-marker 'Reached target Graphical' \
 `--ready-marker` waits for a regular expression on the guest's serial console.
 `--require-paint` fails the run when the last frame is blank: the standard
 deviation of its luminance is at or under 0.02. A guest that boots and never
-draws is the failure an SSH probe hides. Without this flag, no exit code
+draws is the failure an SSH probe hides. The run also fails when the frame is
+missing, unreadable, empty, or not from this run and boot. The error names the
+cause. Without this flag, no exit code
 catches it and somebody has to look at a picture.
 
 Paint is a point-in-time measurement, not proof of guest initialization or
@@ -328,7 +374,7 @@ The existing **VM test harness** Actions workflow exposes the same cases on
 manual dispatch. To use them, enable `guest_assertions` and configure `image`,
 `headless_id` and `headless_version`. Then supply `desktop_image`, `desktop_id`,
 and the desktop command/unit (plus an optional desktop version). The workflow runs all three
-cases with required prerequisites and uploads `vmtest-guest-out/` alongside its
+cases with required prerequisites and uploads what each case published alongside its
 usual evidence, even on failure. Guest acceptance is opt-in; scheduled and PR
 runs keep their existing scope. A successful job for the container layer does not
 satisfy guest acceptance.
@@ -353,14 +399,14 @@ jobs:
         run: |
           sudo -E "$(which corral)" vmtest gate --bootc "$IMAGE" \
             --check 'systemctl --failed --no-legend' \
-            --video --rm
+            --publish boot-evidence --rm
 
       - name: Upload the evidence
         if: always()
         uses: actions/upload-artifact@v7
         with:
           name: boot-gate
-          path: corral-vmtest-out/
+          path: boot-evidence/
 ```
 
 `sudo` is not optional: `bootc install` partitions a disk and installs a

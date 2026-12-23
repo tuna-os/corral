@@ -183,6 +183,7 @@ jobs:
             --check 'sudo -u tester sudo -n true' \
             --check 'bootc status --format json' \
             --artifacts vmtest-out \
+            --publish vmtest-evidence/gate \
             --video \
             --timeout "$STEPS_KVM_OUTPUTS_BOOT_TIMEOUT" \
             --rm
@@ -204,29 +205,29 @@ jobs:
           CORRAL_VMTEST_DESKTOP_COMMAND: ${{ inputs.desktop_command }}
           CORRAL_VMTEST_DESKTOP_UNIT: ${{ inputs.desktop_unit }}
           CORRAL_VMTEST_ARTIFACTS: ${{ github.workspace }}/vmtest-guest-out
+          CORRAL_VMTEST_PUBLISH: ${{ github.workspace }}/vmtest-evidence
         run: |
           sudo -E "$(command -v go)" test -tags e2evmtest -timeout 90m -count=1 -v ./pkg/vmtest/ \
             -run '^TestE2E_GuestAssertion'
 
-      # The run was root, so the artifacts are root-owned and the upload step
-      # (which is not) cannot read them.
-      - name: Take ownership of the artifacts
+      # The run was root, so the evidence is root-owned and the upload step
+      # (which is not) cannot read it.
+      - name: Take ownership of the evidence
         if: always()
         run: |
-          for dir in vmtest-out vmtest-guest-out; do
-            if [ -d "$dir" ]; then sudo chown -R "$(id -u):$(id -g)" "$dir"; fi
-          done
+          if [ -d vmtest-evidence ]; then sudo chown -R "$(id -u):$(id -g)" vmtest-evidence; fi
 
       # Evidence on every run, especially the failed ones: the console log and
-      # the frames are what turn "it did not boot" into a cause.
+      # the last screen are what turn "it did not boot" into a cause.
+      #
+      # Only what corral published. vmtest-out/ and vmtest-guest-out/ hold raw
+      # logs and host paths, and do not leave the runner.
       - name: Upload the evidence
         if: always()
         uses: actions/upload-artifact@v7.0.2
         with:
           name: vmtest-evidence
-          path: |
-            vmtest-out/
-            vmtest-guest-out/
+          path: vmtest-evidence/
           retention-days: 14
 
       - name: Summarise
@@ -235,6 +236,6 @@ jobs:
           {
             echo '### corral vmtest'
             echo '```json'
-            cat vmtest-out/result.json 2>/dev/null || echo '{}'
+            cat vmtest-evidence/gate/receipt.json 2>/dev/null || echo '{}'
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"

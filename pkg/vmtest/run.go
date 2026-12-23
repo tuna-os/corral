@@ -60,8 +60,13 @@ func (r *Runner) Run(spec *Spec, out io.Writer) (*Result, error) {
 	if err := os.MkdirAll(artifacts, 0o755); err != nil {
 		return nil, err
 	}
+	runID, err := newRunID()
+	if err != nil {
+		return nil, err
+	}
 
 	result := &Result{
+		RunID:     runID,
 		Name:      spec.Name,
 		Image:     spec.Bootc,
 		Backend:   "qemu",
@@ -78,9 +83,42 @@ func (r *Runner) Run(spec *Spec, out io.Writer) (*Result, error) {
 		}
 	}()
 
+	var published *publication
+	if spec.Publish != "" {
+		if published, err = openPublication(spec.Publish, artifacts); err != nil {
+			return result, result.fail(ExitSpec, err)
+		}
+		defer published.close()
+	}
+	if err := clearEvidence(artifacts); err != nil {
+		return result, result.fail(ExitHost, err)
+	}
+
+	// execute has cleaned up after itself by the time it returns, so the
+	// receipt states what cleanup did and not what it was going to do.
+	err = r.execute(spec, result, artifacts, out, progress)
+	if published != nil {
+		result.Finished = r.Clock.Now()
+		if exportErr := published.export(spec, result, artifacts); exportErr != nil {
+			result.Note("publishing the evidence: %v", exportErr)
+			// The first failure is the one worth reading; this one only
+			// stops a run that would otherwise have passed.
+			if err == nil {
+				err = result.fail(ExitEvidence, exportErr)
+			}
+		} else {
+			result.Published = published.dir
+			progress("published evidence: " + published.dir)
+		}
+	}
+	return result, err
+}
+
+// execute is the run between a checked spec and the published evidence.
+func (r *Runner) execute(spec *Spec, result *Result, artifacts string, out io.Writer, progress func(string)) error {
 	notes, err := r.Image.Preflight(spec)
 	if err != nil {
-		return result, result.fail(ExitHost, err)
+		return result.fail(ExitHost, err)
 	}
 	for _, note := range notes {
 		result.Note("%s", note)
@@ -89,29 +127,34 @@ func (r *Runner) Run(spec *Spec, out io.Writer) (*Result, error) {
 
 	keyDir, err := os.MkdirTemp("", "corral-vmtest-ssh-")
 	if err != nil {
-		return result, result.fail(ExitHost, fmt.Errorf("creating temporary SSH key directory: %w", err))
+		return result.fail(ExitHost, fmt.Errorf("creating temporary SSH key directory: %w", err))
 	}
 	keepKeyDir := false
 	defer func() {
 		if keepKeyDir {
+			result.Cleanup.SSHIdentity = CleanupKept
 			return
 		}
+		result.Cleanup.SSHIdentity = CleanupRemoved
 		if err := os.RemoveAll(keyDir); err != nil {
+			result.Cleanup.SSHIdentity = CleanupFailed
 			result.Note("could not remove temporary SSH identity: %v", err)
 		}
 	}()
 	keys, err := r.Image.Keypair(keyDir)
 	if err != nil {
-		return result, result.fail(ExitHost, err)
+		return result.fail(ExitHost, err)
 	}
 	result.SSH.IdentityFile = keys.PrivatePath
 
 	layerDir, err := os.MkdirTemp("", "corral-vmtest-layer-")
 	if err != nil {
-		return result, result.fail(ExitHost, fmt.Errorf("creating temporary layer context: %w", err))
+		return result.fail(ExitHost, fmt.Errorf("creating temporary layer context: %w", err))
 	}
 	defer func() {
+		result.Cleanup.LayerContext = CleanupRemoved
 		if err := os.RemoveAll(layerDir); err != nil {
+			result.Cleanup.LayerContext = CleanupFailed
 			result.Note("could not remove temporary layer context: %v", err)
 		}
 	}()
@@ -121,7 +164,7 @@ func (r *Runner) Run(spec *Spec, out io.Writer) (*Result, error) {
 	// Keep it out of the result and remove it after the build.
 	result.Layer.ContextDir = ""
 	if err != nil {
-		return result, result.fail(ExitLayer, err)
+		return result.fail(ExitLayer, err)
 	}
 
 	if err := r.Image.BuildAndImport(spec, layered, keys, progress); err != nil {
@@ -129,8 +172,10 @@ func (r *Runner) Run(spec *Spec, out io.Writer) (*Result, error) {
 		if strings.Contains(err.Error(), "creating the VM") {
 			code = ExitStart
 		}
-		return result, result.fail(code, err)
+		return result.fail(code, err)
 	}
+	result.Cleanup.VM = CleanupKept
+	r.identify(spec, result)
 	r.Registry.Record(spec, out)
 
 	// Capture starts before the VM does, so the first frames show the firmware
@@ -144,7 +189,7 @@ func (r *Runner) Run(spec *Spec, out io.Writer) (*Result, error) {
 	bootStarted := r.Clock.Now()
 	progress("starting " + spec.Name)
 	if err := r.VM.Start(spec.Name); err != nil {
-		return result, result.fail(ExitStart, fmt.Errorf("starting the VM: %w", err))
+		return result.fail(ExitStart, fmt.Errorf("starting the VM: %w", err))
 	}
 
 	readyErr := r.VM.WaitReady(spec, keys, result, progress)
@@ -157,8 +202,8 @@ func (r *Runner) Run(spec *Spec, out io.Writer) (*Result, error) {
 	}
 	if readyErr != nil {
 		frames.stop()
-		result.FinalFrame = r.Evidence.CaptureFinal(spec, artifacts, "failure", result)
-		return result, result.fail(ExitNotReady, readyErr)
+		r.capture(spec, artifacts, labelFailure, result, func() string { return "" })
+		return result.fail(ExitNotReady, readyErr)
 	}
 	result.Ready = true
 	result.BootSeconds = r.Clock.Now().Sub(bootStarted).Seconds()
@@ -172,7 +217,14 @@ func (r *Runner) Run(spec *Spec, out io.Writer) (*Result, error) {
 	// is not worth the disk.
 	frames.stop()
 	result.Frames = frames.frames()
-	result.FinalFrame = r.Evidence.CaptureFinal(spec, artifacts, "ready", result)
+	bootID := func() string {
+		if result.ReadyBy != readyBySSH {
+			return ""
+		}
+		return r.Probes.BootID(spec, keys)
+	}
+	r.capture(spec, artifacts, labelReady, result, bootID)
+	result.BootID = result.Capture.BootID
 	if video, err := r.Evidence.AssembleVideo(spec, artifacts); err != nil {
 		result.Note("no timelapse: %v", err)
 	} else if video != "" {
@@ -200,6 +252,9 @@ func (r *Runner) Run(spec *Spec, out io.Writer) (*Result, error) {
 		result.Hook = r.Probes.Hook(spec, keys, sshReachable, progress)
 	}
 	if sshReachable {
+		if result.BootID == "" {
+			result.BootID = r.Probes.BootID(spec, keys)
+		}
 		r.Probes.Diagnostics(spec, keys, artifacts)
 		result.Checks = r.Probes.Checks(spec, keys, progress)
 	} else if len(spec.Checks) > 0 {
@@ -210,20 +265,22 @@ func (r *Runner) Run(spec *Spec, out io.Writer) (*Result, error) {
 	keepKeyDir = spec.Keep
 	if !spec.Keep {
 		progress("deleting " + spec.Name)
+		result.Cleanup.VM = CleanupRemoved
 		if err := r.VM.Delete(spec.Name); err != nil {
+			result.Cleanup.VM = CleanupFailed
 			result.Note("could not delete the VM: %v", err)
 		}
 	}
 
 	// verdict decides the run's outcome from what was already collected; it
 	// touches nothing on the host.
-	return result, verdict(spec, result, sshReachable)
+	return verdict(spec, result, sshReachable)
 }
 
 // verdict decides Run's outcome from the state already collected in result,
 // in the order a reader cares about them: a hook that never reported or
 // failed, checks that could not run at all, an individual failing check,
-// then a guest that booted but never painted anything. It performs no I/O and
+// then a guest that did not provably paint anything. It performs no I/O and
 // mutates only result's own status fields (via Result.fail/Result.pass), so
 // ordering and precedence between failure modes can be tested directly
 // without a VM, an SSH connection, or a host.
@@ -244,10 +301,10 @@ func verdict(spec *Spec, result *Result, sshReachable bool) error {
 			return result.fail(ExitCheck, fmt.Errorf("check failed: %s", check.Command))
 		}
 	}
-	if spec.Screenshots.RequirePaint && result.FinalFrame != nil && result.FinalFrame.Blank() {
-		return result.fail(ExitBlank, fmt.Errorf(
-			"the guest booted but never painted anything (framebuffer deviation %.4f, at or under %.2f) — see %s",
-			result.FinalFrame.StdDev, qemu.BlankStdDev, result.FinalFrame.Path))
+	if spec.Screenshots.RequirePaint {
+		if err := paintFailure(result); err != nil {
+			return result.fail(ExitBlank, err)
+		}
 	}
 	result.pass()
 	return nil
@@ -525,6 +582,23 @@ var diagnostics = []struct{ name, command string }{
 	{"journal-warnings.txt", "journalctl -b -p warning --no-pager 2>/dev/null | tail -300 || true"},
 }
 
+// bootIDPattern is the UUID the kernel prints. The guest is under test, so its
+// answer is checked before it is quoted as an identity.
+var bootIDPattern = regexp.MustCompile(`^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$`)
+
+// guestBootID reads the ID the guest's kernel gave this boot, or "" when the
+// guest does not say.
+func guestBootID(spec *Spec, keys Keypair) string {
+	out, err := qemu.Exec(spec.Name, "cat /proc/sys/kernel/random/boot_id", qemu.ExecOpts{
+		User: spec.SSHUser, IdentityFile: keys.PrivatePath, Timeout: 20 * time.Second,
+	})
+	id := strings.TrimSpace(string(out))
+	if err != nil || !bootIDPattern.MatchString(id) {
+		return ""
+	}
+	return id
+}
+
 func collectDiagnostics(spec *Spec, keys Keypair, artifacts string) {
 	dir := filepath.Join(artifacts, "diagnostics")
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -645,16 +719,12 @@ func (f *frameRecorder) frames() []qemu.Frame {
 }
 
 // captureFinal takes the frame that shows how the run ended.
-func captureFinal(spec *Spec, artifacts, label string, result *Result) *qemu.Frame {
+func captureFinal(spec *Spec, artifacts, label string) (*qemu.Frame, error) {
 	frame, err := qemu.Capture(spec.Name, filepath.Join(artifacts, label+".png"))
 	if err != nil {
-		result.Note("no %s screenshot: %v", label, err)
-		return nil
+		return nil, err
 	}
-	if frame.Blank() {
-		result.Note("the %s screenshot is blank (framebuffer deviation %.4f): nothing was painted", label, frame.StdDev)
-	}
-	return &frame
+	return &frame, nil
 }
 
 // assembleVideo encodes the captured frames into a WebM timelapse.

@@ -115,6 +115,7 @@ type suiteProbes struct{ commands []string }
 
 func (*suiteProbes) Hook(*Spec, Keypair, bool, func(string)) *HookResult { return nil }
 func (*suiteProbes) Diagnostics(*Spec, Keypair, string)                  {}
+func (*suiteProbes) BootID(*Spec, Keypair) string                        { return "" }
 func (p *suiteProbes) Checks(spec *Spec, _ Keypair, _ func(string)) []CheckResult {
 	p.commands = append([]string(nil), spec.Checks...)
 	results := make([]CheckResult, len(spec.Checks))

@@ -49,5 +49,4 @@ linters:
       - { linters: [funlen], path: ^pkg/doctor/doctor\.go$, text: "'clusterChecks'" }
       - { linters: [funlen], path: ^pkg/kubevirt/manifests\.go$, text: "'generateVM'" }
       - { linters: [funlen], path: ^pkg/qemu/qemu\.go$, text: "'Create'" }
-      - { linters: [funlen], path: ^pkg/vmtest/run\.go$, text: "'Run'" }
       - { linters: [funlen], path: ^pkg/vmtest/runner_test\.go$, text: "'TestRunner_Run'" }

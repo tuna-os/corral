@@ -36,6 +36,7 @@ func TestApplyVMTestFlags_FlagsOverrideTheFile(t *testing.T) {
 		"--sudo-user",
 		"--package", "jq",
 		"--package", "htop",
+		"--publish", "evidence",
 		"--check", "systemctl is-active sshd",
 		"--rm",
 	}); err != nil {
@@ -61,6 +62,9 @@ func TestApplyVMTestFlags_FlagsOverrideTheFile(t *testing.T) {
 	}
 	if strings.Join(spec.Packages, ",") != "jq,htop" {
 		t.Errorf("packages = %v", spec.Packages)
+	}
+	if spec.Publish != "evidence" {
+		t.Errorf("publish = %q", spec.Publish)
 	}
 	if len(spec.Checks) != 1 {
 		t.Errorf("checks = %v", spec.Checks)

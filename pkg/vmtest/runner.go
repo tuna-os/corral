@@ -4,6 +4,7 @@ import (
 	"io"
 	"time"
 
+	"github.com/tuna-os/corral/pkg/image/build"
 	"github.com/tuna-os/corral/pkg/qemu"
 )
 
@@ -22,6 +23,8 @@ type ImagePreparer interface {
 	// BuildAndImport creates the VM. An error that contains "creating the
 	// VM" is reported as ExitStart; any other as ExitBuild.
 	BuildAndImport(spec *Spec, layered Layered, keys Keypair, progress func(string)) error
+	// Identity resolves an image already in local storage.
+	Identity(spec *Spec, image string) (build.Identity, error)
 }
 
 // VMLifecycle starts, reaches and deletes the VM under test.
@@ -40,6 +43,8 @@ type GuestProbes interface {
 	Hook(spec *Spec, keys Keypair, sshReachable bool, progress func(string)) *HookResult
 	Checks(spec *Spec, keys Keypair, progress func(string)) []CheckResult
 	Diagnostics(spec *Spec, keys Keypair, artifacts string)
+	// BootID is the guest kernel's ID for the current boot, or "".
+	BootID(spec *Spec, keys Keypair) string
 }
 
 // FrameSource is a running framebuffer capture. stop is idempotent and must
@@ -53,7 +58,9 @@ type FrameSource interface {
 type EvidenceCollector interface {
 	StartFrames(spec *Spec, artifacts string) FrameSource
 	CopySerialLog(name, artifacts string) (string, error)
-	CaptureFinal(spec *Spec, artifacts, label string, result *Result) *qemu.Frame
+	// CaptureFinal writes <artifacts>/<label>.png. It returns
+	// ErrCaptureUnsupported when the transport has no screen to capture.
+	CaptureFinal(spec *Spec, artifacts, label string) (*qemu.Frame, error)
 	AssembleVideo(spec *Spec, artifacts string) (string, error)
 }
 
@@ -105,6 +112,10 @@ func (hostImage) BuildAndImport(spec *Spec, layered Layered, keys Keypair, progr
 	return buildAndImport(spec, layered, keys, progress)
 }
 
+func (hostImage) Identity(spec *Spec, image string) (build.Identity, error) {
+	return build.Inspect(image, spec.Sudo)
+}
+
 type qemuLifecycle struct{}
 
 func (qemuLifecycle) Start(name string) error { return qemu.Start(name) }
@@ -128,6 +139,7 @@ func (sshProbes) Checks(spec *Spec, keys Keypair, progress func(string)) []Check
 func (sshProbes) Diagnostics(spec *Spec, keys Keypair, artifacts string) {
 	collectDiagnostics(spec, keys, artifacts)
 }
+func (sshProbes) BootID(spec *Spec, keys Keypair) string { return guestBootID(spec, keys) }
 
 type hostEvidence struct{}
 
@@ -139,8 +151,8 @@ func (hostEvidence) StartFrames(spec *Spec, artifacts string) FrameSource {
 func (hostEvidence) CopySerialLog(name, artifacts string) (string, error) {
 	return copySerialLog(name, artifacts)
 }
-func (hostEvidence) CaptureFinal(spec *Spec, artifacts, label string, result *Result) *qemu.Frame {
-	return captureFinal(spec, artifacts, label, result)
+func (hostEvidence) CaptureFinal(spec *Spec, artifacts, label string) (*qemu.Frame, error) {
+	return captureFinal(spec, artifacts, label)
 }
 func (hostEvidence) AssembleVideo(spec *Spec, artifacts string) (string, error) {
 	return assembleVideo(spec, artifacts)

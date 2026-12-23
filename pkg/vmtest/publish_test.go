@@ -1,0 +1,382 @@
+package vmtest
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/tuna-os/corral/pkg/image/build"
+	"github.com/tuna-os/corral/pkg/qemu"
+)
+
+// Dummy secrets. None of them is, or resembles, a real credential.
+const (
+	sentinelPassword = "sentinel-user-password"
+	sentinelRoot     = "sentinel root password"
+	sentinelRecipe   = "sentinel-recipe-credential"
+	sentinelKeyBody  = "c2VudGluZWwta2V5LWJvZHk"
+	sentinelToken    = "sentinel-token-value"
+	sentinelRaw      = "sentinel-operational-only"
+)
+
+var sentinels = []string{sentinelPassword, sentinelRoot, sentinelRecipe, sentinelKeyBody, sentinelToken, sentinelRaw}
+
+func testIdentity(char string) build.Identity {
+	return build.Identity{ID: "sha256:" + strings.Repeat(char, 64), Digest: "sha256:" + strings.Repeat(char, 64)}
+}
+
+func mustWrite(t *testing.T, path, content string) {
+	t.Helper()
+	if err := errors.Join(os.MkdirAll(filepath.Dir(path), 0o755), os.WriteFile(path, []byte(content), 0o644)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func publishSpec(t *testing.T) *Spec {
+	t.Helper()
+	dir := t.TempDir()
+	return &Spec{Name: "vt", Bootc: "quay.io/x/y:latest",
+		Artifacts: filepath.Join(dir, "artifacts"), Publish: filepath.Join(dir, "publish")}
+}
+
+// publishHost is a run that passes and paints.
+func publishHost(t *testing.T) *fakeHost {
+	return &fakeHost{readyBy: readyBySSH, now: time.Unix(1_000_000, 0),
+		bootIDs:    []string{"11111111-1111-1111-1111-111111111111"},
+		identities: map[string]build.Identity{"quay.io/x/y:latest": testIdentity("a"), "localhost/derived": testIdentity("b")},
+		capture:    func(path string) (*qemu.Frame, error) { return writeFrame(t, path, true), nil }}
+}
+
+func readReceipt(t *testing.T, spec *Spec) Receipt {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(spec.Publish, ReceiptFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var receipt Receipt
+	if err := json.Unmarshal(data, &receipt); err != nil {
+		t.Fatal(err)
+	}
+	return receipt
+}
+
+func assertionOf(receipt Receipt, id string) Assertion {
+	for _, a := range receipt.Assertions {
+		if a.ID == id {
+			return a
+		}
+	}
+	return Assertion{}
+}
+
+func publishedNames(t *testing.T, dir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+	return names
+}
+
+func TestPublish_UntouchedImage(t *testing.T) {
+	t.Setenv("GITHUB_RUN_ID", "42")
+	t.Setenv("GITHUB_RUN_ATTEMPT", "3")
+	spec := publishSpec(t)
+	spec.Screenshots.RequirePaint = true
+	result, err := publishHost(t).runner().Run(spec, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	receipt := readReceipt(t, spec)
+	if receipt.Schema != ReceiptSchema || receipt.Verdict.Status != "passed" || receipt.Verdict.ExitCode != ExitOK {
+		t.Errorf("schema/verdict = %q/%+v", receipt.Schema, receipt.Verdict)
+	}
+	if receipt.Run.ID != result.RunID || receipt.Run.CIRun != "42" || receipt.Run.CIAttempt != "3" || receipt.Run.BootID == "" {
+		t.Errorf("run = %+v", receipt.Run)
+	}
+	if !receipt.Image.Shipped.Qualified || receipt.Image.Tested != testIdentity("a") {
+		t.Errorf("image = %+v", receipt.Image)
+	}
+	if got := assertionOf(receipt, "screen-painted"); got.Status != AssertionPassed || !got.Required {
+		t.Errorf("paint = %+v", got)
+	}
+	if receipt.Capture.SHA256 == "" || receipt.Capture.CapturedAt.IsZero() || receipt.Capture.BootID != receipt.Run.BootID {
+		t.Errorf("capture = %+v", receipt.Capture)
+	}
+	if want := (Cleanup{VM: CleanupRemoved, SSHIdentity: CleanupRemoved, LayerContext: CleanupRemoved}); receipt.Cleanup != want {
+		t.Errorf("cleanup = %+v", receipt.Cleanup)
+	}
+	for _, file := range receipt.Files {
+		data, err := os.ReadFile(filepath.Join(spec.Publish, file.Name))
+		if err != nil || sha256Of(data) != file.SHA256 {
+			t.Errorf("%s does not match its receipt entry: %v", file.Name, err)
+		}
+	}
+}
+
+// A derived image must be called one, and missing identity must be called
+// missing. Neither may stand for the image that shipped.
+func TestPublish_ShippedImageClaim(t *testing.T) {
+	for _, tc := range []struct {
+		name        string
+		alter       func(*Spec, *fakeHost)
+		wantMissing string
+		wantReason  string
+	}{
+		{"derived", func(s *Spec, h *fakeHost) {
+			s.Packages, h.derived, h.layerImage = []string{"tree"}, true, "localhost/derived"
+			h.hook = &HookResult{Ran: true}
+		}, "", "derived image"},
+		{"no identity", func(_ *Spec, h *fakeHost) { h.identities = nil }, "image.original.digest", "identity is missing"},
+		{"built locally", func(s *Spec, h *fakeHost) {
+			s.Bootc = "localhost/mine"
+			h.identities[s.Bootc] = testIdentity("c")
+		}, "", "local storage"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec, host := publishSpec(t), publishHost(t)
+			tc.alter(spec, host)
+			if _, err := host.runner().Run(spec, nil); err != nil {
+				t.Fatal(err)
+			}
+			image := readReceipt(t, spec).Image
+			if image.Shipped.Qualified || !strings.Contains(image.Shipped.Reason, tc.wantReason) {
+				t.Errorf("claim = %+v, want unqualified: %s", image.Shipped, tc.wantReason)
+			}
+			if tc.wantMissing != "" && !slices.Contains(readReceipt(t, spec).Missing, tc.wantMissing) {
+				t.Errorf("missing = %v, want %s", readReceipt(t, spec).Missing, tc.wantMissing)
+			}
+			if tc.name == "derived" {
+				if !image.Derived || image.Original != testIdentity("a") || image.Tested != testIdentity("b") ||
+					!slices.Contains(image.Modifications, "layer: packages tree") {
+					t.Errorf("image = %+v", image)
+				}
+			}
+		})
+	}
+}
+
+// The whole boundary at once: secrets in every place a run has for them, on a
+// run that fails, so the diagnostics have to survive too.
+func TestPublish_FailureKeepsDiagnosticsAndNoSecrets(t *testing.T) {
+	spec, host := publishSpec(t), publishHost(t)
+	spec.RootPassword = sentinelRoot
+	spec.Users = []User{{Name: "tester", Password: sentinelPassword}}
+	spec.Files = []File{{Path: "/etc/token", Content: "[x]\n" + sentinelRecipe + "\n"}}
+	spec.Kargs = []string{"example.key=" + sentinelRaw}
+	spec.Checks = []string{"login --password " + sentinelToken}
+	host.derived, host.layerImage, host.hook = true, "localhost/derived", &HookResult{Ran: true}
+	host.checks = []CheckResult{{Command: spec.Checks[0], Error: "exit status 1", Output: "the greeter is down\n" + sentinelRecipe}}
+	host.diagnose = func(artifacts string) {
+		mustWrite(t, filepath.Join(artifacts, "diagnostics", "failed-units.txt"), "gdm.service failed\n")
+		mustWrite(t, filepath.Join(artifacts, "diagnostics", "journal-warnings.txt"), strings.Join([]string{
+			"kernel: a useful warning",
+			"root is " + sentinelRoot,
+			`api_token: "` + sentinelToken + ` with spaces"`,
+			"pull https://bot:" + sentinelToken + "@registry.example/x",
+			"curl -u bot:" + sentinelToken,
+			"-----BEGIN OPENSSH PRIVATE KEY-----", sentinelKeyBody,
+		}, "\n"))
+		mustWrite(t, filepath.Join(artifacts, "ssh", "id_ed25519"), sentinelRaw)
+		mustWrite(t, filepath.Join(artifacts, "disk.raw"), sentinelRaw)
+		mustWrite(t, filepath.Join(artifacts, "frames", "f000001.png"), sentinelRaw)
+		mustWrite(t, filepath.Join(artifacts, "diagnostics", "recipe.yaml"), sentinelRaw)
+	}
+
+	result, err := host.runner().Run(spec, nil)
+	if err == nil || result.ExitCode != ExitCheck {
+		t.Fatalf("exit %d, err %v; the first failure must stay the verdict", result.ExitCode, err)
+	}
+	want := []string{"failed-units.txt", "journal-warnings.txt", "ready.png", ReceiptFile}
+	if got := publishedNames(t, spec.Publish); !slices.Equal(got, want) {
+		t.Fatalf("published %v, want %v", got, want)
+	}
+	var all strings.Builder
+	for _, name := range want {
+		data, err := os.ReadFile(filepath.Join(spec.Publish, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		all.Write(data)
+	}
+	for _, secret := range sentinels {
+		if strings.Contains(all.String(), secret) {
+			t.Errorf("published evidence contains %q", secret)
+		}
+	}
+	for _, useful := range []string{"a useful warning", "gdm.service failed", "the greeter is down"} {
+		if !strings.Contains(all.String(), useful) {
+			t.Errorf("published evidence lost %q", useful)
+		}
+	}
+	if receipt := readReceipt(t, spec); receipt.Verdict.ExitCode != ExitCheck || assertionOf(receipt, "check[0]").Status != AssertionFailed {
+		t.Errorf("receipt = %+v", receipt)
+	}
+	if _, err := os.Stat(filepath.Join(spec.Artifacts, "ssh", "id_ed25519")); err != nil {
+		t.Errorf("publishing must not touch operational files: %v", err)
+	}
+}
+
+// A run that failed before it had an image still says so, and claims nothing.
+func TestPublish_EarlyFailure(t *testing.T) {
+	spec, host := publishSpec(t), publishHost(t)
+	spec.Screenshots.RequirePaint = true
+	spec.Checks = []string{"true"}
+	host.preflightErr = errors.New("no qemu")
+	if result, _ := host.runner().Run(spec, nil); result.ExitCode != ExitHost {
+		t.Fatalf("exit %d", result.ExitCode)
+	}
+	receipt := readReceipt(t, spec)
+	for _, id := range []string{"boot-ready", "check[0]", "screen-painted"} {
+		if got := assertionOf(receipt, id); got.Status != AssertionNotRun || !got.Required {
+			t.Errorf("%s = %+v, want a required assertion that did not run", id, got)
+		}
+	}
+	if receipt.Image.Shipped.Qualified || receipt.Verdict.Failure != "no qemu" {
+		t.Errorf("receipt = %+v", receipt)
+	}
+}
+
+// Evidence that cannot be published turns a passing run into a failing one.
+func TestPublish_ExportFailureFailsAPassingRun(t *testing.T) {
+	outside := filepath.Join(t.TempDir(), "outside")
+	mustWrite(t, outside, sentinelRaw)
+	for _, tc := range []struct {
+		name  string
+		plant func(t *testing.T, spec *Spec, artifacts string)
+		// noReceipt marks the case where the receipt itself is what fails.
+		noReceipt bool
+	}{
+		{"a symlinked log", func(t *testing.T, _ *Spec, artifacts string) {
+			if err := os.Symlink(outside, filepath.Join(artifacts, "serial.log")); err != nil {
+				t.Fatal(err)
+			}
+		}, false},
+		{"a symlinked directory", func(t *testing.T, _ *Spec, artifacts string) {
+			dir := t.TempDir()
+			mustWrite(t, filepath.Join(dir, "failed-units.txt"), sentinelRaw)
+			if err := os.Symlink(dir, filepath.Join(artifacts, "diagnostics")); err != nil {
+				t.Fatal(err)
+			}
+		}, false},
+		{"a frame replaced after its capture", func(t *testing.T, _ *Spec, artifacts string) {
+			mustWrite(t, filepath.Join(artifacts, "ready.png"), sentinelRaw)
+		}, false},
+		{"an unexpected file", func(t *testing.T, spec *Spec, _ string) {
+			mustWrite(t, filepath.Join(spec.Publish, "id_ed25519"), "x")
+		}, false},
+		{"a planted receipt", func(t *testing.T, spec *Spec, _ string) {
+			if err := os.Symlink(outside, filepath.Join(spec.Publish, ReceiptFile)); err != nil {
+				t.Fatal(err)
+			}
+		}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec, host := publishSpec(t), publishHost(t)
+			host.diagnose = func(artifacts string) { tc.plant(t, spec, artifacts) }
+			result, err := host.runner().Run(spec, nil)
+			if err == nil || result.ExitCode != ExitEvidence || result.Status != "failed" || result.Published != "" {
+				t.Fatalf("exit %d, status %q, err %v", result.ExitCode, result.Status, err)
+			}
+			if data, err := os.ReadFile(outside); err != nil || string(data) != sentinelRaw {
+				t.Errorf("a file outside the directory was written: %q, %v", data, err)
+			}
+			if tc.noReceipt {
+				return
+			}
+			receipt := readReceipt(t, spec)
+			if receipt.Verdict.ExitCode != ExitEvidence || assertionOf(receipt, "evidence-published").Status != AssertionFailed {
+				t.Errorf("the receipt hides the failure: %+v", receipt)
+			}
+			for _, name := range publishedNames(t, spec.Publish) {
+				if data, _ := os.ReadFile(filepath.Join(spec.Publish, name)); strings.Contains(string(data), sentinelRaw) {
+					t.Errorf("%s carries content from outside the allowlist", name)
+				}
+			}
+		})
+	}
+}
+
+// A directory corral cannot vouch for is refused before anything is built.
+func TestPublish_RefusesUnsafeDirectories(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		alter func(t *testing.T, spec *Spec)
+	}{
+		{"the artifact directory", func(_ *testing.T, s *Spec) { s.Publish = s.Artifacts }},
+		{"inside the artifact directory", func(_ *testing.T, s *Spec) { s.Publish = filepath.Join(s.Artifacts, "publish") }},
+		{"around the artifact directory", func(_ *testing.T, s *Spec) { s.Publish = filepath.Dir(s.Artifacts) }},
+		{"a symlink", func(t *testing.T, s *Spec) {
+			if err := os.Symlink(t.TempDir(), s.Publish); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"a directory with other files", func(t *testing.T, s *Spec) { mustWrite(t, filepath.Join(s.Publish, "disk.raw"), "x") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec, host := publishSpec(t), publishHost(t)
+			tc.alter(t, spec)
+			result, err := host.runner().Run(spec, nil)
+			if err == nil || result.ExitCode != ExitSpec || len(host.calls) != 0 {
+				t.Errorf("exit %d, err %v, calls %v; want a refusal before any work", result.ExitCode, err, host.calls)
+			}
+		})
+	}
+}
+
+// Both directories may be reused. Nothing an earlier run left may be published
+// as this run's.
+func TestPublish_ReusedDirectoriesCarryNothingOver(t *testing.T) {
+	spec, host := publishSpec(t), publishHost(t)
+	mustWrite(t, filepath.Join(spec.Artifacts, "serial.log"), "an earlier boot")
+	mustWrite(t, filepath.Join(spec.Artifacts, "diagnostics", "failed-units.txt"), "an earlier boot")
+	mustWrite(t, filepath.Join(spec.Publish, "failure.png"), "an earlier boot")
+	mustWrite(t, filepath.Join(spec.Publish, ReceiptFile), "an earlier boot")
+	if _, err := host.runner().Run(spec, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := publishedNames(t, spec.Publish), []string{"ready.png", ReceiptFile}; !slices.Equal(got, want) {
+		t.Errorf("published %v, want %v", got, want)
+	}
+}
+
+func TestPublish_TextIsBoundedAfterRedaction(t *testing.T) {
+	spec, host := publishSpec(t), publishHost(t)
+	host.diagnose = func(artifacts string) {
+		mustWrite(t, filepath.Join(artifacts, "serial.log"),
+			strings.Repeat("a line of the boot log\n", maxTextBytes/10)+"the last words\n")
+	}
+	if _, err := host.runner().Run(spec, nil); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(spec.Publish, "serial.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(data) > maxTextBytes || !strings.HasSuffix(string(data), "the last words\n") || !strings.HasPrefix(string(data), "a line") {
+		t.Errorf("published %d bytes, want whole lines from the end within %d", len(data), maxTextBytes)
+	}
+	if files := readReceipt(t, spec).Files; !files[0].Truncated {
+		t.Errorf("files = %+v, want the truncation recorded", files)
+	}
+}
+
+func TestGuestBootID_RejectsAnythingButAnID(t *testing.T) {
+	for id, want := range map[string]bool{
+		"0f3f6a0e-6c0e-4a53-9f0e-2d8a2f8d0c11": true,
+		"":                                     false, "Permission denied": false, "0f3f6a0e-6c0e-4a53-9f0e-2d8a2f8d0c11\nx": false,
+	} {
+		if bootIDPattern.MatchString(id) != want {
+			t.Errorf("%q: match = %v, want %v", id, !want, want)
+		}
+	}
+}
