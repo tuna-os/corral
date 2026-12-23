@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/tuna-os/corral/pkg/qemu"
@@ -588,6 +589,75 @@ func TestVerdict(t *testing.T) {
 			if tc.result.Status != tc.wantStatus {
 				t.Errorf("result.Status = %q, want %q", tc.result.Status, tc.wantStatus)
 			}
+		})
+	}
+}
+
+// TestRunner_CaptureFinal covers the wait for a guest that is ready before its
+// compositor has painted. synctest makes the one-second retries instant.
+func TestRunner_CaptureFinal(t *testing.T) {
+	blank, painted := qemu.Frame{StdDev: 0}, qemu.Frame{StdDev: 0.3}
+	failed := errors.New("screendump failed")
+	for _, tc := range []struct {
+		name   string
+		budget time.Duration
+		// shots are the captures in order (a qemu.Frame or an error); the
+		// last one repeats.
+		shots        []any
+		wantAttempts int
+		wantElapsed  time.Duration
+		wantFrame    *qemu.Frame
+		wantExit     int
+		wantNote     string
+	}{
+		{"painted at once", time.Minute, []any{painted}, 1, 0, &painted, ExitOK, ""},
+		{"blank then painted", time.Minute, []any{blank, blank, painted}, 3, 2 * time.Second, &painted, ExitOK, ""},
+		{"blank until the budget runs out", 2500 * time.Millisecond, []any{blank}, 4, 2500 * time.Millisecond, &blank, ExitBlank, "after 4 attempt(s)"},
+		{"no budget is a single shot", 0, []any{blank, painted}, 1, 0, &blank, ExitBlank, "after 1 attempt(s)"},
+		{"an overspent budget is a single shot", -time.Second, []any{blank, painted}, 1, 0, &blank, ExitBlank, "after 1 attempt(s)"},
+		{"a failed retry does not end the wait", time.Minute, []any{blank, failed, painted}, 3, 2 * time.Second, &painted, ExitOK, ""},
+		{"failed retries keep the last good frame", 2 * time.Second, []any{blank, failed}, 3, 2 * time.Second, &blank, ExitBlank, "after 3 attempt(s)"},
+		{"no frame at all is not retried", time.Minute, []any{failed}, 1, 0, nil, ExitOK, "no ready screenshot"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				original := captureFrame
+				defer func() { captureFrame = original }()
+				calls := 0
+				captureFrame = func(name, path string) (qemu.Frame, error) {
+					if name != "gate" || path != filepath.Join("out", "ready.png") {
+						t.Errorf("captured %s to %s", name, path)
+					}
+					shot := tc.shots[min(calls, len(tc.shots)-1)]
+					calls++
+					if err, ok := shot.(error); ok {
+						return qemu.Frame{}, err
+					}
+					return shot.(qemu.Frame), nil
+				}
+
+				spec := &Spec{Name: "gate", Screenshots: Screenshots{RequirePaint: true}}
+				result := &Result{}
+				started := time.Now()
+				result.FinalFrame = captureFinal(spec, "out", "ready", tc.budget, result, nil)
+
+				if elapsed := time.Since(started); elapsed != tc.wantElapsed {
+					t.Errorf("took %s, want %s", elapsed, tc.wantElapsed)
+				}
+				if calls != tc.wantAttempts || result.FinalFrameAttempts != tc.wantAttempts {
+					t.Errorf("captured %d times, recorded %d, want %d", calls, result.FinalFrameAttempts, tc.wantAttempts)
+				}
+				if got := result.FinalFrame; (got == nil) != (tc.wantFrame == nil) || (got != nil && *got != *tc.wantFrame) {
+					t.Errorf("frame = %+v, want %+v", got, tc.wantFrame)
+				}
+				if notes := strings.Join(result.Notes, "\n"); !strings.Contains(notes, tc.wantNote) || (tc.wantNote == "" && notes != "") {
+					t.Errorf("notes = %q, want %q", notes, tc.wantNote)
+				}
+				_ = verdict(spec, result, true)
+				if result.ExitCode != tc.wantExit {
+					t.Errorf("exit code = %d, want %d", result.ExitCode, tc.wantExit)
+				}
+			})
 		})
 	}
 }
