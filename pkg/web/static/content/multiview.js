@@ -69,7 +69,7 @@ export async function renderMultiview(main) {
       <div class="page-head"><h1>${icon('cube')} Multiview</h1>
         <span class="muted">${running.length} running VM${running.length === 1 ? '' : 's'}${running.length > 6 ? ' — showing first 6' : ''}</span>
       </div>
-      ${shown.length ? `<p class="muted mv-help">Drag titles to rearrange, or use Move and Size. Layout is saved in this browser.</p>
+      ${shown.length ? `<p class="muted mv-help">Drag titles to rearrange, or use the controls that a title shows. Layout is saved in this browser.</p>
         <div id="mv-grid" class="mv-grid"></div>`
         : `<p class="console-msg">No running VMs. Start some and they appear here, live.</p>`}
     </div>`;
@@ -98,12 +98,13 @@ export async function renderMultiview(main) {
     tile.innerHTML = `<div class="mv-title" draggable="true" tabindex="0" aria-label="${esc(vm.name)} console tile; drag to rearrange">
         <button class="mv-open" title="Open console tab">${esc(vm.name)}</button>
         <span class="muted">${esc(vm.namespace)}</span><span class="spacer"></span>
+        <span class="mv-controls">
         <button class="btn xs mv-left" aria-label="Move ${esc(vm.name)} left">←</button>
         <button class="btn xs mv-right" aria-label="Move ${esc(vm.name)} right">→</button>
-        <label class="mv-size-label">Size <select class="mv-size" aria-label="Resize ${esc(vm.name)} tile">
+        <label class="mv-size-label"><select class="mv-size" aria-label="Resize ${esc(vm.name)} tile">
           <option value="normal">Normal</option><option value="wide">Wide</option>
           <option value="tall">Tall</option><option value="large">Large</option>
-        </select></label>
+        </select></label></span>
       </div><div class="mv-screen"></div>`;
     tile.querySelector('.mv-size').value = layout.sizes?.[key] || 'normal';
     tile.querySelector('.mv-open').onclick = () => {

@@ -3,6 +3,7 @@
 import { registerScreen } from '../ui/screens.js';
 import { api, sendJSON } from '../api.js';
 import { icon } from '../icons.js';
+import { setSingleKeys, singleKeys } from '../palette.js';
 import {
   customAccent,
   DENSITIES,
@@ -61,7 +62,13 @@ export async function renderSettings(main) {
       <span class="muted">Controls row padding and font sizing in tables and inventory grids.</span>
     </div>
 
-    <h2 class="section">${icon('cpu')} Accent colour</h2>
+    <h2 class="section">${icon('terminal')} Keyboard</h2>
+    <div class="hw-edit" style="align-items:center">
+      <label class="check-line"><input type="checkbox" id="set-single-keys" ${singleKeys() ? 'checked' : ''}> Single-key shortcuts</label>
+      <span class="muted">Such as <kbd>c</kbd> for the console and <kbd>/</kbd> for the filter. <kbd>Ctrl+K</kbd> always works.</span>
+    </div>
+
+    <h2 class="section">Accent colour</h2>
     <div class="hw-edit" style="align-items:center">
       <label>Colour <input type="color" id="set-accent" value="${esc(currentAccent)}"></label>
       <div style="display:flex;gap:8px;flex-wrap:wrap">
@@ -187,6 +194,8 @@ export async function renderSettings(main) {
     $('#accent-note').textContent = 'Using server default accent.';
     toast('Accent reset to server default');
   };
+
+  $('#set-single-keys').onchange = (e) => setSingleKeys(e.target.checked);
 
   $('#set-reset-workspace').onclick = () => {
     resetWorkspaceLayout();

@@ -25,6 +25,10 @@ export function refresh(force = false) {
   return refreshSingle(force);
 }
 
+// A form on the page is rebuilt with the page, so a render while someone types
+// in one would throw away what they typed. It waits until they leave the field.
+const editing = () => !!document.activeElement?.closest?.('#content .hw-edit input, #content .hw-edit select, #content #set-css');
+
 async function refreshOnce(force = false) {
   try {
     state.vms = await api('/api/vms');
@@ -64,7 +68,7 @@ async function refreshOnce(force = false) {
   emit('inventory', { vms: state.vms, cts: state.cts, nodes: state.nodes });
   if (applyInitialRoute()) return;
   const fp = renderFingerprint();
-  if (!pollingState.shouldRender(fp, { force, menu: !!activeContextMenu, interacting: interacting() })) return;
+  if (!pollingState.shouldRender(fp, { force, menu: !!activeContextMenu, interacting: interacting() || editing() })) return;
 
   // The tree reconciles its rows in place, so its scroll position, focus and
   // any in-flight drag survive on their own. The content pane still rebuilds

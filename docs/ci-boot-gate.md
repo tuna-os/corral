@@ -113,6 +113,8 @@ The receipt (`corral.vmtest.receipt/v1`) states:
   `unsupported`. Only `passed` is coverage. With `--require-paint`, when the
   guest never became ready and corral could not get a usable last screen,
   `screen-painted` is `failed` and the exit code stays 6;
+- `checkpoint`: the `screen-painted` assertion again, in the
+  [shared vocabulary](#the-shared-checkpoint);
 - the hash and time of the last screen, the warnings, and the cleanup result;
 - `missing`: each identity that corral could not find.
 
@@ -124,6 +126,38 @@ pull fails and corral uses the copy in local storage, `testedSource` is
 `local-storage` and the claim is false. A run
 with `--user`, `--package` or `--post-boot` tests a derived image. Do not
 report it as a test of the image that shipped.
+
+#### The shared checkpoint
+
+`checkpoint` gives the `screen-painted` assertion the outcome and reason names
+of the tunaOS screen checkpoints (`scripts/install-checkpoints.py` in
+[tuna-os/tunaOS](https://github.com/tuna-os/tunaOS), schema version 1). corral
+calls that contract `tunaos.install-checkpoints`. A reason that starts with
+`corral.` is not in the shared contract.
+
+With `--require-paint`, the status of the last screen (`capture.status`) gives:
+
+| Capture status | Outcome | Reason |
+|---|---|---|
+| `captured` | `passed` | `checks-held` |
+| `blank` | `failed` | `frame-blank` |
+| `missing`, `capture-error`, or no capture | `failed` | `frame-missing` |
+| `stale`, or a screen from another run or moment | `failed` | `frame-stale` |
+| `empty`, `unreadable` | `blocked` | `frame-unreadable` |
+| `unbound` | `blocked` | `corral.frame-unbound` |
+| `unsupported` | `blocked` | `corral.capture-unsupported` |
+| any other | `blocked` | `corral.unknown-capture-status` |
+
+When the guest never became ready, `captured` or no capture gives `not-run` and
+`corral.guest-not-ready`. The other statuses give the result in the table.
+
+Without `--require-paint`, the outcome is never `passed`. It is `unsupported`
+with `corral.capture-unsupported` when corral cannot capture the screen, and
+`not-run` with `corral.not-requested` in all other cases.
+
+`checkpoint` covers paint only. It makes no claim about OCR, branding or product
+state: those assertions stay in the product adapters. It also does not claim
+that corral conforms to the whole shared contract.
 
 ### Exit codes
 

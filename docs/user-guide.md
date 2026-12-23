@@ -663,12 +663,30 @@ The items that you used last show at the top of the list.
 | `?` | Show the list of shortcuts |
 | `/` | Filter the tree by guest name |
 | `c` | Open the console of the selected VM |
-| `s` | Start or stop the selected VM |
+| `s` | Start the selected VM, or ask to stop it |
 | `g` then `d` | Go to the datacenter |
 | `g` then `t` | Go to the topology |
 | `v` | Switch the tree to the next view |
 | `t` | Show the Tasks panel, and hide it again |
 | `e` | Show the Events panel for the selection, and hide it again |
+| `Enter` | In a list, open the guest |
+| `Space` | In a list, add the guest to the selection, or remove it |
+| `Delete` | In a list, ask to delete the guest |
+
+With the mouse, double-click a guest to open its console. `Ctrl`-click or
+`Shift`-click selects several guests, and a right-click on one of them opens a
+menu for all of them.
+
+A console gets every key, except these three:
+
+| Key | Action |
+|---|---|
+| Left `Ctrl`+left `Alt`, pressed alone | Release the keyboard |
+| `Ctrl+Alt+Enter` | Enter or leave full screen (`Control+Command+F` on macOS) |
+| `Ctrl+Alt+End` | Send `Ctrl+Alt+Del` |
+
+In a terminal, `Ctrl+Shift+C` copies and `Ctrl+Shift+V` pastes. The
+[gesture rules](client-gestures.md) have the full list.
 
 You can also narrow the palette by a field. Type `node=corral-1` to see only
 the guests on that node, or `status=stopped` to see the stopped ones. The
@@ -676,6 +694,7 @@ fields are `node`, `namespace`, `status`, `backend` and `tag`. A field and a
 name work together: `node=corral-1 web` searches only that node.
 
 The one-key shortcuts do not operate when you type in a field or in a console.
+You can switch them off in Settings.
 A read-only user does not see the actions that change a guest.
 
 The server also refuses these actions to a read-only user. A read-only user

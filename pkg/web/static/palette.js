@@ -414,12 +414,18 @@ const SHORTCUTS = [
   [['?'], 'Show this list'],
   [['/'], 'Filter the tree'],
   [['c'], 'Open the selected VM\'s console'],
-  [['s'], 'Start or stop the selected VM'],
+  [['s'], 'Start the selected VM, or ask to stop it'],
   [['g', 'd'], 'Go to the datacenter'],
   [['g', 't'], 'Go to the topology'],
   [['v'], 'Switch the tree to the next view'],
   [['t'], 'Show tasks (again to hide)'],
   [['e'], 'Show events for the selection (again to hide)'],
+  [['Enter'], 'In a list, open the guest'],
+  [['Space'], 'In a list, select the guest (Ctrl or Shift and a click do the same)'],
+  [['Delete'], 'In a list, ask to delete the guest'],
+  [['Ctrl', 'Alt'], 'In a console, let go of the keyboard (left keys, pressed together)'],
+  [['Ctrl', 'Alt', 'Enter'], 'In a console, full screen'],
+  [['Ctrl', 'Alt', 'End'], 'In a console, send Ctrl+Alt+Del'],
   [['Esc'], 'Close a dialog'],
   [['vm:'], 'In the palette, narrow to guests (also node:, pool:, view:, do:)'],
 ];
@@ -442,8 +448,8 @@ export function openShortcuts() {
     help.innerHTML = `
       <h2 id="shortcuts-title">Keyboard shortcuts</h2>
       <dl class="shortcuts">${SHORTCUTS.map(([keys, what]) =>
-        `<dt>${keys.map((k) => `<kbd>${k}</kbd>`).join(' then ')}</dt><dd>${what}</dd>`).join('')}</dl>
-      <p class="hint">Single-key shortcuts are ignored while you type in a field or a console.</p>
+        `<dt>${keys.map((k) => `<kbd>${k}</kbd>`).join(keys[0] === 'g' ? ' then ' : '+')}</dt><dd>${what}</dd>`).join('')}</dl>
+      <p class="hint" id="shortcuts-note"></p>
       <div class="dialog-actions"><button type="button" class="btn" id="shortcuts-close">Close</button></div>`;
     document.body.appendChild(help);
     help.querySelector('#shortcuts-close').onclick = () => help.close();
@@ -455,7 +461,20 @@ export function openShortcuts() {
     dt.hidden = mutating && readOnly();
     dt.nextElementSibling.hidden = dt.hidden;
   });
+  help.querySelector('#shortcuts-note').textContent = singleKeys()
+    ? 'Single-key shortcuts are ignored while you type in a field or a console. Settings can turn them off.'
+    : 'Single-key shortcuts are off. Settings can turn them on.';
   if (!help.open) help.showModal();
+}
+
+// Shortcuts of one character get in the way of speech input and of a stray
+// hand, so there is a switch for them (WCAG 2.1.4).
+const SINGLE_KEYS = 'corral.singleKeys';
+export function singleKeys() {
+  try { return localStorage.getItem(SINGLE_KEYS) !== 'off'; } catch { return true; }
+}
+export function setSingleKeys(on) {
+  try { localStorage.setItem(SINGLE_KEYS, on ? 'on' : 'off'); } catch { /* private mode */ }
 }
 
 // ── global keys ───────────────────────────────────────────────────
@@ -492,7 +511,7 @@ function onKey(e) {
     return;
   }
   if (e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented) return;
-  if (typing(e.target)) return;
+  if (typing(e.target) || !singleKeys()) return;
   // A modal owns the keyboard while it is open; the overlay's own keys aside.
   if (document.querySelector('dialog[open]:not(#shortcuts)') || document.querySelector('.modal')) return;
 

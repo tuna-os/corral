@@ -18,7 +18,17 @@ export function keysymFor(char) {
 }
 
 // The keysyms and codes for Ctrl+Alt+F1..F7 and PrtSc, as sendChord takes them.
+// The rest are keys that the browser, the system or the console itself keeps.
+const CHORDS = {
+  esc: [[0xff1b, 'Escape']],
+  super: [[0xffeb, 'MetaLeft']],
+  release: [[0xffe3, 'ControlLeft'], [0xffe9, 'AltLeft']],
+  fullscreen: [[0xffe3, 'ControlLeft'], [0xffe9, 'AltLeft'], [0xff0d, 'Enter']],
+  end: [[0xffe3, 'ControlLeft'], [0xffe9, 'AltLeft'], [0xff57, 'End']],
+};
+
 export function chordFor(key) {
+  if (CHORDS[key]) return CHORDS[key];
   if (key === 'print') return [[0xff61, 'PrintScreen']];
   const f = Number(key.slice(1));
   return [[0xffe3, 'ControlLeft'], [0xffe9, 'AltLeft'], [0xffbd + f, `F${f}`]];
@@ -50,6 +60,7 @@ export async function openVNC(screen, vm) {
     ctrlAltDel: () => rfb.sendCtrlAltDel(),
     // Keyboard focus on the canvas, so keys go to the guest.
     focus: () => rfb.focus(),
+    blur: () => rfb.blur(),
     close() {
       try { rfb.disconnect(); } catch { /* already gone */ }
     },

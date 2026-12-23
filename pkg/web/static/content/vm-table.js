@@ -1,7 +1,9 @@
 // VM and template tables: the inventory grid the Datacenter, Node and
 // Namespace screens share.
 
-import { api, findVM, vmKey, vmURL } from '../api.js';
+import { findVM, vmKey } from '../api.js';
+import { bulkAction } from '../bulk.js';
+import { deleteVM, vmClicked, vmRowMenu } from '../gestures.js';
 import { refresh } from '../refresh.js';
 import { select, syncRoute } from '../router.js';
 import { mountGrid } from '../grid.js';
@@ -10,10 +12,9 @@ import { vmMenuItems } from '../menus.js';
 import { makeDraggable } from '../pools.js';
 import { state } from '../state.js';
 import { renderTree } from '../tree.js';
-import { esc, reportFailures, toast } from '../ui/dom.js';
+import { esc, toast } from '../ui/dom.js';
 import { attachContextMenu, openMenuFrom } from '../ui/menu.js';
-import { post } from './vm.js';
-import { confirmDestroy } from '../ui/confirm.js';
+import { post, vmAction } from './vm.js';
 
 export function vmTable(list) {
   if (!list.length) return `<p class="console-msg">No virtual machines.</p>`;
@@ -25,6 +26,7 @@ export function vmTable(list) {
       <button class="btn sm" data-bulk="snapshot">${icon('camera')} Snapshot</button>
       <button class="btn sm" data-bulk="tag">Tag…</button>
       <button class="btn sm danger" data-bulk="delete">${icon('trash')} Delete</button>
+      <button class="btn sm ghost" data-clear-selection>Clear</button>
     </div>
     <div class="vm-grid"></div>`;
 }
@@ -77,13 +79,8 @@ const VM_GRID_COLUMNS = [
       // The row itself opens the guest, so an action inside it must not also.
       event.stopPropagation();
       primary.disabled = true;
-      try {
-        await api(vmURL(vm, `/${act}`), { method: 'POST' });
-        toast(`${up ? 'Stop' : 'Start'} ${vm.name}: ok`);
-      } catch {
-        toast(`${up ? 'Stop' : 'Start'} ${vm.name}: failed`);
-      }
-      setTimeout(() => refresh(), 800);
+      await vmAction(vm, act);
+      primary.disabled = false;
     };
     const more = document.createElement('button');
     more.type = 'button';
@@ -168,10 +165,11 @@ export function bindVMTable(root, list) {
     gridHandle = mountGrid(placeholder, {
       id: 'vms', columns: VM_GRID_COLUMNS, rows: list, rowKey: vmKey,
       selected: state.selectedVMKeys, checkClass: 'vm-check', checkAllClass: 'vm-check-all',
-      onRowClick: (vm) => select({ type: 'vm', key: vmKey(vm) }),
+      onRowClick: (vm) => { select({ type: 'vm', key: vmKey(vm) }); vmClicked(vmKey(vm)); },
+      onRowDelete: deleteVM,
       onSelectionChange: () => { update(); renderTree(); },
       decorateRow: (tr, vm) => {
-        attachContextMenu(tr, () => vmMenuItems(vm));
+        attachContextMenu(tr, () => vmRowMenu(vm));
         makeDraggable(tr, vm);
       },
       // A sort or a filter changed: put it in the address, so the list on
@@ -186,60 +184,18 @@ export function bindVMTable(root, list) {
   }
 
   bar.querySelectorAll('[data-bulk]').forEach((b) => {
-    b.onclick = async (e) => {
+    b.onclick = (e) => {
       e.stopPropagation();
-      const act = b.dataset.bulk;
-      const sel = selectedKeys().map(findVM).filter(Boolean);
-      if (!sel.length) return;
-      const verb = { start: 'Start', stop: 'Stop', restart: 'Restart', snapshot: 'Snapshot', tag: 'Tag', delete: 'Delete' }[act];
-      const plural = `${sel.length} VM${sel.length === 1 ? '' : 's'}`;
-      let tag = '';
-      if (act === 'tag') {
-        tag = (prompt(`Tag ${plural} with:`, '') || '').trim();
-        if (!tag) return;
-      } else if (act === 'delete') {
-        // One name would be the wrong thing to type for a selection of many,
-        // so this asks for the word instead, and lists every guest above it.
-        // The gate is there to make the operator read the list, which a
-        // single default-focused OK button never did.
-        const kept = sel.some((v) => v.backend === 'talos');
-        if (!await confirmDestroy({
-          title: `Delete ${plural}${kept ? '' : ' and their disks'}?`,
-          identifier: 'delete',
-          label: 'Type delete to confirm',
-          items: sel.map((v) => v.name),
-          note: kept
-            ? 'Talos guests keep their disks in the storage pool. Every other guest listed above loses its disks. There is no undo.'
-            : 'Every guest listed above loses its disks. There is no undo.',
-        })) return;
-      } else if (!confirm(`${verb} ${plural}?`)) return;
-      // Keep what the API said about each guest, not just a tally. "2 failed"
-      // tells the operator nothing they can act on: a lock, a missing disk and
-      // a vanished node all need something different done next, and the toast
-      // that carried the count was gone before they could ask.
-      let ok = 0;
-      const failures = [];
-      await Promise.all(sel.map(async (vm) => {
-        try {
-          if (act === 'snapshot') await post(vm, '/snapshots', {});
-          else if (act === 'tag') await post(vm, '/tags', { tag, on: true });
-          else if (act === 'delete') {
-            let target = vmURL(vm);
-            if (vm.backend === 'libvirt') target += `${target.includes('?') ? '&' : '?'}destroyStorage=true`;
-            const res = await api(target, { method: 'DELETE' });
-            if (res?.notice) toast(res.notice);
-            state.selectedVMKeys.delete(vmKey(vm));
-          } else await api(vmURL(vm, `/${act}`), { method: 'POST' });
-          ok += 1;
-        } catch (e) { failures.push({ name: vm.name, error: e.message }); }
-      }));
-      toast(`${verb}: ${ok} ok${failures.length ? `, ${failures.length} failed` : ''}`);
-      // Only when something went wrong. A dialog after a clean run would be a
-      // box to dismiss for no reason.
-      reportFailures(`${verb}: ${failures.length} of ${sel.length} failed`, failures);
-      setTimeout(() => refresh(), 800);
+      bulkAction(selectedKeys().map(findVM).filter(Boolean), b.dataset.bulk);
     };
   });
+
+  bar.querySelector('[data-clear-selection]').onclick = () => {
+    state.selectedVMKeys.clear();
+    gridHandle?.refresh();
+    update();
+    renderTree();
+  };
 
   update();
 }

@@ -23,7 +23,7 @@ import { registerScreen } from '../ui/screens.js';
 import { vmKey } from '../api.js';
 import { select } from '../router.js';
 import { icon } from '../icons.js';
-import { vmMenuItems } from '../menus.js';
+import { deleteVM, vmClicked, vmRowMenu } from '../gestures.js';
 import { makeDraggable } from '../pools.js';
 import { state } from '../state.js';
 import { dropTargetNode } from '../tree.js';
@@ -70,12 +70,13 @@ function guestTile(vm) {
   li.setAttribute('aria-label', li.title);
   li.innerHTML = `<span class="topo-guest-name">${esc(vm.name)}</span>`;
   const open = () => select({ type: 'vm', key: vmKey(vm) });
-  li.onclick = open;
+  li.onclick = () => { open(); vmClicked(vmKey(vm)); };
   li.onkeydown = (e) => {
     if (e.target !== li) return;
     if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); open(); }
+    if (e.key === 'Delete') { e.preventDefault(); deleteVM(vm); }
   };
-  attachContextMenu(li, () => vmMenuItems(vm));
+  attachContextMenu(li, () => vmRowMenu(vm));
   makeDraggable(li, vm);
   // The guest object is in the signature, not only its name: the handlers
   // above close over it, so a reused tile must not hold an older one.

@@ -10,6 +10,7 @@ import { refresh } from '../refresh.js';
 import { icon } from '../icons.js';
 import { dataVolumeMenuItems, imageSourceMenuItems } from '../menus.js';
 import { state } from '../state.js';
+import { confirmAction } from '../ui/ask.js';
 import { confirmDestroy } from '../ui/confirm.js';
 import { esc, toast } from '../ui/dom.js';
 import { attachContextMenu } from '../ui/menu.js';
@@ -42,7 +43,7 @@ export function renderStorage(main, name) {
     </table>`;
 
   const removeSource = async (img) => {
-    if (!confirm(`Remove custom source "${img.name}"?`)) return;
+    if (!await confirmAction({ title: `Remove the source "${img.name}"?`, note: 'Guests made from it are not touched.', action: 'Remove', danger: true })) return;
     try {
       await api(`/api/sources/${encodeURIComponent(img.name)}`, { method: 'DELETE' });
       toast(`Removed source ${img.name}`);

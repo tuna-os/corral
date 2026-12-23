@@ -69,6 +69,15 @@ function showContextMenu(e, items, triggerEl) {
       continue;
     }
 
+    if (it.heading) {
+      const head = document.createElement('div');
+      head.className = 'menu-heading';
+      head.textContent = it.heading;
+      menu.setAttribute('aria-label', it.heading);
+      menu.appendChild(head);
+      continue;
+    }
+
     const btn = document.createElement('button');
     btn.type = 'button';
     btn.className = `menu-item${it.danger ? ' danger' : ''}${it.mutate ? ' menu-mutate' : ''}`;
@@ -100,7 +109,9 @@ function showContextMenu(e, items, triggerEl) {
   x = x || 10;
   y = y || 10;
 
-  const rect = menu.getBoundingClientRect();
+  // Not getBoundingClientRect(): the menu is still growing in, and a size
+  // taken then puts its last item below the edge of the window.
+  const rect = { width: menu.offsetWidth, height: menu.offsetHeight };
   const pad = 6;
   if (x + rect.width > window.innerWidth - pad) {
     x = Math.max(pad, window.innerWidth - rect.width - pad);
