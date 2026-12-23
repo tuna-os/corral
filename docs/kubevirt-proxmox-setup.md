@@ -211,9 +211,14 @@ kubectl apply -f https://raw.githubusercontent.com/tuna-os/corral/main/deploy/co
 ServiceAccount/ClusterRole (VM lifecycle + subresources, snapshots, exports,
 PVCs, storage/snapshot classes, events, metrics, instancetypes), a Deployment,
 and a Service. **There is no built-in auth** — expose it only on a trusted
-network. The reference manifest annotates the Service for the
-[Tailscale operator](https://tailscale.com/kb/1236/kubernetes-operator); adapt
-to your own Ingress/VPN.
+network. The reference manifest has an Ingress with class `tailscale` for the
+[Tailscale operator](https://tailscale.com/kb/1236/kubernetes-operator).
+
+The manifest also has the NetworkPolicy `corral-web-only-from-proxy`. It admits
+only the pods of the Tailscale proxy. The policy has an effect only
+when the CNI of the cluster enforces NetworkPolicy. Flannel does not. If you
+use your own Ingress or VPN, change the policy to admit your proxy. See
+[deployment modes](deployment-modes.md#3-homelab-server-over-vpn).
 
 ### CLI / TUI
 
