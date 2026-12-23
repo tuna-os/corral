@@ -787,6 +787,7 @@ Full design document: [SPEC.md](SPEC.md).
 - **[`docs/kubevirt-proxmox-setup.md`](docs/kubevirt-proxmox-setup.md)** — from-scratch KubeVirt + Longhorn + Corral setup guide
 - **[`docs/incus-backend-setup.md`](docs/incus-backend-setup.md)** — Incus remotes, trust, contexts, and checks
 - **[`docs/libvirt-backend-setup.md`](docs/libvirt-backend-setup.md)** — libvirt URIs (local and `qemu+ssh://`), permissions, contexts, and checks
+- **[`docs/client-gestures.md`](docs/client-gestures.md)** — what clicks, keys, drags and touch do in every Corral client (proposal)
 - **[`docs/testing.md`](docs/testing.md)** — test strategy & plan (unit, integration, E2E)
 - **[`docs/vdi.md`](docs/vdi.md)** — setup guide for the VDI plugin (desktop pools)
 - **[`docs/vdi-epic-status.md`](docs/vdi-epic-status.md)** — status of the VDI epic: dependency chain & hardware gates (#69)
