@@ -66,6 +66,25 @@ func TestStripJSONComments_SlashesInsideStringsSurvive(t *testing.T) {
 	}
 }
 
+func TestStripJSONComments_Commas(t *testing.T) {
+	for _, tc := range []struct{ name, in, want string }{
+		{"comma before brace in string", `{"a": "echo a, }"}`, `{"a": "echo a, }"}`},
+		{"comma before bracket in string", `{"a": "[1, ]"}`, `{"a": "[1, ]"}`},
+		{"comma after escaped quote in string", `{"a": "\", }"}`, `{"a": "\", }"}`},
+		{"string ending in a comma", `["a,"]`, `["a,"]`},
+		{"separator before a string starting with a brace", `["a", "}"]`, `["a", "}"]`},
+		{"trailing comma before line comment", "{\"a\": 1, // last, }\n}", "{\"a\": 1 \n}"},
+		{"trailing comma before block comment", `[1, /* last, ] */ ]`, `[1  ]`},
+		{"nested trailing commas", `{"a": [1,],}`, `{"a": [1]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := string(stripJSONComments([]byte(tc.in))); got != tc.want {
+				t.Errorf("stripJSONComments(%q) = %q, want %q", tc.in, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestFindDevContainerJSON_DirectFile(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "devcontainer.json")
