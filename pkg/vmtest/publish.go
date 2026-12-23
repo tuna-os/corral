@@ -60,14 +60,15 @@ func publishable(name string) bool {
 
 // clearEvidence removes the publishable evidence an earlier run left in the
 // artifact directory, so a step this run never reaches cannot pass off the
-// last run's log as its own.
+// last run's log as its own. The earlier result goes first: it names files to
+// upload, and a run that is killed never replaces it.
 func clearEvidence(artifacts string) error {
 	root, err := os.OpenRoot(artifacts)
 	if err != nil {
 		return err
 	}
 	defer func() { _ = root.Close() }()
-	stale := append([]string(nil), publishedFrames...)
+	stale := append([]string{ResultFile}, publishedFrames...)
 	for _, text := range publishedText {
 		stale = append(stale, filepath.FromSlash(text.source))
 	}
@@ -155,20 +156,42 @@ func overlap(dir, other string) (around, inside bool, err error) {
 	return contains(dir, other), contains(other, dir), nil
 }
 
+// inPlace reports whether the path still names the directory corral opened.
+func (p *publication) inPlace() (bool, error) {
+	held, err := p.root.Stat(".")
+	if err != nil {
+		return false, err
+	}
+	at, err := os.Lstat(p.dir)
+	if err != nil {
+		return false, err
+	}
+	return os.SameFile(held, at), nil
+}
+
+// uploads returns the paths of the files corral wrote. When the path names
+// some other directory, those files are not at it, and there are none.
+func (p *publication) uploads(files []ReceiptItem) []string {
+	if inPlace, err := p.inPlace(); err != nil || !inPlace {
+		return nil
+	}
+	var paths []string
+	for _, file := range files {
+		paths = append(paths, filepath.Join(p.dir, file.Name))
+	}
+	return paths
+}
+
 // sweep moves everything that is not one of the published files out of the
 // directory. Finding anything is an error, moved or not.
 func (p *publication) sweep(published []ReceiptItem) error {
-	held, err := p.root.Stat(".")
-	if err != nil {
-		return err
-	}
 	parent, base := filepath.Split(p.dir)
-	switch at, err := os.Lstat(p.dir); {
+	switch inPlace, err := p.inPlace(); {
 	case errors.Is(err, fs.ErrNotExist):
 		return fmt.Errorf("the publication directory %s was removed during the run", p.dir)
 	case err != nil:
 		return err
-	case !os.SameFile(held, at):
+	case !inPlace:
 		return errors.Join(fmt.Errorf("the publication directory %s was replaced during the run", p.dir),
 			setAside(parent, []string{base}, p.artifacts, parent))
 	}
@@ -186,6 +209,9 @@ func (p *publication) sweep(published []ReceiptItem) error {
 		setAside(p.dir, unexpected, p.artifacts, parent))
 }
 
+// rename is a variable so that a test can make a move fail.
+var rename = os.Rename
+
 // setAside moves the named entries of dir into a new private directory under
 // the first of parents that can take them; a rename cannot cross filesystems.
 // It moves and never deletes, because the files may be the only copy of
@@ -200,7 +226,7 @@ func setAside(dir string, names []string, parents ...string) error {
 		}
 		var left []string
 		for _, name := range names {
-			if err := os.Rename(filepath.Join(dir, name), filepath.Join(to, name)); err != nil {
+			if err := rename(filepath.Join(dir, name), filepath.Join(to, name)); err != nil {
 				problems = append(problems, err)
 				left = append(left, name)
 			}
@@ -295,7 +321,12 @@ func (p *publication) export(spec *Spec, result *Result, artifacts string) error
 	}
 	receipt := newReceipt(spec, &final, redact, files)
 	receipt.Assertions = append(receipt.Assertions, evidence)
-	return errors.Join(exportErr, p.writeReceipt(receipt))
+	receiptErr := p.writeReceipt(receipt)
+	if receiptErr == nil {
+		files = append(files, ReceiptItem{Name: ReceiptFile})
+	}
+	result.Uploads = p.uploads(files)
+	return errors.Join(exportErr, receiptErr)
 }
 
 func (p *publication) writeReceipt(receipt *Receipt) error {

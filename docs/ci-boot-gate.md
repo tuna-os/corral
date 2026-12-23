@@ -43,7 +43,7 @@ Add `--rm` for a pure gate, where nothing runs after it.
 
 Every run fills an artifact directory (`--artifacts`, default
 `corral-vmtest-out/`). It is for the machine that ran the test: its logs are
-raw. Do not upload it. From CI, upload the `--publish` directory
+raw. Do not upload it. From CI, upload the files that `--publish` writes
 ([below](#what-to-upload-from-ci)). The generated SSH identity is kept in a private temporary directory
 outside the artifact directory. With the default `--keep`, use the SSH command
 printed in the summary.
@@ -59,9 +59,9 @@ printed in the summary.
 
 ### What to upload from CI
 
-`--publish DIR` (`publish:` in the file) writes a second directory that is safe
-to upload. corral copies only the files in this table. It redacts text files
-and keeps at most the last 1 MiB of each:
+`--publish DIR` (`publish:` in the file) writes evidence that is safe to upload to
+a second directory. corral copies only the files in this table. It redacts text
+files and keeps at most the last 1 MiB of each:
 
 | File | What it holds |
 |---|---|
@@ -79,13 +79,20 @@ its commands and kernel arguments give to names such as `token`, and text with
 the shape of a credential. It cannot know a secret that the guest prints in
 some other form. Do not print secrets in hooks or checks.
 
+**Upload the files that `uploads` in `result.json` lists, not `DIR` itself.**
+corral lists only the files that it wrote in this run, also when the run or the
+publication failed. `DIR` can hold other content: corral cannot always move
+that out, and it does not look at `DIR` when the spec is invalid or the run
+stops early. A run with no `uploads` has nothing to upload. The
+[GitHub Actions example](#github-actions) copies the listed files to a new
+directory first. Start with no artifact directory, as a new CI runner does: an
+invalid spec does not remove the `result.json` of an earlier run.
+
 `DIR` and the artifact directory must not contain each other. corral empties a
 directory that it published to before, and refuses one that holds other files.
-It moves those files to an `unpublished-*` directory, so that an upload step
-that runs anyway does not take them. That directory is in the artifact
+It moves those files to an `unpublished-*` directory. That directory is in the artifact
 directory, or next to `DIR` when the two are on different filesystems. When
-`DIR` is or contains the artifact directory, corral moves nothing: do not
-upload it. An invalid spec also stops the run before corral touches `DIR`.
+`DIR` is or contains the artifact directory, corral moves nothing.
 When corral cannot publish the evidence, a run that passed becomes exit 10. A
 run that failed keeps its first failure.
 
@@ -421,12 +428,22 @@ jobs:
             --check 'systemctl --failed --no-legend' \
             --publish boot-evidence --rm
 
+      # Not boot-evidence/ itself: corral lists the files that it wrote.
+      - name: Select the evidence
+        if: always()
+        run: |
+          mkdir boot-upload
+          if sudo test -f corral-vmtest-out/result.json; then
+            sudo jq -r '.uploads[]?' corral-vmtest-out/result.json |
+              while IFS= read -r file; do cp "$file" boot-upload/; done
+          fi
+
       - name: Upload the evidence
         if: always()
         uses: actions/upload-artifact@v7
         with:
           name: boot-gate
-          path: boot-evidence/
+          path: boot-upload/
 ```
 
 `sudo` is not optional: `bootc install` partitions a disk and installs a

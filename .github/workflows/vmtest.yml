@@ -210,34 +210,52 @@ jobs:
           sudo -E "$(command -v go)" test -tags e2evmtest -timeout 90m -count=1 -v ./pkg/vmtest/ \
             -run '^TestE2E_GuestAssertion'
 
-      # The run was root, so the evidence is root-owned and the upload step
-      # (which is not) cannot read it.
+      # The run was root, so what it wrote is root-owned, and the steps below
+      # (which are not) cannot read it.
       - name: Take ownership of the evidence
         if: always()
         run: |
-          if [ -d vmtest-evidence ]; then sudo chown -R "$(id -u):$(id -g)" vmtest-evidence; fi
+          for dir in vmtest-out vmtest-guest-out vmtest-evidence; do
+            if [ -d "$dir" ]; then sudo chown -R "$(id -u):$(id -g)" "$dir"; fi
+          done
+
+      # Copy only the files that corral says it wrote. The publication directory
+      # can hold others, with the same names, when corral refused it and could
+      # not move them out, or stopped before it looked. No result means no
+      # files. Tests in pkg/vmtest run this step.
+      - name: Select the evidence
+        if: always()
+        run: |
+          rm -rf vmtest-upload
+          mkdir vmtest-upload
+          for result in vmtest-out/result.json vmtest-guest-out/*/result.json; do
+            [ -f "$result" ] || continue
+            jq -r '.uploads[]?' "$result" | while IFS= read -r file; do
+              run="vmtest-upload/$(basename "$(dirname "$file")")"
+              mkdir -p "$run"
+              cp "$file" "$run/"
+            done
+          done
 
       # Evidence on every run, especially the failed ones: the console log and
       # the last screen are what turn "it did not boot" into a cause.
       #
-      # Only what corral published. vmtest-out/ and vmtest-guest-out/ hold raw
-      # logs and host paths, and do not leave the runner. The files are named
-      # one by one, so nothing else in the directory goes with them, even when
-      # corral failed before it could clean it. A test in pkg/vmtest keeps this
-      # list the same as corral's own.
+      # Only what the step above selected. vmtest-out/ and vmtest-guest-out/
+      # hold raw logs and host paths, and do not leave the runner. A test in
+      # pkg/vmtest keeps this list of names the same as corral's own.
       - name: Upload the evidence
         if: always()
         uses: actions/upload-artifact@v7.0.2
         with:
           name: vmtest-evidence
           path: |
-            vmtest-evidence/*/receipt.json
-            vmtest-evidence/*/serial.log
-            vmtest-evidence/*/failed-units.txt
-            vmtest-evidence/*/bootc-status.json
-            vmtest-evidence/*/journal-warnings.txt
-            vmtest-evidence/*/ready.png
-            vmtest-evidence/*/failure.png
+            vmtest-upload/*/receipt.json
+            vmtest-upload/*/serial.log
+            vmtest-upload/*/failed-units.txt
+            vmtest-upload/*/bootc-status.json
+            vmtest-upload/*/journal-warnings.txt
+            vmtest-upload/*/ready.png
+            vmtest-upload/*/failure.png
           retention-days: 14
 
       - name: Summarise
@@ -246,6 +264,6 @@ jobs:
           {
             echo '### corral vmtest'
             echo '```json'
-            cat vmtest-evidence/gate/receipt.json 2>/dev/null || echo '{}'
+            cat vmtest-upload/gate/receipt.json 2>/dev/null || echo '{}'
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"

@@ -108,6 +108,10 @@ type Result struct {
 
 	// Published is the directory of upload-safe evidence, once it is complete.
 	Published string `json:"published,omitempty"`
+	// Uploads are the paths of the files this run published, whether or not the
+	// run or the publication then failed. A caller uploads these and not the
+	// directory: corral may be unable to clear the directory of other content.
+	Uploads []string `json:"uploads,omitempty"`
 
 	// Kept reports whether the VM is still running.
 	Kept bool `json:"kept"`

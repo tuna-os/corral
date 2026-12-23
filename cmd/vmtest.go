@@ -79,8 +79,10 @@ Artifacts (in --artifacts, default ` + vmtest.DefaultArtifactDir + `):
   diagnostics/     failed units, bootc status, journal warnings
 
 The artifact directory is for this machine: its logs are raw. --publish names a
-second directory for CI to upload. It gets receipt.json (what was tested, and
-what each assertion found) and redacted copies of the logs and the last screen.
+second directory for evidence that CI can upload: receipt.json (what was
+tested, and what each assertion found) and redacted copies of the logs and the
+last screen. Upload the files that "uploads" in result.json lists, not the
+directory: it can hold files that corral did not write.
 
 The private SSH identity is kept outside the artifact directory. With the
 default --keep, the summary prints the command that uses it.
@@ -309,7 +311,7 @@ func (o *vmtestOptions) bind(cmd *cobra.Command) {
 	f.StringArrayVar(&o.checks, "check", nil, "Command that must exit 0 in the guest (repeatable)")
 	f.StringVar(&o.postBoot, "post-boot", "", "Script to run in the guest on boot — a file path, or the script itself")
 	f.StringVar(&o.artifacts, "artifacts", vmtest.DefaultArtifactDir, "Directory for logs, screenshots and result.json")
-	f.StringVar(&o.publish, "publish", "", "Directory for evidence that is safe to upload: a redacted allowlist of the artifacts, plus receipt.json")
+	f.StringVar(&o.publish, "publish", "", "Directory for redacted evidence and receipt.json; upload the files that uploads in result.json lists")
 	f.DurationVar(&o.interval, "screenshot-interval", vmtest.DefaultFrameInterval, "Time between boot screenshots (0 or less turns capture off)")
 	f.BoolVar(&o.video, "video", false, "Assemble the boot screenshots into a WebM timelapse (needs ffmpeg)")
 	f.BoolVar(&o.paint, "require-paint", false, "Fail unless a frame from this run and boot shows the guest painted something — for desktop images (needs SSH)")

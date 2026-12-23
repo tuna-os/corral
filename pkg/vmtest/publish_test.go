@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -13,6 +14,8 @@ import (
 	"github.com/tuna-os/corral/pkg/bootc"
 	"github.com/tuna-os/corral/pkg/image/build"
 	"github.com/tuna-os/corral/pkg/qemu"
+	"github.com/tuna-os/corral/pkg/testenv"
+	"gopkg.in/yaml.v3"
 )
 
 // Dummy secrets. None of them is, or resembles, a real credential.
@@ -417,26 +420,214 @@ func TestSetAside_Fallback(t *testing.T) {
 	}
 }
 
-// The workflow names each file it uploads, so a file corral never saw, in a
-// job that failed before corral ran, does not go either.
-func TestPublish_WorkflowUploadsOnlyTheAllowlist(t *testing.T) {
+// workflowStep is the part of a workflow step these tests run or read.
+type workflowStep struct {
+	Name string            `yaml:"name"`
+	Run  string            `yaml:"run"`
+	With map[string]string `yaml:"with"`
+}
+
+// bootSteps returns the steps of the boot job in vmtest.yml, by name.
+func bootSteps(t *testing.T) map[string]workflowStep {
+	t.Helper()
 	data, err := os.ReadFile(filepath.Join("..", "..", ".github", "workflows", "vmtest.yml"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, upload, found := strings.Cut(string(data), "name: vmtest-evidence\n")
-	upload, _, ended := strings.Cut(upload, "retention-days:")
-	if !found || !ended {
-		t.Fatal("the upload step is not where this test looks for it")
+	var workflow struct {
+		Jobs struct {
+			Boot struct {
+				Steps []workflowStep `yaml:"steps"`
+			} `yaml:"boot"`
+		} `yaml:"jobs"`
 	}
-	want := []string{"path:", "|", "vmtest-evidence/*/" + ReceiptFile}
+	if err := yaml.Unmarshal(data, &workflow); err != nil {
+		t.Fatal(err)
+	}
+	steps := map[string]workflowStep{}
+	for _, step := range workflow.Jobs.Boot.Steps {
+		steps[step.Name] = step
+	}
+	return steps
+}
+
+// uploadSet runs the workflow's own selection step in workspace and returns
+// what its upload step would then take, as paths relative to workspace, and
+// what its summary step would print.
+func uploadSet(t *testing.T, workspace string) (files []string, summary string) {
+	t.Helper()
+	steps := bootSteps(t)
+	run := func(name string) {
+		step := exec.Command("bash", "-e", "-c", steps[name].Run)
+		step.Dir = workspace
+		step.Env = append(os.Environ(), "GITHUB_STEP_SUMMARY="+filepath.Join(workspace, "summary.md"))
+		if out, err := step.CombinedOutput(); err != nil {
+			t.Fatalf("the workflow step %q: %v\n%s", name, err, out)
+		}
+	}
+	run("Select the evidence")
+	run("Summarise")
+	for _, pattern := range strings.Fields(steps["Upload the evidence"].With["path"]) {
+		matches, err := filepath.Glob(filepath.Join(workspace, pattern))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, match := range matches {
+			// An upload takes everything below a directory that it matches.
+			err := filepath.WalkDir(match, func(path string, entry os.DirEntry, err error) error {
+				if err != nil || entry.IsDir() {
+					return err
+				}
+				rel, err := filepath.Rel(workspace, path)
+				files = append(files, rel)
+				return err
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	slices.Sort(files)
+	data, err := os.ReadFile(filepath.Join(workspace, "summary.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return files, string(data)
+}
+
+// workflowSpec is a spec with the directories that vmtest.yml gives the gate.
+func workflowSpec(t *testing.T) (spec *Spec, workspace string) {
+	t.Helper()
+	if _, err := exec.LookPath("jq"); err != nil {
+		testenv.Skip(t, "jq", err.Error())
+	}
+	spec, workspace = publishSpec(t), t.TempDir()
+	spec.Artifacts = filepath.Join(workspace, "vmtest-out")
+	spec.Publish = filepath.Join(workspace, "vmtest-evidence", "gate")
+	return spec, workspace
+}
+
+// The upload runs whatever corral said, and it matches names. Content that
+// corral could not move away can have one of those names, so the workflow must
+// take only what corral wrote.
+func TestPublish_WorkflowUploadsOnlyWhatCorralWrote(t *testing.T) {
+	const uploaded = "vmtest-upload/gate/"
+	// Where a test leaves a sentinel under every name the upload matches.
+	plantAll := func(t *testing.T, dir string) {
+		for _, text := range publishedText {
+			mustWrite(t, filepath.Join(dir, text.name), sentinelRaw)
+		}
+		for _, name := range append([]string{ReceiptFile}, publishedFrames...) {
+			mustWrite(t, filepath.Join(dir, name), sentinelRaw)
+		}
+	}
+	for _, tc := range []struct {
+		name string
+		// before plants ahead of the run, during while the guest is up.
+		before, during func(t *testing.T, s *Spec)
+		want           []string
+	}{
+		{name: "a clean run", want: []string{uploaded + "ready.png", uploaded + ReceiptFile}},
+		{name: "a planted log that cannot be moved",
+			during: func(t *testing.T, s *Spec) { mustWrite(t, filepath.Join(s.Publish, "serial.log"), sentinelRaw) },
+			want:   []string{uploaded + "ready.png", uploaded + ReceiptFile}},
+		{name: "a planted receipt that cannot be moved",
+			during: func(t *testing.T, s *Spec) { mustWrite(t, filepath.Join(s.Publish, ReceiptFile), sentinelRaw) },
+			want:   []string{uploaded + "ready.png"}},
+		{name: "a replaced directory that cannot be moved",
+			during: func(t *testing.T, s *Spec) {
+				if err := os.Rename(s.Publish, s.Publish+".old"); err != nil {
+					t.Fatal(err)
+				}
+				plantAll(t, s.Publish)
+			}},
+		{name: "a refused directory with an allowlisted name that cannot be moved",
+			before: func(t *testing.T, s *Spec) {
+				mustWrite(t, filepath.Join(s.Publish, "serial.log", "id_ed25519"), sentinelRaw)
+			}},
+		{name: "a symlinked publication path that cannot be moved",
+			before: func(t *testing.T, s *Spec) {
+				outside := t.TempDir()
+				plantAll(t, outside)
+				if err := errors.Join(os.MkdirAll(filepath.Dir(s.Publish), 0o755), os.Symlink(outside, s.Publish)); err != nil {
+					t.Fatal(err)
+				}
+			}},
+		{name: "a publication directory around the artifacts",
+			before: func(t *testing.T, s *Spec) {
+				plantAll(t, s.Publish)
+				s.Artifacts = filepath.Join(s.Publish, "out")
+			}},
+		{name: "an invalid spec",
+			before: func(t *testing.T, s *Spec) {
+				plantAll(t, s.Publish)
+				s.Bootc = ""
+			}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			spec, workspace := workflowSpec(t)
+			host := publishHost(t)
+			rename = func(string, string) error { return errors.New("sentinel: device or resource busy") }
+			t.Cleanup(func() { rename = os.Rename })
+			if tc.before != nil {
+				tc.before(t, spec)
+			}
+			host.diagnose = func(string) {
+				if tc.during != nil {
+					tc.during(t, spec)
+				}
+			}
+			_, err := host.runner().Run(spec, nil)
+			if planted := tc.before != nil || tc.during != nil; planted != (err != nil) {
+				t.Fatalf("err = %v", err)
+			}
+			files, summary := uploadSet(t, workspace)
+			if !slices.Equal(files, tc.want) {
+				t.Errorf("the workflow uploads %v, want %v", files, tc.want)
+			}
+			assertAbsent(t, filepath.Join(workspace, "vmtest-upload"), sentinelRaw)
+			if strings.Contains(summary, sentinelRaw) {
+				t.Errorf("the job summary holds the sentinel:\n%s", summary)
+			}
+		})
+	}
+}
+
+// Corral may be killed before it can refuse or export anything, or never start.
+// An earlier run's result must not speak for that run.
+func TestPublish_WorkflowUploadsNothingFromAnUnfinishedRun(t *testing.T) {
+	spec, workspace := workflowSpec(t)
+	mustWrite(t, filepath.Join(spec.Publish, "serial.log"), sentinelRaw)
+	if files, summary := uploadSet(t, workspace); len(files) != 0 || strings.Contains(summary, sentinelRaw) {
+		t.Errorf("with no run, the workflow uploads %v and prints %s", files, summary)
+	}
+
+	host := publishHost(t)
+	if _, err := host.runner().Run(spec, nil); err != nil {
+		t.Fatal(err)
+	}
+	host.diagnose = func(string) {
+		// What the workflow would find if the second run stopped here.
+		mustWrite(t, filepath.Join(spec.Publish, "ready.png"), sentinelRaw)
+		if files, _ := uploadSet(t, workspace); len(files) != 0 {
+			t.Errorf("during the second run, the workflow uploads %v", files)
+		}
+	}
+	if _, err := host.runner().Run(spec, nil); err == nil {
+		t.Error("a planted frame did not fail the run")
+	}
+}
+
+// The upload names each file as well, and the names are corral's own list.
+func TestPublish_WorkflowUploadsOnlyTheAllowlist(t *testing.T) {
+	want := []string{"vmtest-upload/*/" + ReceiptFile}
 	for _, text := range publishedText {
-		want = append(want, "vmtest-evidence/*/"+text.name)
+		want = append(want, "vmtest-upload/*/"+text.name)
 	}
 	for _, frame := range publishedFrames {
-		want = append(want, "vmtest-evidence/*/"+frame)
+		want = append(want, "vmtest-upload/*/"+frame)
 	}
-	got := strings.Fields(upload)
+	got := strings.Fields(bootSteps(t)["Upload the evidence"].With["path"])
 	slices.Sort(got)
 	slices.Sort(want)
 	if !slices.Equal(got, want) {
