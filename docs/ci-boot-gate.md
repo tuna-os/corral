@@ -132,6 +132,12 @@ deviation of its luminance is at or under 0.02. A guest that boots and never
 draws is the failure an SSH probe hides. Without this flag, no exit code
 catches it and somebody has to look at a picture.
 
+A guest can be ready before its desktop has painted. While the screen is blank,
+corral captures `ready.png` again every second, until something shows or the
+rest of `--timeout` runs out. It does this with or without `--require-paint`.
+A capture that fails leaves the previous `ready.png` in place.
+`finalFrameAttempts` in `result.json` is the number of captures.
+
 Paint is a point-in-time measurement, not proof of guest initialization or
 that a later screenshot will remain painted. QEMU's initial host-rendered
 “Guest has not initialized the display (yet).” message is nonuniform too.

@@ -157,7 +157,7 @@ func (r *Runner) Run(spec *Spec, out io.Writer) (*Result, error) {
 	}
 	if readyErr != nil {
 		frames.stop()
-		result.FinalFrame = r.Evidence.CaptureFinal(spec, artifacts, "failure", result)
+		result.FinalFrame = r.Evidence.CaptureFinal(spec, artifacts, "failure", 0, result, progress)
 		return result, result.fail(ExitNotReady, readyErr)
 	}
 	result.Ready = true
@@ -172,7 +172,9 @@ func (r *Runner) Run(spec *Spec, out io.Writer) (*Result, error) {
 	// is not worth the disk.
 	frames.stop()
 	result.Frames = frames.frames()
-	result.FinalFrame = r.Evidence.CaptureFinal(spec, artifacts, "ready", result)
+	// The boot and the wait for a first paint share one timeout.
+	paintBudget := spec.Timeout.Duration() - r.Clock.Now().Sub(bootStarted)
+	result.FinalFrame = r.Evidence.CaptureFinal(spec, artifacts, "ready", paintBudget, result, progress)
 	if video, err := r.Evidence.AssembleVideo(spec, artifacts); err != nil {
 		result.Note("no timelapse: %v", err)
 	} else if video != "" {
@@ -644,17 +646,70 @@ func (f *frameRecorder) frames() []qemu.Frame {
 	return append([]qemu.Frame(nil), f.collected...)
 }
 
+// captureFrame takes one screenshot. A variable so a test needs no VM.
+var captureFrame = qemu.Capture
+
+// captureRetryInterval is how long captureFinal waits after a blank frame.
+const captureRetryInterval = time.Second
+
 // captureFinal takes the frame that shows how the run ended.
-func captureFinal(spec *Spec, artifacts, label string, result *Result) *qemu.Frame {
-	frame, err := qemu.Capture(spec.Name, filepath.Join(artifacts, label+".png"))
+//
+// A guest can pass its readiness gate before its compositor has painted, so a
+// blank frame is taken again until something shows or budget runs out. No
+// retry starts once the budget is spent. The file always holds the last good
+// frame. A failed retry is not the end of the wait, but a guest that gives no
+// frame at all is not asked twice.
+func captureFinal(spec *Spec, artifacts, label string, budget time.Duration, result *Result, progress func(string)) *qemu.Frame {
+	path := filepath.Join(artifacts, label+".png")
+	deadline := time.Now().Add(budget)
+	result.FinalFrameAttempts = 1
+	last, err := captureReplacing(spec.Name, path)
 	if err != nil {
 		result.Note("no %s screenshot: %v", label, err)
 		return nil
 	}
-	if frame.Blank() {
-		result.Note("the %s screenshot is blank (framebuffer deviation %.4f): nothing was painted", label, frame.StdDev)
+	if last.Blank() && budget > 0 {
+		report(progress, "the screen is blank: waiting up to %s for it to paint", budget.Round(time.Second))
 	}
-	return &frame
+	var retryErr error
+	for last.Blank() {
+		time.Sleep(min(captureRetryInterval, time.Until(deadline)))
+		// Checked after the sleep, which may have used up what was left.
+		if time.Until(deadline) <= 0 {
+			result.Note("the %s screenshot is blank after %d attempt(s) (framebuffer deviation %.4f): nothing was painted",
+				label, result.FinalFrameAttempts, last.StdDev)
+			if retryErr != nil {
+				result.Note("the last retry failed: %v", retryErr)
+			}
+			break
+		}
+		result.FinalFrameAttempts++
+		var frame qemu.Frame
+		if frame, retryErr = captureReplacing(spec.Name, path); retryErr == nil {
+			last = frame
+		}
+	}
+	return &last
+}
+
+// captureReplacing captures to path, and leaves what is already there alone
+// unless the capture succeeds. qemu.Capture truncates its destination before
+// it encodes, so a failure there would destroy the previous frame.
+func captureReplacing(name, path string) (qemu.Frame, error) {
+	partial := path + ".partial"
+	frame, err := captureFrame(name, partial)
+	if err == nil {
+		err = os.Rename(partial, path)
+	}
+	if err != nil {
+		// A capture that failed early never made the file.
+		if removeErr := os.Remove(partial); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+			err = fmt.Errorf("%w (and cleaning up: %w)", err, removeErr)
+		}
+		return qemu.Frame{}, err
+	}
+	frame.Path = path
+	return frame, nil
 }
 
 // assembleVideo encodes the captured frames into a WebM timelapse.

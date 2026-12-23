@@ -75,6 +75,9 @@ type Result struct {
 	Frames []qemu.Frame `json:"frames,omitempty"`
 	// FinalFrame is the last capture, after the guest was ready.
 	FinalFrame *qemu.Frame `json:"finalFrame,omitempty"`
+	// FinalFrameAttempts is how many captures FinalFrame took. More than one
+	// means the guest was ready before it had painted.
+	FinalFrameAttempts int `json:"finalFrameAttempts,omitempty"`
 	// Video is the assembled timelapse, when ffmpeg was available.
 	Video string `json:"video,omitempty"`
 	// SerialLog is the guest console, copied into the artifacts.
