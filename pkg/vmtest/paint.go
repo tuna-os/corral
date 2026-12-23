@@ -174,6 +174,12 @@ func sha256Of(data []byte) string {
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
+// showsReadyGuest reports whether the capture is run's own, taken once the guest
+// was ready.
+func (c *Capture) showsReadyGuest(run string) bool {
+	return c.RunID == run && c.Label == labelReady
+}
+
 // paintFailure reports why result does not prove that the ready guest painted,
 // or nil when it does. No capture record is a failure: absence of evidence is
 // what required paint exists to catch.
@@ -182,7 +188,7 @@ func paintFailure(result *Result) error {
 	switch {
 	case c == nil:
 		return fmt.Errorf("required paint is unproven (%s): no capture was recorded", CaptureMissing)
-	case c.RunID != result.RunID || c.Label != labelReady:
+	case !c.showsReadyGuest(result.RunID):
 		return fmt.Errorf("required paint is unproven (%s): the frame belongs to run %q, label %q", CaptureStale, c.RunID, c.Label)
 	case c.Status == CaptureBlank:
 		return fmt.Errorf("the guest booted but never painted anything (framebuffer deviation %.4f, at or under %.2f) — see %s",
