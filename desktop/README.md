@@ -11,15 +11,30 @@ desktop clients is in [#884](https://github.com/tuna-os/corral/issues/884).
 
 ## What it does
 
-- Guests: overview, lists with filter and multiple selection, details, usage
-  charts, hardware, options, snapshots and the definition.
+- Dashboards: the overview and each node have widgets that you add, move and
+  resize. Keep several dashboards, start from a template, or load one from a
+  file.
+- Guests: lists with a filter, tags, columns that you choose, saved views, CSV
+  export and multiple selection. Each guest has details, usage charts,
+  hardware, options, snapshots and the definition.
+- The sidebar lists guests by node, namespace, pool or storage. The topology
+  page shows which guest is on which machine.
 - Actions: create, start, stop, restart, pause, clone, move, tag and delete.
   Each one that stops or removes something asks first.
-- Consoles: the graphical display (VNC), the terminal, full screen, and all
-  running displays on one page.
-- Server: nodes, storage and images, pools, doctor, extensions, desktop pools
-  and tasks.
-- `Ctrl`+`K` opens a palette with every page, guest and action.
+- Consoles: the graphical display (VNC), the terminal, full screen, a window
+  for each guest, and all running displays on one page.
+- Touch: a finger clicks where it is or moves a cursor, as on a trackpad. A
+  bar has the keys that a tablet does not.
+- Server: nodes, storage and images, pools, host power, doctor, extensions and
+  their pages, desktop pools, tasks and events.
+- Settings: colours, text size, row height, motion, the keys that release a
+  console, and the server's name and colour. Save them to a file for another
+  computer.
+- `Ctrl`+`K` opens a palette with every page, guest and action. `node:`,
+  `vm:` or `tag=prod` narrows it.
+
+The client connects to the last server when it starts. Turn that off in
+Settings, or choose Disconnect.
 
 Clicks, keys and drags follow [client gestures](../docs/client-gestures.md).
 That page lists where this client falls short.
@@ -48,11 +63,15 @@ Settings are in `corral-desktop/config.json` in your configuration folder. The
 token is not in that file. It goes to the credential store of the system, and
 each server has its own.
 
-## Keys in a console
+## Keys
+
+`?` shows all shortcuts. Settings turns off the ones that are a single letter.
+
+### In a console
 
 | Keys | Action |
 |------|--------|
-| Left `Ctrl`+left `Alt`, alone | Give the keyboard back to the client |
+| Left `Ctrl`+left `Alt`, alone | Give the keyboard back to the client. Settings has other keys. |
 | `Ctrl`+`Alt`+`Enter` (`Control`+`Command`+`F` on macOS) | Enter or leave full screen |
 | `Ctrl`+`Alt`+`End` | Send `Ctrl`+`Alt`+`Del` |
 | `Ctrl`+`Shift`+`C` and `V` (`Cmd` on macOS) | Copy and paste, in a terminal |
@@ -90,6 +109,9 @@ toolchain for an experiment. Run the commands above before you push.
 | `api.rs`, `wire.rs` | HTTP requests and WebSockets. They run on other threads. |
 | `vnc.rs`, `term.rs` | Decoders for the display and the terminal |
 | `input.rs`, `keys.rs` | What each key becomes, and who gets it |
+| `console.rs`, `touch.rs` | One open console, and what fingers on it mean |
+| `boards.rs`, `widgets.rs` | The grid of a dashboard, and what its widgets show |
+| `config.rs` | Settings, saved views and dashboards |
 | `form.rs`, `create.rs` | Dialogs and their fields |
 | `ui/` | The pages |
 
@@ -106,7 +128,13 @@ toolchain for an experiment. Run the commands above before you push.
   and a Windows path in the code that nobody has tried.
 - The tests by hand used a local QEMU server and demo data. Nobody has tried a
   KubeVirt or an Incus server.
-- RDP is not built in. The client has no web version.
+- RDP is not built in. The details page tells you if the guest answers, and the
+  web dashboard can show it.
+- The client has no web version.
 - A display with a VNC password does not open.
 - Paste as text assumes that the guest has a US keyboard layout.
-- There is no trackpad mode for touch, and no on-screen key bar.
+- Tests send touches through the toolkit. Nobody has used a real touch screen.
+- The key bar has no button for the on-screen keyboard, because Rune has no
+  call for it on a desktop. Open the system's own.
+- A dashboard from the web dashboard and one from this client are stored
+  apart. Use Export and Import to move one.

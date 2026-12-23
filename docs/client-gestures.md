@@ -259,15 +259,20 @@ not checked yet.
 ### Rune client
 
 The experimental client in [`desktop/`](../desktop/README.md) was written from
-this page. Tests cover the selection, menu, dialog and console key rules. The
-rest was tried by hand on Linux, with a mouse and a keyboard only. These rules
-are open:
+this page. Tests cover the rules with a star. They send clicks, keys and
+touches through the toolkit. The rest was tried by hand on Linux with a mouse
+and a keyboard, or read from the code. Nobody has tried it on a touch screen.
+These rules are open, or new:
 
 | Rule | Rune client |
 |------|-------------|
-| F7, Z3, T1 to T12 | **Not tried.** A pinch zooms the view in the code. There is no trackpad mode and no key bar. |
-| F8 | **Missing.** The client has one window. |
+| F7\* | Present, with a Select item in the menu. |
+| F8 | Present. The guest opens in its own window. |
+| Z3\*, T1\* to T8\* | Present. |
+| T9 | **Differs.** Direct mode is the default everywhere, because the client does not run on phones. |
+| T10 | **Missing.** Rune has no call for the on-screen keyboard on a desktop. |
+| T11\* | Present. The bar shows after the first touch, or always. |
 | D2, D5, K3 | In the code, but not tried. |
-| R8 | Partly. A setting turns R1 off, but does not change the keys. |
+| R8\* | Present, with the same choices as the web dashboard. |
 | M1 | **Differs.** A tile only shows its guest. Open the console to type. |
 | A1 | In the code, but not tried with a screen reader. |
