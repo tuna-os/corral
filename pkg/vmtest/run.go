@@ -702,7 +702,10 @@ func captureReplacing(name, path string) (qemu.Frame, error) {
 		err = os.Rename(partial, path)
 	}
 	if err != nil {
-		_ = os.Remove(partial)
+		// A capture that failed early never made the file.
+		if removeErr := os.Remove(partial); removeErr != nil && !errors.Is(removeErr, os.ErrNotExist) {
+			err = fmt.Errorf("%w (and cleaning up: %w)", err, removeErr)
+		}
 		return qemu.Frame{}, err
 	}
 	frame.Path = path

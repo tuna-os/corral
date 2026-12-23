@@ -708,3 +708,44 @@ func TestRunner_CaptureFinal(t *testing.T) {
 		})
 	}
 }
+
+// TestRunner_CaptureReplacingCleanup pins what a failed capture says about the
+// partial file: nothing when there is none, and an error when it stays behind.
+func TestRunner_CaptureReplacingCleanup(t *testing.T) {
+	failed := errors.New("screendump failed")
+	for _, tc := range []struct {
+		name string
+		// leave is what the capture does to its destination before it fails.
+		leave         func(path string) error
+		wantRemoveErr bool
+	}{
+		{"nothing was written", func(string) error { return nil }, false},
+		{"the partial file is removed", func(path string) error { return os.WriteFile(path, nil, 0o644) }, false},
+		// A directory with something in it is a path os.Remove refuses, also
+		// when the tests run as root.
+		{"the partial file cannot be removed", func(path string) error {
+			return os.MkdirAll(filepath.Join(path, "child"), 0o755)
+		}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			original := captureFrame
+			defer func() { captureFrame = original }()
+			captureFrame = func(_, path string) (qemu.Frame, error) {
+				if err := tc.leave(path); err != nil {
+					t.Error(err)
+				}
+				return qemu.Frame{}, failed
+			}
+
+			_, err := captureReplacing("gate", filepath.Join(t.TempDir(), "ready.png"))
+
+			if !errors.Is(err, failed) {
+				t.Errorf("error = %v, want it to wrap %v", err, failed)
+			}
+			var removeErr *os.PathError
+			if got := errors.As(err, &removeErr); got != tc.wantRemoveErr {
+				t.Errorf("error = %v, reports the cleanup: %t, want %t", err, got, tc.wantRemoveErr)
+			}
+		})
+	}
+}
