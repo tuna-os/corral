@@ -109,6 +109,8 @@ func For(ref types.InstanceRef) (Adapter, error) {
 		return Xen{}, nil
 	case "nutanix":
 		return Nutanix{}, nil
+	case "talos":
+		return nil, unsupported(ref.Backend, "Talos Hypervisor 1.15 has no snapshot API", "shut the guest down and copy its data from inside, or use a backup agent in the guest")
 	case "":
 		return nil, fmt.Errorf("instance reference has no backend; snapshots need a fully-scoped instance")
 	default:

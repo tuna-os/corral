@@ -29,7 +29,8 @@ advertised/direct guest endpoints first and uses Corral-to-Corral HTTP and
 WebSocket relay only when the network cannot reach the guest directly.
 
 Setup guides for the local and remote backends:
-[Incus](incus-backend-setup.md), [libvirt](libvirt-backend-setup.md), and
+[Incus](incus-backend-setup.md), [libvirt](libvirt-backend-setup.md),
+[Talos Hypervisor](talos-backend-setup.md), and
 [KubeVirt and Proxmox](kubevirt-proxmox-setup.md).
 
 ## Tier 3: enterprise backends
@@ -53,6 +54,11 @@ backends. CI runs their fixture tests only; no live backend runs in CI. See
 | Backend doctor | yes | yes | yes | yes |
 
 [backend-parity.md](backend-parity.md) has the full per-operation matrix.
+
+Talos Hypervisor is also a Tier 3 backend. It has inventory, create, start,
+stop, restart, delete, offline CPU and memory change, serial and VNC consoles,
+and a doctor. It has no snapshots, because Talos 1.15 has no API for them. See
+[Talos Hypervisor backend setup](talos-backend-setup.md).
 
 ## Incus and libvirt: snapshots, migration, and hotplug
 

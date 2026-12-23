@@ -30,33 +30,33 @@ to the matrix.
 Legend: ✅ shipped · 🔨 the backend can do this and Corral does not yet · — the
 backend cannot, or it is meaningless there.
 
-| Operation | kubevirt | qemu | incus | libvirt | proxmox | virtualbox | vsphere | xen | nutanix |
-|---|---|---|---|---|---|---|---|---|---|
-| List / inventory | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Create | ✅ | ✅ | ✅ | ✅ | ✅ | 🔨 | 🔨 | 🔨 | 🔨 |
-| Start | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Stop | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Restart | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Pause / resume | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | — |
-| Delete | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| SSH | ✅ | ✅ | ✅ | 🔨 | ✅ | ✅ | 🔨 | 🔨 | 🔨 |
-| Serial / shell console | ✅ | 🔨 | ✅ | 🔨 | 🔨 | 🔨 | 🔨 | 🔨 | 🔨 |
-| Graphical console (VNC) | ✅ | ✅ | 🔨 | ✅ | 🔨 | 🔨 | 🔨 | 🔨 | 🔨 |
-| RDP | ✅ | 🔨 | 🔨 | 🔨 | 🔨 | 🔨 | 🔨 | 🔨 | — |
-| Live CPU / memory | ✅ | ✅ | ✅ | ✅ | ✅ | 🔨 | 🔨 | 🔨 | 🔨 |
-| Snapshot / restore | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Migrate | ✅ | — | 🔨 | 🔨 | ✅ | — | ✅ | ✅ | ✅ |
-| Clone | ✅ | 🔨 | 🔨 | 🔨 | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Template mark | ✅ | 🔨 | 🔨 | 🔨 | ✅ | 🔨 | ✅ | 🔨 | — |
-| CPU / memory edit | ✅ | 🔨 | 🔨 | 🔨 | ✅ | ✅ | ✅ | 🔨 | 🔨 |
-| Add / remove disks | ✅ | 🔨 | 🔨 | 🔨 | ✅ | 🔨 | 🔨 | 🔨 | 🔨 |
-| Expand disk | ✅ | 🔨 | 🔨 | 🔨 | ✅ | 🔨 | 🔨 | 🔨 | 🔨 |
-| GPU passthrough | ✅ | 🔨 | 🔨 | 🔨 | ✅ | 🔨 | 🔨 | 🔨 | — |
-| Export / backup disk | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
-| Events | ✅ | ✅ | — | — | ✅ | — | 🔨 | 🔨 | 🔨 |
-| Tags | ✅ | 🔨 | 🔨 | 🔨 | ✅ | 🔨 | 🔨 | 🔨 | ✅ |
-| Published ports | ✅ | ✅ | 🔨 | — | — | 🔨 | — | — | — |
-| Containers (CT) | ✅ | — | ✅ | — | 🔨 | — | — | — | — |
+| Operation | kubevirt | qemu | incus | libvirt | proxmox | virtualbox | vsphere | xen | nutanix | talos |
+|---|---|---|---|---|---|---|---|---|---|---|
+| List / inventory | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Create | ✅ | ✅ | ✅ | ✅ | ✅ | 🔨 | 🔨 | 🔨 | 🔨 | ✅ |
+| Start | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Stop | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Restart | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| Pause / resume | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | — | — |
+| Delete | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
+| SSH | ✅ | ✅ | ✅ | 🔨 | ✅ | ✅ | 🔨 | 🔨 | 🔨 | 🔨 |
+| Serial / shell console | ✅ | 🔨 | ✅ | 🔨 | 🔨 | 🔨 | 🔨 | 🔨 | 🔨 | ✅ |
+| Graphical console (VNC) | ✅ | ✅ | 🔨 | ✅ | 🔨 | 🔨 | 🔨 | 🔨 | 🔨 | ✅ |
+| RDP | ✅ | 🔨 | 🔨 | 🔨 | 🔨 | 🔨 | 🔨 | 🔨 | — | 🔨 |
+| Live CPU / memory | ✅ | ✅ | ✅ | ✅ | ✅ | 🔨 | 🔨 | 🔨 | 🔨 | — |
+| Snapshot / restore | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | — |
+| Migrate | ✅ | — | 🔨 | 🔨 | ✅ | — | ✅ | ✅ | ✅ | — |
+| Clone | ✅ | 🔨 | 🔨 | 🔨 | ✅ | ✅ | ✅ | ✅ | ✅ | — |
+| Template mark | ✅ | 🔨 | 🔨 | 🔨 | ✅ | 🔨 | ✅ | 🔨 | — | — |
+| CPU / memory edit | ✅ | 🔨 | 🔨 | 🔨 | ✅ | ✅ | ✅ | 🔨 | 🔨 | ✅ |
+| Add / remove disks | ✅ | 🔨 | 🔨 | 🔨 | ✅ | 🔨 | 🔨 | 🔨 | 🔨 | 🔨 |
+| Expand disk | ✅ | 🔨 | 🔨 | 🔨 | ✅ | 🔨 | 🔨 | 🔨 | 🔨 | 🔨 |
+| GPU passthrough | ✅ | 🔨 | 🔨 | 🔨 | ✅ | 🔨 | 🔨 | 🔨 | — | — |
+| Export / backup disk | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | — |
+| Events | ✅ | ✅ | — | — | ✅ | — | 🔨 | 🔨 | 🔨 | — |
+| Tags | ✅ | 🔨 | 🔨 | 🔨 | ✅ | 🔨 | 🔨 | 🔨 | ✅ | — |
+| Published ports | ✅ | ✅ | 🔨 | — | — | 🔨 | — | — | — | — |
+| Containers (CT) | ✅ | — | ✅ | — | 🔨 | — | — | — | — | — |
 
 ## What the audit found
 
@@ -95,8 +95,8 @@ the work below.
 
 `pkg/snapshot` is the counter-example and the template for the fix. It defines an
 adapter per backend, reports honestly what each capture achieved, and refuses
-with a typed error that carries a remedy. Every backend satisfies it, including
-local QEMU. Nobody had to remember to add libvirt — the contract made the gap
+with a typed error that carries a remedy. Every backend that has snapshots
+satisfies it, including local QEMU. Nobody had to remember to add libvirt — the contract made the gap
 visible.
 
 ## The work, in the order it should happen
@@ -254,6 +254,16 @@ websocket bridge is not. So the capability flags say no, and the matrix says why
 - **volumes** — Disk endpoints exist in vmm. Nothing drives them yet.
 - **expand** — Disk update exists in vmm. Nothing drives it yet.
 - **events** — The task list logs the activity of the pool. Corral wires no per-VM reader yet.
+
+### talos — 4 gaps
+
+- **ssh** — Corral lists the guest agent's address. Nothing opens plain ssh to it yet.
+- **rdp** — same probe and bridge via the guest agent's address
+- **volumes** — A patch adds a disk. To remove one, Corral must edit the whole document, and nothing does that yet.
+- **expand** — A patch with a larger size grows a disk while the VM is stopped. Nothing drives it yet.
+
+The `—` cells are limits of Talos Hypervisor 1.15, not of Corral. See
+[ADR-0014](adr/0014-talos-hypervisor-backend.md).
 
 ## Remaining backend-name branches
 

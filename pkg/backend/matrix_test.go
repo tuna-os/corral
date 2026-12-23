@@ -223,9 +223,17 @@ func TestGapsAreEnumerable(t *testing.T) {
 			"matrix should say what it cannot do", got)
 	}
 	// Snapshots are the operation every backend implements — the point of the
-	// adapter contract, and the shape the rest should follow.
-	if got := ShippedBy("snapshots"); len(got) != len(Backends) {
-		t.Errorf("snapshots shipped by %v, want every backend", got)
+	// adapter contract, and the shape the rest should follow. Talos Hypervisor
+	// is the one exception: it has no snapshot API to adapt (ADR-0014).
+	for _, backend := range Backends {
+		entry, _ := Get("snapshots", backend)
+		want := Shipped
+		if backend == "talos" {
+			want = Unsupported
+		}
+		if entry.Support != want {
+			t.Errorf("snapshots on %s is %s, want %s", backend, entry.Support, want)
+		}
 	}
 }
 

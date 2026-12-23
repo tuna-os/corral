@@ -53,6 +53,13 @@ type Purger interface {
 	WaitRemoved(removed []string, timeout time.Duration) error
 }
 
+// NoticeDeleter is Power.Delete for a backend that leaves something behind on
+// purpose. The notice tells the operator what stays and how to remove it, and
+// is empty when nothing does. Not a Family, for the same reason as Purger.
+type NoticeDeleter interface {
+	DeleteWithNotice(name string) (notice string, err error)
+}
+
 // Restarter reboots a guest through the backend's own mechanism. Separate from
 // Power on purpose: two backends only fake it by stopping and starting, which
 // loses the guest's shutdown ordering, and a fake is exactly what the contract

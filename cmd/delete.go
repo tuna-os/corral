@@ -52,8 +52,10 @@ type deleteResult struct {
 	Name    string   `json:"name"`
 	Deleted bool     `json:"deleted"`
 	Removed []string `json:"removed"`
-	Error   string   `json:"error,omitempty"`
-	err     error
+	// Notice says what the backend left behind on purpose, if anything.
+	Notice string `json:"notice,omitempty"`
+	Error  string `json:"error,omitempty"`
+	err    error
 }
 
 // deleteTarget is one name resolved to whatever deletes it.
@@ -78,10 +80,14 @@ func runDelete(_ *cobra.Command, args []string) error {
 	}
 	targets := make([]deleteTarget, len(args))
 	var confirm []string
+	disks := true
 	for i, name := range args {
 		targets[i] = resolveDeleteTarget(name)
 		if targets[i].err == nil {
 			confirm = append(confirm, name)
+			if _, ok := targets[i].adapter.(backend.NoticeDeleter); ok {
+				disks = false // Talos keeps them, so the prompt must not say otherwise
+			}
 		}
 	}
 	// One name keeps the old contract: a name that resolves to nothing
@@ -89,7 +95,7 @@ func runDelete(_ *cobra.Command, args []string) error {
 	if len(targets) == 1 && targets[0].err != nil {
 		return targets[0].err
 	}
-	if !forceDelete && len(confirm) > 0 && !confirmDelete(confirm) {
+	if !forceDelete && len(confirm) > 0 && !confirmDelete(confirm, disks) {
 		return fmt.Errorf("aborted")
 	}
 
@@ -168,11 +174,17 @@ func leftoverAdapter(name string) (backend.Adapter, types.InstanceRef, bool) {
 	return adapter, ref, ok
 }
 
-func confirmDelete(names []string) bool {
+// confirmDelete asks before a delete. disks says whether every target loses
+// its disks too.
+func confirmDelete(names []string, disks bool) bool {
+	its, their := " and its disks", " and their disks"
+	if !disks {
+		its, their = "", ""
+	}
 	if len(names) == 1 {
-		fmt.Fprintf(os.Stderr, "Delete VM %q and its disks? [y/N] ", names[0])
+		fmt.Fprintf(os.Stderr, "Delete VM %q%s? [y/N] ", names[0], its)
 	} else {
-		fmt.Fprintf(os.Stderr, "Delete %d VMs (%s) and their disks? [y/N] ", len(names), strings.Join(names, ", "))
+		fmt.Fprintf(os.Stderr, "Delete %d VMs (%s)%s? [y/N] ", len(names), strings.Join(names, ", "), their)
 	}
 	var resp string
 	_, _ = fmt.Fscanln(os.Stdin, &resp) // no answer is a no
@@ -192,6 +204,8 @@ func (t deleteTarget) delete() deleteResult {
 			var removed []string
 			removed, err = purger.Purge(t.ref.Name)
 			result.Removed = append(result.Removed, removed...)
+		} else if deleter, ok := t.adapter.(backend.NoticeDeleter); ok {
+			result.Notice, err = deleter.DeleteWithNotice(t.ref.Name)
 		} else {
 			err = t.adapter.(backend.Power).Delete(t.ref.Name)
 		}
@@ -253,6 +267,9 @@ func reportDeletes(results []deleteResult) error {
 				fmt.Printf("Deleted %s (%d objects)\n", r.Name, len(r.Removed))
 			} else {
 				fmt.Printf("Deleted %s\n", r.Name)
+			}
+			if r.Notice != "" {
+				fmt.Fprintln(os.Stderr, r.Notice)
 			}
 		}
 	}

@@ -520,6 +520,13 @@ func backendAction(vm types.VM, action string) (notice, kind string) {
 	case "stop":
 		opErr = withPower(adapter, action, func(p backend.Power) error { return p.Stop(vm.Name) })
 	case "delete":
+		if deleter, ok := adapter.(backend.NoticeDeleter); ok {
+			var kept string
+			if kept, opErr = deleter.DeleteWithNotice(vm.Name); opErr == nil && kept != "" {
+				return kept, "ok"
+			}
+			break
+		}
 		opErr = withPower(adapter, action, func(p backend.Power) error { return p.Delete(vm.Name) })
 	case "restart":
 		restarter, ok := adapter.(backend.Restarter)

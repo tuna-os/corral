@@ -29,8 +29,8 @@ var targetRoutes = []string{"vms", "vnc", "tty", "rdp"}
 //     would make one delete act on every object of the namespace. The rule
 //     reads the path, not the route table, so a new route is covered when it
 //     is added.
-//   - For the libvirt and Incus namespaces, ?context= is a connection URI or
-//     remote, not a name. It must be one the operator configured: the
+//   - For the libvirt, Incus and Talos namespaces, ?context= is a connection
+//     URI, remote or node address, not a name. It must be one the operator configured: the
 //     server's default, or the context of a configured context of that
 //     backend. Anything else would let the caller point the server at a
 //     hypervisor of their choosing (a qemu+ssh:// URI starts ssh to it).
@@ -51,7 +51,7 @@ func targetGate(next http.Handler) http.Handler {
 		}
 		backend := ""
 		switch ns, _ := targetNamespace(segments); ns {
-		case "libvirt", "incus":
+		case "libvirt", "incus", "talos":
 			backend = ns
 		default:
 			next.ServeHTTP(w, r)
@@ -134,6 +134,7 @@ func allowedBackendContext(backend, value string) bool {
 		if value == config.IncusRemote() {
 			return true
 		}
+	case "talos": // no default of its own: only configured hosts
 	default:
 		return false
 	}

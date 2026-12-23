@@ -102,7 +102,7 @@ func (c createModel) backend() string {
 // order and with the same gating the web form uses (updateSourceFields).
 func (c createModel) sourceTypes() []string {
 	switch c.backend() {
-	case "qemu", "libvirt":
+	case "qemu", "libvirt", "talos":
 		return []string{"iso", "import"}
 	case "incus":
 		return []string{"containerDisk", "import"}

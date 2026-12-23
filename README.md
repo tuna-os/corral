@@ -787,6 +787,7 @@ Full design document: [SPEC.md](SPEC.md).
 - **[`docs/kubevirt-proxmox-setup.md`](docs/kubevirt-proxmox-setup.md)** — from-scratch KubeVirt + Longhorn + Corral setup guide
 - **[`docs/incus-backend-setup.md`](docs/incus-backend-setup.md)** — Incus remotes, trust, contexts, and checks
 - **[`docs/libvirt-backend-setup.md`](docs/libvirt-backend-setup.md)** — libvirt URIs (local and `qemu+ssh://`), permissions, contexts, and checks
+- **[`docs/talos-backend-setup.md`](docs/talos-backend-setup.md)** — Talos Hypervisor hosts: `talosctl`, storage pool and content library settings, and what delete keeps
 - **[`docs/client-gestures.md`](docs/client-gestures.md)** — what clicks, keys, drags and touch do in every Corral client (proposal)
 - **[`desktop/README.md`](desktop/README.md)** — the experimental desktop client: how to run it, and its limits
 - **[`docs/testing.md`](docs/testing.md)** — test strategy & plan (unit, integration, E2E)

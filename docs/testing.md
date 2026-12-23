@@ -156,8 +156,8 @@ crasher under `testdata/fuzz/`.
 
 ## Backend matrix conformance
 
-`pkg/backend/matrix.go` lists 9 backends: kubevirt, qemu, incus, libvirt,
-proxmox, virtualbox, vsphere, xen, nutanix. It records what each backend does
+`pkg/backend/matrix.go` lists 10 backends: kubevirt, qemu, incus, libvirt,
+proxmox, virtualbox, vsphere, xen, nutanix, talos. It records what each backend does
 about every operation Corral ships. `pkg/backend/matrix_test.go` checks that
 table against the declared capabilities, the snapshot adapter registry, and
 `docs/backend-parity.md`. The table in the docs cannot drift from the code. No

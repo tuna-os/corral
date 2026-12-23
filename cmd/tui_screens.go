@@ -255,6 +255,9 @@ func (m tuiModel) updateConfirmDelete(msg tea.KeyPressMsg) (tuiModel, tea.Cmd) {
 
 func (m tuiModel) confirmDeleteView() string {
 	name, what := m.selected.Name, "and its disks"
+	if m.selected.Backend == "talos" {
+		what = "and keep its disks"
+	}
 	if m.isCT {
 		name, what = m.selectedCT.Name, "and its data volume"
 	}

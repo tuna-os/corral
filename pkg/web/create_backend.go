@@ -53,6 +53,8 @@ func createBackendVM(w http.ResponseWriter, req createRequest, target config.Con
 			}
 			err = libvirt.NewClient(target.Context).Create(opts)
 		}
+	case "talos":
+		err = createTalosVM(req, target)
 	default:
 		err = fmt.Errorf("unsupported create backend %q", target.Backend)
 	}

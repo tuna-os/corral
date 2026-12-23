@@ -1,6 +1,6 @@
 package backend
 
-// Inspection gaps: five of the nine backends record no per-instance firmware
+// Inspection gaps: five of the ten backends record no per-instance firmware
 // fact, so Inspect must return them as unknown — never as "BIOS".
 //
 // The zero GuestInfo is the unknown representation, and pkg/move downgrades an
@@ -38,9 +38,9 @@ func TestInspect_BackendsWithoutFirmwareReportUnknown(t *testing.T) {
 // adapter grows an Inspector and this table — not a silent default — is what
 // changes.
 func TestInspect_EveryBackendIsClassified(t *testing.T) {
-	known := map[string]bool{"kubevirt": true, "libvirt": true, "proxmox": true, "incus": true}
+	known := map[string]bool{"kubevirt": true, "libvirt": true, "proxmox": true, "incus": true, "talos": true}
 	for _, backendName := range []string{
-		"kubevirt", "qemu", "incus", "libvirt", "proxmox", "virtualbox", "vsphere", "xen", "nutanix",
+		"kubevirt", "qemu", "incus", "libvirt", "proxmox", "virtualbox", "vsphere", "xen", "nutanix", "talos",
 	} {
 		adapter, err := probe(backendName)
 		if err != nil {

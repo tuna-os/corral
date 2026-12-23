@@ -83,7 +83,7 @@ admin panel). Two ways to fix that (see docs/kubevirt-proxmox-setup.md
       corral create myvm --kubevirt --image fedora --lan-service
 
 Boot a container image as a VM? Install the bootc extension:
-  corral plugin install bootc && corral bootc create myvm --image quay.io/centos-bootc/centos-bootc:stream9
+  corral bootc create myvm --image quay.io/centos-bootc/centos-bootc:stream9
 
 Matched VMs for performance comparisons: create each VM with the same
 --node, --cpu, --mem, and --disk, add --dedicated-cpus, and group the
@@ -114,7 +114,7 @@ func init() {
 	createCmd.Flags().IntVar(&createCPU, "cpu", 2, "CPU cores")
 	createCmd.Flags().StringVar(&createDisk, "disk", "", "Disk size (default: 20G)")
 	createCmd.Flags().StringVar(&createISO, "iso", "", "ISO path/URL (QEMU: local file, KubeVirt: CDI imports from URL, Proxmox: PVE volume id such as local:iso/x.iso)")
-	createCmd.Flags().StringVar(&createQCOW, "qcow", "", "[qemu] QCOW2 template")
+	createCmd.Flags().StringVar(&createQCOW, "qcow", "", "[qemu, libvirt, talos] QCOW2 template")
 	createCmd.Flags().BoolVar(&createForce, "force", false, "Overwrite existing VM")
 	createCmd.Flags().StringVar(&createContainerDisk, "container-disk", "", "[kubevirt] Container disk image")
 	createCmd.Flags().StringVar(&createImage, "image", "", "[kubevirt] OS image from the catalog (see `corral images`)")
@@ -123,7 +123,7 @@ func init() {
 	createCmd.Flags().StringVarP(&createNamespace, "namespace", "n", kubevirt.DefaultNamespace, "[kubevirt] Namespace")
 	createCmd.Flags().StringVar(&createNode, "node", "", "[kubevirt] Schedule on specific node")
 	createCmd.Flags().StringVar(&createCloudInitPassword, "cloud-init-password", "", "[kubevirt] Cloud-init password")
-	createCmd.Flags().StringVar(&createCloudInit, "cloud-init", "", "[kubevirt] Extra cloud-init user-data YAML")
+	createCmd.Flags().StringVar(&createCloudInit, "cloud-init", "", "[kubevirt, talos] Extra cloud-init user-data YAML")
 	createCmd.Flags().StringVar(&createInstanceType, "instancetype", "", "[kubevirt] Cluster instancetype for sizing (overrides --cpu/--mem)")
 	createCmd.Flags().StringVar(&createPreference, "preference", "", "[kubevirt] Cluster preference (guest device/firmware defaults)")
 	createCmd.Flags().StringVarP(&createFile, "file", "f", "", "Lima YAML file (corral reads Lima format natively)")
@@ -151,6 +151,7 @@ func init() {
 // executeCreate adapts CLI/TUI flag state to the reusable create service.
 func executeCreate(name string, kubevirtExplicit bool) error {
 	service := create.NewService(resolveBackend, nil)
+	service.FetchPlugin = fetchPlugin
 	if registryStore != nil {
 		service.Registry = registryStore
 	}

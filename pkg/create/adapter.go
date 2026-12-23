@@ -5,6 +5,7 @@ import (
 
 	"github.com/tuna-os/corral/pkg/backend"
 	"github.com/tuna-os/corral/pkg/config"
+	"github.com/tuna-os/corral/pkg/talos"
 	"github.com/tuna-os/corral/pkg/types"
 )
 
@@ -44,12 +45,17 @@ func (r request) runAdapterCreate(name, backendName, context string) error {
 		CPU: r.CPU, Mem: r.Mem, Disk: r.Disk,
 		ISO: r.ISO, QCOW: r.QCOW, ContainerDisk: r.ContainerDisk,
 		ImportURL: r.Import, PVC: r.PVC,
-		UEFI: r.Firmware == "uefi",
+		UEFI:           r.Firmware == "uefi",
+		CloudInitExtra: r.CloudInit,
 	}); err != nil {
 		return err
 	}
 	if r.Registry != nil {
-		if err := r.Registry.SetRef(types.InstanceRef{Backend: backendName, Context: context, Name: name}, types.RegistryEntry{}); err != nil {
+		ref := types.InstanceRef{Backend: backendName, Context: context, Name: name}
+		if backendName == "talos" {
+			ref.Namespace = talos.Namespace // as the inventory reports it, so delete finds the entry
+		}
+		if err := r.Registry.SetRef(ref, types.RegistryEntry{}); err != nil {
 			return err
 		}
 	}

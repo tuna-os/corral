@@ -32,6 +32,29 @@ dependency gates of the epic.
 binary for older installations. Incus is now a built-in backend, and tuna-os does
 not publish it as a marketplace plugin.
 
+## Automatic installation
+
+Corral gets a first-party plugin when a command needs it. The commands are
+those of the plugins, such as `corral bootc`, and `corral create --bootc` on
+KubeVirt.
+
+- **On a terminal**, Corral shows the plugin's version and permissions and
+  asks. Answer `a` (always) to accept every first-party plugin from then on.
+- **In a script**, Corral does not ask. It stops with the install command,
+  unless you turned automatic installation on.
+
+```bash
+corral config set-plugin-auto-install on    # or: off
+CORRAL_PLUGIN_AUTO_INSTALL=1 corral bootc create web --image bluefin
+```
+
+`corral setup` offers the same setting when it finds a working backend that
+has plugins. `corral setup --yes` does not turn it on.
+
+Only the built-in marketplace takes part, and Corral verifies the Sigstore
+signature first. A plugin from another marketplace always needs
+`corral plugin install`. The published builds are for Linux only.
+
 Marketplace v2 needs immutable URLs and SHA-256 checksums. Corral also
 verifies the Sigstore signature and the signed SPDX SBOM of each first-party
 plugin against an identity in its code

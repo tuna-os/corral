@@ -11,6 +11,7 @@ import (
 	"github.com/tuna-os/corral/pkg/kubevirt"
 	"github.com/tuna-os/corral/pkg/libvirt"
 	"github.com/tuna-os/corral/pkg/qemu"
+	"github.com/tuna-os/corral/pkg/talos"
 )
 
 // kubeClient, incusClient, and libvirtClient bind a backend client to the
@@ -67,6 +68,10 @@ func handleVMInfo(w http.ResponseWriter, r *http.Request) {
 		}
 		w.Header().Set("Content-Type", "text/plain")
 		_, _ = w.Write(data)
+		return
+	}
+	if ns == talos.Namespace {
+		handleTalosInfo(w, r, name)
 		return
 	}
 	var data []byte
@@ -184,6 +189,10 @@ func handleVMAction(w http.ResponseWriter, r *http.Request) {
 		jsonResp(w, 200, map[string]string{"status": "ok"})
 		return
 	}
+	if ns == talos.Namespace {
+		handleTalosAction(w, r, name, action)
+		return
+	}
 	if ns == localNS {
 		localVMAction(w, requestUser(r), name, action)
 		return
@@ -260,6 +269,10 @@ func handleDeleteVM(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		jsonResp(w, 200, map[string]string{"status": "deleted"})
+		return
+	}
+	if ns == talos.Namespace {
+		handleTalosDelete(w, r, ref)
 		return
 	}
 	done := taskBegin(requestUser(r), "delete", ns+"/"+name)
