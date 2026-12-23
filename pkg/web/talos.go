@@ -2,6 +2,7 @@ package web
 
 import (
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -24,7 +25,9 @@ func handleTalosInfo(w http.ResponseWriter, r *http.Request, name string) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_, _ = w.Write(data)
+	if _, err := w.Write(data); err != nil {
+		slog.WarnContext(r.Context(), "write Talos VM details", "error", err)
+	}
 }
 
 func handleTalosAction(w http.ResponseWriter, r *http.Request, name, action string) {
