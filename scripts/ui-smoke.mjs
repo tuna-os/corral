@@ -3319,11 +3319,12 @@ check(
   await page.locator('#content .chip.mini', { hasText: 'prod' }).count() > 0,
   'tag chips: tagged rows render their tags as chips',
 );
+// The dashboard above the list names guests too, in its recent tasks.
 await page.click('#content [data-tagfilter="prod"]');
 await page.waitForTimeout(500);
-check(await page.locator('#content td:has-text("web-prod")').count() > 0, 'tag filter: prod still lists web-prod');
-check(await page.locator('#content td:has-text("db-prod")').count() > 0, 'tag filter: prod still lists db-prod');
-check(await page.locator('#content td:has-text("dev-fedora")').count() === 0, 'tag filter: prod hides dev-fedora');
+check(await page.locator('#dc-rest td:has-text("web-prod")').count() > 0, 'tag filter: prod still lists web-prod');
+check(await page.locator('#dc-rest td:has-text("db-prod")').count() > 0, 'tag filter: prod still lists db-prod');
+check(await page.locator('#dc-rest td:has-text("dev-fedora")').count() === 0, 'tag filter: prod hides dev-fedora');
 await page.screenshot({ path: `${SHOTS}/tag-filter.png` }).catch(() => {});
 await page.click('#content [data-tagfilter=""]');
 await page.waitForTimeout(500);
