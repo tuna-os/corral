@@ -123,6 +123,68 @@ func TestRequirePaint(t *testing.T) {
 	}
 }
 
+// A guest that never became ready still had its screen captured. The receipt
+// names why that frame is no evidence, and a painted one proves nothing either.
+// The run's own failure stays the readiness error.
+func TestRequirePaint_NeverReady(t *testing.T) {
+	type screen = func(t *testing.T, path string) (*qemu.Frame, error)
+	raw := func(data string) screen {
+		return func(t *testing.T, path string) (*qemu.Frame, error) {
+			mustWrite(t, path, data)
+			return &qemu.Frame{Path: path, StdDev: 1}, nil
+		}
+	}
+	for _, tc := range []struct {
+		name    string
+		screen  screen
+		capture CaptureStatus
+		want    string
+	}{
+		{name: "a capture error", capture: CaptureError, want: AssertionFailed,
+			screen: func(*testing.T, string) (*qemu.Frame, error) { return nil, errors.New("no QMP socket") }},
+		{name: "no frame and no error", capture: CaptureMissing, want: AssertionFailed,
+			screen: func(*testing.T, string) (*qemu.Frame, error) { return nil, nil }},
+		{name: "a blank frame", capture: CaptureBlank, want: AssertionFailed,
+			screen: func(t *testing.T, path string) (*qemu.Frame, error) { return writeFrame(t, path, false), nil }},
+		{name: "an empty file", screen: raw(""), capture: CaptureEmpty, want: AssertionFailed},
+		{name: "an unreadable file", screen: raw("not a png"), capture: CaptureUnreadable, want: AssertionFailed},
+		{name: "a stale frame", capture: CaptureStale, want: AssertionFailed,
+			screen: func(t *testing.T, path string) (*qemu.Frame, error) {
+				frame, old := writeFrame(t, path, true), time.Now().Add(-time.Hour)
+				return frame, os.Chtimes(path, old, old)
+			}},
+		{name: "a painted failure screen", capture: CaptureOK, want: AssertionNotRun,
+			screen: func(t *testing.T, path string) (*qemu.Frame, error) { return writeFrame(t, path, true), nil }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			readyErr := errors.New("timed out waiting for SSH")
+			host := &fakeHost{readyErr: readyErr,
+				capture: func(path string) (*qemu.Frame, error) { return tc.screen(t, path) }}
+			spec := &Spec{Name: "vt", Bootc: "img", Artifacts: t.TempDir(), Screenshots: Screenshots{RequirePaint: true}}
+
+			result, err := host.runner().Run(spec, nil)
+
+			if !errors.Is(err, readyErr) || result.ExitCode != ExitNotReady || result.Failure != readyErr.Error() {
+				t.Errorf("exit %d, failure %q, err %v; want exit %d and the readiness error", result.ExitCode, result.Failure, err, ExitNotReady)
+			}
+			if result.Capture == nil || result.Capture.Status != tc.capture {
+				t.Fatalf("capture = %+v, want status %q", result.Capture, tc.capture)
+			}
+			got := paintAssertion(spec, result)
+			if got.Status != tc.want || !got.Required {
+				t.Errorf("assertion = %+v, want a required %q", got, tc.want)
+			}
+			detail := "(" + string(tc.capture) + ")"
+			if tc.want == AssertionNotRun {
+				detail = "not proof of paint"
+			}
+			if !strings.Contains(got.Detail, detail) {
+				t.Errorf("detail = %q, want it to contain %q", got.Detail, detail)
+			}
+		})
+	}
+}
+
 // A capture record that some other run made is not this run's evidence.
 func TestRequirePaint_WrongRunOrMoment(t *testing.T) {
 	for _, c := range []*Capture{

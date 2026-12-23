@@ -103,7 +103,9 @@ The receipt (`corral.vmtest.receipt/v1`) states:
 - the image you asked for and the image that corral installed, each with its ID
   and digest, and a summary of the changes;
 - each assertion as `passed`, `failed`, `not-run`, `not-requested` or
-  `unsupported`. Only `passed` is coverage;
+  `unsupported`. Only `passed` is coverage. With `--require-paint`, when the
+  guest never became ready and corral could not get a usable last screen,
+  `screen-painted` is `failed` and the exit code stays 6;
 - the hash and time of the last screen, the warnings, and the cleanup result;
 - `missing`: each identity that corral could not find.
 

@@ -304,7 +304,7 @@ func paintAssertion(spec *Spec, result *Result) Assertion {
 	case !paint.Required:
 		paint.Status = AssertionNotRequested
 	case !result.Ready:
-		paint.Status, paint.Detail = AssertionNotRun, "the guest never became ready"
+		paint.Status, paint.Detail = neverReadyPaint(result.Capture)
 	default:
 		paint.Status = AssertionPassed
 		if err := paintFailure(result); err != nil {
@@ -312,4 +312,17 @@ func paintAssertion(spec *Spec, result *Result) Assertion {
 		}
 	}
 	return paint
+}
+
+// neverReadyPaint is the required-paint outcome for a guest that never became
+// ready, from the failure screen c, which is nil when the run ended before any
+// capture. Such a frame can fail the assertion but never pass it.
+func neverReadyPaint(c *Capture) (status, detail string) {
+	switch {
+	case c == nil:
+		return AssertionNotRun, "the guest never became ready"
+	case c.Status != CaptureOK:
+		return AssertionFailed, fmt.Sprintf("required paint is unproven (%s): %s", c.Status, c.Detail)
+	}
+	return AssertionNotRun, "the guest never became ready; the failure screen is a diagnostic, not proof of paint"
 }
