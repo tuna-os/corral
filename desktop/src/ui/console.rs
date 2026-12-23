@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::console::{Console, Kind, Status, Sticky};
-use crate::form::Form;
+use crate::form::{Field, Form};
 use crate::input::{ALT, CTRL, DELETE, PRINT, Release, f_key, press_together, type_text};
 use crate::state::{GuestWindow, Tone};
 use crate::touch::{self, Action, Mode};
@@ -24,26 +24,20 @@ pub fn key(id: u64) -> String {
 pub fn tab(s: &State, k: &Kit, vm: &Vm, layer: &mut Vec<El>) -> El {
     let kind = if vm.backend == "container" || s.vm_tab == 2 {
         Kind::Terminal
+    } else if s.vm_tab == REMOTE_TAB {
+        Kind::Remote
     } else {
         Kind::Display
     };
-    let can = if kind == Kind::Display {
-        vm.capabilities.vnc
-    } else {
-        vm.capabilities.tty
-    };
-    if !can {
-        let what = if kind == Kind::Display {
-            "display"
-        } else {
-            "terminal"
+    if !kind.offered(vm) {
+        let what = match kind {
+            Kind::Remote => "Remote Desktop",
+            Kind::Display => "display",
+            Kind::Terminal => "terminal",
         };
         return page().child(muted(
             k,
-            format!(
-                "The {} backend does not offer a {what} for this guest.",
-                vm.backend
-            ),
+            format!("The {} backend does not offer {what} for this guest.", vm.backend),
         ));
     }
     let Some(c) = s
@@ -81,16 +75,15 @@ pub fn tab(s: &State, k: &Kit, vm: &Vm, layer: &mut Vec<El>) -> El {
 // ── A window for one guest ──────────────────────────────────────
 
 /// Opens a guest in its own window, or shows the window that it has.
-pub fn open_window(s: &mut State, guest: &str, tx: &mut Tx) {
+pub fn open_window(s: &mut State, guest: &str, kind: Option<Kind>, tx: &mut Tx) {
     if let Some(w) = s.window_for(guest) {
         return tx.focus_window(w.key.clone());
     }
     let Some(vm) = s.vm(guest) else { return };
-    let kind = if vm.capabilities.vnc {
-        Kind::Display
-    } else if vm.capabilities.tty {
-        Kind::Terminal
-    } else {
+    let first = [Kind::Display, Kind::Terminal, Kind::Remote]
+        .into_iter()
+        .find(|k| k.offered(vm));
+    let Some(kind) = kind.or(first) else {
         let why = format!("The {} backend offers no console for it.", vm.backend);
         let title = format!("{} has no console", vm.name);
         return s.notify(Tone::Info, title, why);
@@ -272,7 +265,7 @@ fn key_bar(s: &State, c: &Console, k: &Kit) -> Option<El> {
         }
         bar = bar.child(more);
     }
-    if c.kind == Kind::Display {
+    if c.kind.is_picture() {
         let trackpad = is_trackpad(s, c);
         let pan = c.touch.mode == Mode::Pan;
         let turn = Button::new(if trackpad { "Trackpad" } else { "Direct" })
@@ -386,6 +379,7 @@ fn tools(s: &State, c: &Console, k: &Kit, layer: &mut Vec<El>) -> El {
     let hint = match (&c.status, focused) {
         (Status::Connecting, _) => "Connecting…".to_string(),
         (Status::Closed(_), _) => "Disconnected".into(),
+        (Status::SignIn(_) | Status::Certificate { .. }, _) => "Not signed in".into(),
         (_, true) if release != Release::Off => {
             format!("Keys go to the guest. Press {} to release them.", release.label())
         }
@@ -408,7 +402,7 @@ fn tools(s: &State, c: &Console, k: &Kit, layer: &mut Vec<El>) -> El {
                 .min_w(0.0),
         );
     let on = |f: fn(&mut Console)| move |s: &mut State, _: &mut Tx| s.on_console(id, f);
-    if c.kind == Kind::Display {
+    if c.kind.is_picture() {
         let fit = if c.actual_size || c.zoom > 1.0 {
             "Fit to window"
         } else {
@@ -479,9 +473,9 @@ fn tools(s: &State, c: &Console, k: &Kit, layer: &mut Vec<El>) -> El {
             },
         ))
         .children((c.window == MAIN).then(|| {
-            let guest = c.vm.key();
+            let (guest, kind) = (c.vm.key(), c.kind);
             small(k, "Own window", "own-window", move |s, tx| {
-                open_window(s, &guest, tx)
+                open_window(s, &guest, Some(kind), tx)
             })
         }))
 }
@@ -553,7 +547,7 @@ fn paste_text(s: &mut State, id: u64, t: String) {
                 let bytes = c.term.paste(t);
                 c.type_bytes(bytes);
             }
-            Kind::Display => c.keys(|_, mut send| type_text(t, &mut send)),
+            Kind::Display | Kind::Remote => c.keys(|_, mut send| type_text(t, &mut send)),
         });
     };
     let lines = t.trim_end_matches(['\r', '\n']).lines().count();
@@ -583,15 +577,7 @@ fn surface(s: &State, c: &Console, k: &Kit) -> El {
         .fill(Color::BLACK)
         .focusable(true)
         .role("application")
-        .label(format!(
-            "{} of {}",
-            if c.kind == Kind::Display {
-                "Display"
-            } else {
-                "Terminal"
-            },
-            c.vm.name
-        ))
+        .label(format!("{} of {}", c.kind.label(), c.vm.name))
         .on_focus_change(move |s: &mut State, on, tx| {
             s.console_focus(id, on);
             tx.set_inhibit_shortcuts(on);
@@ -619,7 +605,7 @@ fn surface(s: &State, c: &Console, k: &Kit) -> El {
         });
     }
     area = match c.kind {
-        Kind::Display => display(area, s, c),
+        Kind::Display | Kind::Remote => display(area, s, c),
         Kind::Terminal => terminal(area, c),
     };
     if c.focused && c.status == Status::Open {
@@ -630,7 +616,7 @@ fn surface(s: &State, c: &Console, k: &Kit) -> El {
         );
     }
     match &c.status {
-        Status::Closed(_) if s.vm(&c.vm.key()).is_some_and(|v| !v.running) => {
+        Status::Closed(_) | Status::SignIn(_) if s.vm(&c.vm.key()).is_some_and(|v| !v.running) => {
             let key = c.vm.key();
             area.child(notice(
                 k,
@@ -656,8 +642,107 @@ fn surface(s: &State, c: &Console, k: &Kit) -> El {
                 .inert()
                 .child(text("Connecting…").font(k.ty.small).color(Color::WHITE)),
         ),
+        Status::SignIn(wrong) => area.child(notice(
+            k,
+            "Sign in to the guest",
+            wrong
+                .as_deref()
+                .unwrap_or("Remote Desktop needs an account inside the guest."),
+            Button::new("Sign in…").on_press(move |s: &mut State| ask_login(s, id)),
+        )),
+        Status::Certificate { print, changed } => area.child(certificate(k, id, print, *changed)),
         Status::Open => area,
     }
+}
+
+/// Asks for an account inside the guest.
+fn ask_login(s: &mut State, id: u64) {
+    let Some(c) = s.consoles.iter().find(|c| c.id == id) else {
+        return;
+    };
+    let (name, user) = (c.vm.name.clone(), s.remote_memory(&c.vm).user);
+    let form = Form::new(format!("Sign in to {name}"), "Sign in", move |s, v| {
+        s.form = None;
+        let login = crate::rdp::Login {
+            user: v["user"].clone(),
+            password: v["password"].clone(),
+        };
+        s.on_console(id, |c| c.login = Some(login));
+        s.start_remote(id);
+        Ok(())
+    })
+    .text("The password goes to the guest through an encrypted connection. This client does not keep it.")
+    .field(
+        Field::text("user", "User name", &user)
+            .hint("name, DOMAIN\\name or name@domain")
+            .required(),
+    )
+    .field(Field::secret("password", "Password"));
+    s.ask(form);
+}
+
+/// Asks if this is really the guest. Nobody but a person can know that,
+/// because guests sign their own certificates.
+fn certificate(k: &Kit, id: u64, print: &str, changed: bool) -> El {
+    let (title, why, accept) = if changed {
+        (
+            "The guest's certificate changed",
+            "This happens after a new installation. It also happens when another computer pretends to be the guest. Your password was not sent. Continue only if you know why it changed.",
+            "Accept the new certificate",
+        )
+    } else {
+        (
+            "Is this your guest?",
+            "The guest signed its own certificate, and this client sees it for the first time. Compare the fingerprint (SHA-256) with the one inside the guest. Your password was not sent.",
+            "Accept and sign in",
+        )
+    };
+    // Two short lines are easier to compare than one long one.
+    let (a, b) = print.split_at(print.len().div_ceil(2));
+    let mut rows = col().items_center().gap(2.0);
+    for part in [a.trim_matches(':'), b.trim_matches(':')] {
+        rows = rows.child(
+            text(part.to_string())
+                .font(k.ty.small.mono())
+                .color(k.c.text_base),
+        );
+    }
+    el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .center()
+        .fill(Color::BLACK.alpha(0.6))
+        .child(
+            col()
+                .gap(12.0)
+                .padding(20.0)
+                .max_w(480.0)
+                .radius(8.0)
+                .items_center()
+                .fill(k.c.bg_base)
+                .child(text(title).font(k.ty.ui_medium).color(k.c.text_base))
+                .child(muted(k, why))
+                .child(rows.key("certificate"))
+                .child(
+                    row()
+                        .gap(8.0)
+                        .child(small(k, "Cancel", "certificate-cancel", move |s, _| {
+                            s.on_console(id, |c| {
+                                c.login = None;
+                                c.status = Status::SignIn(None);
+                            })
+                        }))
+                        .child(
+                            Button::new(accept)
+                                .variant(if changed {
+                                    ButtonVariant::Danger
+                                } else {
+                                    ButtonVariant::Submit
+                                })
+                                .on_press(move |s: &mut State| s.accept_certificate(id))
+                                .build(k)
+                                .key("certificate-accept"),
+                        ),
+                ),
+        )
 }
 
 /// A message over the last picture, with one thing to do.
@@ -971,7 +1056,7 @@ fn tile(s: &State, k: &Kit, vm: &Vm) -> El {
         Some((_, w)) if w != MAIN => "In its own window",
         Some((Status::Open, _)) => "",
         Some((Status::Connecting, _)) | None => "Connecting…",
-        Some((Status::Closed(_), _)) => "Disconnected",
+        Some(_) => "Disconnected",
     };
     let size = s.config.wall_sizes.get(&vm.key());
     let at = SIZES

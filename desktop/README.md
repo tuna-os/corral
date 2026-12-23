@@ -108,12 +108,34 @@ toolchain for an experiment. Run the commands above before you push.
 | `state.rs` | What the client knows, and every action. It runs on the UI thread. |
 | `api.rs`, `wire.rs` | HTTP requests and WebSockets. They run on other threads. |
 | `vnc.rs`, `term.rs` | Decoders for the display and the terminal |
+| `rdp.rs` | Remote Desktop: sign-in, certificate check, picture and input |
 | `input.rs`, `keys.rs` | What each key becomes, and who gets it |
 | `console.rs`, `touch.rs` | One open console, and what fingers on it mean |
 | `boards.rs`, `widgets.rs` | The grid of a dashboard, and what its widgets show |
 | `config.rs` | Settings, saved views and dashboards |
 | `form.rs`, `create.rs` | Dialogs and their fields |
 | `ui/` | The pages |
+
+### Remote Desktop
+
+A guest that offers it has an **RDP** page. The Corral server only passes the
+bytes on (`GET /api/rdp/{ns}/{name}`). The encryption runs from this client to
+the guest, so the server never sees the password.
+
+- A guest signs its own certificate, so no authority can confirm it. The client
+  shows its SHA-256 fingerprint the first time, and warns when it changes. It
+  sends the password only after a person accepts the certificate.
+- The settings file keeps the user name and the fingerprint. It never has the
+  password, and an export has none of the three.
+
+To test against a guest, run a server that reaches it, and then:
+
+```sh
+RDP_URL=http://127.0.0.1:8006/api/rdp/NAMESPACE/NAME RDP_USER=… RDP_PASSWORD=… \
+  cargo test real_guest -- --ignored --nocapture
+```
+
+The test types text into the guest, so use one that you can throw away.
 
 ### Move to a newer Rune
 
@@ -128,8 +150,9 @@ toolchain for an experiment. Run the commands above before you push.
   and a Windows path in the code that nobody has tried.
 - The tests by hand used a local QEMU server and demo data. Nobody has tried a
   KubeVirt or an Incus server.
-- RDP is not built in. The details page tells you if the guest answers, and the
-  web dashboard can show it.
+- Remote Desktop: nobody has tried a Windows guest, only xrdp and FreeRDP on
+  Linux. It has no clipboard, sound or shared folders. It cannot sign in
+  through a domain controller (Kerberos), only with NTLM or over plain TLS.
 - The client has no web version.
 - A display with a VNC password does not open.
 - Paste as text assumes that the guest has a US keyboard layout.

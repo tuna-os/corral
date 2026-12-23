@@ -5,7 +5,7 @@
 use crate::api::{ct_path, escape, vm_path};
 use crate::form::{Field, Form};
 use crate::model::{Ct, Destinations, MovePlan, Power, Snapshot, Vm};
-use crate::state::{Screen, State, Tone, VM_TABS};
+use crate::state::{REMOTE_TAB, Screen, State, Tone, VM_TABS};
 use serde_json::{Value, json};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -13,6 +13,7 @@ pub enum Act {
     Open,
     Console,
     Terminal,
+    Remote,
     Window,
     Start,
     Resume,
@@ -33,10 +34,11 @@ pub enum Act {
 }
 
 impl Act {
-    pub const ALL: [Act; 20] = [
+    pub const ALL: [Act; 21] = [
         Act::Open,
         Act::Console,
         Act::Terminal,
+        Act::Remote,
         Act::Window,
         Act::Start,
         Act::Resume,
@@ -61,6 +63,7 @@ impl Act {
             Act::Open => "Details",
             Act::Console => "Console",
             Act::Terminal => "Terminal",
+            Act::Remote => "Remote Desktop",
             Act::Window => "Open in its own window",
             Act::Start => "Start",
             Act::Resume => "Resume",
@@ -106,6 +109,7 @@ impl Act {
             Act::Open | Act::Tag | Act::Pool => true,
             Act::Console => c.vnc && !vm.is_template,
             Act::Terminal => c.tty && !vm.is_template,
+            Act::Remote => c.rdp && !vm.is_template,
             Act::Window => (c.vnc || c.tty) && !vm.is_template,
             Act::Start => c.start && !vm.is_template && vm.state() == Power::Off,
             Act::Stop => c.stop && vm.running,
@@ -127,13 +131,15 @@ impl Act {
         if s.read_only()
             && !matches!(
                 self,
-                Act::Open | Act::Console | Act::Terminal | Act::Window | Act::Export
+                Act::Open | Act::Console | Act::Terminal | Act::Remote | Act::Window | Act::Export
             )
         {
             return Some("You can look at this server but not change it.".into());
         }
         match self {
-            Act::Console | Act::Terminal if !vm.running => Some("The guest is not running.".into()),
+            Act::Console | Act::Terminal | Act::Remote if !vm.running => {
+                Some("The guest is not running.".into())
+            }
             Act::Migrate if !vm.ready => Some("The guest is not ready.".into()),
             Act::Migrate if !vm.live_migratable => Some(
                 "This guest cannot move while it runs, for example because its disk is on one node.".into(),
@@ -213,10 +219,11 @@ impl State {
             Act::Open => self.go(Screen::Vm(vm.key())),
             Act::Console => self.open_tab(&vm.key(), 1),
             Act::Terminal => self.open_tab(&vm.key(), 2),
+            Act::Remote => self.open_tab(&vm.key(), REMOTE_TAB),
             Act::Window => {
                 // Only an event has the toolkit's handle to windows, so this asks for one.
                 if let Some(h) = self.handle.clone() {
-                    h.update(move |s, tx| crate::ui::open_window(s, &vm.key(), tx));
+                    h.update(move |s, tx| crate::ui::open_window(s, &vm.key(), None, tx));
                 }
             }
             // P1: these lose nothing, so they run at once.
@@ -888,6 +895,8 @@ impl State {
             1
         } else if vm.capabilities.tty {
             2
+        } else if vm.capabilities.rdp {
+            REMOTE_TAB
         } else {
             0
         };

@@ -54,16 +54,21 @@ pub fn view(s: &State, k: &Kit, key: &str, layer: &mut Vec<El>) -> El {
     }
     head = head.child(menu.build(k, layer));
 
-    let tabs = SegmentedControl::new(&VM_TABS, Some(s.vm_tab))
+    let tabs: Vec<usize> = (0..VM_TABS.len())
+        .filter(|i| *i != REMOTE_TAB || vm.capabilities.rdp)
+        .collect();
+    let names: Vec<&str> = tabs.iter().map(|i| VM_TABS[*i]).collect();
+    let at = tabs.iter().position(|i| *i == s.vm_tab);
+    let tabs = SegmentedControl::new(&names, at)
         .as_tabs()
         .fit()
         .label("Guest pages")
-        .on_pick(|s: &mut State, i, _: &mut Tx| s.set_tab(i))
+        .on_pick(move |s: &mut State, i, _: &mut Tx| s.set_tab(tabs[i]))
         .build(k)
         .key("vm-tabs");
     let bar = col().w_full().px(20.0).py(12.0).gap(12.0).child(head).child(tabs);
     let body = match VM_TABS[s.vm_tab] {
-        "Console" | "Terminal" => {
+        "Console" | "Terminal" | "RDP" => {
             return col()
                 .w_full()
                 .h_full()
@@ -150,10 +155,9 @@ fn summary(s: &State, k: &Kit, vm: &Vm) -> El {
             }
             None => "",
         };
-        facts = facts.child(muted(
-            k,
-            format!("{port} This client does not show Remote Desktop. Use the RDP address above in a Remote Desktop app, or the web dashboard.").trim().to_string(),
-        ));
+        if !port.is_empty() {
+            facts = facts.child(muted(k, port));
+        }
     }
     let mut out = col().w_full().gap(16.0);
     if vm.state() == Power::Off && !vm.is_template {

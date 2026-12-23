@@ -28,6 +28,38 @@ pub struct Screen {
 }
 
 impl Screen {
+    /// Copies rectangles from a picture of another protocol: x, y, w, h.
+    pub fn copy_from(&mut self, w: usize, h: usize, rgba: &[u8], rects: &[[usize; 4]]) -> Result<(), String> {
+        if (w, h) != (self.w, self.h) {
+            self.resize(w, h)?;
+        }
+        for &[x, y, rw, rh] in rects {
+            let (x, y) = (x.min(w), y.min(h));
+            let r = Rect {
+                x,
+                y,
+                w: rw.min(w - x),
+                h: rh.min(h - y),
+            };
+            if r.w == 0 || r.h == 0 {
+                continue;
+            }
+            for row in r.y..r.y + r.h {
+                let at = (row * w + r.x) * 4..(row * w + r.x + r.w) * 4;
+                let Some(from) = rgba.get(at.clone()) else { break };
+                self.rgba[at.clone()].copy_from_slice(from);
+                // The fourth byte is not always opaque in what a guest sends.
+                self.rgba[at]
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .for_each(|p| p[3] = 255);
+            }
+            self.mark(r);
+        }
+        Ok(())
+    }
+
     fn resize(&mut self, w: usize, h: usize) -> Result<(), String> {
         if w > MAX_SIDE || h > MAX_SIDE || w * h > MAX_PIXELS {
             return Err(format!("The guest's display is too large ({w} × {h})."));
@@ -140,6 +172,11 @@ impl Default for Rfb {
 }
 
 impl Rfb {
+    /// The picture comes from another protocol, which has signed in.
+    pub fn open_as_picture(&mut self) {
+        self.stage = Stage::Message;
+    }
+
     pub fn ready(&self) -> bool {
         matches!(self.stage, Stage::Message | Stage::Rects(_))
     }
@@ -388,6 +425,49 @@ pub fn pointer(buttons: u8, x: u16, y: u16) -> Vec<u8> {
     m.extend_from_slice(&x.to_be_bytes());
     m.extend_from_slice(&y.to_be_bytes());
     m
+}
+
+/// What a person does to a display. The consoles write it as RFB messages, and
+/// Remote Desktop reads it back from them.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Act {
+    Key { sym: u32, down: bool },
+    Pointer { buttons: u8, x: u16, y: u16 },
+    Size { w: u16, h: u16 },
+}
+
+pub fn acts(mut b: &[u8]) -> Vec<Act> {
+    let mut out = Vec::new();
+    while let Some(kind) = b.first() {
+        let (len, act) = match kind {
+            4 if b.len() >= 8 => (
+                8,
+                Act::Key {
+                    sym: be32(&b[4..]),
+                    down: b[1] != 0,
+                },
+            ),
+            5 if b.len() >= 6 => (
+                6,
+                Act::Pointer {
+                    buttons: b[1],
+                    x: be16(&b[2..]),
+                    y: be16(&b[4..]),
+                },
+            ),
+            251 if b.len() >= 24 => (
+                24,
+                Act::Size {
+                    w: be16(&b[2..]),
+                    h: be16(&b[4..]),
+                },
+            ),
+            _ => break,
+        };
+        out.push(act);
+        b = &b[len..];
+    }
+    out
 }
 
 /// One zlib stream runs through the whole connection. Each rectangle ends on a flush.

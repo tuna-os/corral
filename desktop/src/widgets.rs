@@ -853,7 +853,9 @@ mod tests {
                 .find(|f| f.key == *k)
                 .unwrap();
             match &mut f.input {
-                crate::form::Input::Text(e) | crate::form::Input::Area(e) => *e = TextEdit::new(*v),
+                crate::form::Input::Text(e) | crate::form::Input::Secret(e) | crate::form::Input::Area(e) => {
+                    *e = TextEdit::new(*v)
+                }
                 crate::form::Input::Choice { at, .. } => *at = v.to_string(),
                 crate::form::Input::Toggle(on) => *on = *v == "true",
             }

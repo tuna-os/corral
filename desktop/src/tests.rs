@@ -3,6 +3,7 @@
 
 use crate::api::Client;
 use crate::console::{Console, Kind, Status};
+use crate::guests::Act;
 use crate::guests::tests::{key, state};
 use crate::state::{Screen, State};
 use crate::wire::Outgoing;
@@ -286,7 +287,7 @@ fn with_window() -> (Runtime<State>, Receiver<Vec<u8>>, String) {
     let (mut rt, rx) = with_console(Kind::Display);
     let web = key(&rt.state, "web");
     let guest = web.clone();
-    rt.update(move |s, tx| crate::ui::open_window(s, &guest, tx));
+    rt.update(move |s, tx| crate::ui::open_window(s, &guest, None, tx));
     settle(&mut rt);
     let window = format!("guest-{web}");
     assert_eq!(rt.shared_window_keys(), std::slice::from_ref(&window));
@@ -520,4 +521,105 @@ fn a_long_press_on_a_guest_opens_its_menu() {
             "the finger that lifts is not a tap"
         );
     }
+}
+
+fn remote() -> (Runtime<State>, u64, String) {
+    let mut rt = client();
+    let web = key(&rt.state, "web");
+    let at = rt.state.fleet.vms.iter().position(|v| v.key() == web).unwrap();
+    rt.state.fleet.vms[at].capabilities.rdp = true;
+    rt.state.open_tab(&web, crate::state::REMOTE_TAB);
+    settle(&mut rt);
+    let c = &rt.state.consoles[0];
+    assert_eq!((c.kind, &c.status), (Kind::Remote, &Status::SignIn(None)));
+    let id = c.id;
+    (rt, id, web)
+}
+
+/// Signs in through the dialog.
+fn sign_in(rt: &mut Runtime<State>) {
+    click(rt, "console-notice");
+    settle(rt);
+    let f = rt.state.form.as_mut().expect("the dialog opens");
+    for (field, value) in f.fields.iter_mut().zip(["ann", " secret word "]) {
+        match &mut field.input {
+            crate::form::Input::Text(e) | crate::form::Input::Secret(e) => *e = rune::TextEdit::new(value),
+            _ => panic!("another field"),
+        }
+    }
+    rt.state.send_form();
+    settle(rt);
+}
+
+#[test]
+fn a_new_certificate_needs_a_person_and_only_then_the_password_goes_out() {
+    use crate::rdp::End;
+    let (mut rt, id, web) = remote();
+    sign_in(&mut rt);
+    let c = &rt.state.consoles[0];
+    assert_eq!(c.status, Status::Connecting);
+    assert_eq!(
+        c.login.as_ref().unwrap().password,
+        " secret word ",
+        "spaces are part of a password"
+    );
+
+    rt.state.remote_ended(id, End::Certificate("AA:BB:CC:DD".into()));
+    settle(&mut rt);
+    let vm = rt.state.vm(&web).unwrap().clone();
+    assert_eq!(
+        rt.state.remote_memory(&vm).certificate,
+        "",
+        "nothing accepts it alone"
+    );
+    click(&mut rt, "certificate-accept");
+    assert_eq!(rt.state.remote_memory(&vm).certificate, "AA:BB:CC:DD");
+    assert_eq!(rt.state.consoles[0].status, Status::Connecting);
+
+    // Another certificate later is not the same as a first one.
+    rt.state.remote_ended(id, End::Certificate("EE:FF:00:11".into()));
+    settle(&mut rt);
+    assert!(matches!(
+        rt.state.consoles[0].status,
+        Status::Certificate { changed: true, .. }
+    ));
+    click(&mut rt, "certificate-cancel");
+    let c = &rt.state.consoles[0];
+    assert_eq!((&c.status, &c.login), (&Status::SignIn(None), &None));
+    assert_eq!(rt.state.remote_memory(&vm).certificate, "AA:BB:CC:DD");
+}
+
+#[test]
+fn the_client_keeps_the_user_name_and_never_the_password() {
+    use crate::rdp::End;
+    let (mut rt, id, web) = remote();
+    sign_in(&mut rt);
+    rt.state.remote_open(id);
+    settle(&mut rt);
+    let c = &rt.state.consoles[0];
+    assert_eq!((&c.status, &c.login), (&Status::Open, &None));
+    let vm = rt.state.vm(&web).unwrap().clone();
+    assert_eq!(rt.state.remote_memory(&vm).user, "ann");
+    assert!(
+        !serde_json::to_string(&rt.state.config)
+            .unwrap()
+            .contains("secret")
+    );
+
+    rt.state.remote_ended(id, End::Refused("No.".into()));
+    settle(&mut rt);
+    assert_eq!(rt.state.consoles[0].status, Status::SignIn(Some("No.".into())));
+}
+
+#[test]
+fn only_a_guest_that_offers_it_has_the_remote_desktop_page() {
+    let mut rt = client();
+    let web = key(&rt.state, "web");
+    rt.state.open_tab(&web, 0);
+    settle(&mut rt);
+    let vm = rt.state.vm(&web).unwrap().clone();
+    assert!(!Act::Remote.applies(&vm));
+    rt.state.open_tab(&web, crate::state::REMOTE_TAB);
+    settle(&mut rt);
+    assert!(rt.state.consoles.is_empty());
 }

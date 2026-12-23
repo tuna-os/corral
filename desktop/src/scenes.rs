@@ -82,10 +82,10 @@ pub const ALL: &[(&str, fn(&mut State))] = &[
     ("settings", |s| page(s, Screen::Settings)),
     ("node", |s| page(s, Screen::Node("corral-1".into()))),
     ("guest", |s| guest(s, "web-prod", 0)),
-    ("hardware", |s| guest(s, "web-prod", 3)),
-    ("options", |s| guest(s, "web-prod", 4)),
-    ("snapshots", |s| guest(s, "web-prod", 5)),
-    ("definition", |s| guest(s, "web-prod", 6)),
+    ("hardware", |s| guest(s, "web-prod", 4)),
+    ("options", |s| guest(s, "web-prod", 5)),
+    ("snapshots", |s| guest(s, "web-prod", 6)),
+    ("definition", |s| guest(s, "web-prod", 7)),
     ("new-vm", |s| {
         page(s, Screen::Guests);
         s.ask_create_vm();
