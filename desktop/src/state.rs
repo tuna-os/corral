@@ -1256,6 +1256,8 @@ impl State {
                             handle.update(move |s, _| s.remote_open(id));
                         }
                         rdp::Event::CanResize => feed.rfb().can_resize = true,
+                        rdp::Event::CanPaste => feed.rfb().can_paste = true,
+                        rdp::Event::Text(t) => feed.rfb().guest_text = Some(t),
                         rdp::Event::Picture(image, rects) => rdp::copy(&mut feed.rfb().screen, image, rects)?,
                         rdp::Event::Ended(end) => {
                             handle.update(move |s, _| s.remote_ended(id, end));
@@ -1285,10 +1287,11 @@ impl State {
             return;
         };
         c.status = Status::Open;
-        let user = c.login.take().map(|l| l.user).unwrap_or_default();
+        let login = c.login.take().unwrap_or_default();
         let vm = c.vm.clone();
         let key = self.remote_key(&vm);
-        self.config.remote.entry(key).or_default().user = user;
+        let r = self.config.remote.entry(key).or_default();
+        (r.user, r.silent, r.keyboard) = (login.user, !login.sound, login.keyboard);
         self.save_config();
     }
 

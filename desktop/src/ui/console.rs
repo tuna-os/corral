@@ -5,6 +5,8 @@ use super::*;
 use crate::console::{Console, Kind, Status, Sticky};
 use crate::form::{Field, Form};
 use crate::input::{ALT, CTRL, DELETE, PRINT, Release, f_key, press_together, type_text};
+use crate::layouts::LAYOUTS;
+use crate::rdp;
 use crate::state::{GuestWindow, Tone};
 use crate::touch::{self, Action, Mode};
 use rune::{Cursor, Key, KeyEvent, Modifier, Phase, PhysicalInput, PhysicalKeyCode, PointerButton};
@@ -440,6 +442,12 @@ fn tools(s: &State, c: &Console, k: &Kit, layer: &mut Vec<El>) -> El {
                 },
             ));
         }
+        if c.can_paste {
+            // K2: this is the only way for the clipboard to reach a guest.
+            bar = bar.child(small(k, "Send the clipboard", "send-clipboard", move |_, tx| {
+                send_clipboard(id, tx)
+            }));
+        }
         bar = bar.child(keys_menu(s, id, k, layer));
     } else {
         bar = bar
@@ -538,6 +546,18 @@ pub fn paste(s: &mut State, id: u64, tx: &mut Tx) {
             paste_text(s, id, t);
         });
     }
+}
+
+/// Puts this computer's text on the guest's clipboard, once.
+fn send_clipboard(id: u64, tx: &mut Tx) {
+    tx.read_clipboard(move |s: &mut State, content, _| {
+        let text = content.text().to_string();
+        if text.is_empty() {
+            return s.notify(Tone::Info, "The clipboard has no text", "");
+        }
+        s.on_console(id, |c| c.send(crate::vnc::clipboard(&text)));
+        s.notify(Tone::Info, "The guest has the text", "Paste it inside the guest.");
+    });
 }
 
 fn paste_text(s: &mut State, id: u64, t: String) {
@@ -660,24 +680,53 @@ fn ask_login(s: &mut State, id: u64) {
     let Some(c) = s.consoles.iter().find(|c| c.id == id) else {
         return;
     };
-    let (name, user) = (c.vm.name.clone(), s.remote_memory(&c.vm).user);
-    let form = Form::new(format!("Sign in to {name}"), "Sign in", move |s, v| {
-        s.form = None;
-        let login = crate::rdp::Login {
+    let (name, last) = (c.vm.name.clone(), s.remote_memory(&c.vm));
+    let mut form = Form::new(format!("Sign in to {name}"), "Sign in", move |s, v| {
+        let on = |k| v.get(k).is_some_and(|v| v == "true");
+        let folder = v.get("folder").filter(|f| !f.is_empty());
+        let login = rdp::Login {
             user: v["user"].clone(),
             password: v["password"].clone(),
+            sound: on("sound"),
+            folder: folder
+                .map(|f| rdp::shareable(f, std::env::home_dir().as_deref()))
+                .transpose()?,
+            keyboard: v["keyboard"].clone(),
         };
+        s.form = None;
         s.on_console(id, |c| c.login = Some(login));
         s.start_remote(id);
         Ok(())
     })
     .text("The password goes to the guest through an encrypted connection. This client does not keep it.")
     .field(
-        Field::text("user", "User name", &user)
+        Field::text("user", "User name", &last.user)
             .hint("name, DOMAIN\\name or name@domain")
             .required(),
     )
-    .field(Field::secret("password", "Password"));
+    .field(Field::secret("password", "Password"))
+    .field(Field::choice(
+        "keyboard",
+        "Keyboard of the guest",
+        LAYOUTS
+            .iter()
+            .map(|l| (l.id, l.label))
+            .chain([("other", "Another one: send characters")]),
+        &last.keyboard,
+    ));
+    if cfg!(feature = "sound") {
+        form = form.field(Field::toggle("sound", "Play the guest's sound", !last.silent));
+    }
+    if rdp::FOLDERS {
+        form = form.field(
+            Field::text(
+                "folder",
+                "Share a folder. The guest can change and delete its files.",
+                "",
+            )
+            .hint("Optional, for example ~/for-guests"),
+        );
+    }
     s.ask(form);
 }
 

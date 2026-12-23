@@ -7,8 +7,15 @@
 //! person accepts a certificate once, and only that one works after that. No
 //! password leaves this computer before the certificate is accepted.
 
+use crate::layouts::{Layout, Stroke};
 use crate::vnc::{Act, Screen, acts};
 use crate::wire::{self, Outgoing, Socket};
+use ironrdp::cliprdr::backend::CliprdrBackend;
+use ironrdp::cliprdr::pdu::{
+    ClipboardFormat, ClipboardFormatId, ClipboardGeneralCapabilityFlags, FileContentsRequest,
+    FileContentsResponse, FormatDataRequest, FormatDataResponse, LockDataId, OwnedFormatDataResponse,
+};
+use ironrdp::cliprdr::{CliprdrClient, CliprdrSvcMessages};
 use ironrdp::connector::sspi::network_client::NetworkClient;
 use ironrdp::connector::{
     self, ClientConnector, ConnectionResult, ConnectorError, ConnectorErrorKind, Credentials, DesktopSize,
@@ -33,8 +40,9 @@ use rustls::{ClientConnection, DigitallySignedStruct, SignatureScheme, StreamOwn
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::mpsc::{Receiver, TryRecvError};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 use tungstenite::{Error, Message};
 use x509_cert::der::Decode;
@@ -46,6 +54,13 @@ const PATIENCE: Duration = Duration::from_secs(30);
 pub struct Login {
     pub user: String,
     pub password: String,
+    /// Play the guest's sound on this computer.
+    pub sound: bool,
+    /// A folder of this computer that the guest can read and change.
+    pub folder: Option<PathBuf>,
+    /// The guest's keyboard: a name from [`crate::layouts`]. With another name,
+    /// the guest gets characters and not keys.
+    pub keyboard: String,
 }
 
 /// A password never gets into a log or a test's message.
@@ -86,6 +101,10 @@ pub enum Event<'a> {
     Picture(&'a DecodedImage, &'a [[usize; 4]]),
     /// The guest takes a new display size.
     CanResize,
+    /// The guest's clipboard works.
+    CanPaste,
+    /// Someone copied text in the guest.
+    Text(String),
     Ended(End),
 }
 
@@ -356,8 +375,7 @@ fn settings(login: &Login, size: (u16, u16)) -> connector::Config {
         keyboard_type: gcc::KeyboardType::IBM_ENHANCED,
         keyboard_subtype: 0,
         keyboard_functional_keys_count: 12,
-        // [`Keys`] writes the key codes of this layout: English (United States).
-        keyboard_layout: 0x409,
+        keyboard_layout: Layout::named(&login.keyboard).map_or(0x409, |l| l.code),
         connection_type: gcc::ConnectionType::Lan,
         ime_file_name: String::new(),
         bitmap: Some(connector::BitmapConfig {
@@ -386,7 +404,11 @@ fn settings(login: &Login, size: (u16, u16)) -> connector::Config {
         enable_audio_playback: false,
         enable_audio_capture: false,
         redirect_multiple_audio_devices: false,
-        audio_playback_mode: None,
+        audio_playback_mode: Some(if cfg!(feature = "sound") && login.sound {
+            connector::AudioPlaybackMode::Client
+        } else {
+            connector::AudioPlaybackMode::Disabled
+        }),
         performance_flags: PerformanceFlags::default(),
         license_cache: None,
         timezone_info: TimezoneInfo::default(),
@@ -423,17 +445,40 @@ fn explain(e: ConnectorError) -> End {
     }
 }
 
-fn sign_in(target: &Target, rx: &Receiver<Vec<u8>>) -> Result<(ConnectionResult, Framed<Tls>), End> {
+/// The library's side of the connection, with a channel for each thing that a
+/// person allowed.
+fn connector(target: &Target, clip: Clip) -> Result<ClientConnector, End> {
+    let address = std::net::SocketAddr::from(([127, 0, 0, 1], 0));
+    let resize = DrdynvcClient::new().with_dynamic_channel(DisplayControlClient::new(|_| Ok(Vec::new())));
+    let mut client =
+        ClientConnector::new(settings(&target.login, target.size), address).with_static_channel(resize);
+    // Only the clipboard has a limit of its own.
+    client.static_channels.set_max_message_size(MAX_MESSAGE);
+    client.attach_static_channel(CliprdrClient::new(Box::new(clip)));
+    #[cfg(feature = "sound")]
+    if target.login.sound {
+        let player = ironrdp_rdpsnd_native::cpal::RdpsndBackend::new();
+        client.attach_static_channel(ironrdp::rdpsnd::client::Rdpsnd::new(Box::new(player)));
+    }
+    // Windows sends sound only to a client that also has the channel for devices.
+    if target.login.sound || target.login.folder.is_some() {
+        client.attach_static_channel(devices(target.login.folder.as_deref())?);
+    }
+    Ok(client)
+}
+
+fn sign_in(
+    target: &Target,
+    rx: &Receiver<Vec<u8>>,
+    clip: Clip,
+) -> Result<(ConnectionResult, Framed<Tls>), End> {
     let pipe = Pipe {
         ws: wire::open(&target.url, target.token.as_deref())?,
         left: Vec::new(),
         at: 0,
         until: Some(Instant::now() + PATIENCE),
     };
-    let address = std::net::SocketAddr::from(([127, 0, 0, 1], 0));
-    let resize = DrdynvcClient::new().with_dynamic_channel(DisplayControlClient::new(|_| Ok(Vec::new())));
-    let mut client =
-        ClientConnector::new(settings(&target.login, target.size), address).with_static_channel(resize);
+    let mut client = connector(target, clip)?;
     let mut plain = Framed::new(pipe);
     let ready = ironrdp_blocking::connect_begin(&mut plain, &mut client).map_err(|e| match e.kind() {
         ConnectorErrorKind::Negotiation(_) => explain(e),
@@ -479,6 +524,9 @@ struct Session<'a> {
     image: DecodedImage,
     framed: Framed<Tls>,
     on: &'a mut dyn FnMut(Event) -> Result<(), String>,
+    clip: Receiver<Clipped>,
+    /// The text that a person gave to the guest.
+    offer: Option<String>,
 }
 
 fn run(
@@ -486,7 +534,12 @@ fn run(
     rx: &Receiver<Vec<u8>>,
     on: &mut impl FnMut(Event) -> Result<(), String>,
 ) -> Result<End, End> {
-    let (done, mut framed) = sign_in(&target, rx)?;
+    let (tell, clip) = std::sync::mpsc::channel();
+    let (done, mut framed) = sign_in(&target, rx, Clip(tell))?;
+    let mut keys = Keys {
+        layout: Layout::named(&target.login.keyboard),
+        ..Keys::default()
+    };
     drop(target);
     let tls = framed.get_inner_mut().0;
     tls.wait_until(None);
@@ -508,8 +561,9 @@ fn run(
         .build(),
         framed,
         on,
+        clip,
+        offer: None,
     };
-    let mut keys = Keys::default();
     // Lock keys on this computer do not count in the guest.
     s.input(&[ironrdp::input::synchronize_event(false, true, false, false)])?;
     let mut can_resize = false;
@@ -519,10 +573,10 @@ fn run(
                 Ok(bytes) => {
                     let mut events = Vec::new();
                     for act in acts(&bytes) {
-                        if let Act::Size { w, h } = act {
-                            s.resize(w, h)?;
-                        } else {
-                            events.extend(keys.act(act));
+                        match act {
+                            Act::Size { w, h } => s.resize(w, h)?,
+                            Act::Clipboard(text) => s.offer(text)?,
+                            act => events.extend(keys.act(act)),
                         }
                     }
                     s.input(&events)?;
@@ -554,6 +608,7 @@ fn run(
             let all = [0, 0, s.image.width().into(), s.image.height().into()];
             (s.on)(Event::Picture(&s.image, &[all]))?;
         }
+        s.clipboard()?;
         if !can_resize && s.stage.display_control_ready() == Some(true) {
             can_resize = true;
             (s.on)(Event::CanResize)?;
@@ -578,6 +633,56 @@ impl Session<'_> {
         let (w, h) = MonitorLayoutEntry::adjust_display_size(w.into(), h.into());
         if let Some(m) = self.stage.encode_resize(w, h, None, None) {
             self.framed.write_all(&m.map_err(lost)?).map_err(lost)?;
+        }
+        Ok(())
+    }
+
+    /// Tells the guest that this computer has text for it. The guest fetches
+    /// the text when someone pastes.
+    fn offer(&mut self, text: String) -> Result<(), End> {
+        self.offer = Some(text);
+        let list = [ClipboardFormat::new(ClipboardFormatId::CF_UNICODETEXT)];
+        self.cliprdr(|c| c.initiate_copy(&list))
+    }
+
+    fn cliprdr(
+        &mut self,
+        f: impl FnOnce(
+            &mut CliprdrClient,
+        ) -> ironrdp::pdu::PduResult<CliprdrSvcMessages<ironrdp::cliprdr::Client>>,
+    ) -> Result<(), End> {
+        let Some(c) = self.stage.get_svc_processor_mut::<CliprdrClient>() else {
+            return Ok(());
+        };
+        let messages = f(c).map_err(lost)?;
+        let frame = self
+            .stage
+            .process_svc_processor_messages(messages)
+            .map_err(lost)?;
+        self.framed.write_all(&frame).map_err(lost)
+    }
+
+    /// Answers what the guest asked about the clipboard.
+    fn clipboard(&mut self) -> Result<(), End> {
+        while let Ok(c) = self.clip.try_recv() {
+            match c {
+                // The first list is part of the start. It says that there is nothing.
+                Clipped::Start => self.cliprdr(|c| c.initiate_copy(&[]))?,
+                Clipped::Ready => (self.on)(Event::CanPaste)?,
+                Clipped::New => self.cliprdr(|c| c.initiate_paste(ClipboardFormatId::CF_UNICODETEXT))?,
+                Clipped::Text(t) => (self.on)(Event::Text(t))?,
+                Clipped::Asked(format) => {
+                    let answer = match &self.offer {
+                        Some(t) if format == ClipboardFormatId::CF_UNICODETEXT => {
+                            OwnedFormatDataResponse::new_unicode_string(
+                                &t.replace("\r\n", "\n").replace('\n', "\r\n"),
+                            )
+                        }
+                        _ => OwnedFormatDataResponse::new_error(),
+                    };
+                    self.cliprdr(|c| c.submit_format_data(answer))?;
+                }
+            }
         }
         Ok(())
     }
@@ -722,31 +827,273 @@ pub fn copy(screen: &mut Screen, image: &DecodedImage, rects: &[[usize; 4]]) -> 
     screen.copy_from(image.width().into(), image.height().into(), image.data(), rects)
 }
 
+// ── The clipboard and folders ───────────────────────────────────
+
+/// The largest message that the guest can send on one channel, such as its
+/// clipboard. A larger one ends the session, because the library reads all of it
+/// into memory.
+const MAX_MESSAGE: usize = 64 << 20;
+
+/// What the clipboard channel wants from the session.
+#[derive(Debug)]
+enum Clipped {
+    Start,
+    Ready,
+    /// The guest has new text.
+    New,
+    Text(String),
+    /// Someone pastes in the guest.
+    Asked(ClipboardFormatId),
+}
+
+/// Text only. The guest learns nothing about this computer's clipboard until a
+/// person sends it.
+#[derive(Debug)]
+struct Clip(Sender<Clipped>);
+
+ironrdp::core::impl_as_any!(Clip);
+
+impl Clip {
+    fn tell(&self, c: Clipped) {
+        let _ = self.0.send(c);
+    }
+}
+
+impl CliprdrBackend for Clip {
+    fn max_message_size(&self) -> Option<usize> {
+        Some(MAX_MESSAGE)
+    }
+    fn temporary_directory(&self) -> &str {
+        ""
+    }
+    fn client_capabilities(&self) -> ClipboardGeneralCapabilityFlags {
+        ClipboardGeneralCapabilityFlags::empty()
+    }
+    fn on_ready(&mut self) {
+        self.tell(Clipped::Ready);
+    }
+    fn on_request_format_list(&mut self) {
+        self.tell(Clipped::Start);
+    }
+    fn on_process_negotiated_capabilities(&mut self, _: ClipboardGeneralCapabilityFlags) {}
+    fn on_remote_copy(&mut self, formats: &[ClipboardFormat]) {
+        if formats
+            .iter()
+            .any(|f| f.id() == ClipboardFormatId::CF_UNICODETEXT)
+        {
+            self.tell(Clipped::New);
+        }
+    }
+    fn on_format_data_request(&mut self, request: FormatDataRequest) {
+        self.tell(Clipped::Asked(request.format));
+    }
+    fn on_format_data_response(&mut self, response: FormatDataResponse<'_>) {
+        if !response.is_error()
+            && let Ok(t) = response.to_unicode_string()
+        {
+            self.tell(Clipped::Text(t.replace("\r\n", "\n")));
+        }
+    }
+    fn on_file_contents_request(&mut self, _: FileContentsRequest) {}
+    fn on_file_contents_response(&mut self, _: FileContentsResponse<'_>) {}
+    fn on_lock(&mut self, _: LockDataId) {}
+    fn on_unlock(&mut self, _: LockDataId) {}
+}
+
+/// This build can give a guest a folder.
+pub const FOLDERS: bool = cfg!(any(target_os = "linux", target_os = "macos"));
+
+/// The folder that a person typed, if a guest may have it. The guest can change
+/// and delete everything in it, so this refuses a home folder and what is above.
+pub fn shareable(typed: &str, home: Option<&Path>) -> Result<PathBuf, String> {
+    let path = match (typed.strip_prefix("~/"), home) {
+        (Some(rest), Some(home)) => home.join(rest),
+        _ => PathBuf::from(typed),
+    };
+    if !path.is_absolute() {
+        return Err("Type the whole path of the folder, from the start.".into());
+    }
+    let path = path
+        .canonicalize()
+        .map_err(|e| format!("This folder does not open: {e}"))?;
+    if !path.is_dir() {
+        return Err("This is not a folder.".into());
+    }
+    let home = home.and_then(|h| h.canonicalize().ok());
+    if path.parent().is_none() || home.is_some_and(|h| h.starts_with(&path)) {
+        return Err("The guest could change all your files. Choose a folder inside your home folder.".into());
+    }
+    Ok(path)
+}
+
+/// The channel for devices, with one folder or with nothing. The library opens
+/// no link and no mount in the folder, so the guest cannot leave it.
+fn devices(folder: Option<&Path>) -> Result<ironrdp::rdpdr::Rdpdr, End> {
+    use ironrdp::rdpdr::{NoopRdpdrBackend, Rdpdr};
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    if let Some(folder) = folder {
+        let path = folder
+            .to_str()
+            .ok_or_else(|| End::Closed("The folder's name has characters that do not work here.".into()))?;
+        let name = folder
+            .file_name()
+            .map_or("folder".into(), |n| n.to_string_lossy());
+        let files = files::Folder::new(path);
+        return Ok(Rdpdr::new(Box::new(files), "corral".into()).with_drives(Some(vec![(1, name.into())])));
+    }
+    let _ = folder;
+    Ok(Rdpdr::new(Box::new(NoopRdpdrBackend), "corral".into()))
+}
+
+/// The library's folder, with one more kind of list. It answers only the kind
+/// that Windows asks for, and xrdp asks for a shorter one with the same facts.
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod files {
+    use ironrdp::core::ReadCursor;
+    use ironrdp::pdu::{PduResult, decode_err, encode_err};
+    use ironrdp::rdpdr::RdpdrBackend;
+    use ironrdp::rdpdr::pdu::RdpdrPdu;
+    use ironrdp::rdpdr::pdu::efs::{
+        ClientDriveQueryDirectoryResponse, CreateDisposition, CreateOptions, DesiredAccess,
+        DeviceControlRequest, DeviceCreateRequest, DeviceIoRequest, DeviceIoResponse, FileAttributes,
+        FileDirectoryInformation, FileInformationClass, FileInformationClassLevel, MajorFunction,
+        MinorFunction, NtStatus, ServerDeviceAnnounceResponse, ServerDriveIoRequest, SharedAccess,
+    };
+    use ironrdp::rdpdr::pdu::esc::{ScardCall, ScardIoCtlCode};
+    use ironrdp::svc::SvcMessage;
+    use ironrdp_rdpdr_native::backend::NixRdpdrBackend;
+
+    #[derive(Debug)]
+    pub struct Folder(NixRdpdrBackend);
+
+    impl Folder {
+        pub fn new(path: &str) -> Self {
+            let mut all = NixRdpdrBackend::new(path.into());
+            // xrdp never closes a file with the number 0, and then a deleted file
+            // stays until the end of the session. An open uses up a number even
+            // when it fails, and this one leads out of the folder.
+            let _ = all.handle_drive_io_request(ServerDriveIoRequest::ServerCreateDriveRequest(
+                DeviceCreateRequest {
+                    device_io_request: DeviceIoRequest {
+                        device_id: 1,
+                        file_id: 0,
+                        completion_id: 0,
+                        major_function: MajorFunction::Create,
+                        minor_function: MinorFunction::from(0),
+                    },
+                    desired_access: DesiredAccess::empty(),
+                    allocation_size: 0,
+                    file_attributes: FileAttributes::empty(),
+                    shared_access: SharedAccess::empty(),
+                    create_disposition: CreateDisposition::FILE_OPEN,
+                    create_options: CreateOptions::empty(),
+                    path: "\\..".into(),
+                },
+            ));
+            Self(all)
+        }
+    }
+
+    ironrdp::core::impl_as_any!(Folder);
+
+    impl RdpdrBackend for Folder {
+        fn max_filesystem_message_size(&self) -> Option<usize> {
+            self.0.max_filesystem_message_size()
+        }
+
+        fn reset(&mut self) -> PduResult<()> {
+            self.0.reset()
+        }
+
+        fn remove_drive(&mut self, id: u32) -> PduResult<Vec<SvcMessage>> {
+            self.0.remove_drive(id)
+        }
+
+        fn handle_server_device_announce_response(
+            &mut self,
+            r: ServerDeviceAnnounceResponse,
+        ) -> PduResult<()> {
+            self.0.handle_server_device_announce_response(r)
+        }
+
+        fn handle_scard_call(
+            &mut self,
+            r: DeviceControlRequest<ScardIoCtlCode>,
+            c: ScardCall,
+        ) -> PduResult<Vec<SvcMessage>> {
+            self.0.handle_scard_call(r, c)
+        }
+
+        fn handle_drive_io_request(&mut self, mut r: ServerDriveIoRequest) -> PduResult<Vec<SvcMessage>> {
+            match &mut r {
+                // xrdp writes `/hello.txt`. No name can have a slash, and the
+                // library checks each part of the path after this. xrdp also
+                // deletes files without asking for that right when it opens them.
+                // Any guest can ask for it, so this gives xrdp nothing extra.
+                ServerDriveIoRequest::ServerCreateDriveRequest(q) if q.path.starts_with('/') => {
+                    q.path = q.path.replace('/', "\\");
+                    q.desired_access |= DesiredAccess::DELETE;
+                }
+                ServerDriveIoRequest::ServerDriveSetInformationRequest(q) => {
+                    if let FileInformationClass::Rename(to) = &mut q.set_buffer {
+                        to.file_name = to.file_name.replace('/', "\\");
+                    }
+                }
+                _ => {}
+            }
+            let ServerDriveIoRequest::ServerDriveQueryDirectoryRequest(q) = &mut r else {
+                return self.0.handle_drive_io_request(r);
+            };
+            if q.file_info_class_lvl != FileInformationClassLevel::FILE_DIRECTORY_INFORMATION {
+                return self.0.handle_drive_io_request(r);
+            }
+            q.file_info_class_lvl = FileInformationClassLevel::FILE_BOTH_DIRECTORY_INFORMATION;
+            let io = q.device_io_request.clone();
+            let answers = self.0.handle_drive_io_request(r)?;
+            answers.into_iter().map(|a| shorter(a, &io)).collect()
+        }
+    }
+
+    fn shorter(answer: SvcMessage, io: &DeviceIoRequest) -> PduResult<SvcMessage> {
+        // A header of 4 bytes, then the device, the request and the status.
+        const LENGTH: usize = 16;
+        let bytes = answer.encode_unframed_pdu().map_err(|e| encode_err!(e))?;
+        let Some(rest) = bytes.get(LENGTH..).filter(|b| b.len() > 4 && b[..4] != [0; 4]) else {
+            return Ok(answer); // An error, or the end of the list.
+        };
+        let reply = || DeviceIoResponse::new(io.clone(), NtStatus::SUCCESS);
+        let long = ClientDriveQueryDirectoryResponse::decode_for_class(
+            FileInformationClassLevel::FILE_BOTH_DIRECTORY_INFORMATION,
+            reply(),
+            &mut ReadCursor::new(rest),
+        )
+        .map_err(|e| decode_err!(e))?;
+        let Some(FileInformationClass::BothDirectory(f)) = long.buffer else {
+            return Ok(answer);
+        };
+        let short = FileDirectoryInformation::new(
+            f.creation_time,
+            f.last_access_time,
+            f.last_write_time,
+            f.change_time,
+            f.end_of_file,
+            f.file_attributes,
+            f.file_name,
+        );
+        Ok(
+            RdpdrPdu::ClientDriveQueryDirectoryResponse(ClientDriveQueryDirectoryResponse {
+                device_io_reply: reply(),
+                buffer: Some(FileInformationClass::Directory(short)),
+            })
+            .into(),
+        )
+    }
+}
+
 // ── Keys and the pointer ────────────────────────────────────────
 
 const SHIFTS: [Scancode; 2] = [Scancode::from_u8(false, 0x2a), Scancode::from_u8(false, 0x36)];
-
-/// The two rows of characters on each key of a US keyboard, by key code.
-const US: [(u8, &str, &str); 4] = [
-    (0x02, "1234567890-=", "!@#$%^&*()_+"),
-    (0x10, "qwertyuiop[]", "QWERTYUIOP{}"),
-    (0x1e, "asdfghjkl;'`", "ASDFGHJKL:\"~"),
-    (0x2b, "\\zxcvbnm,./", "|ZXCVBNM<>?"),
-];
-
-/// The key that types a character, and if it needs Shift.
-fn us_key(c: char) -> Option<(Scancode, bool)> {
-    if c == ' ' {
-        return Some((Scancode::from_u8(false, 0x39), false));
-    }
-    US.iter().find_map(|(first, plain, shifted)| {
-        let code = |n: usize| Scancode::from_u8(false, first + n as u8);
-        let at = |row: &str| row.chars().position(|k| k == c);
-        at(plain)
-            .map(|n| (code(n), false))
-            .or_else(|| at(shifted).map(|n| (code(n), true)))
-    })
-}
+const ALT_GR: Scancode = Scancode::from_u8(true, 0x38);
 
 /// The key for a symbol that is not a character. Caps Lock and Num Lock are
 /// missing on purpose: the characters that arrive here already count them.
@@ -777,7 +1124,9 @@ fn named_key(sym: u32) -> Option<Scancode> {
         0xffe3 => (false, 0x1d),
         0xffe4 => (true, 0x1d),
         0xffe9 => (false, 0x38),
-        0xffea | 0xfe03 => (true, 0x38),
+        // AltGr (0xfe03) is missing: the character that it makes arrives here as
+        // itself, and `press` adds the AltGr that the guest's keyboard needs.
+        0xffea => (true, 0x38),
         0xffeb => (true, 0x5b),
         0xffec => (true, 0x5c),
         0xffff => (true, 0x53),
@@ -793,6 +1142,8 @@ struct Keys {
     /// What went down for each symbol, so the same thing comes up.
     down: HashMap<u32, Operation>,
     buttons: u8,
+    /// See [`Login::keyboard`].
+    layout: Option<&'static Layout>,
 }
 
 impl Keys {
@@ -801,20 +1152,16 @@ impl Keys {
             Act::Key { sym, down: true } => self.press(sym),
             Act::Key { sym, down: false } => self.down.remove(&sym).into_iter().collect(),
             Act::Pointer { buttons, x, y } => self.pointer(buttons, x, y),
-            Act::Size { .. } => Vec::new(),
+            Act::Size { .. } | Act::Clipboard(_) => Vec::new(),
         };
         self.db.apply(ops).into_vec()
     }
 
     fn press(&mut self, sym: u32) -> Vec<Operation> {
-        let mut key = |code, ops: &mut Vec<Operation>| {
-            self.down.insert(sym, Operation::KeyReleased(code));
-            ops.push(Operation::KeyPressed(code));
-        };
         let mut ops = Vec::new();
         if let Some(code) = named_key(sym) {
-            key(code, &mut ops);
-            return ops;
+            self.down.insert(sym, Operation::KeyReleased(code));
+            return vec![Operation::KeyPressed(code)];
         }
         let point = match sym {
             0x20..=0xff => sym,
@@ -824,30 +1171,56 @@ impl Keys {
         let Some(c) = char::from_u32(point) else {
             return ops;
         };
-        let Some((code, shift)) = us_key(c) else {
-            // A US keyboard has no key for it, so the character goes as it is.
-            self.down.insert(sym, Operation::UnicodeKeyReleased(c));
-            return vec![Operation::UnicodeKeyPressed(c)];
-        };
         let held = |c: &Scancode| self.db.is_key_pressed(*c);
-        let shifts: Vec<Scancode> = SHIFTS.into_iter().filter(held).collect();
-        let command = [0xffe3, 0xffe4, 0xffe9, 0xffea, 0xffeb, 0xffec]
+        let mut commands: Vec<Scancode> = [0xffe3, 0xffe4, 0xffe9, 0xffea, 0xffeb, 0xffec]
             .into_iter()
             .filter_map(named_key)
-            .any(|c| held(&c));
+            .filter(held)
+            .collect();
+        // Windows reports AltGr as these two keys. They make a character here,
+        // and a shortcut in the guest.
+        let alt_gr: Vec<Scancode> = [0xffe3, 0xffea].into_iter().filter_map(named_key).collect();
+        if commands == alt_gr {
+            ops.extend(commands.drain(..).map(Operation::KeyReleased));
+        }
+        let command = !commands.is_empty();
+        // A shortcut needs a key, also when text goes as characters.
+        let layout = self
+            .layout
+            .or(Layout::named("us").filter(|_| command || c == ' '));
+        let Some(Stroke { key, level, dead }) = layout.and_then(|l| l.stroke(c)) else {
+            // The guest's keyboard has no key for it, so the character goes as it is.
+            self.down.insert(sym, Operation::UnicodeKeyReleased(c));
+            ops.push(Operation::UnicodeKeyPressed(c));
+            return ops;
+        };
+        let code = Scancode::from_u8(false, key);
+        self.down.insert(sym, Operation::KeyReleased(code));
         // A shortcut is about the key. Text is about the character, and this
         // computer's keyboard can have it on a key with another Shift.
-        if command || shift != shifts.is_empty() {
-            key(code, &mut ops);
-        } else if shift {
-            ops.push(Operation::KeyPressed(SHIFTS[0]));
-            key(code, &mut ops);
-            ops.push(Operation::KeyReleased(SHIFTS[0]));
-        } else {
-            ops.extend(shifts.iter().map(|s| Operation::KeyReleased(*s)));
-            key(code, &mut ops);
-            ops.extend(shifts.iter().map(|s| Operation::KeyPressed(*s)));
+        if command {
+            ops.push(Operation::KeyPressed(code));
+            return ops;
         }
+        let shifts: Vec<Scancode> = SHIFTS.into_iter().filter(held).collect();
+        let (lift, hold): (&[_], _) = match level {
+            1 if shifts.is_empty() => (&[], Some(SHIFTS[0])),
+            1 => (&[], None),
+            2 => (&shifts, Some(ALT_GR)),
+            _ => (&shifts, None),
+        };
+        ops.extend(lift.iter().map(|s| Operation::KeyReleased(*s)));
+        ops.extend(hold.map(Operation::KeyPressed));
+        ops.push(Operation::KeyPressed(code));
+        if dead {
+            ops.push(Operation::KeyReleased(code));
+        }
+        ops.extend(hold.map(Operation::KeyReleased));
+        if dead {
+            let space = Scancode::from_u8(false, 0x39);
+            ops.extend([Operation::KeyPressed(space), Operation::KeyReleased(space)]);
+        }
+        ops.extend(lift.iter().map(|s| Operation::KeyPressed(*s)));
         ops
     }
 
@@ -891,6 +1264,13 @@ mod tests {
     use crate::vnc;
     use ironrdp::pdu::input::fast_path::KeyboardFlags;
 
+    fn keys(layout: &str) -> Keys {
+        Keys {
+            layout: Layout::named(layout),
+            ..Keys::default()
+        }
+    }
+
     fn typed(k: &mut Keys, sym: u32, down: bool) -> Vec<(u8, bool)> {
         k.act(Act::Key { sym, down })
             .into_iter()
@@ -903,7 +1283,7 @@ mod tests {
 
     #[test]
     fn a_character_brings_the_shift_it_needs() {
-        let mut k = Keys::default();
+        let mut k = keys("us");
         assert_eq!(typed(&mut k, 'a' as u32, true), [(0x1e, true)]);
         assert_eq!(typed(&mut k, 'a' as u32, false), [(0x1e, false)]);
         // Caps Lock on this computer: a capital letter without Shift.
@@ -924,7 +1304,7 @@ mod tests {
 
     #[test]
     fn a_shortcut_is_only_its_keys() {
-        let mut k = Keys::default();
+        let mut k = keys("us");
         typed(&mut k, 0xffe3, true);
         assert_eq!(typed(&mut k, 'C' as u32, true), [(0x2e, true)]);
         assert_eq!(typed(&mut k, 0xffff, true), [(0x53, true)]);
@@ -933,7 +1313,7 @@ mod tests {
 
     #[test]
     fn a_character_without_a_key_goes_as_text() {
-        let mut k = Keys::default();
+        let mut k = keys("us");
         for (sym, unit) in [(0xe9, 0xe9), (0x0100_0436, 0x436)] {
             for down in [true, false] {
                 let got = k.act(Act::Key { sym, down });
@@ -948,21 +1328,136 @@ mod tests {
     }
 
     #[test]
-    fn every_character_of_a_us_keyboard_has_one_key() {
-        let mut seen = std::collections::HashSet::new();
-        for c in ' '..='~' {
-            let (code, shift) = us_key(c).unwrap_or_else(|| panic!("{c:?}"));
-            assert!(seen.insert((code.as_u8(), shift)), "{c:?}");
+    fn alt_gr_makes_a_character_and_no_shortcut() {
+        let mut k = keys("us");
+        // X11 has a key symbol for AltGr.
+        assert!(typed(&mut k, 0xfe03, true).is_empty());
+        assert_eq!(
+            typed(&mut k, '@' as u32, true),
+            [(0x2a, true), (0x03, true), (0x2a, false)]
+        );
+        // Windows reports left Ctrl and right Alt.
+        let mut k = keys("us");
+        typed(&mut k, 0xffe3, true);
+        typed(&mut k, 0xffea, true);
+        assert_eq!(
+            typed(&mut k, '\\' as u32, true),
+            [(0x1d, false), (0x38, false), (0x2b, true)]
+        );
+    }
+
+    #[test]
+    fn a_character_uses_the_keys_of_the_guests_keyboard() {
+        let mut k = keys("de");
+        assert_eq!(
+            typed(&mut k, '@' as u32, true),
+            [(0x38, true), (0x10, true), (0x38, false)]
+        );
+        assert_eq!(typed(&mut k, '@' as u32, false), [(0x10, false)]);
+        // Undo is on the key with a Z on it, which is another one than in the US.
+        typed(&mut k, 0xffe3, true);
+        assert_eq!(typed(&mut k, 'z' as u32, true), [(0x15, true)]);
+        // This key makes nothing until Space comes.
+        let mut k = keys("de");
+        assert_eq!(
+            typed(&mut k, '^' as u32, true),
+            [(0x29, true), (0x29, false), (0x39, true), (0x39, false)]
+        );
+        assert!(typed(&mut k, '^' as u32, false).is_empty());
+    }
+
+    #[test]
+    fn a_guest_with_its_own_layout_gets_characters_but_still_shortcuts() {
+        let mut k = Keys {
+            layout: None,
+            ..Keys::default()
+        };
+        let z = k.act(Act::Key {
+            sym: 'z' as u32,
+            down: true,
+        });
+        assert_eq!(
+            z,
+            [FastPathInputEvent::UnicodeKeyboardEvent(
+                KeyboardFlags::empty(),
+                'z' as u16
+            )]
+        );
+        typed(&mut k, 0xffe3, true);
+        assert_eq!(typed(&mut k, 'c' as u32, true), [(0x2e, true)]);
+    }
+
+    #[test]
+    fn a_guest_never_gets_a_whole_home_folder() {
+        let home = std::env::temp_dir().join(format!("corral-share-{}", std::process::id()));
+        std::fs::create_dir_all(home.join("give")).unwrap();
+        std::fs::write(home.join("file"), "").unwrap();
+        let share = |p: &str| shareable(p, Some(&home));
+        let home_text = home.to_str().unwrap();
+        assert!(share("~/give").unwrap().ends_with("give"));
+        for no in ["/", "~/", "~/give/..", home_text, "give", "~/file", "~/missing"] {
+            assert!(share(no).is_err(), "{no}");
         }
-        assert_eq!(us_key('=').unwrap().0.as_u8(), (false, 0x0d));
-        assert_eq!(us_key(']').unwrap().0.as_u8(), (false, 0x1b));
-        assert_eq!(us_key('~').unwrap().0.as_u8(), (false, 0x29));
-        assert_eq!(us_key('/').unwrap().0.as_u8(), (false, 0x35));
+        assert!(share(home.parent().unwrap().to_str().unwrap()).is_err());
+        std::fs::remove_dir_all(&home).unwrap();
+    }
+
+    #[test]
+    fn the_guest_learns_about_the_clipboard_only_from_a_person() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut c = Clip(tx);
+        c.on_request_format_list();
+        assert!(matches!(rx.try_recv(), Ok(Clipped::Start)));
+        // A picture is not text, so nothing comes over.
+        c.on_remote_copy(&[ClipboardFormat::new(ClipboardFormatId::CF_DIB)]);
+        assert!(rx.try_recv().is_err());
+        c.on_format_data_response(FormatDataResponse::new_unicode_string("a\r\nü"));
+        assert!(matches!(rx.try_recv(), Ok(Clipped::Text(t)) if t == "a\nü"));
+        let mut bytes = vnc::clipboard("grüße");
+        bytes.extend(vnc::key(0x61, true));
+        assert_eq!(
+            acts(&bytes),
+            [
+                Act::Clipboard("grüße".into()),
+                Act::Key {
+                    sym: 0x61,
+                    down: true
+                }
+            ]
+        );
+    }
+
+    #[test]
+    fn no_channel_takes_a_message_without_end() {
+        let target = Target {
+            url: String::new(),
+            token: None,
+            guest: String::new(),
+            login: Login {
+                sound: true,
+                folder: FOLDERS.then_some(std::env::temp_dir()),
+                ..Login::default()
+            },
+            trusted: None,
+            size: (800, 600),
+        };
+        let mut client = connector(&target, Clip(std::sync::mpsc::channel().0)).unwrap();
+        assert_eq!(
+            client.static_channels.len(),
+            3 + usize::from(cfg!(feature = "sound"))
+        );
+        // The first part of a longer message: its whole length, a flag and some bytes.
+        let part = |length: usize| [&(length as u32).to_le_bytes()[..], &[1, 0, 0, 0], &[0; 100]].concat();
+        for (_, channel, _) in client.static_channels.iter_mut() {
+            let name = channel.channel_name();
+            assert!(channel.process(&part(MAX_MESSAGE + 1)).is_err(), "{name:?}");
+            assert!(channel.process(&part(MAX_MESSAGE)).is_ok(), "{name:?}");
+        }
     }
 
     #[test]
     fn the_pointer_moves_before_it_presses_and_a_wheel_step_is_one_notch() {
-        let mut k = Keys::default();
+        let mut k = keys("us");
         let down = k.act(Act::Pointer {
             buttons: 1,
             x: 10,
@@ -1026,6 +1521,7 @@ mod tests {
             Login {
                 user: user.into(),
                 password: String::new(),
+                ..Login::default()
             }
             .parts()
         };
@@ -1039,6 +1535,7 @@ mod tests {
         let l = Login {
             user: "ann".into(),
             password: "hunter2".into(),
+            ..Login::default()
         };
         assert!(!format!("{l:?}").contains("hunter2"));
     }
@@ -1056,6 +1553,9 @@ mod tests {
             login: Login {
                 user: var("RDP_USER"),
                 password,
+                sound: var("RDP_SOUND") == "1",
+                folder: Some(PathBuf::from(var("RDP_FOLDER"))).filter(|f| f.is_absolute()),
+                keyboard: std::env::var("RDP_KEYBOARD").unwrap_or("us".into()),
             },
             trusted,
             size: (1000, 700),
@@ -1068,6 +1568,8 @@ mod tests {
                 match e {
                     Event::Open => println!("open"),
                     Event::CanResize => println!("can resize"),
+                    Event::CanPaste => println!("can paste"),
+                    Event::Text(t) => println!("the guest copied {t:?}"),
                     Event::Picture(i, r) => copy(&mut theirs.lock().unwrap(), i, r)?,
                     Event::Ended(e) => drop(tx.send(e)),
                 }
@@ -1089,7 +1591,10 @@ mod tests {
         let (end, _) = go(target(Some(print.clone()), "wrong".into()), 10, Vec::new());
         println!("wrong password: {end:?}");
         let mut keys = Vec::new();
-        crate::input::type_text("echo Hello, World_1", &mut |s, d| keys.extend(vnc::key(s, d)));
+        crate::input::type_text(
+            &std::env::var("RDP_TYPE").unwrap_or("echo Hello, World_1".into()),
+            &mut |s, d| keys.extend(vnc::key(s, d)),
+        );
         keys.extend(vnc::pointer(0, 300, 300));
         if var("RDP_RESIZE") == "1" {
             keys.extend(vnc::Rfb::default().set_size(1200, 640));
@@ -1114,5 +1619,71 @@ mod tests {
             );
             std::fs::write(path, ppm).unwrap();
         }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn a_guest_like_xrdp_can_make_and_delete_files_but_not_leave_the_folder() {
+        use ironrdp::rdpdr::RdpdrBackend;
+        use ironrdp::rdpdr::pdu::efs::*;
+        let top = std::env::temp_dir().join(format!("corral-folder-{}", std::process::id()));
+        let share = top.join("share");
+        std::fs::create_dir_all(&share).unwrap();
+        std::fs::write(top.join("secret"), "x").unwrap();
+        std::os::unix::fs::symlink(&top, share.join("out")).unwrap();
+        let mut f = files::Folder::new(share.to_str().unwrap());
+        let io = |file_id, major_function| DeviceIoRequest {
+            device_id: 1,
+            file_id,
+            completion_id: 0,
+            major_function,
+            minor_function: MinorFunction::from(0),
+        };
+        // The answer has a header of 4 bytes, the device, the request, the
+        // status and then the number of the file.
+        let mut ask = |r| {
+            let answer = f.handle_drive_io_request(r).unwrap().remove(0);
+            let bytes = answer.encode_unframed_pdu().unwrap();
+            let at = |n: usize| u32::from_le_bytes(bytes[n..n + 4].try_into().unwrap());
+            (at(12), at(16))
+        };
+        let open = |path: &str, how| {
+            ServerDriveIoRequest::ServerCreateDriveRequest(DeviceCreateRequest {
+                device_io_request: io(0, MajorFunction::Create),
+                desired_access: DesiredAccess::FILE_READ_ATTRIBUTES,
+                allocation_size: 0,
+                file_attributes: FileAttributes::empty(),
+                shared_access: SharedAccess::empty(),
+                create_disposition: how,
+                create_options: CreateOptions::empty(),
+                path: path.into(),
+            })
+        };
+        let (status, id) = ask(open("/new.txt", CreateDisposition::FILE_CREATE));
+        assert_eq!(status, 0);
+        assert_ne!(id, 0, "xrdp never closes this one");
+        assert!(share.join("new.txt").exists());
+        let set = ServerDriveSetInformationRequest {
+            device_io_request: io(id, MajorFunction::SetInformation),
+            set_buffer: FileInformationClass::Disposition(FileDispositionInformation { delete_pending: 1 }),
+        };
+        assert_eq!(
+            ask(ServerDriveIoRequest::ServerDriveSetInformationRequest(set)).0,
+            0
+        );
+        ask(ServerDriveIoRequest::DeviceCloseRequest(DeviceCloseRequest {
+            device_io_request: io(id, MajorFunction::Close),
+        }));
+        assert!(!share.join("new.txt").exists());
+        for path in [
+            "/../secret",
+            "/out/secret",
+            "\\..\\secret",
+            "/out",
+            "//..//secret",
+        ] {
+            assert_ne!(ask(open(path, CreateDisposition::FILE_OPEN)).0, 0, "{path}");
+        }
+        std::fs::remove_dir_all(&top).unwrap();
     }
 }

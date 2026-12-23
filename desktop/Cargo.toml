@@ -18,8 +18,10 @@ ureq = { version = "3.6", features = ["json", "platform-verifier"] }
 vt100 = "0.18"
 flate2 = "1"
 # Remote Desktop. IronRDP is what the web dashboard uses too.
-ironrdp = { version = "0.19", default-features = false, features = ["core", "pdu", "connector", "session", "graphics", "input", "displaycontrol", "dvc"] }
+ironrdp = { version = "0.19", default-features = false, features = ["core", "pdu", "connector", "session", "graphics", "input", "displaycontrol", "dvc", "svc", "cliprdr", "rdpsnd", "rdpdr"] }
 ironrdp-blocking = "0.14"
+# Plays a guest's sound. On Linux it needs the ALSA headers to build.
+ironrdp-rdpsnd-native = { version = "0.10", default-features = false, optional = true }
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
 sha2 = "0.10"
 x509-cert = { version = "0.2", default-features = false }
@@ -33,3 +35,10 @@ debug = false
 [profile.release]
 strip = true
 lto = "thin"
+
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dependencies]
+ironrdp-rdpdr-native = "0.10"
+
+[features]
+default = ["sound"]
+sound = ["dep:ironrdp-rdpsnd-native"]
