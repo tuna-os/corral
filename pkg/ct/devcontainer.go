@@ -106,6 +106,9 @@ func FindDevContainerJSON(path string) (string, error) {
 func stripJSONComments(src []byte) []byte {
 	var out []byte
 	inString, escaped := false, false
+	// comma is the index in out of a comma followed so far only by
+	// whitespace and comments, or -1: a closing ] or } makes it trailing.
+	comma := -1
 	for i := 0; i < len(src); i++ {
 		c := src[i]
 		if inString {
@@ -122,6 +125,7 @@ func stripJSONComments(src []byte) []byte {
 		switch {
 		case c == '"':
 			inString = true
+			comma = -1
 			out = append(out, c)
 		case c == '/' && i+1 < len(src) && src[i+1] == '/':
 			for i < len(src) && src[i] != '\n' {
@@ -134,17 +138,20 @@ func stripJSONComments(src []byte) []byte {
 				i++
 			}
 			i++ // land on the closing '/'
+		case c == ',':
+			comma = len(out)
+			out = append(out, c)
+		case c == ' ' || c == '\t' || c == '\r' || c == '\n':
+			out = append(out, c)
 		default:
+			if (c == '}' || c == ']') && comma >= 0 {
+				out = append(out[:comma], out[comma+1:]...)
+			}
+			comma = -1
 			out = append(out, c)
 		}
 	}
-	return stripTrailingCommas(out)
-}
-
-var trailingComma = regexp.MustCompile(`,(\s*[}\]])`)
-
-func stripTrailingCommas(src []byte) []byte {
-	return trailingComma.ReplaceAll(src, []byte("$1"))
+	return out
 }
 
 // LoadDevContainerConfig reads and parses a devcontainer.json file (JSONC:
