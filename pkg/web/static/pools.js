@@ -16,6 +16,9 @@
 // is what lets the two coexist: you find out about the UEFI mismatch or the
 // missing 20GiB by dragging, not by losing a VM.
 
+import { ask, confirmAction } from './ui/ask.js';
+import { reportFailures } from './ui/dom.js';
+
 // Injected by app.js so this module does not import the entry point back.
 let ctx = {};
 export function bindPools(helpers) { ctx = helpers; }
@@ -386,20 +389,58 @@ function newPoolButton() {
   b.className = 'btn xs tree-inline';
   b.textContent = '+';
   b.title = 'New pool (use a/b for a nested one)';
-  b.onclick = async (e) => {
-    e.stopPropagation();
-    const path = prompt('Pool path (nest with /, e.g. prod/web):');
-    if (!path) return;
-    try {
-      await ctx.sendJSON('/api/folders', { path });
-    } catch (err) {
-      ctx.toast(err.message);
-      return;
-    }
-    await loadPools();
-    ctx.refresh(true);
-  };
+  b.setAttribute('aria-label', 'New pool');
+  b.onclick = (e) => { e.stopPropagation(); newPool(); };
   return b;
+}
+
+// Ask for a pool path and create it, under `parent` when there is one.
+export async function newPool(parent = '') {
+  const answer = await ask({
+    title: parent ? `New pool in ${parent}` : 'New pool',
+    fields: [{
+      name: 'path', label: 'Name', placeholder: parent ? 'web' : 'prod/web',
+      hint: 'Use / for a pool inside a pool.',
+      check: (v) => (/^\/|\/$|\/\//.test(v) ? 'A name is missing next to a /.' : ''),
+    }],
+    action: 'Create pool',
+  });
+  if (!answer) return;
+  try {
+    await ctx.sendJSON('/api/folders', { path: parent ? `${parent}/${answer.path}` : answer.path });
+  } catch (err) {
+    ctx.toast(err.message);
+    return;
+  }
+  await loadPools();
+  ctx.refresh(true);
+}
+
+const POOL_VERBS = { start: 'Start', stop: 'Stop', restart: 'Restart' };
+
+// Start, stop or restart every instance in a pool: asked once with the count,
+// then every failure named. The buttons on the row and its menu both use it.
+export async function poolPower(folder, action) {
+  const verb = POOL_VERBS[action];
+  const n = (folder.members || []).length;
+  if (!await confirmAction({
+    title: `${verb} all ${n} instance${n === 1 ? '' : 's'} in ${folder.path}?`,
+    items: (folder.members || []).map((m) => m.name || m.id),
+    note: action === 'start' ? '' : 'Anyone who uses them is disconnected.',
+    action: verb,
+    danger: action !== 'start',
+  })) return;
+  let result;
+  try {
+    result = await ctx.sendJSON('/api/folders/action', { path: folder.path, action });
+  } catch (err) {
+    ctx.toast(err.message);
+    return;
+  }
+  const outcomes = result.members || [];
+  ctx.toast(summariseOutcomes(action, outcomes));
+  reportFailures(`${verb}: some instances in ${folder.path} failed`, outcomes.filter((r) => !r.ok && !r.skipped));
+  ctx.refresh(true);
 }
 
 // poolActions is the bulk-action menu: the reason pools exist. Each action fans
@@ -417,19 +458,9 @@ function poolActions(folder) {
     b.className = 'btn xs';
     b.textContent = label;
     b.title = title;
-    b.onclick = async (e) => {
-      e.stopPropagation();
-      if (!confirm(`${title}? (${(folder.members || []).length} instances)`)) return;
-      let result;
-      try {
-        result = await ctx.sendJSON('/api/folders/action', { path: folder.path, action });
-      } catch (err) {
-        ctx.toast(err.message);
-        return;
-      }
-      ctx.toast(summariseOutcomes(action, result.members || []));
-      ctx.refresh(true);
-    };
+    b.setAttribute('aria-label', title);
+    b.disabled = !(folder.members || []).length;
+    b.onclick = (e) => { e.stopPropagation(); poolPower(folder, action); };
     wrap.appendChild(b);
   }
   return wrap;

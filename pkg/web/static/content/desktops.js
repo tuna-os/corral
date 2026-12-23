@@ -14,6 +14,7 @@ import { icon } from '../icons.js';
 import { desktopMenuItems, desktopPoolMenuItems } from '../menus.js';
 import { state } from '../state.js';
 import { treeRow } from '../tree.js';
+import { confirmAction } from '../ui/ask.js';
 import { registerCapability } from '../ui/capabilities.js';
 import { $, esc, toast } from '../ui/dom.js';
 import { attachContextMenu } from '../ui/menu.js';
@@ -79,8 +80,13 @@ function poolRows(pools) {
 function bind(main, list = [], pools = []) {
   main.querySelectorAll('[data-vdi-connect]').forEach((b) => { b.onclick = () => connect(b.dataset.vdiConnect); });
   const startDesktop = (id) => post(vdiDesktopURL(id, 'start'), (d) => toast(d.startError || `Starting ${d.member}`));
-  const releaseDesktop = (id) => {
-    if (!confirm(`Release ${id}? The desktop stops, and an ephemeral desktop loses its changes.`)) return;
+  const releaseDesktop = async (id) => {
+    if (!await confirmAction({
+      title: `Release ${id}?`,
+      note: 'The desktop stops, and an ephemeral desktop loses its changes.',
+      action: 'Release',
+      danger: true,
+    })) return;
     post(vdiDesktopURL(id, 'release'), () => toast(`Releasing ${id}`));
   };
   const claimPool = (id) => post(vdiClaimURL(id), (d) => toast(d.startError || `${d.member} is yours. Select Connect when it runs.`));

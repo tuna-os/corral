@@ -3,6 +3,7 @@
 import { registerScreen } from '../ui/screens.js';
 import { api, sendJSON } from '../api.js';
 import { icon } from '../icons.js';
+import { confirmAction } from '../ui/ask.js';
 import { $, esc, toast } from '../ui/dom.js';
 import { openSection, pluginContributions } from './pluginui.js';
 
@@ -97,7 +98,12 @@ export async function renderExtensions(main) {
   main.querySelectorAll('[data-ext-add]').forEach((b) => {
     b.onclick = async () => {
       const permissions = b.dataset.permissions;
-      if (permissions && !confirm(`Install ${b.dataset.extAdd} and grant its declared permissions?\n\n${permissions}`)) return;
+      if (permissions && !await confirmAction({
+        title: `Install ${b.dataset.extAdd}?`,
+        items: permissions.split(/\n|,\s*/).filter(Boolean),
+        note: 'It asks for the permissions above.',
+        action: 'Install and allow',
+      })) return;
       b.disabled = true; b.textContent = 'Installing…';
       const source = b.dataset.source ? `?source=${encodeURIComponent(b.dataset.source)}` : '';
       try { await sendJSON(`/api/plugins/${b.dataset.extAdd}/install${source}`, { acceptPermissions: !!permissions }); toast('Installed'); }
@@ -107,6 +113,7 @@ export async function renderExtensions(main) {
   });
   main.querySelectorAll('[data-ext-rm]').forEach((b) => {
     b.onclick = async () => {
+      if (!await confirmAction({ title: `Remove ${b.dataset.extRm}?`, note: 'What it adds to Corral goes with it.', action: 'Remove', danger: true })) return;
       try { await api(`/api/plugins/${b.dataset.extRm}`, { method: 'DELETE' }); toast('Removed'); }
       catch (e) { toast(e.message); }
       renderExtensions(main);

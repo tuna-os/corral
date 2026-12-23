@@ -11,6 +11,7 @@ import { refresh } from '../refresh.js';
 import { select } from '../router.js';
 import { icon } from '../icons.js';
 import { state } from '../state.js';
+import { confirmAction } from '../ui/ask.js';
 import { registerCapability } from '../ui/capabilities.js';
 import { esc, toast } from '../ui/dom.js';
 import { attachContextMenu } from '../ui/menu.js';
@@ -49,11 +50,17 @@ async function act(h, action) {
   toast(`${action === 'start' ? 'Powering on' : 'Powering off'} ${h.name}`);
 }
 
-// A power-off takes the guests with it, so it asks first. Returns false when
-// the operator declines.
+// A power-off asks first, and names the guests it takes down. Resolves to
+// false when the operator declines.
 function confirmStop(h) {
-  const on = guestsOn(h);
-  return !on.length || confirm(`Power off ${h.name}? ${on.length} VM(s) on it will stop.`);
+  const on = guestsOn(h).filter((v) => v.running);
+  return confirmAction({
+    title: `Power off ${h.name}?`,
+    items: on.map((v) => v.name),
+    note: on.length ? 'The guests above are on this machine and stop with it.' : 'No running guest is on this machine.',
+    action: 'Power off',
+    danger: true,
+  });
 }
 
 // ── The screen ───────────────────────────────────────────────────
@@ -77,7 +84,7 @@ function renderHostPower(main, key) {
   main.querySelectorAll('[data-hp]').forEach((b) => {
     b.onclick = async () => {
       const action = b.dataset.hp;
-      if (action === 'stop' && !confirmStop(h)) return;
+      if (action === 'stop' && !await confirmStop(h)) return;
       b.disabled = true;
       try { await act(h, action); } catch (e) { toast(e.message); }
       refresh(true);
@@ -111,7 +118,7 @@ function powerWidget(node) {
         b.onclick = async () => {
           const h = shown.find((x) => hostPowerKey(x) === b.dataset.hpkey);
           const action = b.dataset.hp;
-          if (action === 'stop' && !confirmStop(h)) return;
+          if (action === 'stop' && !await confirmStop(h)) return;
           b.disabled = true;
           try { await act(h, action); } catch (e) { toast(e.message); }
           refresh(true);
@@ -147,7 +154,7 @@ function actionItems(h) {
       danger: true,
       disabled: h.state === 'stopped',
       action: async () => {
-        if (!confirmStop(h)) return;
+        if (!await confirmStop(h)) return;
         try { await act(h, 'stop'); } catch (e) { toast(e.message); }
         refresh(true);
       },
@@ -191,7 +198,9 @@ registerCapability({
         lvl: 0,
         icon: icon('server'),
         label: h.name,
-        sub: h.state,
+        // A provider often names the machine after its node, and the node has a
+        // row of its own further down.
+        sub: `machine · ${h.state}`,
         dot: hostPowerDot(h.state),
         key: `hp:${hostPowerKey(h)}`,
         sig: [h, selected],

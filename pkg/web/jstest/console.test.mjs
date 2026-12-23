@@ -5,8 +5,9 @@
 import assert from 'node:assert/strict';
 import { beforeEach, describe, test } from 'node:test';
 
+import './dom-stub.mjs';
 import { openRDP } from '../static/console/rdp.js';
-import { openTTY } from '../static/console/tty.js';
+import { openTTY, pastedLines } from '../static/console/tty.js';
 import { chordFor, keysymFor } from '../static/console/vnc.js';
 
 globalThis.location = { protocol: 'http:', host: 'corral.test' };
@@ -42,21 +43,24 @@ describe('chordFor', () => {
 describe('openTTY', () => {
   let sockets;
   let terms;
-  let listeners;
+  let watched;
+  let screen;
   beforeEach(() => {
     sockets = [];
     terms = [];
-    listeners = new Map();
-    globalThis.window = {
-      addEventListener: (ev, fn) => listeners.set(fn, ev),
-      removeEventListener: (ev, fn) => listeners.delete(fn),
+    watched = new Set();
+    globalThis.ResizeObserver = class {
+      observe(el) { watched.add(el); }
+      disconnect() { watched.clear(); }
     };
+    screen = { listeners: new Map(), addEventListener(ev, fn) { this.listeners.set(ev, fn); }, removeEventListener(ev) { this.listeners.delete(ev); } };
     globalThis.Terminal = class {
       constructor() { this.written = []; terms.push(this); }
       loadAddon() {}
       open(el) { this.el = el; }
       write(s) { this.written.push(s); }
       onData(fn) { this.dataFn = fn; }
+      attachCustomKeyEventHandler(fn) { this.keyFn = fn; }
       focus() {}
       dispose() { this.disposed = true; }
     };
@@ -70,7 +74,7 @@ describe('openTTY', () => {
   });
 
   test('connects the VM serial socket and types into it', () => {
-    openTTY({}, { namespace: 'ns', name: 'vm1', context: 'lab' });
+    openTTY(screen, { namespace: 'ns', name: 'vm1', context: 'lab' });
     assert.equal(sockets[0].url, 'ws://corral.test/api/tty/ns/vm1?context=lab');
     assert.equal(sockets[0].binaryType, 'arraybuffer');
     terms[0].dataFn('ls\r');
@@ -78,18 +82,36 @@ describe('openTTY', () => {
   });
 
   test('says when the server hangs up', () => {
-    openTTY({}, { namespace: 'ns', name: 'vm1' });
+    let told = 0;
+    openTTY(screen, { namespace: 'ns', name: 'vm1' }, { onClose: () => { told++; } });
     sockets[0].onclose();
     assert.match(terms[0].written.join(''), /\[disconnected\]/);
+    assert.equal(told, 1);
+  });
+
+  test('leaves Ctrl+C to the guest, and takes copy and paste with Shift', () => {
+    openTTY(screen, { namespace: 'ns', name: 'vm1' });
+    const key = (code, mods) => terms[0].keyFn({ type: 'keydown', code, preventDefault() {}, ...mods });
+    terms[0].hasSelection = () => false;
+    assert.equal(key('KeyC', { ctrlKey: true }), true);
+    assert.equal(key('KeyC', { ctrlKey: true, shiftKey: true }), false);
+    assert.equal(key('KeyV', { ctrlKey: true, shiftKey: true }), false);
+  });
+
+  test('a paste of one line is not a paste of several', () => {
+    assert.equal(pastedLines('ls -l\n'), 0);
+    assert.equal(pastedLines('a\r\nb\r\n'), 2);
+    assert.equal(pastedLines('a\nb\nc'), 3);
   });
 
   test('close releases the socket, the terminal and the resize listener', () => {
-    const s = openTTY({}, { namespace: 'ns', name: 'vm1' });
-    assert.equal(listeners.size, 1);
+    const s = openTTY(screen, { namespace: 'ns', name: 'vm1' });
+    assert.equal(watched.size, 1);
     s.close();
     assert.equal(sockets[0].closed, true);
     assert.equal(terms[0].disposed, true);
-    assert.equal(listeners.size, 0);
+    assert.equal(watched.size, 0);
+    assert.equal(screen.listeners.size, 0);
     // The socket's own close event arrives after: nothing is written to a
     // terminal that is gone.
     sockets[0].onclose();

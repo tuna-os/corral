@@ -125,6 +125,14 @@ await page.click('[data-tab="summary"]');
 // the script also works against an already-toggled long-running server.
 const wasRunning = (await page.textContent('.page-head')).includes('Running');
 await page.click(`button[data-act="${wasRunning ? 'stop' : 'start'}"]`);
+if (wasRunning) {
+  // Stopping asks once and names the guest, with Cancel focused, so that a
+  // stray Enter leaves it running.
+  await page.waitForSelector('dialog.ask-dialog[open]');
+  check((await page.textContent('.ask-dialog h2')) === 'Stop web-prod?', 'stop asks first and names the VM');
+  check(await page.evaluate(() => document.activeElement.classList.contains('ask-cancel')), 'the stop question opens with Cancel focused');
+  await page.click('.ask-dialog .ask-go');
+}
 await page.waitForTimeout(5500);
 check(
   (await page.textContent('.page-head')).includes(wasRunning ? 'Stopped' : 'Running'),
@@ -165,6 +173,7 @@ const canStop = (await stopItem.count()) > 0 && await stopItem.first().isEnabled
 
 if (canStop) {
   await stopItem.first().click();
+  await page.click('dialog.ask-dialog[open] .ask-go');
   await page.waitForTimeout(5500);
   const statusCell = await page.locator('tr[data-key*="web-prod"]').first().innerText(); // column order is user-configurable
   check(statusCell.includes('Stopped'), 'context-menu: Stop action flips VM state');
@@ -521,8 +530,10 @@ check(await page.locator('#tree [data-vm-key].multi-selected').count() === 3, `b
 await page.locator('#tree .tree-item', { hasText: 'Datacenter' }).first().click();
 await page.waitForSelector('#content .vm-check', { timeout: 10000 }).catch(() => {});
 check(await page.locator('#content .vm-check:checked').count() === 3, 'bulk-select: tree selection is shared with the grid');
-page.once('dialog', (dialog) => dialog.accept());
 await page.locator('#content .bulkbar [data-bulk="stop"]').click();
+await page.waitForSelector('dialog.ask-dialog[open]');
+check(await page.locator('.ask-dialog .confirm-items li').count() === 3, 'bulk-select: the question lists the three guests');
+await page.click('.ask-dialog .ask-go');
 await page.waitForFunction(async (names) => {
   const fleet = await (await fetch('/api/vms')).json();
   return names.every((name) => fleet.find((vm) => vm.name === name)?.status?.includes('Stopped'));
@@ -1953,12 +1964,6 @@ check(
 {
   await page.goto(BASE);
   await page.waitForSelector('#content .vm-check', { timeout: 30000 });
-  // Powering a machine off asks about the guests on it. Answer, or the click
-  // hangs on a dialog nobody closes. Removed at the end of this block: left
-  // registered it answers every later dialog on this page, and a prompt that
-  // needs a typed value would come back empty.
-  const answerDialogs = (d) => d.accept();
-  page.on('dialog', answerDialogs);
   await page.waitForTimeout(1200);
 
   const HP = '#content .hp-action';
@@ -2018,6 +2023,8 @@ check(
   await page.waitForSelector('#content .vm-check', { timeout: 30000 });
   await page.waitForTimeout(1200);
   await page.click(`${HP}[data-hp="stop"][data-hpkey*="i-0demo3"]`);
+  // Powering a machine off asks, and says which guests go with it.
+  await page.click('dialog.ask-dialog[open] .ask-go');
   check(await waitFor('corral-3', 'stopped'), 'host-power: powering it off returns the demo to its starting state');
 
   // The registry's other two hooks. A node's context menu gains the actions of
@@ -2047,7 +2054,6 @@ check(
   await page.waitForTimeout(400);
 
   await page.screenshot({ path: `${SHOTS}/host-power.png` });
-  page.off('dialog', answerDialogs);
 }
 
 // ── dock-keys ──────────────────────────────────────────────
@@ -2456,6 +2462,129 @@ check(
   await page.waitForTimeout(400);
 }
 
+// ── gestures ──────────────────────────────────────────
+// The rules of docs/client-gestures.md that a browser can check. Each check
+// names its rule. Its own page, and it leaves the fleet as it found it.
+{
+  const p = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  const errs = [];
+  p.on('pageerror', (e) => errs.push(e.message));
+  // Nothing here may use a browser box: Playwright would dismiss it silently.
+  p.on('dialog', (d) => { errs.push(`browser dialog: ${d.message()}`); d.dismiss(); });
+  const posts = [];
+  p.on('request', (r) => { if (r.method() !== 'GET') posts.push(new URL(r.url()).pathname); });
+  const treeRow = (name) => p.locator(`#tree [data-guest="${name}"]`);
+  const gridRow = (name) => p.locator(`#content tr[data-key$="/${name}"]`);
+  const home = async () => { await p.goto(BASE); await p.waitForSelector('#content .vm-check', { timeout: 30000 }); };
+  const live = '#vnc-screen[data-connected="true"]';
+  await home();
+
+  await treeRow('web-prod').locator('.tree-label').dblclick();
+  await p.waitForSelector(live, { timeout: 15000 }).catch(() => {});
+  check(await p.locator(live).count() === 1, 'gestures: F2 a double-click in the tree opens the console');
+  check(await p.evaluate(() => !!document.activeElement.closest('#vnc-screen')), 'gestures: an opened console has the keyboard');
+  const fits = await p.evaluate(() => {
+    const main = document.querySelector('#content');
+    return main.scrollHeight <= main.clientHeight + 1;
+  });
+  check(fits, 'gestures: the console fits the page without scrolling');
+
+  // R1 and R3: the way out, and the chord Windows never lets through.
+  await p.keyboard.down('ControlLeft'); await p.keyboard.down('AltLeft');
+  await p.keyboard.up('AltLeft'); await p.keyboard.up('ControlLeft');
+  await p.waitForTimeout(150);
+  check(!(await p.evaluate(() => !!document.activeElement.closest('#vnc-screen'))), 'gestures: R1 left Ctrl+Alt lets go of the keyboard');
+  await p.click('#vnc-screen');
+  await p.keyboard.down('ControlLeft'); await p.keyboard.down('AltLeft');
+  await p.keyboard.press('Enter');
+  await p.keyboard.up('AltLeft'); await p.keyboard.up('ControlLeft');
+  await p.waitForTimeout(400);
+  check(await p.evaluate(() => document.fullscreenElement?.id) === 'vnc-stage', 'gestures: R2 Ctrl+Alt+Enter is full screen');
+  check(await p.evaluate(() => document.querySelector('#vnc-screen').getBoundingClientRect().height === window.innerHeight), 'gestures: full screen fills the screen');
+  check(await p.locator('.console-hint').isVisible(), 'gestures: S2 full screen says how to leave');
+  // A change in the fleet redraws the page. It must not end full screen or
+  // take the keyboard from the guest.
+  await fetch(`${BASE}api/vms/corral-vms/scratch/tags`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tag: 'smoke', on: true }) });
+  await p.waitForTimeout(6500);
+  check(await p.evaluate(() => document.fullscreenElement?.id === 'vnc-stage' && !!document.activeElement.closest('#vnc-screen')),
+    'gestures: a poll that redraws the page leaves full screen and focus alone');
+  await fetch(`${BASE}api/vms/corral-vms/scratch/tags`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ tag: 'smoke', on: false }) });
+  await p.evaluate(() => document.exitFullscreen());
+  await p.waitForTimeout(300);
+
+  // F3: a stopped guest is not started by opening it.
+  posts.length = 0;
+  await home();
+  await gridRow('dev-fedora').locator('td').nth(1).scrollIntoViewIfNeeded();
+  await gridRow('dev-fedora').locator('td').nth(1).dblclick();
+  await p.waitForSelector('#console-start', { timeout: 8000 }).catch(() => {});
+  check(await p.locator('#console-start').count() === 1 && posts.length === 0,
+    'gestures: F2, F3 a double-click in the list on a stopped guest offers Start and does not press it');
+
+  await p.click('#console-start');
+  await p.waitForSelector(live, { timeout: 15000 }).catch(() => {});
+  check(await p.locator(live).count() === 1, 'gestures: Start on the console page connects the console when the guest runs');
+  await fetch(`${BASE}api/vms/corral-vms/dev-fedora/stop`, { method: 'POST' });
+
+  // Tabs answer to the keyboard.
+  await p.focus('#content .tab.active');
+  await p.keyboard.press('ArrowLeft');
+  check(await p.evaluate(() => document.activeElement.dataset.tab) === 'summary', 'gestures: the arrow keys move between the tabs');
+
+  // F5, F6, F9: selection in the list, and its menu.
+  await home();
+  const rows = p.locator('#content tr[data-key]');
+  await rows.nth(0).scrollIntoViewIfNeeded();
+  await rows.nth(0).locator('td').nth(2).click({ modifiers: ['Control'] });
+  await rows.nth(2).locator('td').nth(2).click({ modifiers: ['Shift'] });
+  check(await p.locator('#content .vm-check:checked').count() === 3, 'gestures: F6 Ctrl and Shift select rows in the list');
+  await rows.nth(1).locator('td').nth(2).click({ button: 'right' });
+  check((await p.textContent('.context-menu .menu-heading')) === '3 VMs selected', 'gestures: F5 the menu inside a selection acts on all of it');
+  await p.screenshot({ path: `${SHOTS}/gestures-selection.png` });
+  await p.keyboard.press('Escape');
+  await rows.nth(1).focus();
+  await p.keyboard.press('Space');
+  check(await p.locator('#content .vm-check:checked').count() === 2, 'gestures: F9 Space toggles the focused row');
+  await p.click('#content [data-clear-selection]');
+  check(await p.locator('#content .vm-check:checked').count() === 0, 'gestures: Clear empties the selection');
+
+  // F11 and P6: a key asks as the button does.
+  posts.length = 0;
+  await treeRow('web-prod').focus();
+  await p.keyboard.press('Delete');
+  check(await p.locator('dialog.confirm-destroy[open]').count() === 1, 'gestures: F11 Delete opens the typed confirmation');
+  await p.keyboard.press('Escape');
+  await treeRow('web-prod').locator('.tree-label').click();
+  await p.keyboard.press('s');
+  check(await p.locator('dialog.ask-dialog[open]').count() === 1, 'gestures: P6 the s key asks before a stop');
+  await p.keyboard.press('Enter');
+  await p.waitForTimeout(300);
+  check(await p.locator('dialog[open]').count() === 0 && posts.length === 0, 'gestures: P4 Enter on that question changes nothing');
+
+  // A2: the switch for single keys.
+  await p.evaluate(() => localStorage.setItem('corral.singleKeys', 'off'));
+  await p.keyboard.press('s');
+  await p.waitForTimeout(200);
+  check(await p.locator('dialog[open]').count() === 0, 'gestures: A2 single keys can be switched off');
+  await p.evaluate(() => localStorage.removeItem('corral.singleKeys'));
+
+  // The filter leads to the guest.
+  await p.fill('#tree-filter', 'db-pr');
+  await p.keyboard.press('Enter');
+  await p.waitForTimeout(400);
+  check((await p.textContent('#content h1')).includes('db-prod'), 'gestures: Enter in the filter opens the first match');
+
+  // The RDP sign-in is one form, and its password is not readable.
+  await p.click('#content [data-tab="rdp"]');
+  await p.waitForSelector('dialog.ask-dialog[open]', { timeout: 5000 }).catch(() => {});
+  check(await p.getAttribute('.ask-dialog [name="password"]', 'type').catch(() => '') === 'password', 'gestures: the RDP password is hidden while it is typed');
+  await p.keyboard.press('Escape');
+  check(await p.locator('#rdp-retry').count() === 1, 'gestures: a cancelled sign-in can be opened again');
+
+  check(errs.length === 0, `gestures: no errors and no browser dialogs (${errs.join('; ').slice(0, 160)})`);
+  await p.close();
+}
+
 // ── bulk-failures ──────────────────────────────────────
 // A bulk action used to report a tally: "Stop: 8 ok, 2 failed", in a toast
 // that was gone before the operator could ask which two. A lock, a missing
@@ -2487,15 +2616,11 @@ check(
     body: JSON.stringify({ error: 'guest is locked by a backup job' }),
   }));
 
-  // The non-destructive actions still use the plain confirm, and the handler
-  // has to be in place before the click: with no handler Playwright dismisses
-  // the box, the action never runs, and nothing fails to report.
-  fresh.on('dialog', (d) => d.accept());
-
   const boxes = fresh.locator('#content .vm-check');
   await boxes.nth(0).check();
   await boxes.nth(1).check();
   await fresh.click('#content [data-bulk="start"]');
+  await fresh.click('dialog.ask-dialog[open] .ask-go');
   await fresh.waitForSelector('dialog.failure-report[open]', { timeout: 15000 });
   check(true, 'bulk-failures: a failed bulk action opens a report');
   check(
@@ -2574,8 +2699,7 @@ check(
 // Manage Dashboard. The arrangement and the density belong to the dashboard,
 // not to the scope, which is the part worth holding in place.
 {
-  // Its own page: this block answers prompts with a typed value, and a
-  // handler another block left on the shared page would accept them first.
+  // Its own page, so that the dashboards it makes stay out of the shared one.
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   page.on('pageerror', (e) => pageErrors.push(e.message));
   await page.goto(BASE);
@@ -2593,9 +2717,10 @@ check(
     'named-dashboards: the only dashboard will not delete',
   );
 
-  // Create one. prompt() is how the rest of this UI asks for a name.
-  page.once('dialog', (d) => d.accept('Capacity'));
+  // Create one.
   await page.click('#dc-dash .dash-new');
+  await page.fill('dialog.ask-dialog[open] [name="name"]', 'Capacity');
+  await page.keyboard.press('Enter');
   await page.waitForTimeout(1200);
   check(
     (await page.locator('#dc-dash .dash-select option').allTextContents()).includes('Capacity'),
@@ -2651,8 +2776,8 @@ check(
   // Clean up: delete the one this check made, so the next run starts level.
   await page.selectOption('#dc-dash .dash-select', { label: 'Capacity' });
   await page.waitForTimeout(900);
-  page.once('dialog', (d) => d.accept());
   await page.click('#dc-dash .dash-delete');
+  await page.click('dialog.ask-dialog[open] .ask-go');
   await page.waitForTimeout(1200);
   check(
     (await page.locator('#dc-dash .dash-select option').allTextContents()).includes('Capacity') === false,

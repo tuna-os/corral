@@ -1,0 +1,70 @@
+// The chords a console keeps from the guest. The list is short on purpose,
+// because a guest cannot receive a chord that is on it. The Send keys menu
+// offers each one. Rules R1 to R7 of docs/client-gestures.md.
+//
+//   left Ctrl + left Alt, pressed and released alone   let go of the keyboard
+//   Ctrl+Alt+Enter (Control+Command+F on a Mac)        full screen
+//   Ctrl+Alt+End                                       send Ctrl+Alt+Del
+//
+// Unit tests: pkg/web/jstest/chords.test.mjs.
+
+const RELEASE = ['ControlLeft', 'AltLeft'];
+
+/**
+ * A state machine over key events. down(event) and up(event) return 'release',
+ * 'fullscreen', 'cad' or null. AltGr is right Alt, which Windows reports with a
+ * left Ctrl, so it must not count as the release chord.
+ */
+export function chordWatcher({ mac = false } = {}) {
+  const held = new Set();
+  let armed = false; // both release keys were down together
+  let spoiled = false; // another key or button was used, so it is a guest chord
+  const reset = () => { held.clear(); armed = false; spoiled = false; };
+  return {
+    reset,
+    spoil() { spoiled = true; },
+    down(e) {
+      if (e.repeat) return null;
+      if (!held.size) { armed = false; spoiled = false; }
+      held.add(e.code);
+      if (!RELEASE.includes(e.code)) spoiled = true;
+      else armed ||= RELEASE.every((code) => held.has(code));
+      const altGr = held.has('AltRight') && !held.has('AltLeft');
+      if (e.ctrlKey && e.altKey && !altGr && !e.shiftKey && !e.metaKey) {
+        if (e.code === 'Enter' || e.code === 'NumpadEnter') return 'fullscreen';
+        if (e.code === 'End') return 'cad';
+      }
+      if (mac && e.ctrlKey && e.metaKey && e.code === 'KeyF') return 'fullscreen';
+      return null;
+    },
+    up(e) {
+      held.delete(e.code);
+      // macOS sends no keyup for a key that was let go while Command was down.
+      if (e.code.startsWith('Meta')) held.clear();
+      if (held.size) return null;
+      const release = armed && !spoiled;
+      reset();
+      return release ? 'release' : null;
+    },
+  };
+}
+
+/** Watch the keys of `el` and call the matching handler. */
+export function bindChords(el, handlers, { mac = false } = {}) {
+  const watch = chordWatcher({ mac });
+  // Capture phase: the console's own listener stops the event, and a reserved
+  // chord must not reach it.
+  el.addEventListener('keydown', (e) => {
+    const chord = watch.down(e);
+    if (!chord) return;
+    e.preventDefault();
+    e.stopPropagation();
+    handlers[chord]?.();
+  }, true);
+  el.addEventListener('keyup', (e) => {
+    // After this event, so the console still sends the key's release.
+    if (watch.up(e) === 'release') setTimeout(() => handlers.release?.());
+  }, true);
+  el.addEventListener('pointerdown', () => watch.spoil(), true);
+  el.addEventListener('focusout', (e) => { if (!el.contains(e.relatedTarget)) watch.reset(); });
+}

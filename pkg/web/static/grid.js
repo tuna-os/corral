@@ -213,12 +213,30 @@ export function mountGrid(host, options) {
     const all = views(); all[name] = JSON.parse(JSON.stringify(state)); saveViews(all); input.value = ''; renderViews();
   };
 
+  // Where a Shift range starts: the last row that was clicked or toggled.
+  let anchor = null;
+  function extendSelection(key, range) {
+    const keys = filteredRows().map(rowKey);
+    const from = keys.indexOf(anchor);
+    if (range && from >= 0) {
+      const to = keys.indexOf(key);
+      selected.clear();
+      keys.slice(Math.min(from, to), Math.max(from, to) + 1).forEach((k) => selected.add(k));
+    } else {
+      if (!selected.delete(key)) selected.add(key);
+      anchor = key;
+    }
+    onSelectionChange?.(selected);
+    syncSelection();
+  }
+
   // Update checkbox state in place: re-rendering would replace the element
   // the user just toggled and lose its focus.
   function syncSelection() {
     body.querySelectorAll('tr[data-key]').forEach((tr) => {
       const box = tr.querySelector('td.check input');
       if (box) box.checked = selected.has(tr.dataset.key);
+      tr.classList.toggle('row-selected', selected.has(tr.dataset.key));
     });
     const all = head.querySelector('th.check input');
     if (!all) return;
@@ -288,16 +306,35 @@ export function mountGrid(host, options) {
     if (virtual && viewportStart) { const spacer = document.createElement('tr'); spacer.className = 'grid-spacer'; spacer.style.height = `${viewportStart * rowHeight}px`; desired.push(keyed(spacer, 'spacer:top', spacer.style.height)); }
     shown.forEach((row) => {
       const tr = document.createElement('tr'); tr.dataset.key = rowKey(row); tr.tabIndex = 0;
-      tr.onclick = (event) => { if (!event.target.closest('.check')) onRowClick?.(row); };
+      tr.classList.toggle('row-selected', selected.has(rowKey(row)));
+      // Ctrl or Cmd adds a row to the selection and Shift a range, as in any
+      // list; the text a Shift-click would select is not wanted.
+      tr.onmousedown = (event) => { if (event.shiftKey) event.preventDefault(); };
+      tr.onclick = (event) => {
+        if (event.target.closest('.check')) { anchor = rowKey(row); return; }
+        if (event.shiftKey || event.ctrlKey || event.metaKey) { extendSelection(rowKey(row), event.shiftKey); return; }
+        anchor = rowKey(row);
+        onRowClick?.(row);
+      };
       tr.onkeydown = (event) => {
         // Only the row's own keys. A control inside the row owns its keys:
         // Space toggles the select checkbox and Enter presses a row action, and
         // the row must not preventDefault either of those out from under it.
         if (event.target !== tr) return;
-        if (event.key === 'Enter' || event.key === ' ') {
-          // Space would otherwise scroll the pane out from under the row.
+        if (event.key === 'Enter') {
           event.preventDefault();
           onRowClick?.(row);
+          return;
+        }
+        if (event.key === ' ') {
+          // Space would otherwise scroll the pane out from under the row.
+          event.preventDefault();
+          extendSelection(rowKey(row), event.shiftKey);
+          return;
+        }
+        if (event.key === 'Delete' && options.onRowDelete) {
+          event.preventDefault();
+          options.onRowDelete(row);
           return;
         }
         moveRowFocus(event, tr);
@@ -309,6 +346,9 @@ export function mountGrid(host, options) {
     });
     if (virtual && viewportStart + shown.length < result.length) { const spacer = document.createElement('tr'); spacer.className = 'grid-spacer'; spacer.style.height = `${(result.length - viewportStart - shown.length) * rowHeight}px`; desired.push(keyed(spacer, 'spacer:bottom', spacer.style.height)); }
     reconcile(body, desired);
+    // A row that was reused can still carry the tick it had: syncSelection()
+    // changes it in place, which the signature of the row does not know.
+    syncSelection();
     table.setAttribute('aria-rowcount', String(result.length));
     renderColumnMenu(); renderViews();
   }

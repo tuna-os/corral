@@ -14,6 +14,7 @@ import { $, esc, toast } from '../ui/dom.js';
 import { dataVolumeMenuItems } from '../menus.js';
 import { attachContextMenu } from '../ui/menu.js';
 import { bindTemplateTable, bindVMTable, templateTable, vmTable } from './vm-table.js';
+import { ask, sizeProblem } from '../ui/ask.js';
 import { confirmDestroy } from '../ui/confirm.js';
 import { pollWhileVisible } from '../ui/visibility.js';
 
@@ -194,12 +195,14 @@ export function renderDatacenter(main) {
       ${allTags.map((t) => `<button class="chip filter ${tagFilter === t ? 'active' : ''}" data-tagfilter="${esc(t)}">${esc(t)}</button>`).join('')}
     </div>` : ''}
     ${vmTable(shown)}
+    <div id="dc-library">
     <h2 class="section">${icon('disk')} Image library
       <button class="btn" id="dc-import">${icon('download')} Import image</button>
       <button class="btn" id="dc-upload">${icon('download')} Upload ISO</button>
       <input type="file" id="dc-upload-file" accept=".iso,.img,.qcow2,.raw" hidden>
     </h2>
     <div id="dc-images"><p class="muted">loading…</p></div>
+    </div>
     <h2 class="section">${icon('template')} Templates</h2>
     ${templateTable(state.vms.filter((v) => v.isTemplate))}`;
   bindVMTable(rest, shown);
@@ -214,7 +217,27 @@ export function renderDatacenter(main) {
     e.target.value = ''; // allow re-selecting the same file next time
     if (file) uploadImage(file);
   };
+  bindImageDrop(rest.querySelector('#dc-library'));
   loadImages();
+}
+
+// A disk image dropped on the library opens the upload dialog with that file.
+function bindImageDrop(zone) {
+  const isFile = (e) => e.dataTransfer?.types.includes('Files') && !document.body.classList.contains('read-only');
+  zone.addEventListener('dragover', (e) => {
+    if (!isFile(e)) return;
+    e.preventDefault();
+    zone.classList.add('drop-file');
+  });
+  zone.addEventListener('dragleave', (e) => { if (!zone.contains(e.relatedTarget)) zone.classList.remove('drop-file'); });
+  zone.addEventListener('drop', (e) => {
+    if (!isFile(e)) return;
+    e.preventDefault();
+    zone.classList.remove('drop-file');
+    const file = e.dataTransfer.files[0];
+    if (!/\.(iso|img|qcow2|raw)$/i.test(file?.name || '')) { toast('Drop an .iso, .img, .qcow2 or .raw file.'); return; }
+    uploadImage(file);
+  });
 }
 
 async function loadImages() {
@@ -223,7 +246,7 @@ async function loadImages() {
   let dvs;
   try { dvs = await api('/api/datavolumes'); }
   catch (e) { el.innerHTML = `<p class="muted">${esc(e.message)}</p>`; return; }
-  if (!dvs.length) { el.innerHTML = `<p class="muted">No imported images. Use “Import image” for an ISO/qcow2 URL.</p>`; return; }
+  if (!dvs.length) { el.innerHTML = `<p class="muted">No imported images. Import one from a URL, or drop an ISO or qcow2 file here.</p>`; return; }
   el.innerHTML = `<table><thead><tr>
       <th>Name</th><th>Namespace</th><th>Size</th><th>Status</th><th>Source</th><th></th>
     </tr></thead><tbody>
@@ -262,13 +285,26 @@ async function loadImages() {
   });
 }
 
+const imageName = (s) => s.replace(/[^a-z0-9-]/gi, '-').toLowerCase().slice(0, 40).replace(/^-+|-+$/g, '');
+
 async function importImage() {
-  const url = prompt('Image URL (ISO / qcow2 / raw, http[s]):', '');
-  if (!url) return;
-  const guess = (url.split('/').pop() || 'image').replace(/[^a-z0-9-]/gi, '-').toLowerCase().slice(0, 40);
-  const name = prompt('Name for this image:', guess);
-  if (!name) return;
-  const size = prompt('Disk size for the import (e.g. 10Gi):', '10Gi') || '10Gi';
+  const answer = await ask({
+    title: 'Import an image',
+    note: 'The cluster downloads it into a new disk.',
+    fields: [
+      {
+        name: 'url', label: 'URL', type: 'url', placeholder: 'https://example.com/installer.iso',
+        hint: 'An ISO, qcow2 or raw image.',
+        check: (v) => (/^https?:\/\/\S+$/i.test(v) ? '' : 'The URL must start with http:// or https://.'),
+      },
+      { name: 'name', label: 'Name', optional: true, hint: 'Leave empty to use the file name.' },
+      { name: 'size', label: 'Disk size', value: '10Gi', check: sizeProblem },
+    ],
+    action: 'Import',
+  });
+  if (!answer) return;
+  const { url, size } = answer;
+  const name = answer.name || imageName(url.split(/[?#]/)[0].split('/').pop()) || 'image';
   try {
     await sendJSON('/api/datavolumes', { name, namespace: '', url, size });
     toast('Import started');
@@ -280,11 +316,18 @@ async function importImage() {
 // proxy (server-side: pkg/kubevirt.UploadDataVolume, which shells out to
 // `virtctl image-upload` rather than reimplementing CDI's upload protocol).
 async function uploadImage(file) {
-  const guess = file.name.replace(/\.[^.]+$/, '').replace(/[^a-z0-9-]/gi, '-').toLowerCase().slice(0, 40) || 'image';
-  const name = prompt('Name for this image:', guess);
-  if (!name) return;
-  const sizeGuess = Math.ceil(file.size / (1024 ** 3)) + 1; // pad a bit over the raw file size
-  const size = prompt('DataVolume size (e.g. 10Gi) — must fit the uploaded file:', `${sizeGuess}Gi`) || `${sizeGuess}Gi`;
+  // A little more than the raw file, so that it fits.
+  const sizeGuess = Math.ceil(file.size / (1024 ** 3)) + 1;
+  const answer = await ask({
+    title: `Upload ${file.name}`,
+    fields: [
+      { name: 'name', label: 'Name', value: imageName(file.name.replace(/\.[^.]+$/, '')) || 'image' },
+      { name: 'size', label: 'Disk size', value: `${sizeGuess}Gi`, hint: 'The file must fit in it.', check: sizeProblem },
+    ],
+    action: 'Upload',
+  });
+  if (!answer) return;
+  const { name, size } = answer;
 
   const qs = new URLSearchParams({ name, namespace: '', size });
   let res;

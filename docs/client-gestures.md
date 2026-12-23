@@ -229,29 +229,31 @@ mode for each device rest on general knowledge. No source above states them.
 
 ### Web dashboard
 
-Read from the code on 2026-12-23. Nobody has tested it on
-devices for this page. Rules not listed here are not checked yet.
+`scripts/ui-smoke.mjs` checks the rules marked with a star in a desktop
+browser. The rest was read from the code. Nobody has tested the touch rules on
+a device for this page. Rules not listed here are not checked yet.
 
 | Rule | Web dashboard |
 |------|---------------|
-| F1, F4, F7, F10, F12 | Present. F7 has no Select item. |
-| F2 | **Missing.** A double-click does nothing extra. |
-| F5 | **Missing.** The menu acts on one guest. |
-| F6 | Present in the tree. **Missing** in the inventory list, where only checkboxes select. |
-| F9 | Partly. `Space` opens the guest, and does not select it. |
+| F1, F2\*, F3\*, F4\*, F5\*, F6\*, F9\*, F10, F11\*, F12\* | Present. |
+| F7 | Present, with a Select item in the menu. |
+| F8 | **Missing.** The console has a Pop out button. |
 | D1, D2, D3, D6, D7 | Present. |
-| D5 | **Missing.** Upload is a button on the Datacenter page. |
-| P2, P6 | **Missing for guests.** The Stop button, the menu and the `s` key stop a guest at once. Host power-off asks only when guests run on that host. |
-| P3 | Present. |
-| R1, R3 | **Missing.** The way out is the mouse. |
-| R7 | Present, without the reserved chords. |
+| D4 | **Missing.** A drag moves one guest. |
+| D5 | Present. A file dropped on the image library opens the upload dialog. |
+| P1, P2\*, P3\*, P4\*, P5\*, P6\* | Present. |
+| C4, C7, A1 | Present. The bar above the console says who has the keyboard and how to let go. |
+| R1\*, R2\*, R3 to R7 | Present. |
+| R8 | **Missing.** |
 | Z3 | **Differs.** A pinch goes to the guest as `Ctrl`+wheel. |
-| S1 | **Missing.** `Esc` leaves full screen. |
-| K1 | Present. |
-| A2 | **Missing.** |
+| S1 | Present in browsers with Keyboard Lock. In others `Esc` leaves full screen, and the hint says so. |
+| S2\*, S3 | Present. |
+| K1, K2, K3 | Present. |
+| X2, X3, X6, X7 | Present. |
+| A2\* | Present, in Settings. |
 | T4, T7 to T11 | **Missing.** There is no trackpad mode and no key bar. |
 
-The gap with the most risk is P6: one letter stops the selected guest.
+Touch has the largest gap.
 
 ### Rune client
 
@@ -268,4 +270,3 @@ are open:
 | R8 | Partly. A setting turns R1 off, but does not change the keys. |
 | M1 | **Differs.** A tile only shows its guest. Open the console to type. |
 | A1 | In the code, but not tried with a screen reader. |
-| A2 | **Missing.** The `s` and `/` keys have no off switch. |
