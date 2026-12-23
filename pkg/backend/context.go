@@ -1,6 +1,7 @@
 package backend
 
 import (
+	"fmt"
 	"os"
 
 	"github.com/tuna-os/corral/pkg/types"
@@ -19,8 +20,40 @@ var contextEnv = map[string]string{
 // ActivateContext exports a reference's context into the variable its
 // backend's package-level helpers read, so a helper that predates per-client
 // contexts still talks to the instance's own cluster, remote, or hypervisor.
+// It is for one-shot CLI commands: the same variables hold the session's default
+// context, so a long-lived caller must restore them with SnapshotContexts.
 func ActivateContext(ref types.InstanceRef) {
 	if name, ok := contextEnv[ref.Backend]; ok {
 		_ = os.Setenv(name, ref.Context)
+	}
+}
+
+// SnapshotContexts records the variables ActivateContext can overwrite and
+// returns a function that puts each back as it was, unset ones included.
+// The environment always accepts back a name and value it held, so restore
+// panics if it does not: carrying on would leave the caller on another
+// operation's cluster.
+func SnapshotContexts() (restore func()) {
+	type value struct {
+		text string
+		set  bool
+	}
+	saved := make(map[string]value, len(contextEnv))
+	for _, name := range contextEnv {
+		text, set := os.LookupEnv(name)
+		saved[name] = value{text, set}
+	}
+	return func() {
+		for name, v := range saved {
+			var err error
+			if v.set {
+				err = os.Setenv(name, v.text)
+			} else {
+				err = os.Unsetenv(name)
+			}
+			if err != nil {
+				panic(fmt.Sprintf("restore %s: %v", name, err))
+			}
+		}
 	}
 }

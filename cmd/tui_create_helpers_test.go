@@ -115,9 +115,11 @@ func TestCreateValueOr(t *testing.T) {
 	}
 }
 
-func TestResetCreateVarsClearsEveryCreateLeftover(t *testing.T) {
-	// Other tests read the flag defaults cobra left in these vars, and
-	// resetCreateVars clears all of them, so put back exactly what was there.
+// keepCreateVars restores the create flag variables when the test ends. Other
+// tests read the flag defaults cobra left in them, and resetCreateVars (so any
+// create from the TUI) clears them all.
+func keepCreateVars(t *testing.T) {
+	t.Helper()
 	saved := struct {
 		kubevirt, incus, force, start, waitSSH, ephemeral, lan, lanService bool
 		firmware, mem, disk, iso, qcow                                     string
@@ -147,6 +149,10 @@ func TestResetCreateVarsClearsEveryCreateLeftover(t *testing.T) {
 		createKargs = saved.kargs
 		rootBackend, rootContext = saved.backend, saved.context
 	})
+}
+
+func TestResetCreateVarsClearsEveryCreateLeftover(t *testing.T) {
+	keepCreateVars(t)
 
 	createKubevirt, createIncus, createForce = true, true, true
 	createFirmware, createMem, createCPU, createDisk = "uefi", "8G", 4, "40G"
