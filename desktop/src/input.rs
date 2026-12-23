@@ -39,7 +39,7 @@ fn modifier_sym(m: &Modifier) -> Option<u32> {
 }
 
 /// The X11 symbol for a key, or `None` for a key that no guest knows.
-fn symbol(key: &Key) -> Option<u32> {
+pub fn symbol(key: &Key) -> Option<u32> {
     Some(match key {
         Key::Text(t) => char_sym(t.chars().next()?),
         Key::Command(c) => char_sym(*c),
@@ -77,12 +77,61 @@ pub enum Reserved {
     CtrlAltDel,
 }
 
-/// Finds "Ctrl and Alt pressed and released, and nothing else". It fires when
-/// a key comes up, so a chord such as Ctrl+Alt+F2 still reaches the guest.
+/// The keys that give the keyboard back, by the name of the setting (R8).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Release {
+    #[default]
+    CtrlAlt,
+    RightCtrl,
+    CtrlAltShift,
+    Off,
+}
+
+impl Release {
+    pub const ALL: [(&str, Release); 4] = [
+        ("ctrl-alt", Release::CtrlAlt),
+        ("right-ctrl", Release::RightCtrl),
+        ("ctrl-alt-shift", Release::CtrlAltShift),
+        ("off", Release::Off),
+    ];
+
+    pub fn named(name: &str) -> Self {
+        Self::ALL
+            .iter()
+            .find(|(n, _)| *n == name)
+            .map_or(Self::Off, |(_, r)| *r)
+    }
+
+    pub fn label(self) -> &'static str {
+        let mac = cfg!(target_os = "macos");
+        match self {
+            Release::CtrlAlt if mac => "Control+Option",
+            Release::CtrlAlt => "left Ctrl+left Alt",
+            Release::RightCtrl if mac => "right Control",
+            Release::RightCtrl => "right Ctrl",
+            Release::CtrlAltShift if mac => "left Control+Option+Shift",
+            Release::CtrlAltShift => "left Ctrl+Alt+Shift",
+            Release::Off => "Only a click outside the console",
+        }
+    }
+
+    /// The bits of the keys that must be down together.
+    fn keys(self) -> u8 {
+        match self {
+            Release::CtrlAlt => 0b0011,
+            Release::CtrlAltShift => 0b0111,
+            Release::RightCtrl => 0b1000,
+            Release::Off => 0,
+        }
+    }
+}
+
+/// Finds "these keys pressed and released, and nothing else". It fires when a
+/// key comes up, so a chord such as Ctrl+Alt+F2 still reaches the guest.
 #[derive(Default)]
 struct ReleaseChord {
-    ctrl: bool,
-    alt: bool,
+    keys: Release,
+    held: u8,
     armed: bool,
     spoiled: bool,
 }
@@ -90,31 +139,37 @@ struct ReleaseChord {
 impl ReleaseChord {
     fn spoil(&mut self) {
         self.armed = false;
-        self.spoiled = self.ctrl || self.alt;
+        self.spoiled = self.held != 0;
     }
 
     fn modifier(&mut self, m: &Modifier, pressed: bool) -> bool {
-        let mac = cfg!(target_os = "macos");
+        let want = self.keys.keys();
+        // On a Mac both Control keys and both Option keys count for the usual chord.
+        let either = cfg!(target_os = "macos") && self.keys == Release::CtrlAlt;
         // Windows reports AltGr as left Ctrl with right Alt. Only the left keys count.
-        let slot = match m {
-            Modifier::ControlLeft => &mut self.ctrl,
-            Modifier::AltLeft => &mut self.alt,
-            Modifier::ControlRight if mac => &mut self.ctrl,
-            Modifier::AltRight if mac => &mut self.alt,
-            _ => {
-                if pressed {
-                    self.spoil();
-                }
-                return false;
+        let bit = match m {
+            Modifier::ControlLeft => 1,
+            Modifier::AltLeft => 2,
+            Modifier::ShiftLeft => 4,
+            Modifier::ControlRight if either => 1,
+            Modifier::AltRight if either => 2,
+            Modifier::ControlRight => 8,
+            _ => 0,
+        } & want;
+        if bit == 0 {
+            if pressed {
+                self.spoil();
             }
-        };
-        *slot = pressed;
-        if pressed {
-            self.armed = self.ctrl && self.alt && !self.spoiled;
             return false;
         }
+        if pressed {
+            self.held |= bit;
+            self.armed = self.held == want && !self.spoiled;
+            return false;
+        }
+        self.held &= !bit;
         let fire = std::mem::take(&mut self.armed);
-        if !self.ctrl && !self.alt {
+        if self.held == 0 {
             self.spoiled = false;
         }
         fire
@@ -165,6 +220,12 @@ impl Keyboard {
             return Some(Reserved::FullScreen);
         }
         let sym = symbol(&e.key)?;
+        // A window that hears the right Alt only as "Alt is down" gets here
+        // without the key. Text with Ctrl and Alt comes from AltGr, see below.
+        let alt_held = [ALT, 0xffea, 0xfe03].iter().any(|k| self.held.contains(k));
+        if e.mods.alt && !alt_held && !(e.mods.ctrl && matches!(e.key, Key::Text(_))) {
+            self.set(0xffea, true, send);
+        }
         // AltGr on Windows holds Ctrl and Alt while it types a character. The
         // guest must get the character, not the chord.
         if matches!(e.key, Key::Text(_)) && e.mods.ctrl && e.mods.alt {
@@ -214,7 +275,15 @@ impl Keyboard {
         for sym in std::mem::take(&mut self.held).into_iter().rev() {
             send(sym, false);
         }
-        self.chord = ReleaseChord::default();
+        self.chord = ReleaseChord {
+            keys: self.chord.keys,
+            ..ReleaseChord::default()
+        };
+    }
+
+    /// Which keys give the keyboard back.
+    pub fn release_with(&mut self, keys: Release) {
+        self.chord.keys = keys;
     }
 
     /// A press of the pointer means that Ctrl+Alt was not pressed alone.
@@ -379,6 +448,38 @@ mod tests {
             "it fires once"
         );
         assert!(g.stuck().is_empty());
+    }
+
+    #[test]
+    fn the_release_keys_are_a_choice() {
+        let tap = |g: &mut Guest, keys: &[Modifier]| {
+            let mut got = None;
+            for m in keys {
+                got = got.or(g.down(modifier(*m, true)));
+            }
+            for m in keys.iter().rev() {
+                got = got.or(g.down(modifier(*m, false)));
+            }
+            got == Some(Reserved::Release)
+        };
+        use Modifier::*;
+        let chords: [&[Modifier]; 3] = [
+            &[ControlLeft, AltLeft],
+            &[ControlRight],
+            &[ControlLeft, AltLeft, ShiftLeft],
+        ];
+        for (keys, works) in [
+            (Release::CtrlAlt, [true, false, false]),
+            (Release::RightCtrl, [false, true, false]),
+            (Release::CtrlAltShift, [false, false, true]),
+            (Release::Off, [false; 3]),
+        ] {
+            let mut g = Guest::default();
+            g.0.release_with(keys);
+            // Losing the focus must not forget the choice.
+            g.0.release_all(&mut |_, _| {});
+            assert_eq!(chords.map(|c| tap(&mut g, c)), works, "{keys:?}");
+        }
     }
 
     #[test]

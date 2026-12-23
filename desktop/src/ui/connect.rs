@@ -55,6 +55,13 @@ pub fn view(s: &State, k: &Kit) -> El {
                 .on_toggle(|s: &mut State| s.connect.remember = !s.connect.remember)
                 .build(k)
                 .key("remember"),
+        )
+        .child(
+            Checkbox::new(s.config.auto_connect)
+                .label("Connect to this server when the client starts")
+                .on_toggle(|s: &mut State| s.config.auto_connect = !s.config.auto_connect)
+                .build(k)
+                .key("auto-connect"),
         );
     if exposed {
         form = form.child(

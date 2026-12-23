@@ -3,7 +3,7 @@
 use crate::api::{escape, join_query, vm_path};
 use crate::form::{Field, Form, Values};
 use crate::guests::check_name;
-use crate::model::{Image, Vm};
+use crate::model::{DataVolume, Image, Presets, Vm};
 use crate::state::{State, Tone};
 use serde_json::{Map, Value, json};
 
@@ -58,6 +58,8 @@ fn create_body(v: &Values, qemu: bool, images: &[Image]) -> Result<Value, String
         ("storageClass", "storage"),
         ("node", "node"),
         ("firmware", "firmware"),
+        ("instancetype", "instancetype"),
+        ("preference", "preference"),
         ("sshKey", "ssh"),
         ("cloudInit", "cloudinit"),
     ] {
@@ -78,6 +80,20 @@ fn create_body(v: &Values, qemu: bool, images: &[Image]) -> Result<Value, String
     Ok(Value::Object(b))
 }
 
+/// The name of something that the cluster offers. A server can send plain names
+/// or objects.
+fn offer_name(v: &Value) -> Option<String> {
+    if let Some(name) = v.as_str() {
+        return Some(name.into());
+    }
+    let get = |k: &str| v[k].as_str().filter(|s| !s.is_empty());
+    if let Some(r) = get("resource").or(get("resourceName")).or(get("deviceName")) {
+        return Some(r.into());
+    }
+    let name = get("name")?;
+    Some(get("namespace").map_or(name.into(), |ns| format!("{ns}/{name}")))
+}
+
 impl State {
     fn may_change(&mut self) -> bool {
         if self.read_only() {
@@ -90,18 +106,37 @@ impl State {
         if !self.may_change() {
             return;
         }
-        if self.lists.images.is_empty() {
-            // The catalog fills the dialog. Without it, the other sources still work.
-            self.fetch::<Vec<Image>>("/api/images", |s, r| {
-                s.lists.images = r.unwrap_or_default();
-                s.show_create_vm();
-            });
-        } else {
-            self.show_create_vm();
-        }
+        self.ask_create_from("image", "");
     }
 
-    fn show_create_vm(&mut self) {
+    /// Opens the dialog for a new guest with its source filled in: `image` or
+    /// `pvc`, and which one.
+    pub fn ask_create_from(&mut self, source: &'static str, item: &str) {
+        if !self.may_change() {
+            return;
+        }
+        let item = item.to_string();
+        // These lists fill the dialog. Without them, a person types instead.
+        self.job(
+            |c| {
+                (
+                    c.get::<Option<Vec<Image>>>("/api/images").ok().flatten(),
+                    c.get::<Option<Vec<DataVolume>>>("/api/datavolumes")
+                        .ok()
+                        .flatten(),
+                    c.get::<Presets>("/api/instancetypes").unwrap_or_default(),
+                )
+            },
+            move |s, (images, volumes, presets)| {
+                s.lists.images = images.unwrap_or_default();
+                s.lists.volumes = volumes.unwrap_or_default();
+                s.lists.presets = presets;
+                s.show_create_vm(source, &item);
+            },
+        );
+    }
+
+    fn show_create_vm(&mut self, source: &str, item: &str) {
         let images: Vec<(String, String)> = self
             .lists
             .images
@@ -142,6 +177,32 @@ impl State {
         if self.caps.bootc {
             sources.push(("bootc", "Bootable container"));
         }
+        let plain = |first: &str, list: &[String]| {
+            let mut o = vec![(String::new(), first.to_string())];
+            o.extend(list.iter().map(|v| (v.clone(), v.clone())));
+            o
+        };
+        let disks: Vec<String> = self
+            .lists
+            .volumes
+            .iter()
+            .filter(|v| v.phase == "Succeeded")
+            .map(|v| v.name.clone())
+            .collect();
+        // A disk that the list does not have can still be typed in.
+        let disk = if disks.is_empty()
+            || (!item.is_empty() && source == "pvc" && !disks.iter().any(|d| d == item))
+        {
+            Field::text("pvc", "Volume name", if source == "pvc" { item } else { "" })
+        } else {
+            Field::choice(
+                "pvc",
+                "Volume",
+                disks.iter().map(|d| (d.clone(), d.clone())),
+                item,
+            )
+        };
+        let presets = self.lists.presets.clone();
         let form = Form::new("New virtual machine", "Create", |s, v| {
             let target = v.get("target").cloned().unwrap_or_default();
             let qemu = s.contexts.iter().any(|c| c.name == target && c.backend == "qemu");
@@ -156,8 +217,8 @@ impl State {
         })
         .field(Field::text("name", "Name", "").required())
         .field(Field::choice("target", "Where", targets, &start))
-        .field(Field::choice("source", "Start from", sources, "image"))
-        .field(Field::choice("image", "Image", images, "").when("source", &["image"]))
+        .field(Field::choice("source", "Start from", sources, source))
+        .field(Field::choice("image", "Image", images, item).when("source", &["image"]))
         .field(
             Field::text("url", "Disk URL", "")
                 .hint("qcow2 or raw")
@@ -179,11 +240,7 @@ impl State {
                 .when("source", &["bootc"])
                 .required(),
         )
-        .field(
-            Field::text("pvc", "Volume name", "")
-                .when("source", &["pvc"])
-                .required(),
-        )
+        .field(disk.when("source", &["pvc"]).required())
         .field(Field::text("cpu", "Processors", "2").required())
         .field(Field::text("mem", "Memory", "4Gi").required())
         .field(Field::text("disk", "Disk", "30Gi"))
@@ -196,6 +253,24 @@ impl State {
                 "firmware",
                 "Firmware",
                 [("", "Default"), ("uefi", "UEFI"), ("bios", "BIOS")],
+                "",
+            )
+            .when("more", &["true"]),
+        )
+        .field(
+            Field::choice(
+                "instancetype",
+                "Size preset",
+                plain("None: use the numbers above", &presets.instancetypes),
+                "",
+            )
+            .when("more", &["true"]),
+        )
+        .field(
+            Field::choice(
+                "preference",
+                "Guest system preset",
+                plain("None", &presets.preferences),
                 "",
             )
             .when("more", &["true"]),
@@ -257,7 +332,29 @@ impl State {
         if !self.may_change() {
             return;
         }
+        if matches!(what, "gpu" | "nic") {
+            // The cluster knows what it has. The dialog offers that.
+            let path = if what == "gpu" { "/api/gpus" } else { "/api/nads" };
+            self.fetch::<Option<Vec<Value>>>(path, move |s, r| {
+                let list = r.ok().flatten().unwrap_or_default();
+                s.show_hardware(vm, what, item, list);
+            });
+        } else {
+            self.show_hardware(vm, what, item, Vec::new());
+        }
+    }
+
+    fn show_hardware(&mut self, vm: Vm, what: &'static str, item: String, offers: Vec<Value>) {
         let name = vm.name.clone();
+        let offer = |key: &'static str, label: &str, hint: &str| {
+            let names = offers.iter().filter_map(offer_name).map(|n| (n.clone(), n));
+            let names: Vec<(String, String)> = names.collect();
+            if names.is_empty() {
+                Field::text(key, label, "").hint(hint).required()
+            } else {
+                Field::choice(key, label, names, "").required()
+            }
+        };
         let form = match what {
             "disk" => Form::new(format!("Add a disk to {name}"), "Add", move |s, v| {
                 s.submit(
@@ -301,11 +398,11 @@ impl State {
                 Ok(())
             })
             .text("The guest gets the device at its next restart.")
-            .field(
-                Field::text("device", "Device resource", "")
-                    .hint("For example nvidia.com/GA102GL")
-                    .required(),
-            ),
+            .field(offer(
+                "device",
+                "Device resource",
+                "For example nvidia.com/GA102GL",
+            )),
             "remove-gpu" => {
                 let path = vm_path(&vm, &format!("/gpus/{}", escape(&item)));
                 Form::new(format!("Remove device {item}?"), "Remove", move |s, _| {
@@ -324,11 +421,11 @@ impl State {
                 );
                 Ok(())
             })
-            .field(
-                Field::text("nad", "Network attachment", "")
-                    .hint("namespace/name of a NetworkAttachmentDefinition")
-                    .required(),
-            ),
+            .field(offer(
+                "nad",
+                "Network attachment",
+                "namespace/name of a NetworkAttachmentDefinition",
+            )),
         };
         self.ask(form);
     }
@@ -564,6 +661,26 @@ impl State {
             })
             .text(effect)
             .danger(),
+        );
+    }
+
+    pub fn ask_pool_in(&mut self, parent: &str) {
+        if !self.may_change() {
+            return;
+        }
+        let parent = parent.to_string();
+        self.ask(
+            Form::new(format!("New pool in {parent}"), "Create", move |s, v| {
+                let path = format!("{parent}/{}", v["name"].trim_matches('/'));
+                s.submit(
+                    format!("Pool {path}"),
+                    "POST",
+                    "/api/folders".into(),
+                    Some(json!({"path": path})),
+                );
+                Ok(())
+            })
+            .field(Field::text("name", "Name", "").required()),
         );
     }
 

@@ -1,12 +1,13 @@
 //! One open console: the connection, the picture and what the guest was told
 //! about the keyboard and the pointer.
 
-use crate::input::Keyboard;
+use crate::input::{Keyboard, press_together, symbol, terminal_bytes};
 use crate::model::Vm;
 use crate::term::Term;
+use crate::touch::{Action, Finger, Touch};
 use crate::vnc::{self, Rfb};
 use crate::wire::Outgoing;
-use rune::{Pixels, PointerButton};
+use rune::{Key, KeyEvent, Mods, Pixels, PointerButton};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
@@ -38,6 +39,10 @@ pub struct Console {
     pub vm: Vm,
     pub kind: Kind,
     pub status: Status,
+    /// The window that shows it.
+    pub window: String,
+    /// It has the keyboard of its window.
+    pub focused: bool,
     pub feed: Arc<Feed>,
     pub pixels: Pixels,
     pub screen: (f32, f32),
@@ -55,9 +60,53 @@ pub struct Console {
     pub pan: (f32, f32),
     /// The size of the area that shows the guest.
     pub area: (f32, f32),
+    pub touch: Touch,
+    /// The guest's pixel under the cursor that a finger moves. `None` until a
+    /// finger has used the trackpad mode.
+    pub cursor: Option<(f32, f32)>,
+    /// A finger has touched it, so the key bar shows.
+    pub touched: bool,
+    /// Trackpad mode or not, if a person chose it on the key bar.
+    pub touch_mode: Option<bool>,
+    /// Modifiers from the key bar. They count for the next key only.
+    pub sticky: Vec<Sticky>,
+    /// The key bar shows its second row.
+    pub more_keys: bool,
+    /// Ask the guest for the window's size as soon as it can take one.
+    pub resize_at_start: bool,
     buttons: u8,
     at: (u16, u16),
     wheel: (f32, f32),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sticky {
+    Ctrl,
+    Alt,
+    Super,
+    Shift,
+}
+
+impl Sticky {
+    pub const ALL: [Sticky; 4] = [Sticky::Ctrl, Sticky::Alt, Sticky::Super, Sticky::Shift];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Sticky::Ctrl => "Ctrl",
+            Sticky::Alt => "Alt",
+            Sticky::Super => "Super",
+            Sticky::Shift => "Shift",
+        }
+    }
+
+    fn sym(self) -> u32 {
+        match self {
+            Sticky::Ctrl => crate::input::CTRL,
+            Sticky::Alt => crate::input::ALT,
+            Sticky::Super => 0xffeb,
+            Sticky::Shift => crate::input::SHIFT,
+        }
+    }
 }
 
 /// Where the guest's screen is drawn: a scale and the top-left corner.
@@ -84,6 +133,8 @@ impl Console {
             vm,
             kind,
             status: Status::Connecting,
+            window: crate::state::MAIN.into(),
+            focused: false,
             feed: Arc::default(),
             pixels: Pixels::new(),
             screen: (0.0, 0.0),
@@ -98,6 +149,13 @@ impl Console {
             zoom: 1.0,
             pan: (0.0, 0.0),
             area: (0.0, 0.0),
+            touch: Touch::default(),
+            cursor: None,
+            touched: false,
+            touch_mode: None,
+            sticky: Vec::new(),
+            more_keys: false,
+            resize_at_start: false,
             buttons: 0,
             at: (0, 0),
             wheel: (0.0, 0.0),
@@ -125,6 +183,10 @@ impl Console {
             self.pixels.update_rects(w, h, &rfb.screen.rgba, &dirty);
         }
         self.screen = (w as f32, h as f32);
+        drop(rfb);
+        if self.can_resize && self.area.0 > 0.0 && std::mem::take(&mut self.resize_at_start) {
+            self.ask_for_size();
+        }
     }
 
     pub fn send(&self, bytes: Vec<u8>) {
@@ -151,6 +213,184 @@ impl Console {
             self.keys(|k, mut send| k.release_all(&mut send));
             if std::mem::take(&mut self.buttons) != 0 {
                 self.send(vnc::pointer(0, self.at.0, self.at.1));
+            }
+        }
+    }
+
+    // ── The key bar ─────────────────────────────────────────────
+
+    pub fn toggle_sticky(&mut self, m: Sticky) {
+        if self.sticky.contains(&m) {
+            self.sticky.retain(|s| *s != m);
+        } else {
+            self.sticky.push(m);
+        }
+    }
+
+    /// The key as a terminal hears it with the modifiers of the key bar.
+    pub fn with_sticky(&mut self, e: &KeyEvent) -> KeyEvent {
+        let mut e = e.clone();
+        for m in std::mem::take(&mut self.sticky) {
+            match m {
+                Sticky::Ctrl => e.mods.ctrl = true,
+                Sticky::Alt => e.mods.alt = true,
+                Sticky::Shift => e.mods.shift = true,
+                Sticky::Super => {}
+            }
+        }
+        // With Ctrl a letter is a command and not text.
+        if let Key::Text(t) = &e.key
+            && e.mods.ctrl
+            && !e.mods.alt
+            && let Some(c) = t.chars().next().filter(|c| *c != ' ')
+        {
+            e.key = Key::Command(c.to_ascii_lowercase());
+        }
+        e
+    }
+
+    /// Holds the modifiers of the key bar around the next key.
+    pub fn around_sticky(&mut self, down: bool) {
+        if self.kind != Kind::Display || self.sticky.is_empty() {
+            return;
+        }
+        let held: Vec<u32> = self.sticky.iter().map(|m| m.sym()).collect();
+        self.keys(|_, send| {
+            if down {
+                held.iter().for_each(|k| send(*k, true));
+            } else {
+                held.iter().rev().for_each(|k| send(*k, false));
+            }
+        });
+        if !down {
+            self.sticky.clear();
+        }
+    }
+
+    /// A key of the key bar: down and up again.
+    pub fn tap_key(&mut self, key: Key) {
+        match self.kind {
+            Kind::Display => {
+                let Some(sym) = symbol(&key) else { return };
+                self.around_sticky(true);
+                self.keys(|_, mut send| press_together(&[sym], &mut send));
+                self.around_sticky(false);
+            }
+            Kind::Terminal => {
+                let e = self.with_sticky(&KeyEvent {
+                    key,
+                    mods: Mods::default(),
+                });
+                let app = self.term.screen().application_cursor();
+                if let Some(bytes) = terminal_bytes(&e, app) {
+                    self.type_bytes(bytes);
+                }
+            }
+        }
+    }
+
+    // ── Fingers ─────────────────────────────────────────────────
+
+    /// Where the cursor is in the area.
+    pub fn cursor_point(&self) -> Option<(f32, f32)> {
+        let (x, y) = self.cursor?;
+        let p = self.placement();
+        Some((p.x + (x + 0.5) * p.scale, p.y + (y + 0.5) * p.scale))
+    }
+
+    /// Gives the trackpad mode a cursor, where the pointer was last.
+    pub fn show_cursor(&mut self) {
+        if self.cursor.is_none() {
+            let at = if self.at == (0, 0) {
+                (self.screen.0 / 2.0, self.screen.1 / 2.0)
+            } else {
+                (self.at.0 as f32, self.at.1 as f32)
+            };
+            self.cursor = Some(at);
+        }
+    }
+
+    pub fn click(&mut self, button: PointerButton, at: Option<(f32, f32)>) {
+        self.press_at(button, true, at);
+        self.press_at(button, false, at);
+    }
+
+    fn press_at(&mut self, button: PointerButton, down: bool, at: Option<(f32, f32)>) {
+        if at.is_none() {
+            self.show_cursor();
+        }
+        if let Some((x, y)) = at.or_else(|| self.cursor_point()) {
+            self.button(button, down, x, y);
+        }
+    }
+
+    /// Carries out what [`Touch`] made of the fingers.
+    pub fn finger(&mut self, a: Action) {
+        match a {
+            Action::Click(f, at) => self.click(
+                match f {
+                    Finger::Left => PointerButton::Primary,
+                    Finger::Middle => PointerButton::Middle,
+                    Finger::Right => PointerButton::Secondary,
+                },
+                at,
+            ),
+            Action::Press(at) => self.press_at(PointerButton::Primary, true, at),
+            Action::Release(at) => self.press_at(PointerButton::Primary, false, at),
+            Action::Move(x, y) => self.pointer_move(x, y),
+            Action::Nudge(dx, dy) => self.nudge(dx, dy),
+            // The content follows the fingers. 40 points make a step.
+            Action::Scroll { x, y, dx, dy } => {
+                if self.touch.mode != crate::touch::Mode::Trackpad {
+                    self.at = self.guest_point(x, y);
+                }
+                self.wheel(dx * 1.6 / 40.0, dy * 1.6 / 40.0);
+            }
+            Action::Zoom { factor, x, y } => self.zoom_at(factor, x, y),
+            Action::Pan(dx, dy) => self.pan_by(dx, dy),
+            Action::Hold => {}
+        }
+    }
+
+    pub fn pan_by(&mut self, dx: f32, dy: f32) {
+        self.pan.0 += dx;
+        self.pan.1 += dy;
+        self.settle();
+    }
+
+    /// Zooms around the middle of the area, for the buttons of the key bar.
+    pub fn zoom_step(&mut self, factor: f32) {
+        self.zoom_at(factor, self.area.0 / 2.0, self.area.1 / 2.0);
+    }
+
+    /// Moves the cursor as a trackpad does: a fast finger goes further.
+    fn nudge(&mut self, dx: f32, dy: f32) {
+        self.show_cursor();
+        let speed = (dx.hypot(dy) / 6.0).clamp(0.8, 2.6);
+        let scale = self.placement().scale.max(0.01);
+        let to = |v: f32, d: f32, size: f32| (v + d * speed / scale).clamp(0.0, (size - 1.0).max(0.0));
+        if let Some((x, y)) = self.cursor {
+            self.cursor = Some((to(x, dx, self.screen.0), to(y, dy, self.screen.1)));
+        }
+        // A zoomed view follows the cursor.
+        const EDGE: f32 = 28.0;
+        let over = |v: f32, area: f32| {
+            if v < EDGE {
+                EDGE - v
+            } else if v > area - EDGE {
+                area - EDGE - v
+            } else {
+                0.0
+            }
+        };
+        if let Some((x, y)) = self.cursor_point() {
+            self.pan_by(over(x, self.area.0), over(y, self.area.1));
+        }
+        if let Some((x, y)) = self.cursor {
+            let at = (x as u16, y as u16);
+            if at != self.at {
+                self.at = at;
+                self.send(vnc::pointer(self.buttons, at.0, at.1));
             }
         }
     }
@@ -441,5 +681,76 @@ mod tests {
         c.status = Status::Closed("x".into());
         c.button(PointerButton::Primary, true, 1.0, 1.0);
         assert!(sent(&rx).is_empty());
+    }
+
+    #[test]
+    fn a_tap_clicks_under_the_finger_and_the_trackpad_at_its_cursor() {
+        let (mut c, rx) = console();
+        c.finger(Action::Click(Finger::Right, Some((500.0, 50.0))));
+        assert_eq!(
+            sent(&rx),
+            [vnc::pointer(4, 100, 50), vnc::pointer(0, 100, 50)].concat()
+        );
+        c.finger(Action::Click(Finger::Left, None));
+        assert_eq!(
+            sent(&rx),
+            [vnc::pointer(1, 100, 50), vnc::pointer(0, 100, 50)].concat(),
+            "the cursor starts where the pointer was"
+        );
+    }
+
+    #[test]
+    fn the_cursor_stays_on_the_screen_and_the_view_follows_it() {
+        let (mut c, rx) = console();
+        c.area = (800.0, 600.0);
+        c.zoom_at(3.0, 0.0, 0.0);
+        let before = c.placement();
+        for _ in 0..400 {
+            c.finger(Action::Nudge(30.0, 30.0));
+        }
+        let last = (c.screen.0 as u16 - 1, c.screen.1 as u16 - 1);
+        assert_eq!(c.cursor, Some((last.0 as f32, last.1 as f32)));
+        assert!(c.placement().x < before.x && c.placement().y < before.y);
+        assert!(sent(&rx).ends_with(&vnc::pointer(0, last.0, last.1)));
+        let (x, y) = c.cursor_point().unwrap();
+        assert!(
+            (0.0..=800.0).contains(&x) && (0.0..=600.0).contains(&y),
+            "it shows"
+        );
+    }
+
+    #[test]
+    fn a_modifier_of_the_key_bar_counts_for_one_key() {
+        let (mut c, rx) = console();
+        c.toggle_sticky(Sticky::Ctrl);
+        c.toggle_sticky(Sticky::Alt);
+        c.tap_key(Key::Delete);
+        let (ctrl, alt, del) = (crate::input::CTRL, crate::input::ALT, crate::input::DELETE);
+        let want: Vec<u8> = [
+            (ctrl, true),
+            (alt, true),
+            (del, true),
+            (del, false),
+            (alt, false),
+            (ctrl, false),
+        ]
+        .into_iter()
+        .flat_map(|(k, d)| vnc::key(k, d))
+        .collect();
+        assert_eq!(sent(&rx), want);
+        c.tap_key(Key::Escape);
+        assert_eq!(
+            sent(&rx),
+            [vnc::key(0xff1b, true), vnc::key(0xff1b, false)].concat()
+        );
+        c.kind = Kind::Terminal;
+        c.toggle_sticky(Sticky::Ctrl);
+        let typed = KeyEvent {
+            key: Key::Text("c".into()),
+            mods: Mods::default(),
+        };
+        let e = c.with_sticky(&typed);
+        assert_eq!(terminal_bytes(&e, false), Some(vec![3]));
+        assert!(c.sticky.is_empty());
     }
 }

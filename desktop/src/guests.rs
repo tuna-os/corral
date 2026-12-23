@@ -13,6 +13,7 @@ pub enum Act {
     Open,
     Console,
     Terminal,
+    Window,
     Start,
     Resume,
     Pause,
@@ -32,10 +33,11 @@ pub enum Act {
 }
 
 impl Act {
-    pub const ALL: [Act; 19] = [
+    pub const ALL: [Act; 20] = [
         Act::Open,
         Act::Console,
         Act::Terminal,
+        Act::Window,
         Act::Start,
         Act::Resume,
         Act::Pause,
@@ -59,6 +61,7 @@ impl Act {
             Act::Open => "Details",
             Act::Console => "Console",
             Act::Terminal => "Terminal",
+            Act::Window => "Open in its own window",
             Act::Start => "Start",
             Act::Resume => "Resume",
             Act::Pause => "Pause",
@@ -103,6 +106,7 @@ impl Act {
             Act::Open | Act::Tag | Act::Pool => true,
             Act::Console => c.vnc && !vm.is_template,
             Act::Terminal => c.tty && !vm.is_template,
+            Act::Window => (c.vnc || c.tty) && !vm.is_template,
             Act::Start => c.start && !vm.is_template && vm.state() == Power::Off,
             Act::Stop => c.stop && vm.running,
             Act::Restart => c.stop && c.start && vm.running,
@@ -120,7 +124,12 @@ impl Act {
 
     /// Why the action cannot run now, if it applies but cannot.
     pub fn blocked(self, s: &State, vm: &Vm) -> Option<String> {
-        if s.read_only() && !matches!(self, Act::Open | Act::Console | Act::Terminal | Act::Export) {
+        if s.read_only()
+            && !matches!(
+                self,
+                Act::Open | Act::Console | Act::Terminal | Act::Window | Act::Export
+            )
+        {
             return Some("You can look at this server but not change it.".into());
         }
         match self {
@@ -204,6 +213,12 @@ impl State {
             Act::Open => self.go(Screen::Vm(vm.key())),
             Act::Console => self.open_tab(&vm.key(), 1),
             Act::Terminal => self.open_tab(&vm.key(), 2),
+            Act::Window => {
+                // Only an event has the toolkit's handle to windows, so this asks for one.
+                if let Some(h) = self.handle.clone() {
+                    h.update(move |s, tx| crate::ui::open_window(s, &vm.key(), tx));
+                }
+            }
             // P1: these lose nothing, so they run at once.
             Act::Start => self.each("Start", vms, "POST", "/start"),
             Act::Resume => self.each("Resume", vms, "POST", "/unpause"),
@@ -266,7 +281,10 @@ impl State {
                 Form::new(format!("Upgrade {}", vm.name), "Build and upgrade", {
                     let vm = vm.clone();
                     move |s, v| {
-                        let body = json!({"image": v["image"]});
+                        let mut body = json!({});
+                        if !v["image"].is_empty() {
+                            body["image"] = json!(v["image"]);
+                        }
                         s.submit(
                             format!("Upgrade {}", vm.name),
                             "POST",
@@ -279,8 +297,7 @@ impl State {
                 .text("The server builds a new disk from the image, and the guest restarts with it.")
                 .field(
                     Field::text("image", "Bootable container image", "")
-                        .hint("quay.io/fedora/fedora-bootc:45")
-                        .required(),
+                        .hint("Leave empty to build the same image again"),
                 ),
             ),
         }

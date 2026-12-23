@@ -95,6 +95,12 @@ pub fn view(s: &State, k: &Kit, key: &str, layer: &mut Vec<El>) -> El {
 pub fn menu_item(s: &State, act: Act, vm: &Vm, keys: Vec<String>) -> MenuItem {
     let blocked = if keys.len() == 1 { act.blocked(s, vm) } else { None };
     let mut item = MenuItem::new(act.label())
+        .shortcut(match act {
+            Act::Console => "c",
+            Act::Window => "w",
+            Act::Start | Act::Stop => "s",
+            _ => "",
+        })
         .key(format!("menu-{act:?}"))
         .danger(act == Act::Delete)
         .aria_disabled(blocked.is_some())
@@ -137,9 +143,16 @@ fn summary(s: &State, k: &Kit, vm: &Vm) -> El {
         facts = facts.child(fact(k, &name.to_uppercase(), &**at));
     }
     if vm.capabilities.rdp && vm.running {
+        let port = match s.detail.rdp {
+            Some(true) => "The guest answers on its Remote Desktop port.",
+            Some(false) => {
+                "The guest does not answer on its Remote Desktop port. Turn Remote Desktop on inside the guest."
+            }
+            None => "",
+        };
         facts = facts.child(muted(
             k,
-            "This client does not show Remote Desktop. Use the RDP address above in a Remote Desktop app.",
+            format!("{port} This client does not show Remote Desktop. Use the RDP address above in a Remote Desktop app, or the web dashboard.").trim().to_string(),
         ));
     }
     let mut out = col().w_full().gap(16.0);
@@ -169,11 +182,46 @@ fn summary(s: &State, k: &Kit, vm: &Vm) -> El {
                 .child(fact(k, "Host name", get("hostname"))),
         ));
     }
+    let disks = s
+        .detail
+        .guest
+        .as_ref()
+        .map(|g| list(at(g, "/filesystems")))
+        .unwrap_or_default();
+    if !disks.is_empty() {
+        out = out.child(card(
+            k,
+            "File systems",
+            col().w_full().gap(8.0).children(disks.iter().map(|d| {
+                let name = [&d["mountPoint"], &d["name"]]
+                    .into_iter()
+                    .map(word)
+                    .find(|n| !n.is_empty())
+                    .unwrap_or_default();
+                let size = |key: &str| d[key].as_f64().unwrap_or(0.0);
+                let (used, total) = (size("usedBytes"), size("totalBytes"));
+                let part = if total > 0.0 {
+                    format!(", {:.0}%", used / total * 100.0)
+                } else {
+                    String::new()
+                };
+                fact(
+                    k,
+                    &name,
+                    format!(
+                        "{} of {}{part}  {}",
+                        bytes(used),
+                        bytes(total),
+                        word(&d["fileSystemType"])
+                    ),
+                )
+            })),
+        ));
+    }
     if !s.detail.events.is_empty() {
         let mut list = col().w_full().gap(6.0);
         for e in s.detail.events.iter().take(30) {
-            let get = |f: &str| e.get(f).and_then(Value::as_str).unwrap_or_default().to_string();
-            list = list.child(fact(k, &get("reason"), get("message")));
+            list = list.child(super::dock::event(k, e));
         }
         out = out.child(card(k, "Events", list));
     }

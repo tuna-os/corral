@@ -14,6 +14,24 @@ pub fn build(s: &State, k: &Kit, layer: &mut Vec<El>) {
     if let Some((keys, at)) = &s.menu {
         context(s, k, keys, *at, layer);
     }
+    if let Some((t, at)) = &s.target {
+        super::menus::build(s, k, t, *at, layer);
+    }
+    if s.shortcuts {
+        Dialog::new("shortcuts", "Shortcuts")
+            .open(true)
+            .width(560.0)
+            .fit()
+            .body_scrollable(true)
+            .on_close(|s: &mut State| s.shortcuts = false)
+            .child(
+                col()
+                    .w_full()
+                    .padding(16.0)
+                    .child(super::settings::shortcut_list(s, k)),
+            )
+            .build(k, layer);
+    }
     if let Some(f) = &s.form {
         dialog(s, f, k, layer);
     }
@@ -55,6 +73,24 @@ fn context(s: &State, k: &Kit, keys: &[String], at: rune::PointerPress, layer: &
         .label(title.clone())
         .on_close(|s: &mut State| s.menu = None)
         .group_label(title);
+    if let [one] = keys {
+        let key = one.clone();
+        let label = if s.selection().contains(one) {
+            "Take out of the selection"
+        } else {
+            "Select"
+        };
+        menu = menu
+            .item(
+                rune_kit::MenuItem::new(label)
+                    .key("menu-select")
+                    .on_select(move |s: &mut State| {
+                        s.menu = None;
+                        s.toggle_guest(&key);
+                    }),
+            )
+            .separator();
+    }
     let mut any = false;
     for act in Act::ALL {
         let fits = vms.iter().any(|v| act.applies(v)) && (vms.len() == 1 || act.is_bulk());
@@ -242,15 +278,27 @@ fn dialog(s: &State, f: &Form, k: &Kit, layer: &mut Vec<El>) {
         .build(k)
         .key("form-submit"),
     );
-    Dialog::new("dialog", f.title.clone())
+    let dialog = Dialog::new("dialog", f.title.clone())
         .open(true)
-        .width(480.0)
-        .fit()
         .body_scrollable(true)
+        .movable(s.dialog_at, |s: &mut State, at| s.dialog_at = at);
+    // A long dialog keeps the size that a person gave it. A question is as large as its text.
+    let dialog = match s.config.dialog_size.filter(|_| f.fields.len() > 3) {
+        Some(size) => dialog.resizable(size, resize_dialog),
+        None if f.fields.len() > 3 => dialog.resizable([520.0, 560.0], resize_dialog),
+        None => dialog.width(480.0).fit(),
+    };
+    dialog
         .on_close(|s: &mut State| s.form = None)
         .child(body)
         .footer(footer)
         .build(k, layer);
+}
+
+fn resize_dialog(s: &mut State, [w, h]: [f32; 2]) -> [f32; 2] {
+    let size = [w.clamp(360.0, 1100.0), h.clamp(280.0, 1000.0)];
+    s.config.dialog_size = Some(size);
+    size
 }
 
 // ── Command palette ─────────────────────────────────────────────
@@ -262,12 +310,40 @@ pub enum Command {
     NewVm,
     NewCt,
     Refresh,
+    Tree(&'static str),
+    Dock(&'static str),
+    Shortcuts,
+    Board(usize),
+}
+
+/// The kinds that a prefix such as `node:` keeps.
+const KINDS: [&str; 7] = ["vm", "ct", "node", "pool", "page", "view", "do"];
+
+fn kind_of(c: &Command) -> &'static str {
+    match c {
+        Command::Guest(_) => "vm",
+        Command::Go(Screen::Ct(_)) => "ct",
+        Command::Go(Screen::Node(_)) => "node",
+        Command::Go(Screen::Namespace(_)) => "namespace",
+        Command::Go(_) => "page",
+        Command::Tree(_) | Command::Board(_) => "view",
+        _ => "do",
+    }
 }
 
 /// What the palette offers for some words, best first.
 pub fn commands(s: &State, query: &str) -> Vec<(String, String, Command)> {
+    let (kind, query) = match query.trim_start().split_once(':') {
+        Some((kind, rest)) if KINDS.contains(&kind) => (Some(kind), rest),
+        _ => (None, query),
+    };
+    // Words such as `node=n1` or `status=stopped` choose guests, as in the table's filter.
+    let (filter, rest): (Vec<&str>, Vec<&str>) = query.split_whitespace().partition(|w| w.contains('='));
+    let (filter, query) = (filter.join(" "), rest.join(" "));
+    let query = query.as_str();
+    let fits = |vm: &Vm| filter.is_empty() || vm.matches(&filter);
     let mut all: Vec<(String, String, Command)> = Vec::new();
-    for vm in &s.fleet.vms {
+    for vm in s.fleet.vms.iter().filter(|v| fits(v)) {
         all.push((
             vm.name.clone(),
             vm.status_text().to_string(),
@@ -288,26 +364,49 @@ pub fn commands(s: &State, query: &str) -> Vec<(String, String, Command)> {
             Command::Go(Screen::Node(n.name.clone())),
         ));
     }
-    for (name, screen) in [
-        ("Overview", Screen::Overview),
-        ("Virtual machines", Screen::Guests),
-        ("Containers", Screen::Containers),
-        ("Multiview", Screen::Multiview),
-        ("Storage and images", Screen::Storage),
-        ("Pools", Screen::Pools),
-        ("Host power", Screen::Hosts),
-        ("Desktops", Screen::Desktops),
-        ("Doctor", Screen::Doctor),
-        ("Extensions", Screen::Extensions),
-        ("Settings", Screen::Settings),
-    ] {
-        all.push((name.into(), "Page".into(), Command::Go(screen)));
+    for (name, screen) in super::tree::all_pages(s) {
+        all.push((name, "Page".into(), Command::Go(screen)));
     }
+    let mut spaces: Vec<&str> = s
+        .fleet
+        .vms
+        .iter()
+        .map(|v| v.namespace.as_str())
+        .filter(|n| !n.is_empty())
+        .collect();
+    spaces.sort();
+    spaces.dedup();
+    for n in spaces {
+        all.push((
+            n.into(),
+            "Namespace".into(),
+            Command::Go(Screen::Namespace(n.into())),
+        ));
+    }
+    for (id, label) in super::TREE_VIEWS {
+        all.push((
+            format!("Group the tree {}", label.to_lowercase()),
+            "View".into(),
+            Command::Tree(id),
+        ));
+    }
+    for (i, b) in s
+        .boards()
+        .list
+        .iter()
+        .enumerate()
+        .filter(|_| s.screen == Screen::Overview)
+    {
+        all.push((format!("Dashboard {}", b.name), "View".into(), Command::Board(i)));
+    }
+    all.push(("Tasks".into(), "Panel".into(), Command::Dock("tasks")));
+    all.push(("Events".into(), "Panel".into(), Command::Dock("events")));
+    all.push(("Shortcuts".into(), "Help".into(), Command::Shortcuts));
     all.push(("New virtual machine".into(), "Command".into(), Command::NewVm));
     all.push(("New container".into(), "Command".into(), Command::NewCt));
     all.push(("Refresh".into(), "Command".into(), Command::Refresh));
     if !query.trim().is_empty() {
-        for vm in &s.fleet.vms {
+        for vm in s.fleet.vms.iter().filter(|v| fits(v)) {
             for act in Act::ALL
                 .into_iter()
                 .filter(|a| *a != Act::Open && a.applies(vm) && a.blocked(s, vm).is_none())
@@ -316,6 +415,18 @@ pub fn commands(s: &State, query: &str) -> Vec<(String, String, Command)> {
                 all.push((label, "Action".into(), Command::Act(act, vm.key())));
             }
         }
+    }
+    if kind == Some("pool") {
+        all = s
+            .fleet
+            .folders
+            .iter()
+            .map(|f| (f.path.clone(), "Pool".into(), Command::Go(Screen::Pools)))
+            .collect();
+    } else if let Some(kind) = kind {
+        all.retain(|(_, _, c)| kind_of(c) == kind);
+    } else if !filter.is_empty() {
+        all.retain(|(_, _, c)| matches!(c, Command::Guest(_) | Command::Act(..)));
     }
     let words: Vec<String> = query
         .to_lowercase()
@@ -348,6 +459,10 @@ fn run(s: &mut State, i: usize) {
         Some(Command::NewVm) => s.ask_create_vm(),
         Some(Command::NewCt) => s.ask_create_ct(),
         Some(Command::Refresh) => s.refresh(),
+        Some(Command::Tree(view)) => s.set_tree(view),
+        Some(Command::Dock(tab)) => s.toggle_dock(tab),
+        Some(Command::Shortcuts) => s.shortcuts = true,
+        Some(Command::Board(i)) => s.show_board(i),
         None => {}
     }
 }
@@ -384,7 +499,7 @@ fn palette(s: &State, q: &TextEdit, k: &Kit, layer: &mut Vec<El>) {
     let input = TextInput::new(q)
         .label("Search and commands")
         .width(None)
-        .placeholder("A guest, a page or an action, for example “stop web”")
+        .placeholder("A guest, a page or an action. Also vm: node: do: tag=prod")
         .leading_icon(&glyphs::SEARCH)
         .on_edit(|s: &mut State| match &mut s.palette {
             Some(e) => e,

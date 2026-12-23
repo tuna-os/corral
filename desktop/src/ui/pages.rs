@@ -3,7 +3,8 @@
 use super::*;
 use crate::api::escape;
 use crate::model::Ct;
-use rune_kit::{Callout, Cell, SegmentedControl, Switch, Table, TableColumn, TextInput};
+use crate::state::Target;
+use rune_kit::{Callout, Cell, Menu, MenuItem, SegmentedControl, Table, TableColumn, TextInput};
 use serde_json::{Value, json};
 use std::borrow::Cow;
 
@@ -14,123 +15,17 @@ pub fn failure(k: &Kit, why: &str) -> El {
         .build(k)
 }
 
-fn stat(k: &Kit, key: &str, value: String, label: &str, to: Screen) -> El {
-    col()
-        .key(format!("stat-{key}"))
-        .grow(1.0)
-        .min_w(150.0)
-        .padding(16.0)
-        .gap(4.0)
-        .radius(8.0)
-        .border(1.0, k.c.border_muted)
-        .hover_fill(k.c.hover)
-        .focusable(true)
-        .label(format!("{label}: {value}"))
-        .on_press(move |s: &mut State| s.go(to.clone()))
-        .child(text(value).font(k.ty.body_medium).color(k.c.text_base))
-        .child(text(label).font(k.ty.small).color(k.c.text_muted))
-}
-
-pub fn overview(s: &State, k: &Kit) -> El {
-    if !s.loaded {
-        return page().child(muted(k, "Loading…"));
-    }
-    let f = &s.fleet;
-    let on = f.vms.iter().filter(|v| v.running).count();
-    let ready = f.nodes.iter().filter(|n| n.ready).count();
-    let bad = s
-        .lists
-        .checks
-        .as_ref()
-        .map(|c| c.iter().filter(|c| !c.ok).count());
-    let mut stats = row()
-        .w_full()
-        .gap(12.0)
-        .flex_wrap()
-        .child(stat(
-            k,
-            "vms",
-            format!("{on} of {}", f.vms.len()),
-            "Virtual machines running",
-            Screen::Guests,
-        ))
-        .child(stat(
-            k,
-            "cts",
-            format!(
-                "{} of {}",
-                f.cts.iter().filter(|c| c.running()).count(),
-                f.cts.len()
-            ),
-            "Containers running",
-            Screen::Containers,
-        ));
-    if let Some(n) = f.nodes.iter().find(|n| !n.ready).or(f.nodes.first()) {
-        stats = stats.child(stat(
-            k,
-            "nodes",
-            format!("{ready} of {}", f.nodes.len()),
-            "Nodes ready",
-            Screen::Node(n.name.clone()),
-        ));
-    }
-    if let Some(bad) = bad {
-        let v = if bad == 0 {
-            "All pass".into()
-        } else {
-            format!("{bad} failed")
-        };
-        stats = stats.child(stat(k, "doctor", v, "Health checks", Screen::Doctor));
-    }
-    let mut out = page()
-        .child(stats)
-        .child(card(k, "Use across all guests", usage(s, k, &s.lists.history)));
-    if !s.lists.top.is_empty() {
-        let mut rows =
-            col()
-                .w_full()
-                .gap(2.0)
-                .child(top_row(k, ["Guest", "Node", "Processor", "Memory"], true));
-        for t in &s.lists.top {
-            let r = top_row(k, [&t.name, &t.node, &cores(t.cpu), &bytes(t.mem)], false);
-            let vm = f
-                .vms
-                .iter()
-                .find(|v| v.name == t.name && v.namespace == t.namespace)
-                .map(Vm::key);
-            rows = rows.child(match vm {
-                Some(key) => r
-                    .key(format!("top-{key}"))
-                    .hover_fill(k.c.hover)
-                    .focusable(true)
-                    .label(t.name.clone())
-                    .on_press(move |s: &mut State| s.go(Screen::Vm(key.clone()))),
-                None => r,
-            });
-        }
-        out = out.child(card(k, "Busiest guests", rows));
-    }
-    scroller("overview", out)
-}
-
-fn top_row(k: &Kit, cells: [&str; 4], head: bool) -> El {
-    let color = if head { k.c.text_muted } else { k.c.text_base };
-    let cell = |i: usize| {
-        let t = text(cells[i]).font(k.ty.small).color(color).truncate();
-        if i < 2 {
-            t.grow(1.0).w(0.0)
-        } else {
-            t.w(100.0).align(rune::Align::End)
-        }
-    };
-    row()
-        .w_full()
-        .px(8.0)
-        .py(5.0)
-        .gap(12.0)
-        .radius(4.0)
-        .children((0..4).map(cell))
-}
+/// The columns of the guest table. The name always shows.
+pub const COLUMNS: &[(&str, &str)] = &[
+    ("status", "Status"),
+    ("node", "Node"),
+    ("ip", "Address"),
+    ("cpu", "CPU"),
+    ("mem", "Memory"),
+    ("backend", "Backend"),
+    ("namespace", "Namespace"),
+    ("tags", "Tags"),
+];
 
 fn filter_box(s: &State, k: &Kit) -> El {
     let input = TextInput::new(&s.filter)
@@ -148,14 +43,131 @@ fn filter_box(s: &State, k: &Kit) -> El {
     input.build(k).key("filter").grow(1.0).min_w(160.0)
 }
 
-pub fn guests(s: &State, k: &Kit, _: &mut Vec<El>) -> El {
-    let picked: Vec<String> = s.vm_table.selected().map(str::to_string).collect();
+/// The menu of columns, and the menu of saved views.
+fn table_menus(s: &State, k: &Kit, layer: &mut Vec<El>) -> [El; 2] {
+    let toggle = |which: &'static str| {
+        move |s: &mut State, _: &mut Tx| {
+            s.table_menu = if s.table_menu == Some(which) {
+                None
+            } else {
+                Some(which)
+            }
+        }
+    };
+    let mut columns = Menu::new("columns-menu")
+        .open(s.table_menu == Some("columns"))
+        .on_close(|s: &mut State| s.table_menu = None)
+        .trigger(small(k, "Columns", "columns", toggle("columns")));
+    for (id, label) in COLUMNS {
+        columns = columns.item(
+            MenuItem::new(*label)
+                .key(format!("column-{id}"))
+                .checked(!s.config.hidden_columns.iter().any(|c| c == id))
+                .on_select(move |s: &mut State| s.toggle_column(id)),
+        );
+    }
+    let mut views = Menu::new("views-menu")
+        .open(s.table_menu == Some("views"))
+        .on_close(|s: &mut State| s.table_menu = None)
+        .trigger(small(k, "Views", "views", toggle("views")));
+    for (i, v) in s.config.views.iter().enumerate() {
+        views = views.item(
+            MenuItem::new(&*v.name)
+                .key(format!("view-{i}"))
+                .on_select(move |s: &mut State| s.use_view(i)),
+        );
+    }
+    if !s.config.views.is_empty() {
+        views = views.separator();
+    }
+    views = views
+        .item(
+            MenuItem::new("Save this view…")
+                .key("view-save")
+                .on_select(State::ask_view),
+        )
+        .item(
+            MenuItem::new("Delete a view…")
+                .disabled(s.config.views.is_empty())
+                .on_select(State::ask_delete_view),
+        )
+        .item(MenuItem::new("Export as CSV…").on_select_tx(|s: &mut State, tx| {
+            s.table_menu = None;
+            let text = s.csv();
+            s.save_as(tx, "guests.csv", text);
+        }));
+    [columns.build(k, layer), views.build(k, layer)]
+}
+
+/// The tags of all guests. A press filters by one.
+fn tag_chips(s: &State, k: &Kit) -> Option<El> {
+    let mut tags: Vec<&str> = s
+        .fleet
+        .vms
+        .iter()
+        .flat_map(|v| &v.tags)
+        .map(String::as_str)
+        .collect();
+    tags.sort();
+    tags.dedup();
+    let words: Vec<&str> = s.filter.text.split_whitespace().collect();
+    let chips = tags.iter().take(40).map(|t| {
+        let on = words.contains(&format!("tag={t}").as_str());
+        let tag = t.to_string();
+        row()
+            .key(format!("tag-{t}"))
+            .px(8.0)
+            .py(3.0)
+            .radius(10.0)
+            .border(1.0, if on { k.c.text_accent } else { k.c.border_muted })
+            .hover_fill(k.c.hover)
+            .focusable(true)
+            .role("checkbox")
+            .checked(on)
+            .label(format!("Tag {t}"))
+            .on_press(move |s: &mut State| s.filter_tag(&tag))
+            .child(text(t.to_string()).font(k.ty.small).color(if on {
+                k.c.text_accent
+            } else {
+                k.c.text_muted
+            }))
+    });
+    (!tags.is_empty()).then(|| {
+        row()
+            .w_full()
+            .px(12.0)
+            .pb(8.0)
+            .gap(6.0)
+            .items_center()
+            .flex_wrap()
+            .child(text("Tags").font(k.ty.small).color(k.c.text_faint))
+            .children(chips)
+    })
+}
+
+pub fn guests(s: &State, k: &Kit, layer: &mut Vec<El>) -> El {
+    let picked = s.selection();
     let mut bar = row()
         .w_full()
         .padding(12.0)
         .gap(8.0)
         .items_center()
+        .child(
+            SegmentedControl::new(&["Guests", "Templates"], Some(usize::from(s.templates)))
+                .label("What the table shows")
+                .fit()
+                .on_pick(|s: &mut State, i, _: &mut Tx| {
+                    s.templates = i == 1;
+                    s.clear_selection();
+                    s.arrange();
+                })
+                .build(k)
+                .key("templates"),
+        )
         .child(filter_box(s, k));
+    if picked.is_empty() {
+        bar = bar.children(table_menus(s, k, layer));
+    }
     if !picked.is_empty() {
         bar = bar.child(
             text(format!("{} selected", picked.len()))
@@ -169,6 +181,7 @@ pub fn guests(s: &State, k: &Kit, _: &mut Vec<El>) -> El {
             Act::Stop,
             Act::Snapshot,
             Act::Migrate,
+            Act::Tag,
             Act::Delete,
         ] {
             if vms.iter().any(|v| act.applies(v)) {
@@ -195,7 +208,9 @@ pub fn guests(s: &State, k: &Kit, _: &mut Vec<El>) -> El {
     } else if s.vm_rows.is_empty() {
         page().child(muted(
             k,
-            if s.fleet.vms.is_empty() {
+            if s.templates && s.filter.text.is_empty() {
+                "There are no templates. A guest becomes one from its menu."
+            } else if s.fleet.vms.is_empty() {
                 "There are no virtual machines. Use New VM to make one."
             } else {
                 "No guest matches the filter."
@@ -217,6 +232,7 @@ pub fn guests(s: &State, k: &Kit, _: &mut Vec<El>) -> El {
         .column(column("cpu", "CPU").width(64.0).align(rune::Align::End))
         .column(column("mem", "Memory").width(84.0).align(rune::Align::End))
         .column(column("backend", "Backend").width(96.0))
+        .column(column("namespace", "Namespace").flex(1.0).min(80.0))
         .column(TableColumn::new("tags", "Tags").flex(1.0).min(80.0))
         .cell({
             let k = k.clone();
@@ -230,18 +246,28 @@ pub fn guests(s: &State, k: &Kit, _: &mut Vec<El>) -> El {
                     "cpu" => Cell::text(vm.cpu.to_string()),
                     "mem" => Cell::text(&*vm.mem),
                     "backend" => Cell::text(&*vm.backend).muted(),
+                    "namespace" => Cell::text(&*vm.namespace).muted(),
                     _ => Cell::text(vm.tags.join(", ")).muted(),
                 }
             }
         })
         .row(|s: &State, i, r| guest_handlers(s, r, s.vm_rows[i].key(), None))
+        .virtual_row_heights(|s: &State, _| s.config.row_height())
+        .virtual_row_heights_version(&s.config.density)
         .on_sort(|s: &mut State, _, _, _| s.arrange())
+        .on_select(|s: &mut State, _, _| s.picked.clear())
         .on_open(|s: &mut State, id, _| s.open_guest(id))
         .build(s, k)
         .grow(1.0)
         .min_h(0.0)
     };
-    col().w_full().h_full().min_h(0.0).child(bar).child(body)
+    col()
+        .w_full()
+        .h_full()
+        .min_h(0.0)
+        .child(bar)
+        .children(tag_chips(s, k))
+        .child(body)
 }
 
 pub fn containers(s: &State, k: &Kit) -> El {
@@ -297,6 +323,9 @@ pub fn containers(s: &State, k: &Kit) -> El {
                 }
             }
         })
+        .virtual_row_heights(|s: &State, _| s.config.row_height())
+        .virtual_row_heights_version(&s.config.density)
+        .row(|s: &State, i, r| target_handler(r, Target::Ct(s.ct_rows[i].key())))
         .on_open(|s: &mut State, id, _| s.go(Screen::Ct(id.to_string())))
         .build(s, k)
         .grow(1.0)
@@ -387,39 +416,8 @@ pub fn container(s: &State, k: &Kit, key: &str) -> El {
     col().w_full().h_full().min_h(0.0).child(bar).child(body)
 }
 
-pub fn node(s: &State, k: &Kit, name: &str) -> El {
-    let Some(n) = s.fleet.nodes.iter().find(|n| n.name == name) else {
-        return page().child(muted(k, "This node is gone."));
-    };
-    let mut rows = col().w_full().gap(2.0);
-    let here: Vec<&Vm> = s.fleet.vms.iter().filter(|v| v.node == name).collect();
-    for vm in &here {
-        rows = rows.child(guest_line(s, k, vm, "on-node"));
-    }
-    if here.is_empty() {
-        rows = rows.child(muted(k, "No guests run on this node."));
-    }
-    scroller(
-        "node-scroll",
-        page()
-            .child(card(
-                k,
-                &n.name,
-                col()
-                    .w_full()
-                    .gap(6.0)
-                    .child(fact(k, "Status", if n.ready { "Ready" } else { "Not ready" }))
-                    .child(fact(k, "Roles", &*n.roles))
-                    .child(fact(k, "Kubelet", &*n.kubelet))
-                    .child(fact(k, "Architecture", &*n.arch)),
-            ))
-            .child(card(k, "Use", usage(s, k, &s.detail.history)))
-            .child(card(k, "Guests on this node", rows)),
-    )
-}
-
 /// One guest in a card. It opens, drags and has a menu like everywhere else.
-fn guest_line(s: &State, k: &Kit, vm: &Vm, place: &str) -> El {
+pub fn guest_line(s: &State, k: &Kit, vm: &Vm, place: &str) -> El {
     let (key, open) = (vm.key(), vm.key());
     let r = row()
         .w_full()
@@ -462,19 +460,32 @@ pub fn storage(s: &State, k: &Kit) -> El {
     let mut volumes = col().w_full().gap(8.0);
     for v in &s.lists.volumes {
         let path = format!("/api/datavolumes/{}/{}", escape(&v.namespace), escape(&v.name));
-        volumes = volumes.child(line(
+        let ready = v.phase == "Succeeded";
+        let state = if ready {
+            v.phase.clone()
+        } else {
+            format!("{} {}", v.phase, v.progress)
+        };
+        let disk = v.name.clone();
+        let l = line(
             k,
             &v.name,
-            format!("{} {} {}", v.size, v.phase, v.progress),
-            vec![delete_button(
-                s,
-                k,
-                format!("dv-{}", v.name),
-                format!("Delete volume {}?", v.name),
-                "The volume and its data are removed. You cannot undo this.",
-                path,
-            )],
-        ));
+            format!("{} {state}  {} {}", v.size, v.namespace, v.source),
+            vec![
+                small(k, "New VM", &format!("dv-new-{}", v.name), move |s, _| {
+                    s.ask_create_from("pvc", &disk)
+                }),
+                delete_button(
+                    s,
+                    k,
+                    format!("dv-{}", v.name),
+                    format!("Delete volume {}?", v.name),
+                    "The volume and its data are removed. You cannot undo this.",
+                    path,
+                ),
+            ],
+        );
+        volumes = volumes.child(target_handler(l, Target::Volume(v.clone())));
     }
     if s.lists.volumes.is_empty() {
         volumes = volumes.child(muted(
@@ -527,7 +538,15 @@ pub fn storage(s: &State, k: &Kit) -> El {
                 format!("/api/sources/{}", escape(&i.name)),
             ));
         }
-        images = images.child(line(k, &i.name, format!("{}  {from}", i.description), buttons));
+        let name = i.name.clone();
+        buttons.insert(
+            0,
+            small(k, "New VM", &format!("img-new-{}", i.name), move |s, _| {
+                s.ask_create_from("image", &name)
+            }),
+        );
+        let l = line(k, &i.name, format!("{}  {from}", i.description), buttons);
+        images = images.child(target_handler(l, Target::Image(i.name.clone())));
     }
     let mut out = page();
     if let Some(e) = &s.lists.error {
@@ -619,6 +638,7 @@ pub fn pools(s: &State, k: &Kit) -> El {
                 format!("/api/folders?path={}", escape(&f.path)),
             ));
         let c = card(k, &f.path, rows.child(buttons)).key(format!("pool-card-{}", f.path));
+        let c = target_handler(c, Target::Pool(f.path.clone()));
         out = out.child(if s.read_only() {
             c
         } else {
@@ -656,12 +676,13 @@ pub fn hosts(s: &State, k: &Kit) -> El {
                 .build(k)
                 .key(format!("host-{a}-{}", h.name))
         });
-        rows = rows.child(line(
+        let l = line(
             k,
             &h.name,
             format!("{}  {}", h.state, h.detail),
             buttons.collect(),
-        ));
+        );
+        rows = rows.child(target_handler(l, Target::Host(h.name.clone())));
     }
     scroller("hosts", page().child(card(k, "Hosts", rows)))
 }
@@ -702,34 +723,20 @@ pub fn desktops(s: &State, k: &Kit) -> El {
                 format!("Start {}", d.member),
             ));
         }
-        let (id, name) = (id.clone(), d.member.clone());
+        let back = d.clone();
         buttons.push(small(
             k,
             "Give back",
             &format!("vdi-release-{}", d.id),
-            move |s, _| {
-                let id = id.clone();
-                s.ask(
-                    crate::form::Form::new(format!("Give back {name}?"), "Give back", move |s, _| {
-                        s.submit(
-                            "Give back desktop",
-                            "POST",
-                            format!("/api/vdi/desktops/{id}/release"),
-                            None,
-                        );
-                        Ok(())
-                    })
-                    .text("You lose this desktop. The pool can reset it and what you saved on it.")
-                    .danger(),
-                );
-            },
+            move |s, _| s.ask_release(&back),
         ));
-        mine = mine.child(line(
+        let l = line(
             k,
             &d.member,
             format!("{} from {} {}", d.phase, d.pool, d.start_error),
             buttons,
-        ));
+        );
+        mine = mine.child(target_handler(l, Target::Desktop(d.id.clone())));
     }
     if s.lists.desktops.is_empty() {
         mine = mine.child(muted(k, "You have no desktops. Take one from a pool."));
@@ -742,12 +749,13 @@ pub fn desktops(s: &State, k: &Kit) -> El {
             format!("/api/vdi/pools/{}/claim", escape(&p.id)),
             format!("Desktop from {}", p.name),
         );
-        from = from.child(line(
+        let l = line(
             k,
             &p.name,
             format!("{} of {} free, {}", p.free, p.members, p.mode),
             vec![b],
-        ));
+        );
+        from = from.child(target_handler(l, Target::VdiPool(p.id.clone())));
     }
     if pools.is_empty() {
         from = from.child(muted(k, "There are no desktop pools."));
@@ -825,28 +833,32 @@ fn words(v: &Value, key: &str) -> String {
 
 pub fn extensions(s: &State, k: &Kit) -> El {
     let mut out = page();
-    if let Some((title, doc)) = &s.lists.document {
-        out = out.child(card(k, title, document(k, doc)));
-    }
     let mut screens = col().w_full().gap(8.0);
     let mut any = false;
     for p in &s.lists.plugin_uis {
-        for item in p.widgets.iter().chain(&p.sections) {
+        for item in &p.sections {
             any = true;
-            let path = format!("/api/plugins/{}/ui/{}", escape(&p.name), escape(&item.id));
-            let title = item.title.clone();
-            let open = small(k, "Show", &format!("ui-{}-{}", p.name, item.id), move |s, _| {
-                let title = title.clone();
-                s.fetch::<Value>(path.clone(), move |s, r| match r {
-                    Ok(v) => s.lists.document = Some((title, v["document"].clone())),
-                    Err(e) => s.notify(crate::state::Tone::Bad, format!("Cannot show {title}"), e.message),
-                });
+            let to = Screen::Plugin(p.name.clone(), item.id.clone());
+            let open = small(k, "Open", &format!("ui-{}-{}", p.name, item.id), move |s, _| {
+                s.go(to.clone())
             });
-            screens = screens.child(line(k, &item.title, format!("from {}", p.name), vec![open]));
+            screens = screens.child(line(k, &item.title, format!("Page from {}", p.name), vec![open]));
+        }
+        for item in &p.widgets {
+            any = true;
+            screens = screens.child(line(
+                k,
+                &item.title,
+                format!(
+                    "Widget from {}. Add it to a dashboard with Edit on the Overview.",
+                    p.name
+                ),
+                Vec::new(),
+            ));
         }
     }
     if any {
-        out = out.child(card(k, "Pages from extensions", screens));
+        out = out.child(card(k, "What extensions add", screens));
     }
     let mut rows = col().w_full().gap(10.0);
     for p in &s.lists.plugins {
@@ -928,9 +940,32 @@ impl State {
     }
 }
 
+/// A page that a plugin declares.
+pub fn plugin(s: &State, k: &Kit, plugin: &str, id: &str) -> El {
+    let found = s.lists.plugin_uis.iter().find(|p| p.name == plugin);
+    let Some(item) = found.and_then(|p| p.sections.iter().find(|i| i.id == id)) else {
+        return page().child(muted(
+            k,
+            "No extension offers this page now. See Extensions for what is installed.",
+        ));
+    };
+    let body = match s.data.get(&crate::widgets::plugin_path(plugin, id)) {
+        None => muted(k, "Loading…"),
+        Some(Err(why)) => failure(k, why),
+        Some(Ok(crate::widgets::Data::Document(d))) => document(k, d),
+        Some(Ok(_)) => el(),
+    };
+    scroller(
+        &format!("plugin-{plugin}-{id}"),
+        page()
+            .child(muted(k, format!("From corral-{plugin}. An extension can show information here, but it cannot change anything.")))
+            .child(card(k, &item.title, body)),
+    )
+}
+
 /// Draws what a plugin sent. Only the three shapes that Corral defines are
 /// known, and all of it is plain text.
-fn document(k: &Kit, doc: &Value) -> El {
+pub fn document(k: &Kit, doc: &Value) -> El {
     let list = |key: &str| {
         doc.get(key)
             .and_then(Value::as_array)
@@ -987,93 +1022,134 @@ fn document(k: &Kit, doc: &Value) -> El {
     }
 }
 
-pub fn settings(s: &State, k: &Kit) -> El {
-    let looks = ["system", "light", "dark"];
-    let at = looks.iter().position(|l| *l == s.config.appearance);
-    let mut out = page()
-        .child(card(
-            k,
-            "Appearance",
-            row().child(
-                SegmentedControl::new(&["Same as this computer", "Light", "Dark"], at)
-                    .label("Appearance")
-                    .fit()
-                    .on_pick(move |s: &mut State, i, _: &mut Tx| {
-                        s.config.appearance = looks[i].into();
-                        s.save_config();
-                    })
-                    .build(k)
-                    .key("appearance"),
-            ),
-        ))
-        .child(card(
-            k,
-            "Console keyboard",
-            col()
-                .w_full()
-                .gap(8.0)
-                .child(
-                    Switch::new(s.config.release_chord)
-                        .label(format!("Press {} on their own to release the keyboard", super::console::RELEASE))
-                        .on_toggle(|s: &mut State| {
-                            s.config.release_chord = !s.config.release_chord;
-                            s.save_config();
-                        })
-                        .build(k)
-                        .key("release-chord"),
-                )
-                .child(muted(k, "If this is off, click outside the console to release the keyboard. In full screen, leave full screen first.")),
-        ))
-        .child(card(
-            k,
-            "Shortcuts",
-            col()
-                .w_full()
-                .gap(8.0)
-                .child(
-                    Switch::new(s.config.single_keys)
-                        .label("Shortcuts of a single key")
-                        .on_toggle(|s: &mut State| {
-                            s.config.single_keys = !s.config.single_keys;
-                            s.save_config();
-                        })
-                        .build(k)
-                        .key("single-keys"),
-                )
-                .child(muted(k, "S starts a guest or asks to stop it, and / goes to the filter. Shortcuts with Ctrl or Command always work.")),
-        ));
-    let c = s.client.as_ref();
-    let who = [&s.who.name, &s.who.login]
-        .into_iter()
-        .find(|v| !v.is_empty())
-        .cloned()
-        .unwrap_or("Nobody: the server does not ask who you are".into());
-    let mut buttons = row()
-        .gap(8.0)
-        .child(small(k, "Disconnect", "sign-out", |s, _| s.sign_out()));
-    if c.is_some_and(|c| c.token().is_some()) {
-        buttons = buttons.child(small(k, "Remove the saved token", "forget", |s, _| {
-            s.forget_token()
-        }));
+/// A cell of a CSV file. A spreadsheet runs a cell that starts like a formula,
+/// so those get a mark in front that makes them text.
+fn csv_cell(v: &str) -> String {
+    let safe = if v.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+        format!("'{v}")
+    } else {
+        v.to_string()
+    };
+    format!("\"{}\"", safe.replace('"', "\"\""))
+}
+
+impl State {
+    fn toggle_column(&mut self, id: &str) {
+        let hidden = &mut self.config.hidden_columns;
+        if hidden.iter().any(|c| c == id) {
+            hidden.retain(|c| c != id);
+        } else {
+            hidden.push(id.into());
+        }
+        self.set_config();
     }
-    out = out.child(card(
-        k,
-        "Connection",
-        col()
-            .w_full()
-            .gap(8.0)
-            .child(fact(
-                k,
-                "Server",
-                c.map(|c| c.base().to_string()).unwrap_or_default(),
-            ))
-            .child(fact(k, "Signed in as", who))
-            .child(fact(
-                k,
-                "Access",
-                if s.read_only() { "Read only" } else { "Full" },
-            ))
-            .child(buttons),
-    ));
-    scroller("settings", out)
+
+    pub fn filter_tag(&mut self, tag: &str) {
+        let word = format!("tag={tag}");
+        let mut words: Vec<&str> = self.filter.text.split_whitespace().collect();
+        if words.contains(&word.as_str()) {
+            words.retain(|w| *w != word);
+        } else {
+            words.push(&word);
+        }
+        self.filter = rune::TextEdit::new(words.join(" "));
+        self.arrange();
+    }
+
+    fn ask_view(&mut self) {
+        self.ask(
+            crate::form::Form::new("Save this view", "Save", |s, v| {
+                let sort = s
+                    .vm_table
+                    .sort()
+                    .map(|(c, d)| (c.to_string(), d == rune_kit::SortDir::Descending));
+                let (sort, descending) = sort.unwrap_or_default();
+                let view = crate::config::SavedView {
+                    name: v["name"].clone(),
+                    filter: s.filter.text.to_string(),
+                    sort,
+                    descending,
+                    hidden: s.config.hidden_columns.clone(),
+                };
+                // The same name again replaces the old view.
+                s.config.views.retain(|o| o.name != view.name);
+                s.config.views.push(view);
+                s.form = None;
+                s.save_config();
+                Ok(())
+            })
+            .text("A view keeps the filter, the order and the columns of the table.")
+            .field(crate::form::Field::text("name", "Name", "").required()),
+        );
+        self.table_menu = None;
+    }
+
+    pub fn use_view(&mut self, i: usize) {
+        self.table_menu = None;
+        let Some(v) = self.config.views.get(i).cloned() else {
+            return;
+        };
+        self.filter = rune::TextEdit::new(v.filter);
+        if !v.sort.is_empty() {
+            let dir = if v.descending {
+                rune_kit::SortDir::Descending
+            } else {
+                rune_kit::SortDir::Ascending
+            };
+            self.vm_table.set_sort(v.sort, dir);
+        }
+        self.config.hidden_columns = v.hidden;
+        self.set_config();
+        self.arrange();
+    }
+
+    fn ask_delete_view(&mut self) {
+        self.table_menu = None;
+        let names: Vec<(String, String)> = self
+            .config
+            .views
+            .iter()
+            .map(|v| (v.name.clone(), v.name.clone()))
+            .collect();
+        self.ask(
+            crate::form::Form::new("Delete a view", "Delete", |s, v| {
+                s.config.views.retain(|o| o.name != v["name"]);
+                s.form = None;
+                s.save_config();
+                Ok(())
+            })
+            .field(crate::form::Field::choice("name", "View", names, "")),
+        );
+    }
+
+    /// The rows and columns that show, as CSV.
+    pub fn csv(&self) -> String {
+        let mut columns = vec![("name", "Name")];
+        columns.extend(
+            COLUMNS
+                .iter()
+                .filter(|(id, _)| !self.config.hidden_columns.iter().any(|c| c == id)),
+        );
+        let line = |cells: Vec<String>| cells.join(",") + "\r\n";
+        let mut out = line(columns.iter().map(|c| csv_cell(c.1)).collect());
+        for v in &self.vm_rows {
+            out += &line(
+                columns
+                    .iter()
+                    .map(|(id, _)| match *id {
+                        "name" => csv_cell(&v.name),
+                        "status" => csv_cell(v.status_text()),
+                        "node" => csv_cell(v.place()),
+                        "ip" => csv_cell(&v.ip),
+                        "cpu" => csv_cell(&v.cpu.to_string()),
+                        "mem" => csv_cell(&v.mem),
+                        "backend" => csv_cell(&v.backend),
+                        "namespace" => csv_cell(&v.namespace),
+                        _ => csv_cell(&v.tags.join(" ")),
+                    })
+                    .collect(),
+            );
+        }
+        out
+    }
 }
