@@ -32,13 +32,17 @@ export async function bulkAction(vms, act) {
   } else if (act === 'delete') {
     // One name would be the wrong thing to type for a selection of many, so
     // this asks for the word instead, and lists every guest above it. The gate
-    // is there to make the operator read the list.
+    // is there to make the operator read the list. Talos keeps the disks of a
+    // guest that is deleted, so the warning must not say that they go.
+    const kept = vms.some((v) => v.backend === 'talos');
     if (!await confirmDestroy({
-      title: `Delete ${what} and their disks?`,
+      title: `Delete ${what}${kept ? '' : ' and their disks'}?`,
       identifier: 'delete',
       label: 'Type delete to confirm',
       items: names,
-      note: 'Every guest listed above loses its disks. There is no undo.',
+      note: kept
+        ? 'Talos guests keep their disks in the storage pool. Every other guest listed above loses its disks. There is no undo.'
+        : 'Every guest listed above loses its disks. There is no undo.',
     })) return;
   } else if (!await confirmAction({
     title: `${verb} ${what}?`,
@@ -60,7 +64,8 @@ export async function bulkAction(vms, act) {
       else if (act === 'delete') {
         let target = vmURL(vm);
         if (vm.backend === 'libvirt') target += `${target.includes('?') ? '&' : '?'}destroyStorage=true`;
-        await api(target, { method: 'DELETE' });
+        const res = await api(target, { method: 'DELETE' });
+        if (res?.notice) toast(res.notice);
         state.selectedVMKeys.delete(vmKey(vm));
       } else await api(vmURL(vm, `/${act}`), { method: 'POST' });
       ok += 1;
