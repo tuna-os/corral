@@ -98,6 +98,8 @@ pub struct Console {
     pub pixels: Pixels,
     pub screen: (f32, f32),
     pub can_resize: bool,
+    /// The guest's clipboard takes text from this client.
+    pub can_paste: bool,
     pub guest_text: Option<String>,
     pub term: Term,
     pub font_size: f32,
@@ -192,6 +194,7 @@ impl Console {
             pixels: Pixels::new(),
             screen: (0.0, 0.0),
             can_resize: false,
+            can_paste: false,
             guest_text: None,
             term: Term::default(),
             font_size: 13.0,
@@ -223,6 +226,7 @@ impl Console {
             self.status = Status::Open;
         }
         self.can_resize = rfb.can_resize;
+        self.can_paste = rfb.can_paste;
         if let Some(t) = rfb.guest_text.take() {
             self.guest_text = Some(t);
         }

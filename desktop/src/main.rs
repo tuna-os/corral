@@ -12,6 +12,7 @@ mod form;
 mod guests;
 mod input;
 mod keys;
+mod layouts;
 mod model;
 mod rdp;
 #[cfg(debug_assertions)]

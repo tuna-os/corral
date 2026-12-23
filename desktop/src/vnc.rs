@@ -130,6 +130,8 @@ pub struct Rfb {
     pub name: String,
     /// The guest accepts a new display size.
     pub can_resize: bool,
+    /// It takes text from [`clipboard`].
+    pub can_paste: bool,
     /// The last text the guest copied. The client shows it only when asked.
     pub guest_text: Option<String>,
     screen_id: u32,
@@ -165,6 +167,7 @@ impl Default for Rfb {
             screen: Screen::default(),
             name: String::new(),
             can_resize: false,
+            can_paste: false,
             guest_text: None,
             screen_id: 0,
         }
@@ -429,11 +432,31 @@ pub fn pointer(buttons: u8, x: u16, y: u16) -> Vec<u8> {
 
 /// What a person does to a display. The consoles write it as RFB messages, and
 /// Remote Desktop reads it back from them.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Act {
-    Key { sym: u32, down: bool },
-    Pointer { buttons: u8, x: u16, y: u16 },
-    Size { w: u16, h: u16 },
+    Key {
+        sym: u32,
+        down: bool,
+    },
+    Pointer {
+        buttons: u8,
+        x: u16,
+        y: u16,
+    },
+    Size {
+        w: u16,
+        h: u16,
+    },
+    /// The clipboard, because a person asked for it.
+    Clipboard(String),
+}
+
+/// Text for the guest's clipboard. Only for [`acts`]: a VNC server reads other text.
+pub fn clipboard(text: &str) -> Vec<u8> {
+    let mut m = vec![6, 0, 0, 0];
+    m.extend_from_slice(&(text.len() as u32).to_be_bytes());
+    m.extend_from_slice(text.as_bytes());
+    m
 }
 
 pub fn acts(mut b: &[u8]) -> Vec<Act> {
@@ -462,6 +485,10 @@ pub fn acts(mut b: &[u8]) -> Vec<Act> {
                     h: be16(&b[4..]),
                 },
             ),
+            6 if b.len() >= 8 && b.len() - 8 >= be32(&b[4..]) as usize => {
+                let end = 8 + be32(&b[4..]) as usize;
+                (end, Act::Clipboard(String::from_utf8_lossy(&b[8..end]).into()))
+            }
             _ => break,
         };
         out.push(act);

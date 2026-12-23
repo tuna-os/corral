@@ -74,6 +74,10 @@ pub struct Remote {
     pub user: String,
     /// The fingerprint of the certificate that a person accepted.
     pub certificate: String,
+    /// Do not play the guest's sound.
+    pub silent: bool,
+    /// The guest's keyboard, a name from [`crate::layouts`].
+    pub keyboard: String,
 }
 
 impl Default for Config {

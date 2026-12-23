@@ -109,6 +109,7 @@ toolchain for an experiment. Run the commands above before you push.
 | `api.rs`, `wire.rs` | HTTP requests and WebSockets. They run on other threads. |
 | `vnc.rs`, `term.rs` | Decoders for the display and the terminal |
 | `rdp.rs` | Remote Desktop: sign-in, certificate check, picture and input |
+| `layouts.rs` | The keyboards that a Remote Desktop guest can have |
 | `input.rs`, `keys.rs` | What each key becomes, and who gets it |
 | `console.rs`, `touch.rs` | One open console, and what fingers on it mean |
 | `boards.rs`, `widgets.rs` | The grid of a dashboard, and what its widgets show |
@@ -127,6 +128,19 @@ the guest, so the server never sees the password.
   sends the password only after a person accepts the certificate.
 - The settings file keeps the user name and the fingerprint. It never has the
   password, and an export has none of the three.
+- **Clipboard**: text only. What the guest copies waits here until a person
+  chooses *Copy the guest's clipboard*. The guest gets this computer's clipboard
+  only through *Send the clipboard*, once for each click.
+- **Shared folder**: off unless a person types a path at sign-in, and never
+  remembered. The guest can read, change and delete everything in it. The client
+  refuses `/`, the home folder and the folders above it. Links that lead out of
+  the folder do not open.
+- **Sound**: on unless a person turns it off for that guest.
+- **Keyboard**: choose the one that the guest has. If it is not in the list,
+  *send characters* works in most programs, but not in all.
+
+Sound needs the ALSA headers to build on Linux (`sudo apt install
+libasound2-dev`). To build without it: `cargo build --no-default-features`.
 
 To test against a guest, run a server that reaches it, and then:
 
@@ -151,11 +165,12 @@ The test types text into the guest, so use one that you can throw away.
 - The tests by hand used a local QEMU server and demo data. Nobody has tried a
   KubeVirt or an Incus server.
 - Remote Desktop: nobody has tried a Windows guest, only xrdp and FreeRDP on
-  Linux. It has no clipboard, sound or shared folders. It cannot sign in
-  through a domain controller (Kerberos), only with NTLM or over plain TLS.
+  Linux. It signs in with NTLM or over plain TLS. `DOMAIN\user` is sent, but a
+  domain that allows only Kerberos refuses it. The clipboard carries no files
+  or pictures. A client on Windows cannot share a folder.
 - The client has no web version.
 - A display with a VNC password does not open.
-- Paste as text assumes that the guest has a US keyboard layout.
+- On the VNC console, Paste as text assumes that the guest has a US keyboard.
 - Tests send touches through the toolkit. Nobody has used a real touch screen.
 - The key bar has no button for the on-screen keyboard, because Rune has no
   call for it on a desktop. Open the system's own.
