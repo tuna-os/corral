@@ -34,6 +34,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 yuv = "0.8"
 # The version of qemu-display, which has the rest of QEMU's D-Bus.
 zbus = { version = "6.2", features = ["p2p", "serde_bytes"] }
+ironrdp-cliprdr-format = "0.3.1"
 
 [dev-dependencies]
 ironrdp-egfx = { version = "0.6", features = ["openh264-bundled"] }

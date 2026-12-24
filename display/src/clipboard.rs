@@ -1,459 +1,288 @@
-use std::sync::{Arc, Mutex};
+//! The clipboard of the viewer and that of the guest, as one: text and
+//! pictures. RDP has pictures as Windows does, and the guest agent as PNG.
+//!
+//! Neither side gets the content before somebody pastes it.
 
-use anyhow::Result;
-use ironrdp::{
-    cliprdr::{
-        backend::{ClipboardMessage, CliprdrBackend, CliprdrBackendFactory},
-        pdu::{
-            ClipboardFormat, ClipboardFormatId, ClipboardGeneralCapabilityFlags,
-            FileContentsRequest, FileContentsResponse, FormatDataRequest, FormatDataResponse,
-            LockDataId, OwnedFormatDataResponse,
-        },
-    },
-    core::{ReadCursor, impl_as_any},
-    pdu::utils::{CharacterSet, read_string_from_cursor},
-    server::{CliprdrServerFactory, ServerEvent, ServerEventSender},
+use crate::agent::{Agent, Kind, MAX_CLIPBOARD, Viewer, Wanted};
+use ironrdp::cliprdr::backend::{ClipboardMessage, CliprdrBackend, CliprdrBackendFactory};
+use ironrdp::cliprdr::pdu::{
+    ClipboardFormat, ClipboardFormatId, ClipboardGeneralCapabilityFlags, FileContentsRequest,
+    FileContentsResponse, FormatDataRequest, FormatDataResponse, LockDataId,
+    OwnedFormatDataResponse,
 };
-use tracing::{debug, error, warn};
+use ironrdp::core::{ReadCursor, impl_as_any};
+use ironrdp::pdu::utils::{CharacterSet, read_string_from_cursor};
+use ironrdp::server::{CliprdrServerFactory, ServerEvent, ServerEventSender};
+use ironrdp_cliprdr_format::bitmap::{dib_to_png, dibv5_to_png, png_to_cf_dib};
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
+use tokio::sync::{mpsc, oneshot};
+use tracing::{debug, warn};
 
-use qemu_display::{Clipboard, ClipboardSelection, Display};
-use tokio::{
-    sync::{
-        mpsc::{self, Receiver, Sender},
-        oneshot,
-    },
-    task,
-};
+const TEXT: ClipboardFormatId = ClipboardFormatId::CF_UNICODETEXT;
+const DIB: ClipboardFormatId = ClipboardFormatId::CF_DIB;
+const DIBV5: ClipboardFormatId = ClipboardFormatId(17);
 
-#[derive(Debug)]
-pub struct Inner {
-    registered: bool,
-    clipboard: Clipboard,
-    tx: Sender<ClipboardEvent>,
-    selection: ClipboardSelection,
-    serial: u32,
-    ev_sender: Option<mpsc::UnboundedSender<ServerEvent>>,
-    dbus_request: Option<(oneshot::Sender<Vec<u8>>, ClipboardFormatId)>,
-    _task: Option<task::JoinHandle<()>>,
-}
-
+/// The clipboard of one session.
 #[derive(Clone, Debug)]
-pub struct ClipboardHandler {
-    inner: Arc<Mutex<Inner>>,
-}
-
-#[async_trait::async_trait]
-impl qemu_display::ClipboardHandler for ClipboardHandler {
-    async fn register(&mut self) {
-        let mut inner = self.inner.lock().unwrap();
-
-        inner.serial = 0;
-        inner.dbus_request = None;
-    }
-
-    async fn unregister(&mut self) {}
-
-    async fn grab(&mut self, selection: ClipboardSelection, serial: u32, mimes: Vec<String>) {
-        debug!(?selection, ?serial, "Grab -> RDP");
-        let mut inner = self.inner.lock().unwrap();
-
-        if selection != inner.selection {
-            return;
-        }
-
-        if serial < inner.serial {
-            warn!(?serial, ?inner.serial, "discarding");
-            return;
-        }
-
-        inner.serial = serial;
-
-        let format_list = mimes
-            .iter()
-            .filter_map(|f| match f.as_str() {
-                "text/plain;charset=utf-8" => {
-                    let cf = ClipboardFormat::new(ClipboardFormatId::CF_UNICODETEXT);
-                    Some(cf)
-                }
-                _ => None,
-            })
-            .collect();
-
-        if let Some(svc_sender) = inner.ev_sender.as_mut()
-            && let Err(e) = svc_sender.send(ServerEvent::Clipboard(
-                ClipboardMessage::SendInitiateCopy(format_list),
-            ))
-        {
-            error!(?e, "failed to send SVC message");
-        }
-    }
-
-    async fn release(&mut self, selection: ClipboardSelection) {
-        debug!(?selection, "Release -> RDP");
-        let mut inner = self.inner.lock().unwrap();
-
-        if selection != inner.selection {
-            return;
-        }
-
-        if let Some(svc_sender) = inner.ev_sender.as_mut()
-            && let Err(e) = svc_sender.send(ServerEvent::Clipboard(
-                ClipboardMessage::SendInitiateCopy(vec![]),
-            ))
-        {
-            error!(?e, "failed to send SVC message");
-        }
-    }
-
-    async fn request(
-        &mut self,
-        selection: ClipboardSelection,
-        mimes: Vec<String>,
-    ) -> qemu_display::Result<(String, Vec<u8>)> {
-        debug!(?selection, ?mimes, "Request -> RDP");
-
-        let (rx, format) = {
-            let mut inner = self.inner.lock().unwrap();
-
-            if selection != inner.selection {
-                return Err(qemu_display::Error::Failed(
-                    "Unhandled clipboard selection".into(),
-                ));
-            }
-
-            // since we are blocking on Request method handling, we shouldn't get there again
-            if inner.dbus_request.is_some() {
-                return Err(qemu_display::Error::Failed(
-                    "Pending clipboard request!".into(),
-                ));
-            }
-
-            let format = {
-                let mut format_found = None;
-                for mime in mimes.iter() {
-                    match mime.as_str() {
-                        "text/plain;charset=utf-8" => {
-                            format_found = Some(ClipboardFormatId::CF_UNICODETEXT);
-                            break;
-                        }
-                        _ => continue,
-                    }
-                }
-                format_found
-            };
-
-            let Some(format) = format else {
-                return Err(qemu_display::Error::Failed("Unhandled MIMEs".into()));
-            };
-
-            let (tx, rx) = oneshot::channel();
-            inner.dbus_request = Some((tx, format));
-            if let Some(svc_sender) = inner.ev_sender.as_mut()
-                && let Err(e) = svc_sender.send(ServerEvent::Clipboard(
-                    ClipboardMessage::SendInitiatePaste(format),
-                ))
-            {
-                error!(?e, "failed to send SVC message");
-            }
-
-            (rx, format)
-        };
-
-        let data = rx
-            .await
-            .map_err(|_| qemu_display::Error::Failed("Failed to get clipboard data".into()))?;
-
-        let data = match format {
-            ClipboardFormatId::CF_UNICODETEXT => {
-                let mut cursor = ReadCursor::new(&data);
-                let s = read_string_from_cursor(&mut cursor, CharacterSet::Unicode, true)
-                    .map_err(|_| qemu_display::Error::Failed("Failed to convert string".into()))?;
-                s.into_bytes()
-            }
-            _ => unimplemented!(),
-        };
-
-        Ok(("text/plain;charset=utf-8".into(), data))
-    }
-}
+pub struct Clipboard(Arc<Session>);
 
 #[derive(Debug)]
-enum ClipboardEvent {
-    Register,
-    Grab {
-        selection: ClipboardSelection,
-        serial: u32,
-        available_formats: Vec<ClipboardFormat>,
-    },
-    Release {
-        selection: ClipboardSelection,
-    },
-    Request {
-        selection: ClipboardSelection,
-        request: FormatDataRequest,
-    },
+struct Session {
+    viewer: Viewer,
+    requests: mpsc::Sender<ClipboardFormatId>,
+    /// Goes away with the session.
+    _open: oneshot::Sender<()>,
+    state: Mutex<State>,
 }
 
-async fn rdp_clipboard_receive_task(mut rx: Receiver<ClipboardEvent>, cb: ClipboardHandler) {
-    let clipboard = {
-        let inner = cb.inner.lock().unwrap();
-        inner.clipboard.clone()
-    };
+#[derive(Debug, Default)]
+struct State {
+    rdp: Option<mpsc::UnboundedSender<ServerEvent>>,
+    /// The viewer has said what it has. Before that it takes no news.
+    ready: bool,
+    formats: Vec<ClipboardFormatId>,
+    /// Who waits for the viewer. It answers in the order of the questions.
+    waiting: VecDeque<oneshot::Sender<Option<Vec<u8>>>>,
+}
 
-    loop {
-        let res = match rx.recv().await {
-            Some(ClipboardEvent::Register) => {
-                debug!("Register -> dbus");
-
-                clipboard.register(cb.clone()).await
-            }
-            Some(ClipboardEvent::Grab {
-                selection,
-                serial,
-                available_formats,
-            }) => {
-                let mimes = available_formats
-                    .iter()
-                    .filter_map(|f| match f.id {
-                        ClipboardFormatId::CF_UNICODETEXT => {
-                            Some("text/plain;charset=utf-8".to_string())
-                        }
-                        _ => None,
-                    })
-                    .collect::<Vec<_>>();
-
-                debug!(?mimes, "Grab -> dbus");
-
-                let mimes: Vec<&str> = mimes.iter().map(AsRef::as_ref).collect();
-
-                clipboard
-                    .proxy
-                    .grab(selection, serial, &mimes)
-                    .await
-                    .map_err(Into::into)
-            }
-            Some(ClipboardEvent::Release { selection }) => {
-                debug!("Release -> dbus");
-
-                clipboard.proxy.release(selection).await.map_err(Into::into)
-            }
-            Some(ClipboardEvent::Request { selection, request }) => {
-                debug!(?request, "Request -> dbus");
-
-                let mime = match request.format {
-                    ClipboardFormatId::CF_UNICODETEXT => "text/plain;charset=utf-8",
-                    fmt => {
-                        debug!(?fmt, "unhandled requested format");
-                        continue;
-                    }
-                };
-
-                let res = clipboard.proxy.request(selection, &[mime]).await;
-                if let Ok(res) = res {
-                    let data = match (request.format, res.0.as_str()) {
-                        (ClipboardFormatId::CF_UNICODETEXT, "text/plain;charset=utf-8") => {
-                            let Ok(s) = std::str::from_utf8(&res.1) else {
-                                error!("Invalid text data");
-                                continue;
-                            };
-                            OwnedFormatDataResponse::new_unicode_string(s)
-                        }
-                        (_, mime) => {
-                            debug!(?mime, "Unsupported data format");
-                            continue;
-                        }
-                    };
-                    let mut inner = cb.inner.lock().unwrap();
-                    if let Some(svc_sender) = inner.ev_sender.as_mut()
-                        && let Err(e) = svc_sender.send(ServerEvent::Clipboard(
-                            ClipboardMessage::SendFormatData(data),
-                        ))
-                    {
-                        error!(?e, "failed to send SVC message");
-                    }
-                } else {
-                    warn!(?res, "Request dbus reply");
+impl Clipboard {
+    pub fn new(agent: &Agent) -> Self {
+        let (viewer, wanted) = agent.view();
+        let (requests, asked) = mpsc::channel(16);
+        let (open, mut closed) = oneshot::channel();
+        let session = Arc::new(Session {
+            viewer,
+            requests,
+            _open: open,
+            state: Mutex::default(),
+        });
+        let mut offered = agent.offered();
+        // These end with the session, because they do not keep it.
+        let weak = Arc::downgrade(&session);
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = &mut closed => return,
+                    Ok(()) = offered.changed() => {}
                 }
-                Ok(())
+                let Some(s) = weak.upgrade() else { return };
+                let kinds = offered.borrow_and_update().clone();
+                s.tell(&kinds);
             }
-            None => break,
-        };
+        });
+        let weak = Arc::downgrade(&session);
+        tokio::spawn(for_the_guest(weak, wanted));
+        let weak = Arc::downgrade(&session);
+        tokio::spawn(for_the_viewer(weak, asked));
+        Self(session)
+    }
+}
 
-        if let Err(e) = res {
-            error!(?e, "clipboard task handling error");
+/// Gives the guest what it wants, one after the other.
+async fn for_the_guest(session: std::sync::Weak<Session>, mut wanted: mpsc::Receiver<Wanted>) {
+    while let Some(w) = wanted.recv().await {
+        let Some(s) = session.upgrade() else { return };
+        let Some((format, data)) = s.ask(w.kind) else {
+            continue;
+        };
+        let crlf = s.viewer.agent().crlf();
+        drop(s);
+        let data = tokio::time::timeout(Duration::from_secs(10), data).await;
+        if let Ok(Ok(Some(data))) = data {
+            let _ = w
+                .answer
+                .send(apart(move || to_guest(format, &data, crlf)).await);
         }
     }
 }
 
-impl Inner {
-    fn register(&mut self) {
-        if self.registered {
+/// Gives the viewer what it asks for, one after the other. It waits for an
+/// answer to each question, also when there is none.
+async fn for_the_viewer(
+    session: std::sync::Weak<Session>,
+    mut asked: mpsc::Receiver<ClipboardFormatId>,
+) {
+    while let Some(format) = asked.recv().await {
+        let Some(agent) = session.upgrade().map(|s| s.viewer.agent().clone()) else {
             return;
-        }
-        if let Err(e) = self.tx.try_send(ClipboardEvent::Register) {
-            error!(?e, "clipboard register error");
-        }
-        self.registered = true;
-    }
-
-    fn grab(&mut self, available_formats: Vec<ClipboardFormat>) {
-        if let Err(e) = self.tx.try_send(ClipboardEvent::Grab {
-            selection: self.selection,
-            serial: self.serial,
-            available_formats,
-        }) {
-            error!(?e, "clipboard grab error");
+        };
+        let kind = if format == TEXT {
+            Kind::Text
         } else {
-            self.serial += 1;
-        }
-    }
-
-    fn release(&mut self) {
-        if let Err(e) = self.tx.try_send(ClipboardEvent::Release {
-            selection: self.selection,
-        }) {
-            error!(?e, "clipboard release error");
-        }
-    }
-
-    fn request(&mut self, request: FormatDataRequest) {
-        if let Err(e) = self.tx.try_send(ClipboardEvent::Request {
-            selection: self.selection,
-            request,
-        }) {
-            error!(?e, "clipboard request error");
-        }
-    }
-
-    fn data(&mut self, data: Vec<u8>) {
-        debug!("Data -> dbus");
-
-        if let Some((data_tx, _fmt)) = self.dbus_request.take()
-            && let Err(e) = data_tx.send(data)
-        {
-            error!(?e, "failed to send clipboard data to dbus");
-        }
+            Kind::Png
+        };
+        let answer = match agent.fetch(kind).await {
+            Some(data) => apart(move || to_viewer(kind, &data)).await,
+            None => None,
+        };
+        let Some(s) = session.upgrade() else { return };
+        s.say(ClipboardMessage::SendFormatData(
+            answer.unwrap_or_else(OwnedFormatDataResponse::new_error),
+        ));
     }
 }
 
-impl ClipboardHandler {
-    pub async fn connect(display: &Display<'_>) -> Result<Self> {
-        let clipboard = display
-            .clipboard()
-            .await?
-            .ok_or_else(|| anyhow::anyhow!("clipboard interface not available"))?;
-        let selection = ClipboardSelection::Clipboard;
-        let (tx, rx) = tokio::sync::mpsc::channel(30);
+/// A large picture takes a while, and the screen must not wait for it.
+async fn apart<T: Send + 'static>(f: impl FnOnce() -> Option<T> + Send + 'static) -> Option<T> {
+    tokio::task::spawn_blocking(f).await.ok().flatten()
+}
 
-        let inner = Arc::new(Mutex::new(Inner {
-            tx,
-            selection,
-            serial: 0,
-            clipboard,
-            ev_sender: None,
-            dbus_request: None,
-            _task: None,
-            registered: false,
-        }));
+fn to_guest(format: ClipboardFormatId, data: &[u8], crlf: bool) -> Option<Vec<u8>> {
+    let made = match format {
+        TEXT => {
+            let mut from = ReadCursor::new(data);
+            let text = read_string_from_cursor(&mut from, CharacterSet::Unicode, true).ok()?;
+            let text = text.replace("\r\n", "\n");
+            if crlf {
+                text.replace('\n', "\r\n").into_bytes()
+            } else {
+                text.into_bytes()
+            }
+        }
+        DIB => dib_to_png(data).map_err(|e| warn!("{e}")).ok()?,
+        _ => dibv5_to_png(data).map_err(|e| warn!("{e}")).ok()?,
+    };
+    (made.len() <= MAX_CLIPBOARD).then_some(made)
+}
 
-        let s = Self { inner };
-        let clone = s.clone();
-        let _task = task::spawn(async move { rdp_clipboard_receive_task(rx, clone).await });
-        s.inner.lock().unwrap()._task = Some(_task);
+fn to_viewer(kind: Kind, data: &[u8]) -> Option<OwnedFormatDataResponse> {
+    Some(match kind {
+        Kind::Text => {
+            let text = String::from_utf8_lossy(data);
+            let text = text.trim_end_matches('\0').replace("\r\n", "\n");
+            OwnedFormatDataResponse::new_unicode_string(&text.replace('\n', "\r\n"))
+        }
+        Kind::Png => {
+            let picture = png_to_cf_dib(data).map_err(|e| warn!("{e}")).ok()?;
+            OwnedFormatDataResponse::new_data(picture)
+        }
+    })
+}
 
-        Ok(s)
+impl Session {
+    fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap()
+    }
+
+    fn say(&self, message: ClipboardMessage) {
+        if let Some(rdp) = &self.state().rdp {
+            // An error means that the session ends.
+            let _ = rdp.send(ServerEvent::Clipboard(message));
+        }
+    }
+
+    /// Tells the viewer what the guest has.
+    fn tell(&self, kinds: &[Kind]) {
+        if !self.state().ready || kinds.is_empty() {
+            return;
+        }
+        let formats = kinds.iter().map(|k| match k {
+            Kind::Text => ClipboardFormat::new(TEXT),
+            Kind::Png => ClipboardFormat::new(DIB),
+        });
+        self.say(ClipboardMessage::SendInitiateCopy(formats.collect()));
+    }
+
+    /// Asks the viewer for what it copied.
+    fn ask(&self, kind: Kind) -> Option<(ClipboardFormatId, oneshot::Receiver<Option<Vec<u8>>>)> {
+        let of_kind: &[_] = match kind {
+            Kind::Text => &[TEXT],
+            Kind::Png => &[DIB, DIBV5],
+        };
+        let (tx, rx) = oneshot::channel();
+        let format = {
+            let mut s = self.state();
+            let format = *of_kind.iter().find(|f| s.formats.contains(f))?;
+            s.waiting.push_back(tx);
+            format
+        };
+        self.say(ClipboardMessage::SendInitiatePaste(format));
+        Some((format, rx))
     }
 }
 
-// impl Server
-impl ServerEventSender for ClipboardHandler {
+impl ServerEventSender for Clipboard {
     fn set_sender(&mut self, sender: mpsc::UnboundedSender<ServerEvent>) {
-        let mut inner = self.inner.lock().unwrap();
-
-        inner.ev_sender = Some(sender);
+        self.0.state().rdp = Some(sender);
     }
 }
 
-impl CliprdrServerFactory for ClipboardHandler {}
+impl CliprdrServerFactory for Clipboard {}
+
+impl CliprdrBackendFactory for Clipboard {
+    fn build_cliprdr_backend(&self) -> Box<dyn CliprdrBackend> {
+        Box::new(Backend(self.0.clone()))
+    }
+}
 
 #[derive(Debug)]
-pub(crate) struct RDPCliprdrBackend {
-    inner: Arc<Mutex<Inner>>,
-}
+struct Backend(Arc<Session>);
 
-impl_as_any!(RDPCliprdrBackend);
+impl_as_any!(Backend);
 
-impl CliprdrBackendFactory for ClipboardHandler {
-    fn build_cliprdr_backend(&self) -> Box<dyn CliprdrBackend> {
-        Box::new(RDPCliprdrBackend {
-            inner: self.inner.clone(),
-        })
+impl CliprdrBackend for Backend {
+    fn max_message_size(&self) -> Option<usize> {
+        // A screen of 5120x2880 without compression.
+        Some(64 << 20)
     }
-}
 
-impl CliprdrBackend for RDPCliprdrBackend {
     fn temporary_directory(&self) -> &str {
         ".cliprdr"
     }
 
+    /// No files: those have a way of their own, see `agent`.
     fn client_capabilities(&self) -> ClipboardGeneralCapabilityFlags {
-        self.inner.lock().unwrap().register();
-
-        // No additional capabilities yet
         ClipboardGeneralCapabilityFlags::empty()
     }
 
-    fn on_ready(&mut self) {
-        // todo
-    }
+    fn on_ready(&mut self) {}
 
-    fn on_process_negotiated_capabilities(
-        &mut self,
-        capabilities: ClipboardGeneralCapabilityFlags,
-    ) {
-        debug!(?capabilities);
-    }
+    fn on_process_negotiated_capabilities(&mut self, _: ClipboardGeneralCapabilityFlags) {}
 
-    fn on_remote_copy(&mut self, available_formats: &[ClipboardFormat]) {
-        debug!(?available_formats);
-
-        let mut inner = self.inner.lock().unwrap();
-        if available_formats.is_empty() {
-            inner.release();
-        } else {
-            inner.grab(available_formats.into());
+    fn on_remote_copy(&mut self, formats: &[ClipboardFormat]) {
+        debug!(?formats, "the viewer has");
+        let ids: Vec<_> = formats.iter().map(ClipboardFormat::id).collect();
+        let mut kinds = Vec::new();
+        if ids.contains(&TEXT) {
+            kinds.push(Kind::Text);
         }
+        if ids.contains(&DIB) || ids.contains(&DIBV5) {
+            kinds.push(Kind::Png);
+        }
+        let first = {
+            let mut s = self.0.state();
+            s.formats = ids;
+            !std::mem::replace(&mut s.ready, true)
+        };
+        if !kinds.is_empty() || !first {
+            return self.0.viewer.offer(&kinds);
+        }
+        // The viewer comes with nothing. Maybe the guest has something.
+        let kinds = self.0.viewer.agent().offered().borrow().clone();
+        self.0.tell(&kinds);
     }
 
     fn on_format_data_request(&mut self, request: FormatDataRequest) {
-        debug!(?request);
-
-        self.inner.lock().unwrap().request(request);
+        let known = [TEXT, DIB].contains(&request.format);
+        if !known || self.0.requests.try_send(request.format).is_err() {
+            self.0.say(ClipboardMessage::SendFormatData(
+                OwnedFormatDataResponse::new_error(),
+            ));
+        }
     }
 
     fn on_format_data_response(&mut self, response: FormatDataResponse<'_>) {
-        debug!(?response);
-
-        self.inner.lock().unwrap().data(response.into_data().into());
+        let data = (!response.is_error()).then(|| response.into_data().into());
+        if let Some(who) = self.0.state().waiting.pop_front() {
+            let _ = who.send(data);
+        }
     }
 
-    fn on_file_contents_request(&mut self, request: FileContentsRequest) {
-        debug!(?request);
-    }
-
-    fn on_file_contents_response(&mut self, response: FileContentsResponse<'_>) {
-        debug!(?response);
-    }
-
-    fn on_lock(&mut self, data_id: LockDataId) {
-        debug!(?data_id);
-    }
-
-    fn on_unlock(&mut self, data_id: LockDataId) {
-        debug!(?data_id);
-    }
-
-    fn on_request_format_list(&mut self) {
-        debug!("on_request_format_list");
-    }
+    fn on_file_contents_request(&mut self, _: FileContentsRequest) {}
+    fn on_file_contents_response(&mut self, _: FileContentsResponse<'_>) {}
+    fn on_lock(&mut self, _: LockDataId) {}
+    fn on_unlock(&mut self, _: LockDataId) {}
+    fn on_request_format_list(&mut self) {}
 }

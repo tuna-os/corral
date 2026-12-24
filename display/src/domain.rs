@@ -15,11 +15,14 @@ pub const KEYS: &str = "/var/run/kubevirt-hooks/hook-sidecar-0/display/keys";
 /// GLib in QEMU reads the folder from here.
 const KEYS_ENV: &str = "G_DBUS_COOKIE_SHA1_KEYRING_DIR";
 
+/// Where QEMU opens the port of the guest agent for this container.
+pub const PORT: &str = "/var/run/kubevirt-hooks/hook-sidecar-0/display/agent.sock";
+
 /// The port that the guest agent opens.
 const AGENT: &str = "com.redhat.spice.0";
 
 /// Puts a D-Bus display in the place of the VNC one, adds the port of the
-/// guest agent for the clipboard, and tells QEMU where its cookies go.
+/// guest agent, a sound card and the way for the sound, and tells QEMU where its cookies go.
 ///
 /// KubeVirt calls the hook more than once for a start, also with what the hook
 /// gave before. So a second time adds nothing.
@@ -32,12 +35,14 @@ pub fn with_dbus_display(xml: &str, bus: &str, keys: &str) -> Result<String> {
     let mut skip = 0usize;
     let mut done = false;
     let mut agent = false;
+    let mut sound = false;
+    let mut pc = false;
     let mut env = xml.contains(KEYS_ENV);
     loop {
         let event = reader.read_event().context("the VM's XML is not valid")?;
         match &event {
             Event::Eof => break,
-            Event::Start(e) if skip > 0 || e.name().as_ref() == b"graphics" => {
+            Event::Start(e) if skip > 0 || ours(e) => {
                 skip += 1;
                 continue;
             }
@@ -45,8 +50,13 @@ pub fn with_dbus_display(xml: &str, bus: &str, keys: &str) -> Result<String> {
                 skip -= 1;
                 continue;
             }
-            Event::Empty(e) if e.name().as_ref() == b"graphics" => continue,
+            Event::Empty(e) if ours(e) => continue,
             _ if skip > 0 => continue,
+            Event::Start(e) | Event::Empty(e) if e.name().as_ref() == b"sound" => sound = true,
+            Event::Start(e) if e.name().as_ref() == b"type" => {
+                let arch = e.try_get_attribute("arch")?;
+                pc |= arch.is_some_and(|a| a.value.as_ref() == b"x86_64");
+            }
             Event::Start(e) | Event::Empty(e) if e.name().as_ref() == b"target" => {
                 // QEMU takes one port with this name.
                 let name = e.try_get_attribute("name")?;
@@ -77,6 +87,12 @@ pub fn with_dbus_display(xml: &str, bus: &str, keys: &str) -> Result<String> {
                 if !agent {
                     agent_port(&mut writer)?;
                 }
+                if pc && !sound {
+                    writer
+                        .create_element("sound")
+                        .with_attribute(("model", "ich9"))
+                        .write_empty()?;
+                }
                 done = true;
             }
             _ => {}
@@ -89,6 +105,12 @@ pub fn with_dbus_display(xml: &str, bus: &str, keys: &str) -> Result<String> {
     Ok(String::from_utf8(writer.into_inner())?)
 }
 
+/// What this program writes anew. A sound card without a way for the sound
+/// keeps the VM from starting.
+fn ours(e: &BytesStart) -> bool {
+    matches!(e.name().as_ref(), b"graphics" | b"audio")
+}
+
 const COMMANDLINE: &str = "qemu:commandline";
 
 fn variable(w: &mut Writer<Vec<u8>>, keys: &str) -> std::io::Result<()> {
@@ -99,25 +121,27 @@ fn variable(w: &mut Writer<Vec<u8>>, keys: &str) -> std::io::Result<()> {
 }
 
 fn display(w: &mut Writer<Vec<u8>>, bus: &str) -> Result<()> {
-    w.write_event(Event::Empty(
-        BytesStart::new("graphics").with_attributes([("type", "dbus"), ("address", bus)]),
-    ))?;
+    w.create_element("graphics")
+        .with_attributes([("type", "dbus"), ("address", bus)])
+        .write_inner_content(|w| {
+            w.create_element("audio")
+                .with_attribute(("id", "1"))
+                .write_empty()?;
+            Ok(())
+        })?;
+    w.create_element("audio")
+        .with_attributes([("id", "1"), ("type", "dbus")])
+        .write_empty()?;
     Ok(())
 }
 
 fn agent_port(w: &mut Writer<Vec<u8>>) -> Result<()> {
     w.create_element("channel")
-        .with_attribute(("type", "qemu-vdagent"))
+        .with_attribute(("type", "unix"))
         .write_inner_content(|w| {
-            w.create_element("source").write_inner_content(|w| {
-                w.create_element("clipboard")
-                    .with_attribute(("copypaste", "yes"))
-                    .write_empty()?;
-                w.create_element("mouse")
-                    .with_attribute(("mode", "client"))
-                    .write_empty()?;
-                Ok(())
-            })?;
+            w.create_element("source")
+                .with_attributes([("mode", "bind"), ("path", PORT)])
+                .write_empty()?;
             w.create_element("target")
                 .with_attributes([("type", "virtio"), ("name", AGENT)])
                 .write_empty()?;
@@ -130,17 +154,35 @@ fn agent_port(w: &mut Writer<Vec<u8>>) -> Result<()> {
 mod tests {
     use super::*;
 
-    const VM: &str = r#"<domain type="kvm" xmlns:qemu="http://libvirt.org/schemas/domain/qemu/1.0"><name>a &amp; b</name><devices><graphics type="vnc"><listen type="socket" socket="/x"></listen></graphics><video><model type="vga"/></video></devices><qemu:commandline/></domain>"#;
+    const VM: &str = r#"<domain type="kvm" xmlns:qemu="http://libvirt.org/schemas/domain/qemu/1.0"><name>a &amp; b</name><os><type arch="x86_64" machine="q35">hvm</type></os><devices><graphics type="vnc"><listen type="socket" socket="/x"></listen></graphics><video><model type="vga"/></video></devices><qemu:commandline/></domain>"#;
 
     #[test]
     fn the_dbus_display_takes_the_place_of_vnc() {
         let out = with_dbus_display(VM, "unix:path=/b", "/k").unwrap();
         assert!(
-            out.contains(r#"<graphics type="dbus" address="unix:path=/b"/>"#),
+            out.contains(
+                r#"<graphics type="dbus" address="unix:path=/b"><audio id="1"/></graphics>"#
+            ),
             "{out}"
         );
         assert!(!out.contains("vnc") && !out.contains("listen"), "{out}");
         assert!(out.contains(r#"name="com.redhat.spice.0""#), "{out}");
+    }
+
+    #[test]
+    fn a_vm_has_one_sound_card() {
+        let card = r#"<sound model="ac97"/>"#;
+        let has = VM.replace(
+            "<video>",
+            &format!(r#"{card}<audio id="1" type="none"/><video>"#),
+        );
+        let out = with_dbus_display(&has, "b", "k").unwrap();
+        assert!(out.contains(card), "{out}");
+        assert_eq!(out.matches("<sound").count(), 1, "{out}");
+        assert!(!out.contains(r#"type="none""#), "{out}");
+        // Other computers have no such card.
+        let arm = with_dbus_display(&VM.replace("x86_64", "aarch64"), "b", "k").unwrap();
+        assert!(!arm.contains("<sound"), "{arm}");
     }
 
     #[test]
@@ -174,7 +216,13 @@ mod tests {
         let once = with_dbus_display(VM, "unix:path=/b", "/k").unwrap();
         let twice = with_dbus_display(&once, "unix:path=/b", "/k").unwrap();
         assert_eq!(twice.len(), once.len(), "{twice}");
-        for part in [AGENT, "<graphics", KEYS_ENV] {
+        for part in [
+            AGENT,
+            "<graphics",
+            "<sound",
+            "<audio id=\"1\" type",
+            KEYS_ENV,
+        ] {
             assert_eq!(twice.matches(part).count(), 1, "{twice}");
         }
     }
