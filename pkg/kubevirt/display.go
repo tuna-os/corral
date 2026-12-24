@@ -6,10 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
+	"os"
 	"os/exec"
 	"strings"
 	"sync/atomic"
+
+	"github.com/tuna-os/corral/pkg/logging"
 )
 
 // The integrated display of docs/rfc/0005: a container beside the VM takes
@@ -167,8 +171,10 @@ func dialCommand(cmd *exec.Cmd) (net.Conn, error) {
 	}
 	go func() {
 		// Both ends when either side closes; Read reports why.
-		_, _ = io.Copy(stdin, theirs)
-		_ = stdin.Close()
+		if _, err := io.Copy(stdin, theirs); err != nil {
+			slog.Debug("the display's program took no more", "error", err)
+		}
+		logging.Close(stdin)
 	}()
 	go func() {
 		defer close(c.done)
@@ -179,7 +185,7 @@ func dialCommand(cmd *exec.Cmd) (net.Conn, error) {
 			}
 			c.why.Store(&why)
 		}
-		_ = theirs.Close()
+		logging.Close(theirs)
 	}()
 	return c, nil
 }
@@ -197,8 +203,9 @@ func (c *commandConn) Read(p []byte) (int, error) {
 
 func (c *commandConn) Close() error {
 	err := c.Conn.Close()
-	// It is an error only when the program has ended already.
-	_ = c.cmd.Process.Kill()
+	if kill := c.cmd.Process.Kill(); kill != nil && !errors.Is(kill, os.ErrProcessDone) {
+		err = errors.Join(err, kill)
+	}
 	<-c.done
 	return err
 }

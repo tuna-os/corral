@@ -6,12 +6,14 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"os"
 
 	"github.com/spf13/cobra"
 
 	"github.com/tuna-os/corral/pkg/kubevirt"
+	"github.com/tuna-os/corral/pkg/logging"
 	"github.com/tuna-os/corral/pkg/types"
 )
 
@@ -143,7 +145,7 @@ func listenLoopback(addr string) (net.Listener, error) {
 
 // forward joins each connection to l with one that dial opens, until ctx ends.
 func forward(ctx context.Context, l net.Listener, dial func() (net.Conn, error)) error {
-	stop := context.AfterFunc(ctx, func() { _ = l.Close() })
+	stop := context.AfterFunc(ctx, func() { logging.Close(l) })
 	defer stop()
 	for {
 		client, err := l.Accept()
@@ -154,22 +156,24 @@ func forward(ctx context.Context, l net.Listener, dial func() (net.Conn, error))
 			return err
 		}
 		go func() {
-			defer func() { _ = client.Close() }()
+			defer logging.Close(client)
 			vm, err := dial()
 			if err != nil {
 				fmt.Fprintln(os.Stderr, "The display does not answer:", err)
 				return
 			}
-			end := context.AfterFunc(ctx, func() { _ = client.Close() })
+			end := context.AfterFunc(ctx, func() { logging.Close(client) })
 			defer end()
 			go func() {
-				_, _ = io.Copy(vm, client)
-				_ = vm.Close()
+				if _, err := io.Copy(vm, client); err != nil {
+					slog.Debug("the RDP client left", "error", err)
+				}
+				logging.Close(vm)
 			}()
 			if _, err := io.Copy(client, vm); err != nil && !errors.Is(err, net.ErrClosed) && !errors.Is(err, io.ErrClosedPipe) {
 				fmt.Fprintln(os.Stderr, err)
 			}
-			_ = vm.Close()
+			logging.Close(vm)
 		}()
 	}
 }
