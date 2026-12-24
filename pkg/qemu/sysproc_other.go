@@ -9,3 +9,6 @@ import "syscall"
 func newSessionAttr() *syscall.SysProcAttr {
 	return nil
 }
+
+// fdRights is nil: file descriptors cannot be sent here, and no Flatpak runs here.
+func fdRights(int) []byte { return nil }

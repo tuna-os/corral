@@ -9,3 +9,6 @@ import "syscall"
 func newSessionAttr() *syscall.SysProcAttr {
 	return &syscall.SysProcAttr{Setsid: true}
 }
+
+// fdRights is the control message that carries a file descriptor to QEMU.
+func fdRights(fd int) []byte { return syscall.UnixRights(fd) }

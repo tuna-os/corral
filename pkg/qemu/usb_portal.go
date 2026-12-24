@@ -10,7 +10,6 @@ import (
 	"strconv"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"github.com/godbus/dbus/v5"
@@ -169,7 +168,7 @@ func (m monitor) addFD(fd int) (int, error) {
 		return 0, errors.New("the VM's monitor is not a unix socket")
 	}
 	// The descriptor travels with the bytes of the command that uses it.
-	if _, _, err := unix.WriteMsgUnix([]byte(`{"execute":"add-fd"}`+"\n"), syscall.UnixRights(fd), nil); err != nil {
+	if _, _, err := unix.WriteMsgUnix([]byte(`{"execute":"add-fd"}`+"\n"), fdRights(fd), nil); err != nil {
 		return 0, err
 	}
 	resp, err := readQMPMessage(m.reader)
