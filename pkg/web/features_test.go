@@ -178,14 +178,20 @@ func TestHandlePlugins(t *testing.T) {
 	}
 	defer resp.Body.Close()
 
-	// May be 200 (marketplace reachable) or just return empty
-	if resp.StatusCode == 200 {
-		var items []map[string]any
-		json.NewDecoder(resp.Body).Decode(&items)
-		// Either empty or has plugin entries
-		if items == nil {
-			t.Error("expected array, got nil")
-		}
+	if resp.StatusCode != 200 {
+		t.Fatalf("expected 200, got %d", resp.StatusCode)
+	}
+	var items []map[string]any
+	if err := json.NewDecoder(resp.Body).Decode(&items); err != nil {
+		t.Fatal(err)
+	}
+	// The one plugin of TestMain's marketplace, whatever else is installed.
+	listed := false
+	for _, item := range items {
+		listed = listed || item["name"] == "listed" && item["inStore"] == true
+	}
+	if !listed {
+		t.Errorf("the marketplace's plugin is missing: %+v", items)
 	}
 }
 
@@ -1083,9 +1089,9 @@ func TestHandleInstallPlugin_NotFound(t *testing.T) {
 	}
 	defer resp.Body.Close()
 
-	// Should fail — plugin not in marketplace
-	if resp.StatusCode != 404 && resp.StatusCode != 502 {
-		t.Errorf("expected 404/502 for unknown plugin, got %d", resp.StatusCode)
+	// The marketplace answers, and does not have the plugin.
+	if resp.StatusCode != 404 {
+		t.Errorf("expected 404 for unknown plugin, got %d", resp.StatusCode)
 	}
 }
 
