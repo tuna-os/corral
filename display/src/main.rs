@@ -11,7 +11,9 @@
 mod clipboard;
 mod display;
 mod domain;
+mod graphics;
 mod input;
+mod screen;
 mod serve;
 mod sound;
 mod utils;

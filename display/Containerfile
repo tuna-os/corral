@@ -3,7 +3,7 @@ ARG KUBEVIRT_VERSION=v1.8.2
 FROM quay.io/kubevirt/sidecar-shim:${KUBEVIRT_VERSION} AS shim
 
 FROM docker.io/library/rust:1.100-bookworm AS build
-RUN apt-get update && apt-get install -y --no-install-recommends cmake libclang-dev libopus-dev libpixman-1-dev pkg-config
+RUN apt-get update && apt-get install -y --no-install-recommends cmake libclang-dev libopus-dev libpixman-1-dev nasm pkg-config
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY src src

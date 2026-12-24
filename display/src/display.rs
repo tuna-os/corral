@@ -18,6 +18,7 @@ use ironrdp::{
 };
 use tracing::{debug, warn};
 
+use crate::graphics::{Graphics, Pipeline};
 use crate::{cast, utils::PixmanFormat};
 
 mod queue;
@@ -25,11 +26,13 @@ use queue::DisplayQueue;
 
 pub struct DisplayHandler {
     console: Console,
+    graphics: Graphics,
 }
 
 struct DisplayUpdates {
     receiver: queue::Receiver,
     console: Console,
+    pipeline: Option<Pipeline>,
 }
 
 impl Drop for DisplayUpdates {
@@ -39,13 +42,13 @@ impl Drop for DisplayUpdates {
 }
 
 impl DisplayHandler {
-    pub async fn connect(display: &Display<'_>) -> Result<Self> {
+    pub async fn connect(display: &Display<'_>, graphics: Graphics) -> Result<Self> {
         let console = display.console(0).await?;
 
-        Ok(Self { console })
+        Ok(Self { console, graphics })
     }
 
-    async fn listen(&self) -> Result<DisplayUpdates> {
+    async fn listen(&self, ctx: &DisplayContext) -> Result<DisplayUpdates> {
         let (sender, receiver) = DisplayQueue::channel();
         let (width, height) = (
             self.console.width().await? as _,
@@ -63,14 +66,35 @@ impl DisplayHandler {
             .await?;
 
         let console = self.console.clone();
-        Ok(DisplayUpdates { receiver, console })
+        let pipeline = ctx
+            .gfx_handle
+            .clone()
+            .map(|handle| Pipeline::start(handle, self.graphics.clone(), width, height));
+        Ok(DisplayUpdates {
+            receiver,
+            console,
+            pipeline,
+        })
     }
 }
 
 #[async_trait::async_trait]
 impl RdpServerDisplayUpdates for DisplayUpdates {
     async fn next_update(&mut self) -> ServerResult<Option<DisplayUpdate>> {
-        Ok(self.receiver.recv().await)
+        let Some(pipeline) = &self.pipeline else {
+            return Ok(self.receiver.recv().await);
+        };
+        loop {
+            // The place first: this future can end at each await, and an
+            // update that was taken must not be lost.
+            let place = pipeline.place().await;
+            let Some(update) = self.receiver.recv().await else {
+                return Ok(None);
+            };
+            if let Some(update) = pipeline.take(place, update) {
+                return Ok(Some(update));
+            }
+        }
     }
 }
 
@@ -84,10 +108,10 @@ impl RdpServerDisplay for DisplayHandler {
 
     async fn updates(
         &mut self,
-        _ctx: DisplayContext,
+        ctx: DisplayContext,
     ) -> ServerResult<Box<dyn RdpServerDisplayUpdates>> {
         let updates = self
-            .listen()
+            .listen(&ctx)
             .await
             .map_err(|e| ServerError::reason("qemu console listener", format!("{e:#}")))?;
 

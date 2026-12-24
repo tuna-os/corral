@@ -34,7 +34,7 @@ jobs:
       - name: Install the headers
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends cmake libclang-dev libopus-dev libpixman-1-dev pkg-config
+          sudo apt-get install -y --no-install-recommends cmake libclang-dev libopus-dev libpixman-1-dev nasm pkg-config
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
@@ -56,7 +56,7 @@ jobs:
           cache: false
       - name: Build the two images and Corral
         run: |
-          docker build --build-arg KUBEVIRT_VERSION -t localhost/corral-display:test display &
+          docker build --build-arg KUBEVIRT_VERSION -t localhost/corral-display:test -f display/Containerfile display &
           display=$!
           docker build --build-arg KUBEVIRT_VERSION -t localhost/virt-launcher:dbus -f display/Containerfile.launcher display
           wait "$display"

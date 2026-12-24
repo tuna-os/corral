@@ -102,7 +102,7 @@ picture:
 | RemoteFX, what `qemu-rdp` sends | 4 ms, 1.3 KiB | 17 ms, 80 KiB | 16 ms, 106 KiB |
 | H.264 with x264, fastest preset | 5 ms, 0.6 KiB | **6 ms**, 6 KiB | **9 ms, 17 KiB** |
 | AV1 with SVT-AV1, preset 12 | 15 ms, 0.2 KiB | 16 ms, 3 KiB | 27 ms, 10 KiB |
-| H.264 with OpenH264 | 48 ms, 0.3 KiB | 64 ms, 2 KiB | 62 ms, 13 KiB |
+| H.264 with OpenH264, tuned for a screen | — | — | 16 ms, 12 KiB |
 
 The pictures are made by a program: a screenshot of Corral that scrolls, and a
 soft moving pattern. Real video is harder for every codec. The time for H.264
@@ -113,13 +113,37 @@ to screen.
 **Decision:** exact tiles for the desktop, and H.264 only for the part that
 moves. Neither is good at the other's work. QSM Direct came to the same
 answer. RDP can carry both in one session (its graphics pipeline), and
-Windows, FreeRDP and our own clients speak it. So **RDP stays, but not with
-the codec that `qemu-rdp` uses today.** What RDP does not have is a transport
-that is made for games; there we use Sunshine or Kyber.
+Windows and FreeRDP speak it. IronRDP has it too, but our own clients do not
+turn it on yet. So **RDP stays, but not with the codec that `qemu-rdp` uses
+today.** What RDP does not have is a transport that is made for games; there we
+use Sunshine or Kyber.
 
-A GPU makes H.264 almost free. Without one the choice of encoder matters:
-x264 is fast and GPL, OpenH264 is free of that but slow. A maintainer must
-decide this, and the patents on H.264, before we ship an image with an encoder.
+**What we built.** We found no ready server that does this for a QEMU display
+and that we may ship, so `display/` has its own. It compares the screen with
+what the viewer has, in squares of 64 pixels, and decides for each change:
+
+- A part that scrolled is a copy of the viewer's own picture.
+- A part that changed goes exactly.
+- A part that keeps changing goes as H.264, and exactly once it rests.
+
+Measured at 1920×1080 on the same CPU, from a new picture of the VM to messages
+that are ready to send. The pictures are simpler than those in the table above,
+so compare the times and not the sizes:
+
+| | Time | Size | At the viewer |
+|---|---|---|---|
+| Typing | 2 ms | under 1 KiB | exact |
+| Scrolling a full screen of text | 10 ms | 1 KiB | exact |
+| A film of 1280×720 in the middle | 14 ms | 4 KiB | off by 1 of 255 on average, then exact |
+
+So 60 pictures a second fit on a CPU without a GPU, for one viewer. The tests
+use IronRDP's own client. FreeRDP was tested only without H.264, because the
+package here is built without it. Windows was not tested.
+
+OpenH264 is fast enough when it is set up for a screen, so we need no GPL
+encoder. The patents on H.264 stay open: Cisco pays for them only for the files
+that Cisco itself publishes, not for what we build from the source. A
+maintainer must decide this before we ship an image with an encoder.
 
 ## Linux apps in their own windows
 
@@ -257,4 +281,4 @@ review by a maintainer before it is on by default.
 - KubeVirt's image has QEMU without its D-Bus modules, although CentOS builds
   them (`qemu-kvm-ui-dbus`). The prototype adds them. We should ask KubeVirt to
   include the package.
-- Which H.264 encoder may we ship? See [the stream](#the-stream-what-is-fast).
+- May we ship an H.264 encoder that we build? See [the stream](#the-stream-what-is-fast).

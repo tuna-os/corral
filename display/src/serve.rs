@@ -2,6 +2,7 @@
 
 use crate::clipboard::ClipboardHandler;
 use crate::display::DisplayHandler;
+use crate::graphics::Graphics;
 use crate::input::InputHandler;
 use crate::sound::SoundHandler;
 use anyhow::{Context, Result};
@@ -66,13 +67,15 @@ async fn session(vm: &Display<'static>, tls: TlsAcceptor, stream: UnixStream) ->
         .await
         .map_err(|e| info!("no sound: {e:#}"))
         .ok();
+    let graphics = Graphics::default();
     let mut server = RdpServer::builder()
         // Never used: the stream comes from the socket.
         .with_addr(([127, 0, 0, 1], 0))
         // TLS only because RDP clients insist. The socket is the protection.
         .with_tls(tls)
         .with_input_handler(InputHandler::connect(vm).await?)
-        .with_display_handler(DisplayHandler::connect(vm).await?)
+        .with_display_handler(DisplayHandler::connect(vm, graphics.clone()).await?)
+        .with_gfx_factory(Some(Box::new(graphics)))
         .with_cliprdr_factory(clipboard.map(|h| Box::new(h) as _))
         .with_sound_factory(sound.map(|h| Box::new(h) as _))
         .build();

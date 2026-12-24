@@ -54,9 +54,9 @@ func setDisplay(cmd *cobra.Command, name, image string) error {
 	if image == "" {
 		state = "off"
 	}
-	fmt.Fprintf(cmd.ErrOrStderr(), "The integrated display of %s is %s.\n", vm.Name, state)
+	fmt.Fprintf(os.Stderr, "The integrated display of %s is %s.\n", vm.Name, state)
 	if vm.Running {
-		fmt.Fprintf(cmd.ErrOrStderr(), "Restart the VM to use the change: corral restart %s\n", vm.Name)
+		fmt.Fprintf(os.Stderr, "Restart the VM to use the change: corral restart %s\n", vm.Name)
 	}
 	return nil
 }
@@ -125,7 +125,7 @@ computer can use it while the command runs.`,
 		}
 		ctx, stop := signalContext(cmd.Context())
 		defer stop()
-		fmt.Fprintf(cmd.ErrOrStderr(), "RDP of %s is on %s. Press Ctrl+C to end.\n", vm.Name, l.Addr())
+		fmt.Fprintf(os.Stderr, "RDP of %s is on %s. Press Ctrl+C to end.\n", vm.Name, l.Addr())
 		dialer := kubevirt.RealConsoleDialer{Context: vm.Context}
 		return forward(ctx, l, func() (net.Conn, error) { return dialer.Dial(vm.Namespace, vm.Name, kubevirt.RDP) })
 	},

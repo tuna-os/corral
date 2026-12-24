@@ -28,7 +28,7 @@ You need a test cluster with KubeVirt 1.8, and a registry it can pull from.
    D-Bus modules that CentOS builds for the same QEMU:
 
    ```sh
-   docker build -t REGISTRY/corral-display:dev display
+   docker build -t REGISTRY/corral-display:dev -f display/Containerfile display
    docker build -t REGISTRY/virt-launcher:dbus -f display/Containerfile.launcher display
    ```
 
@@ -62,6 +62,7 @@ corral display listen desk     # then connect to 127.0.0.1:3390, any user name
 | | State |
 |---|---|
 | Picture, keyboard, mouse | Tested by hand with QEMU and FreeRDP |
+| Copies for scrolling, H.264 for what moves | Tested with IronRDP's client. Not yet with an H.264 build of FreeRDP, nor with Windows |
 | In a cluster | Tested by `.github/workflows/kubevirt-display.yml` |
 | Sound, text clipboard | From `qemu-rdp`; not tested here yet |
 | VNC of the same VM | Off: QEMU shows the VM in one place |

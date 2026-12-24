@@ -56,7 +56,11 @@ func TestStart_WaitsForTheMonitor(t *testing.T) {
 				return
 			}
 			opened.Store(true)
-			t.Cleanup(func() { l.Close() })
+			t.Cleanup(func() {
+				if err := l.Close(); err != nil {
+					t.Error(err)
+				}
+			})
 			_, _ = l.Accept()
 		}()
 	})
