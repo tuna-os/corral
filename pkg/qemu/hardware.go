@@ -127,14 +127,18 @@ func GetHardware(name string) (hw Hardware, pending bool, err error) {
 	if err != nil {
 		return hw, false, err
 	}
-	return state.Hardware, !slices.Equal(fixedArgs(composeArgs(filepath.Join(VMHome(), name), state.Base.Args, state.Hardware)), fixedArgs(now.Args)), nil
+	return state.Hardware, !slices.Equal(fixedArgs(composeArgs(filepath.Join(VMHome(), name), state.Base, state.Hardware)), fixedArgs(now.Args)), nil
 }
 
-// fixedArgs is a command without the parts that QEMU changes while it runs.
+// isOutlet reports the arguments that Corral chooses at each start.
+func isOutlet(flag string) bool { return flag == "-display" || flag == "-audiodev" }
+
+// fixedArgs is a command without the parts that QEMU changes while it runs,
+// and those that nobody set.
 func fixedArgs(args []string) []string {
 	var fixed []string
 	for i := 0; i < len(args); i++ {
-		if i+1 < len(args) && (isDisc(args[i], args[i+1]) || args[i] == "-device" && strings.HasPrefix(args[i+1], "usb-host,")) {
+		if i+1 < len(args) && (isDisc(args[i], args[i+1]) || isOutlet(args[i]) || args[i] == "-device" && strings.HasPrefix(args[i+1], "usb-host,")) {
 			i++
 			continue
 		}
@@ -282,11 +286,23 @@ func replaceFile(path string, data []byte) error {
 }
 
 // applyHardware makes the command of a stopped VM from its settings. A VM
-// that nobody changed keeps the command from its creation.
+// that nobody changed keeps the command from its creation, but for the display.
 func applyHardware(name string) error {
 	vmDir := filepath.Join(VMHome(), name)
-	if _, err := os.Stat(filepath.Join(vmDir, hardwareFile)); err != nil || IsRunning(name) {
+	if IsRunning(name) {
 		return nil
+	}
+	if _, err := os.Stat(filepath.Join(vmDir, hardwareFile)); err != nil {
+		cmd, err := readLaunchCommand(name)
+		if err != nil {
+			// A VM of an older Corral has only its unit.
+			return nil
+		}
+		args := withDisplay(cmd.Args, outletsFor(cmd.Binary))
+		if slices.Equal(args, cmd.Args) {
+			return nil
+		}
+		return writeCommand(name, cmd.Binary, args)
 	}
 	hardwareMu.Lock()
 	defer hardwareMu.Unlock()
@@ -307,12 +323,19 @@ func applyHardware(name string) error {
 			hw.ISO = ""
 		}
 	}
-	args := composeArgs(vmDir, state.Base.Args, hw)
-	unit, err := renderUnit(name, state.Base.Binary, args)
+	if err := writeCommand(name, state.Base.Binary, composeArgs(vmDir, state.Base, hw)); err != nil {
+		return err
+	}
+	return updateMetadata(name, map[string]any{"cpu": hw.CPU, "memory": hw.Memory, "iso": hw.ISO, "has_iso": hw.ISO != ""})
+}
+
+// writeCommand records what a stopped VM runs at its next start.
+func writeCommand(name, binary string, args []string) error {
+	unit, err := renderUnit(name, binary, args)
 	if err != nil {
 		return err
 	}
-	if err := writeLaunchCommand(vmDir, state.Base.Binary, args); err != nil {
+	if err := writeLaunchCommand(filepath.Join(VMHome(), name), binary, args); err != nil {
 		return err
 	}
 	unitPath := filepath.Join(systemdUserDir(), "corral-"+name+".service")
@@ -327,7 +350,7 @@ func applyHardware(name string) error {
 			return fmt.Errorf("reloading systemd: %w: %s", err, strings.TrimSpace(string(out)))
 		}
 	}
-	return updateMetadata(name, map[string]any{"cpu": hw.CPU, "memory": hw.Memory, "iso": hw.ISO, "has_iso": hw.ISO != ""})
+	return nil
 }
 
 func updateMetadata(name string, values map[string]any) error {
@@ -373,8 +396,9 @@ func discOf(args []string) string {
 
 // composeArgs is the base command with the settings put into it. The result
 // for the same input is always the same. dir is the folder of the VM.
-func composeArgs(dir string, base []string, hw Hardware) []string {
+func composeArgs(dir string, cmd launchCommand, hw Hardware) []string {
 	var args []string
+	base, out := cmd.Args, outletsFor(cmd.Binary)
 	arm, xhci := false, false
 	for i := 0; i < len(base); i++ {
 		if i+1 >= len(base) || !strings.HasPrefix(base[i], "-") || strings.HasPrefix(base[i+1], "-") {
@@ -397,6 +421,8 @@ func composeArgs(dir string, base []string, hw Hardware) []string {
 			for _, f := range hw.Forwards {
 				value += fmt.Sprintf(",hostfwd=%s:127.0.0.1:%d-:%d", f.Protocol, f.Host, f.Guest)
 			}
+		case flag == "-display":
+			value = out.display(value, hw.Sound)
 		case flag == "-machine":
 			arm = strings.HasPrefix(value, "virt,")
 		case flag == "-device" && strings.HasPrefix(value, "qemu-xhci"):
@@ -411,10 +437,7 @@ func composeArgs(dir string, base []string, hw Hardware) []string {
 		args = append(args, usbControllerArgs()...)
 	}
 	if hw.Sound {
-		if driver := audioDriver(); driver != "" {
-			args = append(args, "-audiodev", driver+",id=sound0",
-				"-device", "ich9-intel-hda", "-device", "hda-duplex,audiodev=sound0")
-		}
+		args = append(args, out.soundArgs()...)
 	}
 	if hw.Clipboard {
 		args = append(args, agentArgs(dir)...)

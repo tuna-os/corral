@@ -48,14 +48,14 @@ func TestLocalHardware_OnlyForTheDesktopAppsOwnServer(t *testing.T) {
 		return resp.StatusCode, string(data)
 	}
 	const hardware = "/api/local/vms/vm/hardware"
-	for _, path := range []string{hardware, "/api/local/usb", "/api/local/vms/vm/screenshot", "/api/local/vms/vm/logs", "/api/local/vms/vm/clipboard"} {
+	for _, path := range []string{hardware, "/api/local/usb", "/api/local/vms/vm/screenshot", "/api/local/vms/vm/logs", "/api/local/vms/vm/clipboard", "/api/local/vms/vm/display"} {
 		if code, _ := send("GET", path, "", ""); code != 404 {
 			t.Errorf("GET %s on a shared server: %d", path, code)
 		}
 	}
 	t.Setenv("CORRAL_DESKTOP", "1")
 	t.Setenv("CORRAL_ADMINS", "alice")
-	for _, path := range []string{hardware, "/api/local/usb", "/api/local/vms/vm/screenshot", "/api/local/vms/vm/logs", "/api/local/vms/vm/clipboard"} {
+	for _, path := range []string{hardware, "/api/local/usb", "/api/local/vms/vm/screenshot", "/api/local/vms/vm/logs", "/api/local/vms/vm/clipboard", "/api/local/vms/vm/display"} {
 		if code, _ := send("GET", path, "", "mallory"); code != 403 {
 			t.Errorf("GET %s as a read-only user: %d", path, code)
 		}

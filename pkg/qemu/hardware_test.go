@@ -2,6 +2,7 @@ package qemu
 
 import (
 	"errors"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -49,7 +50,7 @@ var x86Base = []string{"-name", "vm", "-m", "4G", "-cpu", "max", "-smp", "2", "-
 func TestComposeArgs_PutsTheSettingsIntoTheCommand(t *testing.T) {
 	stubAudio(t, "pipewire")
 	stubSandbox(t, false)
-	got := strings.Join(composeArgs("/vm,s/vm", x86Base, Hardware{
+	got := strings.Join(composeArgs("/vm,s/vm", launchCommand{Args: x86Base}, Hardware{
 		CPU: 6, Memory: "2048M", ISO: "/new,disc.iso", Sound: true, Clipboard: true,
 		Forwards: []Forward{{"udp", 5353, 53}},
 		Shares:   []Share{{Path: "/srv/a,b", Tag: "music", ReadOnly: true}},
@@ -81,7 +82,7 @@ func TestComposeArgs_IsStable(t *testing.T) {
 			t.Errorf("%s: disc = %q", arch, got)
 		}
 		hw := Hardware{CPU: 4, Memory: "3G", ISO: discOf(base), Sound: true, USB: []USBID{{Vendor: 1, Product: 2}}}
-		once := composeArgs("/vm", base, hw)
+		once := composeArgs("/vm", launchCommand{Args: base}, hw)
 		if n := strings.Count(strings.Join(once, " "), "qemu-xhci"); n != 1 {
 			t.Errorf("%s: %d USB controllers", arch, n)
 		}
@@ -91,7 +92,7 @@ func TestComposeArgs_IsStable(t *testing.T) {
 		if strings.Contains(strings.Join(once, " "), "usb-host") {
 			t.Errorf("%s: a sandboxed QEMU cannot open the device by its number", arch)
 		}
-		if !slices.Equal(once, composeArgs("/vm", base, hw)) {
+		if !slices.Equal(once, composeArgs("/vm", launchCommand{Args: base}, hw)) {
 			t.Errorf("%s: two results for the same settings", arch)
 		}
 	}
@@ -296,6 +297,22 @@ func TestHardware_RunningVM(t *testing.T) {
 	if out, err := exec.Command("qemu-img", "info", "-U", "--output=json", filepath.Join(dir, "disk.qcow2")).Output(); err != nil ||
 		!strings.Contains(string(out), `"virtual-size": 2147483648`) {
 		t.Errorf("disk: %s, %v", out, err)
+	}
+
+	// Both displays at the same time, if this QEMU has both.
+	if qemuOffers("qemu-system-x86_64", "-display", "dbus") {
+		if socket, err := DirectDisplay("live"); err != nil || socket != filepath.Join(dir, "qmp.sock") {
+			t.Errorf("direct display: %q, %v", socket, err)
+		}
+	} else if _, err := DirectDisplay("live"); !errors.Is(err, ErrNoDirectDisplay) {
+		t.Errorf("direct display without one: %v", err)
+	}
+	if addr, err := VNCAddr("live"); err != nil {
+		t.Error(err)
+	} else if conn, err := net.Dial("tcp", addr); err != nil {
+		t.Errorf("VNC: %v", err)
+	} else if err := conn.Close(); err != nil {
+		t.Error(err)
 	}
 
 	if err := Pause("live"); err != nil || !Paused("live") {

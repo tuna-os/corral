@@ -255,6 +255,7 @@ With `CORRAL_DESKTOP=1` the server also ends when its standard input closes.
 | `POST /api/local/vms/{name}/power/{action}` | `pause`, `resume`, `shutdown` (asks the guest) or `reset`. |
 | `POST /api/local/vms/{name}/clone` | Copies a VM that is off: `{"newName": "copy"}`. |
 | `GET /api/local/vms/{name}/stats` | Counters of the QEMU process: `cpuMillis`, `memoryBytes`, `readBytes`, `writeBytes`. `agent` is true when the guest's agent answers. |
+| `GET /api/local/vms/{name}/display` | `{"socket": "…/qmp.sock"}`: where a program on this computer gets [QEMU's D-Bus display](https://www.qemu.org/docs/master/interop/dbus-display.html) of a running VM, with `add_client` and the protocol `@dbus-display`. 404 if its QEMU has only VNC. |
 | `GET /api/local/vms/{name}/screenshot` | The display, as a PNG. |
 | `POST /api/local/vms/{name}/rename` | Gives a VM that is off another name: `{"newName": "desk"}`. |
 | `GET /api/local/vms/{name}/clipboard` | What was copied in the guest: `{"text": "…"}` or `{"png": "base64"}`. Needs the clipboard setting and `spice-vdagent` in the guest. |
