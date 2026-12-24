@@ -59,9 +59,9 @@ func TestCreatePool_GoldenVMMissing(t *testing.T) {
 // the controller and fails on a real cluster before the VM exists yet.
 func TestCreatePool_WaitsForCloneToProduceVM(t *testing.T) {
 	fake := withFake(t)
-	orig, origInterval := cloneWaitTimeout, clonePollInterval
-	cloneWaitTimeout, clonePollInterval = 50*time.Millisecond, 5*time.Millisecond
-	defer func() { cloneWaitTimeout, clonePollInterval = orig, origInterval }()
+	orig, origInterval := poolCloneTimeout, clonePollInterval
+	poolCloneTimeout, clonePollInterval = 50*time.Millisecond, 5*time.Millisecond
+	defer func() { poolCloneTimeout, clonePollInterval = orig, origInterval }()
 
 	fake.AddResponseKV("kubectl", []string{"get", "vm", "golden", "-n", "corral-vms", "-o", "name"}, "vm/golden", nil)
 	fake.AddResponseKV("kubectl", []string{"apply", "-f", "-"}, "applied", nil)
@@ -71,6 +71,19 @@ func TestCreatePool_WaitsForCloneToProduceVM(t *testing.T) {
 	_, err := CreatePool(CreateOpts{Name: "devpool", Namespace: "corral-vms", From: "golden", Size: 1})
 	if err == nil || !strings.Contains(err.Error(), "timed out") {
 		t.Fatalf("expected a timeout error waiting for the clone, got: %v", err)
+	}
+}
+
+// A clone that failed must not keep the admin waiting for the whole timeout.
+func TestCreatePool_StopsWhenTheCloneFails(t *testing.T) {
+	fake := withFake(t)
+	fake.AddResponseKV("kubectl", []string{"get", "vm", "golden", "-n", "corral-vms", "-o", "name"}, "vm/golden", nil)
+	fake.AddResponseKV("kubectl", []string{"apply", "-f", "-"}, "applied", nil)
+	fake.AddResponseKV("kubectl", []string{"get", "vmclone", "-n", "corral-vms", "-l", "corral.dev/vm=devpool-1",
+		"--sort-by=.metadata.creationTimestamp", "-o", "jsonpath={.items[-1:].status.phase}"}, "Failed", nil)
+	_, err := CreatePool(CreateOpts{Name: "devpool", Namespace: "corral-vms", From: "golden", Size: 1})
+	if err == nil || !strings.Contains(err.Error(), "could not make the clone") {
+		t.Fatalf("got: %v", err)
 	}
 }
 
