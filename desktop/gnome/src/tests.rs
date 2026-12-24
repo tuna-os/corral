@@ -35,6 +35,24 @@ fn the_overview_opens_a_machine() {
 }
 
 #[test]
+fn the_first_page_offers_a_new_machine() {
+    let mut t = tester(|a| a.server_mut(HERE).unwrap().loaded = true);
+    t.click("first");
+    assert!(matches!(t.app().ask, Some(Ask::Create(_))));
+}
+
+#[test]
+fn a_narrow_window_shows_one_pane_at_a_time() {
+    let mut a = app();
+    fill(&mut a);
+    let mut t = Tester::new(a, (420.0, 720.0));
+    assert!(t.reads("windows-11") && !t.has("start-here"));
+    let (server, key) = here(t.app(), 1).unwrap();
+    t.click(&format!("nav-{server}\n{key}"));
+    assert!(t.has("start-here"), "a click on a machine opens its page");
+}
+
+#[test]
 fn a_machine_that_is_off_can_start_and_has_no_console() {
     let mut t = tester(fill);
     let at = here(t.app(), 1);

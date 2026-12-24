@@ -135,17 +135,12 @@ impl Corral {
         if empty {
             let page = if here.is_some_and(|s| s.loaded) {
                 StatusPage::new("computer-symbolic", "No Machines Yet")
-                    .description("Make a virtual machine on this computer, or connect to a Corral server to see the ones there.")
+                    .description("Make a virtual machine on this computer. To see those of a Corral server, choose Add Server in the menu.")
                     .button(
                         Button::new("first", "New Machine")
                             .style(ButtonStyle::Suggested)
                             .pill()
                             .on_press(|a: &mut Self, _| a.ask_create(HERE)),
-                    )
-                    .button(
-                        Button::new("connect", "Add Server")
-                            .pill()
-                            .on_press(|a: &mut Self, _| a.ask = Some(Ask::Server(NewServer::default()))),
                     )
             } else {
                 StatusPage::new("computer-symbolic", "Starting…")

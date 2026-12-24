@@ -3,7 +3,7 @@
 use crate::state::{Corral, HISTORY};
 use adw::prelude::*;
 use adw::{Container, Raw};
-use rune::{Align, El, col, el, row, text};
+use rune::{El, col, el, row, text};
 
 const HEIGHT: f32 = 90.0;
 
@@ -20,6 +20,8 @@ pub fn graph(title: &str, now: String, values: Vec<f64>, top: Option<f64>, cx: &
         let line = el().w_full().h(2.0).fill(s.accent);
         col()
             .grow(1.0)
+            .h_full()
+            .child(el().grow(1.0))
             .child(line)
             .child(el().w_full().h(height).fill(s.accent_bg.alpha(0.25)))
     });
@@ -27,7 +29,6 @@ pub fn graph(title: &str, now: String, values: Vec<f64>, top: Option<f64>, cx: &
     let plot: El = row()
         .w_full()
         .h(HEIGHT)
-        .align(Align::End)
         .clip_rounded(8.0)
         .fill(s.tint(0.04))
         .role("img")
