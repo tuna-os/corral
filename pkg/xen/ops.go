@@ -52,11 +52,19 @@ func (c *Client) Stop(name string) error {
 	}
 	if _, err := c.call("VM.clean_shutdown", ref); err == nil {
 		return nil
-	} else if apiErr, ok := err.(*APIError); ok && apiErr.Code == "VM_BAD_POWER_STATE" {
+	} else if !refused(err) {
 		return err
 	}
 	_, err = c.call("VM.hard_shutdown", ref)
 	return err
+}
+
+// refused reports whether the pool answered that the guest will not do it.
+// Only that is a reason to cut the power. A timeout or a lost connection says
+// nothing about the guest, which can be shutting down at this moment.
+func refused(err error) bool {
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && apiErr.Code != "VM_BAD_POWER_STATE"
 }
 
 // Reboot asks the guest to reboot cleanly first and forces a hard reboot
@@ -68,6 +76,8 @@ func (c *Client) Reboot(name string) error {
 	}
 	if _, err := c.call("VM.clean_reboot", ref); err == nil {
 		return nil
+	} else if !refused(err) {
+		return err
 	}
 	_, err = c.call("VM.hard_reboot", ref)
 	return err
@@ -247,7 +257,12 @@ func (c *Client) Destroy(name string) error {
 		if err != nil {
 			return err
 		}
-		vdi, _ := v.(map[string]any)["VDI"].(string)
+		record, _ := v.(map[string]any)
+		// A CD drive holds an ISO from a shared library. It is not this VM's.
+		if kind, _ := record["type"].(string); kind == "CD" {
+			continue
+		}
+		vdi, _ := record["VDI"].(string)
 		if vdi == "" || vdi == "OpaqueRef:NULL" {
 			continue
 		}
@@ -256,12 +271,15 @@ func (c *Client) Destroy(name string) error {
 	if _, err := c.call("VM.destroy", ref); err != nil {
 		return err
 	}
+	// The VM is gone, so nothing points at its disks any more. One that cannot
+	// be removed must not leave the others behind unnamed.
+	var failed []error
 	for _, vdi := range vdis {
 		if _, err := c.call("VDI.destroy", vdi); err != nil {
-			return err
+			failed = append(failed, fmt.Errorf("disk %s is left behind: %w", vdi, err))
 		}
 	}
-	return nil
+	return errors.Join(failed...)
 }
 
 // CanMigrate is the pre-flight for Migrate: the guest must be running (Xen

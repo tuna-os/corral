@@ -29,6 +29,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/tuna-os/corral/pkg/config"
 )
@@ -531,6 +532,32 @@ func TestStopFallsBackToHardShutdown(t *testing.T) {
 	}
 }
 
+// The pool answers clean_shutdown when the guest is off. A guest that takes
+// its time is not one that refuses, and a lost answer is not either.
+func TestStopNeverForcesASlowGuest(t *testing.T) {
+	f := newFakePool(t)
+	f.handlers["session.login_with_password"] = loginHandler(testSession)
+	resolveHandlers(f, "OpaqueRef:vm-running")
+	f.handlers["VM.clean_shutdown"] = func(string) string {
+		time.Sleep(250 * time.Millisecond)
+		return success(`<string></string>`)
+	}
+	f.handlers["VM.clean_reboot"] = func(string) string { return "not an answer" }
+	f.handlers["VM.hard_shutdown"] = func(string) string { return success(`<string></string>`) }
+	f.handlers["VM.hard_reboot"] = func(string) string { return success(`<string></string>`) }
+	c := testClient(t, f)
+	c.http.Timeout = 100 * time.Millisecond
+	if err := c.Stop("web-1"); err != nil {
+		t.Errorf("a slow shutdown was reported as failed: %v", err)
+	}
+	if err := c.Reboot("web-1"); err == nil {
+		t.Error("an unreadable answer was reported as success")
+	}
+	if f.served("VM.hard_shutdown") != 0 || f.served("VM.hard_reboot") != 0 {
+		t.Error("the power was cut although the guest did not refuse")
+	}
+}
+
 func TestStopBadPowerStateIsNotRetried(t *testing.T) {
 	f := newFakePool(t)
 	f.handlers["session.login_with_password"] = loginHandler(testSession)
@@ -751,6 +778,58 @@ func TestDestroyRemovesVMAndDisks(t *testing.T) {
 	assertWire(t, f, "VBD.get_record", testSession, "OpaqueRef:vbd-1")
 	assertWire(t, f, "VM.destroy", testSession, "OpaqueRef:vm-halted")
 	assertWire(t, f, "VDI.destroy", testSession, "OpaqueRef:vdi-1")
+}
+
+// The ISO in a CD drive belongs to a shared library, and one disk that will
+// not go must not keep the next one from going.
+func TestDestroyLeavesTheISOAndTriesEveryDisk(t *testing.T) {
+	f := newFakePool(t)
+	f.handlers["session.login_with_password"] = loginHandler(testSession)
+	resolveHandlers(f, "OpaqueRef:vm-halted")
+	f.handlers["VM.get_record"] = func(string) string {
+		return success(`<struct>` +
+			`<member><name>name_label</name><value><string>db-1</string></value></member>` +
+			`<member><name>power_state</name><value><string>Halted</string></value></member>` +
+			`<member><name>VBDs</name><value><array><data>` +
+			`<value><string>OpaqueRef:vbd-cd</string></value>` +
+			`<value><string>OpaqueRef:vbd-1</string></value>` +
+			`<value><string>OpaqueRef:vbd-2</string></value>` +
+			`</data></array></value></member>` +
+			`</struct>`)
+	}
+	f.handlers["VBD.get_record"] = func(body string) string {
+		kind, vdi := "Disk", "OpaqueRef:vdi-2"
+		switch {
+		case strings.Contains(body, "vbd-cd"):
+			kind, vdi = "CD", "OpaqueRef:vdi-iso"
+		case strings.Contains(body, "vbd-1"):
+			vdi = "OpaqueRef:vdi-1"
+		}
+		return success(`<struct>` +
+			`<member><name>type</name><value><string>` + kind + `</string></value></member>` +
+			`<member><name>VDI</name><value><string>` + vdi + `</string></value></member>` +
+			`</struct>`)
+	}
+	f.handlers["VM.destroy"] = func(string) string { return success(`<string></string>`) }
+	var destroyed []string
+	f.handlers["VDI.destroy"] = func(body string) string {
+		for _, vdi := range []string{"vdi-iso", "vdi-1", "vdi-2"} {
+			if strings.Contains(body, vdi) {
+				destroyed = append(destroyed, vdi)
+			}
+		}
+		if strings.Contains(body, "vdi-1") {
+			return failure("VDI_IN_USE")
+		}
+		return success(`<string></string>`)
+	}
+	err := testClient(t, f).Destroy("db-1")
+	if err == nil || !strings.Contains(err.Error(), "vdi-1") {
+		t.Errorf("err = %v, want the disk that is left behind", err)
+	}
+	if got := strings.Join(destroyed, " "); got != "vdi-1 vdi-2" {
+		t.Errorf("destroyed %q, want both disks and not the ISO", got)
+	}
 }
 
 func TestCanMigrate(t *testing.T) {

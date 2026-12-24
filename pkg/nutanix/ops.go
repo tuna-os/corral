@@ -14,6 +14,7 @@ package nutanix
 // pins exactly what this client sends so any drift lands in one place.
 
 import (
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -93,8 +94,14 @@ func (c *Client) gracefulOrHard(name, graceful, hard string) (Task, error) {
 	if err != nil {
 		return Task{}, err
 	}
-	if err := c.WaitTask(task, DefaultTimeout); err == nil {
+	err = c.WaitTask(task, DefaultTimeout)
+	if err == nil {
 		return task, nil
+	}
+	// A poll that failed says nothing about the guest. Only a task that ended,
+	// or one that is still open at the deadline, is a guest that will not go.
+	if !errors.Is(err, errTaskNotOK) {
+		return task, err
 	}
 	return c.action(name, hard)
 }
@@ -253,6 +260,10 @@ func (c *Client) TaskStatus(t Task) (TaskStatus, error) {
 	return resp.Data, nil
 }
 
+// errTaskNotOK marks a task the cluster itself reports as failed or not done,
+// as opposed to a request for its state that failed.
+var errTaskNotOK = errors.New("task did not succeed")
+
 // WaitTask polls until the task finishes or the deadline passes.
 func (c *Client) WaitTask(t Task, timeout time.Duration) error {
 	if !t.Valid() {
@@ -271,10 +282,10 @@ func (c *Client) WaitTask(t Task, timeout time.Duration) error {
 			if st.OK() {
 				return nil
 			}
-			return fmt.Errorf("nutanix: task %s ended %s", t.ExtID, st.Status)
+			return fmt.Errorf("nutanix: %w: task %s ended %s", errTaskNotOK, t.ExtID, st.Status)
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("nutanix: task %s not done after %s (last status %q)", t.ExtID, timeout, st.Status)
+			return fmt.Errorf("nutanix: %w: task %s not done after %s (last status %q)", errTaskNotOK, t.ExtID, timeout, st.Status)
 		}
 		time.Sleep(2 * time.Second)
 	}

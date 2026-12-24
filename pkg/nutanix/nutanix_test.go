@@ -553,6 +553,27 @@ func TestStopFallback(t *testing.T) {
 	}
 }
 
+// A poll that fails says nothing about the guest, which is shutting down. One
+// bad answer from Prism must not cut its power.
+func TestStopDoesNotForceWhenThePollFails(t *testing.T) {
+	f := newFakePC(t)
+	broken := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.Contains(r.URL.Path, "/config/tasks/") {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		f.serve(w, r)
+	}))
+	t.Cleanup(broken.Close)
+	f.server = broken
+	if _, err := testClient(t, f).Stop("web-prod"); err == nil {
+		t.Error("the failed poll was not reported")
+	}
+	if _, ok := findRequest(f, "/$actions/power-off"); ok {
+		t.Error("the power was cut although nobody said the guest refused")
+	}
+}
+
 func TestRestartFallback(t *testing.T) {
 	// The guest refuses the reboot: Restart must fall back to power-cycle.
 	f := newFakePC(t)

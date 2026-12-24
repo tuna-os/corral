@@ -64,7 +64,13 @@ func (c Client) List() ([]types.VM, error) {
 		return nil, fmt.Errorf("libvirt list: %w", err)
 	}
 	var vms []types.VM
-	for _, name := range strings.Fields(string(out)) {
+	for _, line := range strings.Split(string(out), "\n") {
+		// One name per line. A domain name may hold spaces: "Windows 11" is one
+		// domain, not two.
+		name := strings.TrimSpace(line)
+		if name == "" {
+			continue
+		}
 		state, _ := c.run("domstate", name)
 		info, _ := c.run("dominfo", name)
 		running := strings.Contains(strings.ToLower(string(state)), "running")
@@ -102,10 +108,42 @@ func (c Client) Restart(name string) error { _, err := c.run("reboot", name); re
 func (c Client) Pause(name string) error  { _, err := c.run("suspend", name); return err }
 func (c Client) Resume(name string) error { _, err := c.run("resume", name); return err }
 func (c Client) Stop(name string) error   { _, err := c.run("shutdown", name); return err }
+
+// Delete removes the domain and its disks. It names the disks to remove:
+// `--remove-all-storage` also takes the ISO in the domain's CD drive, which
+// other domains can be using. The disks are read first, so a domain that
+// cannot be read is not powered off.
 func (c Client) Delete(name string) error {
+	disks, err := c.Disks(name)
+	if err != nil {
+		return err
+	}
 	_, _ = c.run("destroy", name)
-	_, err := c.run("undefine", name, "--remove-all-storage", "--nvram")
-	return err
+	args := []string{"undefine", name, "--nvram"}
+	if len(disks) > 0 {
+		args = append(args, "--storage", strings.Join(disks, ","))
+	}
+	if out, err := c.run(args...); err != nil {
+		return fmt.Errorf("virsh undefine: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+// Disks returns the target names (vda, sdb) of the domain's disks, in the
+// order libvirt lists them. CD and floppy drives are not disks.
+func (c Client) Disks(name string) ([]string, error) {
+	out, err := c.run("domblklist", name, "--details")
+	if err != nil {
+		return nil, fmt.Errorf("virsh domblklist: %w: %s", err, strings.TrimSpace(string(out)))
+	}
+	var disks []string
+	for _, line := range strings.Split(string(out), "\n") {
+		// Type Device Target Source; the source may hold spaces.
+		if fields := strings.Fields(line); len(fields) >= 4 && fields[1] == "disk" {
+			disks = append(disks, fields[2])
+		}
+	}
+	return disks, nil
 }
 func (c Client) Info(name string) ([]byte, error) { return c.run("dominfo", name) }
 func (c Client) SSH(name, command string) error {
