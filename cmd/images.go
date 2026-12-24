@@ -2,6 +2,7 @@ package cmd
 
 import (
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -14,6 +15,13 @@ import (
 // ("os", "bootc") or both ("all", the default) — see catalogSections.
 var imagesType string
 
+// imagesDesktop narrows the bootc catalog to one desktop, and so shows only
+// that catalog: the OS images do not say which desktop they have.
+var imagesDesktop string
+
+// imagesOldNames lists the bootc names of earlier catalogs instead.
+var imagesOldNames bool
+
 var imagesCmd = &cobra.Command{
 	Use:   "images",
 	Short: "Browse and pull the curated image catalog (OS images + bootc images)",
@@ -22,11 +30,14 @@ var imagesCmd = &cobra.Command{
   - OS images (cloud images, installer ISOs) — boot directly, no plugin needed:
       corral create myvm --image ubuntu
 
-  - Bootc images (bootable containers: Fedora/CentOS bootc, Universal Blue,
-    Bluefin/Aurora/Bazzite) — built into a VM disk by the bootc plugin:
+  - Bootc images (bootable containers: Fedora/CentOS bootc, and the images of
+    https://bootables.org that passed its check) — built into a VM disk by the
+    bootc plugin:
       corral bootc create myvm --image bluefin
 
---type os or --type bootc shows just one catalog.
+--type os or --type bootc shows just one catalog, and --desktop shows the bootc
+images with one desktop. Experimental images come after the others, and images
+made for hardware that a VM does not have, such as an NVIDIA GPU, come last.
 
 Pull an OS image as a reusable golden template (clone-from-template):
 
@@ -37,6 +48,7 @@ For anything else, import a qcow2/raw disk image by URL or file:
   corral import myvm --source https://…/image.qcow2`,
 	Example: `  corral images                     # both catalogs
   corral images --type bootc        # bootc images only
+  corral images --desktop kde       # bootc images with KDE Plasma
   corral images search gnome        # search both catalogs
   corral create myvm --image fedora
   corral bootc create myvm --image bluefin`,
@@ -44,11 +56,13 @@ For anything else, import a qcow2/raw disk image by URL or file:
 		if err := validateImagesType(imagesType); err != nil {
 			return err
 		}
-		if jsonOutput {
-			return printCatalogJSON(imagesType, catalog.Images, catalog.BootcImages)
+		if imagesOldNames {
+			if jsonOutput {
+				return printJSON(catalog.BootcOldNames)
+			}
+			return catalog.WriteBootcOldNames(os.Stdout)
 		}
-		printCatalogSections(imagesType, catalog.Images, catalog.BootcImages)
-		return nil
+		return showImages("")
 	},
 }
 
@@ -77,16 +91,30 @@ var imagesSearchCmd = &cobra.Command{
 		if len(args) == 1 {
 			term = args[0]
 		}
-		osMatches, bootcMatches := searchCatalogs(term, imagesType)
-		if len(osMatches) == 0 && len(bootcMatches) == 0 {
-			return fmt.Errorf("no catalog image matches %q", term)
-		}
-		if jsonOutput {
-			return printCatalogJSON(imagesType, osMatches, bootcMatches)
-		}
-		printCatalogSections(imagesType, osMatches, bootcMatches)
-		return nil
+		return showImages(term)
 	},
+}
+
+// showImages prints the images that match term and the --type and --desktop flags.
+func showImages(term string) error {
+	typeFilter := imagesType
+	if imagesDesktop != "" {
+		if typeFilter == "os" {
+			return fmt.Errorf("--desktop applies to bootc images; leave out --type os")
+		}
+		typeFilter = "bootc"
+	}
+	osMatches, bootcMatches := searchCatalogs(term, typeFilter)
+	if len(osMatches) == 0 && len(bootcMatches) == 0 {
+		if imagesDesktop != "" {
+			return fmt.Errorf("no bootc image matches %q with the desktop %q", term, imagesDesktop)
+		}
+		return fmt.Errorf("no catalog image matches %q", term)
+	}
+	if jsonOutput {
+		return printCatalogJSON(typeFilter, osMatches, bootcMatches)
+	}
+	return printCatalogSections(typeFilter, osMatches, bootcMatches)
 }
 
 var imagesPullNamespace string
@@ -129,17 +157,7 @@ func searchCatalog(term string) []catalog.Image {
 
 // searchBootcCatalog mirrors searchCatalog for the bootc image catalog.
 func searchBootcCatalog(term string) []catalog.BootcImage {
-	term = strings.ToLower(term)
-	var out []catalog.BootcImage
-	for _, img := range catalog.BootcImages {
-		if term == "" ||
-			strings.Contains(strings.ToLower(img.Name), term) ||
-			strings.Contains(strings.ToLower(img.Description), term) ||
-			strings.Contains(strings.ToLower(img.Source), term) {
-			out = append(out, img)
-		}
-	}
-	return out
+	return catalog.SearchBootc(term, imagesDesktop)
 }
 
 // searchCatalogs applies searchCatalog/searchBootcCatalog, narrowed by
@@ -152,13 +170,6 @@ func searchCatalogs(term, typeFilter string) (os []catalog.Image, bootc []catalo
 		bootc = searchBootcCatalog(term)
 	}
 	return os, bootc
-}
-
-func printBootcCatalog(images []catalog.BootcImage) {
-	fmt.Printf("%-26s %-24s %s\n", "NAME", "SOURCE", "DESCRIPTION")
-	for _, img := range images {
-		fmt.Printf("%-26s %-24s %s\n", img.Name, img.Source, img.Description)
-	}
 }
 
 // printCatalogSections renders the OS and/or bootc catalogs per typeFilter
@@ -178,7 +189,7 @@ func printCatalogJSON(typeFilter string, osImages []catalog.Image, bootcImages [
 	}{OS: osImages, Bootc: bootcImages})
 }
 
-func printCatalogSections(typeFilter string, osImages []catalog.Image, bootcImages []catalog.BootcImage) {
+func printCatalogSections(typeFilter string, osImages []catalog.Image, bootcImages []catalog.BootcImage) error {
 	showOS := typeFilter != "bootc"
 	showBootc := typeFilter != "os"
 
@@ -191,8 +202,12 @@ func printCatalogSections(typeFilter string, osImages []catalog.Image, bootcImag
 	}
 	if showBootc {
 		fmt.Println("Bootc images — corral bootc create myvm --image <name> (uses the bootc plugin)")
-		printBootcCatalog(bootcImages)
+		if err := catalog.WriteBootcTable(os.Stdout, bootcImages, false); err != nil {
+			return err
+		}
+		fmt.Printf("\n%d more names of earlier catalogs still work: corral images --old-names\n", len(catalog.BootcOldNames))
 	}
+	return nil
 }
 
 // templateName is the VM name a pulled catalog image gets.
@@ -232,6 +247,8 @@ func pullTemplate(image, ns string) error {
 func init() {
 	imagesPullCmd.Flags().StringVarP(&imagesPullNamespace, "namespace", "n", "", "Namespace (default corral)")
 	imagesCmd.PersistentFlags().StringVar(&imagesType, "type", "", "Filter to one catalog: os, bootc (default: both)")
+	imagesCmd.PersistentFlags().StringVar(&imagesDesktop, "desktop", "", `Only bootc images with this desktop, such as gnome or kde ("none" for no desktop)`)
+	imagesCmd.Flags().BoolVar(&imagesOldNames, "old-names", false, "List the bootc names of earlier catalogs that still work")
 	imagesCmd.AddCommand(imagesSearchCmd, imagesPullCmd)
 	rootCmd.AddCommand(imagesCmd)
 }

@@ -92,6 +92,15 @@ var targetFor = bootc.TargetFor
 
 var findInstance = backend.Find
 
+// resolveImage turns a catalog name into its reference, and says so when the
+// name is an old one or stands for an image that suits other hardware.
+func resolveImage(nameOrRef string) string {
+	if notice := catalog.BootcNotice(nameOrRef); notice != "" {
+		_, _ = fmt.Fprintln(os.Stderr, "note: "+notice)
+	}
+	return catalog.ResolveBootc(nameOrRef)
+}
+
 // buildAndImport is the off-cluster path: build the disk here with podman,
 // then hand it to the backend's target. The split is the point of #130 — the
 // same built disk works for local QEMU and for libvirt, and neither needs a
@@ -100,7 +109,7 @@ func buildAndImport(name string, target config.ContextConfig, image, sshKey, dis
 	if image == "" {
 		return fmt.Errorf("--image is required — a catalog name (see `corral bootc images`) or an OCI ref like quay.io/fedora/fedora-bootc:41")
 	}
-	image = catalog.ResolveBootc(image)
+	image = resolveImage(image)
 
 	importer, err := targetFor(target.Backend)
 	if err != nil {
@@ -414,7 +423,7 @@ func newRootCmd() *cobra.Command {
 			if image == "" {
 				return fmt.Errorf("--image is required — a catalog name (see `corral bootc images`) or an OCI ref like quay.io/centos-bootc/centos-bootc:stream9")
 			}
-			image = catalog.ResolveBootc(image)
+			image = resolveImage(image)
 			if key == "" {
 				return fmt.Errorf("no SSH public key (--ssh-key or ~/.ssh/*.pub) — needed for bootc VM access")
 			}
@@ -451,26 +460,7 @@ func newRootCmd() *cobra.Command {
 	create.Flags().BoolVar(&isolateEmulator, "isolate-emulator-thread", false, "Give the final VM's QEMU emulator thread one more dedicated host CPU (needs --dedicated-cpus; KubeVirt only)")
 	create.Flags().StringArrayVar(&tags, "tag", nil, "Tag the VM as key=value (key alone means key=true), stored as label corral.dev/tag.<key> (repeatable; KubeVirt only)")
 
-	images := &cobra.Command{
-		Use:   "images",
-		Short: "List the curated bootc image catalog",
-		Long: `Well-maintained bootable container bases from Fedora, CentOS, and
-Universal Blue. Use a catalog name directly:
-
-  corral bootc create myvm --image fedora-bootc
-
-This is the bootc-only view. "corral images" (core CLI, no plugin needed)
-lists this same catalog alongside the OS image catalog in one place.`,
-		Example: `  corral bootc images
-  corral bootc create myvm --image bluefin`,
-		RunE: func(cmd *cobra.Command, args []string) error {
-			fmt.Printf("%-22s %-46s %s\n", "NAME", "IMAGE", "DESCRIPTION")
-			for _, b := range catalog.BootcImages {
-				fmt.Printf("%-22s %-46s %s\n", b.Name, b.Image, b.Description)
-			}
-			return nil
-		},
-	}
+	images := newImagesCmd()
 
 	// rebuild reruns the on-cluster build and re-points the VM. newImage "" =
 	// keep the recorded image (an upgrade — pull the latest of the same tag).
@@ -482,7 +472,7 @@ lists this same catalog alongside the OS image catalog in one place.`,
 		if !kubevirt.BootcAvailable() {
 			return fmt.Errorf("this corral-bootc build lacks the bootc pipeline (build with -tags bootc)")
 		}
-		image := catalog.ResolveBootc(newImage)
+		image := resolveImage(newImage)
 		if image == "" {
 			image = kubevirt.BootcImageOf(name, ns)
 		}
@@ -598,4 +588,39 @@ preserved. Use this to apply image updates.`,
 	root.PersistentFlags().StringVar(&contextName, "context", "", "Corral context to build for (default: the selected context)")
 	root.AddCommand(create, images, rebuildCmd, upgradeCmd, switchCmd, statusCmd)
 	return root
+}
+
+func newImagesCmd() *cobra.Command {
+	var desktop string
+	var oldNames bool
+	images := &cobra.Command{
+		Use:   "images",
+		Short: "List the curated bootc image catalog",
+		Long: `Bootable container bases from Fedora and CentOS, and the images of
+https://bootables.org that passed its check. Use a catalog name directly:
+
+  corral bootc create myvm --image fedora-bootc
+
+Experimental images come after the others, and images made for hardware that a
+VM does not have come last.
+
+This is the bootc-only view. "corral images" (core CLI, no plugin needed)
+lists this same catalog alongside the OS image catalog in one place.`,
+		Example: `  corral bootc images
+  corral bootc images --desktop gnome
+  corral bootc create myvm --image bluefin`,
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if oldNames {
+				return catalog.WriteBootcOldNames(cmd.OutOrStdout())
+			}
+			found := catalog.SearchBootc("", desktop)
+			if len(found) == 0 {
+				return fmt.Errorf("no bootc image has the desktop %q", desktop)
+			}
+			return catalog.WriteBootcTable(cmd.OutOrStdout(), found, true)
+		},
+	}
+	images.Flags().StringVar(&desktop, "desktop", "", `Only images with this desktop, such as gnome or kde ("none" for no desktop)`)
+	images.Flags().BoolVar(&oldNames, "old-names", false, "List the names of earlier catalogs that still work")
+	return images
 }

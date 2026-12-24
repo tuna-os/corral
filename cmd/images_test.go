@@ -59,3 +59,25 @@ func TestValidateImagesType(t *testing.T) {
 		t.Error("validateImagesType(\"banana\") should error, not silently fall through")
 	}
 }
+
+func TestShowImagesDesktop(t *testing.T) {
+	typeBefore, desktopBefore := imagesType, imagesDesktop
+	t.Cleanup(func() { imagesType, imagesDesktop = typeBefore, desktopBefore })
+
+	imagesType, imagesDesktop = "", "gnome"
+	got := searchBootcCatalog("")
+	if len(got) == 0 || len(got) == len(catalog.BootcImages) {
+		t.Errorf("--desktop gnome gave %d of %d bootc images", len(got), len(catalog.BootcImages))
+	}
+	if err := showImages(""); err != nil {
+		t.Errorf("--desktop gnome: %v", err)
+	}
+	imagesDesktop = "no-such-desktop"
+	if err := showImages(""); err == nil {
+		t.Error("an unknown desktop must be an error, not an empty list")
+	}
+	imagesType, imagesDesktop = "os", "gnome"
+	if err := showImages(""); err == nil {
+		t.Error("--type os with --desktop must be an error")
+	}
+}
