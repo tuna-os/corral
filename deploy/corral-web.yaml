@@ -47,6 +47,8 @@ rules:
       - virtualmachineinstances/guestosinfo
       - virtualmachineinstances/filesystemlist
       - virtualmachineinstances/userlist
+      # USB devices of clients, with CORRAL_USB=1. See docs/usb.md.
+      # - virtualmachineinstances/usbredir
     verbs: ["get", "update"]
   # Snapshot / restore / clone / export (Proxmox-parity ops)
   - apiGroups: ["snapshot.kubevirt.io"]

@@ -4,7 +4,7 @@ use crate::api::{self, Client, console_path, vm_path};
 use crate::config::{self, Address, Config, Remote};
 use crate::console::{Console, Kind, Status};
 use crate::engine::Engine;
-use crate::hardware::{Hardware, Logs, Stats, Usb, tag};
+use crate::hardware::{Hardware, Logs, Stats, Usb, UsbPorts, UsbShare, tag};
 use crate::model::{Contexts, Image, Power, Sample, Snapshot, Vm};
 use crate::{rdp, wire};
 use adw::{Event, Shell};
@@ -81,6 +81,13 @@ pub struct Details {
     pub hardware: Option<Hardware>,
     /// The USB devices of this computer.
     pub usb: Vec<Usb>,
+    /// What the server of a remote machine says about USB, or why it does not.
+    pub usb_ports: Option<Result<UsbPorts, String>>,
+    /// The devices of this computer that machines on servers have.
+    pub usb_shares: Vec<UsbShare>,
+    /// The device that is on its way to a remote machine. A person may have
+    /// to answer a question of the desktop first.
+    pub usb_waits: Option<Usb>,
     pub snapshots: Option<Vec<Snapshot>>,
     pub logs: Option<Logs>,
     pub history: Vec<Use>,
@@ -430,6 +437,8 @@ impl Corral {
         }
         if self.tab == Tab::Hardware && self.is_here() {
             self.load_usb();
+        } else if self.tab == Tab::Hardware {
+            self.load_remote_usb(self.turns.is_multiple_of(3));
         }
         if self.tab == Tab::Logs {
             self.load_logs();
@@ -495,6 +504,8 @@ impl Corral {
                 },
             );
             self.load_usb();
+        } else if vm.is_kubevirt() && self.tab == Tab::Hardware {
+            self.load_remote_usb(true);
         }
         if vm.capabilities.snapshots && self.tab == Tab::Snapshots {
             let path = vm_path(&vm, "/snapshots");
@@ -520,6 +531,43 @@ impl Corral {
             |app, answer| {
                 if let Ok(all) = answer {
                     app.details.usb = all.unwrap_or_default();
+                }
+            },
+        );
+    }
+
+    /// The devices here and where they are, and with `ports` also what the
+    /// server says, which takes it longer.
+    fn load_remote_usb(&mut self, ports: bool) {
+        let Some((at, vm)) = self.selected.clone().zip(self.vm().cloned()) else {
+            return;
+        };
+        if !vm.is_kubevirt() {
+            return;
+        }
+        self.load_usb();
+        self.job(
+            HERE,
+            |c| c.get::<Vec<UsbShare>>("/api/local/usb/remote"),
+            |app, answer| {
+                if let Ok(all) = answer {
+                    app.details.usb_shares = all;
+                }
+            },
+        );
+        if !ports {
+            return;
+        }
+        let path = vm_path(&vm, "/usb");
+        self.job(
+            &at.0.clone(),
+            move |c| c.get::<UsbPorts>(&path),
+            move |app, answer| {
+                if app.still(&at) {
+                    app.details.usb_ports = Some(answer.map_err(|e| match e.status {
+                        404 | 405 => "This server does not know USB devices. It needs a newer Corral.".into(),
+                        _ => e.message,
+                    }));
                 }
             },
         );
@@ -847,6 +895,70 @@ impl Corral {
             self.send(HERE, "POST", path, serde_json::to_value(&device).ok(), &good);
         } else {
             self.send(HERE, "DELETE", format!("{path}/{}", device.id()), None, "");
+        }
+    }
+
+    /// Gives the remote machine on screen ports for USB devices.
+    pub fn usb_ports(&mut self, on: bool) {
+        let Some(((server, _), vm)) = self.selected.clone().zip(self.vm().cloned()) else {
+            return;
+        };
+        if let Some(Ok(p)) = &mut self.details.usb_ports {
+            p.enabled = on;
+        }
+        let body = serde_json::json!({ "enabled": on });
+        self.send(&server, "PUT", vm_path(&vm, "/usb"), Some(body), "");
+    }
+
+    /// The device of this computer that the machine on screen has or had.
+    pub fn usb_share(&self, device: &Usb) -> Option<&UsbShare> {
+        self.details.usb_shares.iter().find(|s| s.device.same(device))
+    }
+
+    /// True if a share is with the machine on screen.
+    pub fn shared_with(&self, s: &UsbShare, vm: &Vm) -> bool {
+        let server = self.selected.as_ref().map_or("", |(server, _)| server);
+        (s.server.as_str(), &s.namespace, &s.name, &s.context)
+            == (server, &vm.namespace, &vm.name, &vm.context)
+    }
+
+    /// Gives a USB device of this computer to the remote machine on screen, or
+    /// takes it back. The app's own server does it, because it has the device.
+    pub fn share_usb(&mut self, device: Usb, on: bool) {
+        let Some(((server, _), vm)) = self.selected.clone().zip(self.vm().cloned()) else {
+            return;
+        };
+        if self.details.usb_waits.is_some() {
+            return;
+        }
+        if !on {
+            if let Some(id) = self.usb_share(&device).map(|s| s.id) {
+                self.details.usb_shares.retain(|s| s.id != id);
+                self.send(HERE, "DELETE", format!("/api/local/usb/remote/{id}"), None, "");
+            }
+            return;
+        }
+        let Some(client) = self.server(&server).and_then(|s| s.client.clone()) else {
+            return;
+        };
+        let body = serde_json::json!({
+            "server": server, "token": client.token().unwrap_or_default(),
+            "namespace": vm.namespace, "name": vm.name, "context": vm.context, "device": device,
+        });
+        self.details.usb_waits = Some(device);
+        let started = self.job(
+            HERE,
+            move |c| c.call_slow("POST", "/api/local/usb/remote", Some(body)),
+            |app, answer| {
+                app.details.usb_waits = None;
+                if let Err(e) = answer {
+                    app.say(e.message);
+                }
+                app.load_remote_usb(true);
+            },
+        );
+        if !started {
+            self.details.usb_waits = None;
         }
     }
 

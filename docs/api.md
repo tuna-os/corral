@@ -264,6 +264,41 @@ With `CORRAL_DESKTOP=1` the server also ends when its standard input closes.
 
 ---
 
+## USB devices for KubeVirt VMs
+
+See [USB devices](usb.md). The device is on the client's computer.
+
+### `GET /api/vms/{ns}/{name}/usb`
+
+**Response**: `{"enabled": true, "ready": true, "running": true, "allowed": true}`.
+`enabled` is the setting of the VM, `ready` says that the running VM has the
+ports, and `allowed` says that this server has `CORRAL_USB=1`.
+
+### `PUT /api/vms/{ns}/{name}/usb`
+
+Gives the VM ports for USB devices at its next start, or takes them away. Body:
+`{"enabled": true}`. Answers 403 without `CORRAL_USB=1`.
+
+### `GET /api/usb/{ns}/{name}` (WebSocket)
+
+Passes one USB device on. It needs `CORRAL_USB=1` and the right to open the
+VM's console. The server first sends one line of JSON, `{}` or
+`{"error": "…"}`. After that line, both sides speak the usbredir protocol in
+binary messages.
+
+### On the desktop app's own server
+
+These routes exist with `CORRAL_DESKTOP=1` only, as in
+[Hardware of local VMs](#hardware-of-local-vms).
+
+| Route | Does |
+|-------|------|
+| `POST /api/local/usb/remote` | Gives a device of this computer to a VM on another Corral server: `{"server": "https://lab", "token": "…", "namespace": "vms", "name": "desk", "context": "", "device": {"vendor": 1921, "product": 21891, "name": "Stick"}}`. |
+| `GET /api/local/usb/remote` | The devices that VMs elsewhere have: `id`, the same fields without the token, `active`, and `error` if it ended by itself. |
+| `DELETE /api/local/usb/remote/{id}` | Takes one back. |
+
+---
+
 ## Snapshots
 
 ### `GET /api/vms/{ns}/{name}/snapshots`

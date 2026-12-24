@@ -17,7 +17,7 @@ import (
 // Incus the ?context= value, to backend command lines. The /console/ HTML
 // page runs no command and validates its own segments; the console
 // WebSocket it opens is covered here.
-var targetRoutes = []string{"vms", "vnc", "tty", "rdp", "files"}
+var targetRoutes = []string{"vms", "vnc", "tty", "rdp", "files", "usb"}
 
 // targetGate refuses a request whose values would choose more than the
 // object the route names. Two rules:

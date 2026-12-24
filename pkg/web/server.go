@@ -183,6 +183,7 @@ func newHTTPServer(handler http.Handler) *http.Server {
 func (s *Server) Serve(ctx context.Context) error {
 	startMetricSampler()
 	startVDIReclaim(ctx)
+	defer remoteUSB.end()
 	if MetricsEnabled {
 		StartMetrics(ctx)
 		fmt.Fprintln(os.Stderr, "Prometheus metrics on /metrics")

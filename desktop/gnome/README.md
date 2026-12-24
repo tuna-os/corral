@@ -26,8 +26,11 @@ has the plan for desktop clients.
 - **Logs** of the hypervisor and of the guest's serial port, and screenshots.
 - **Servers**: add any `corral web` server. Its machines are in the same list,
   with their console (VNC, terminal or RDP), power and snapshots.
+- **USB devices for servers**: a KubeVirt machine on a server can use a USB
+  device of this computer. The server must allow it, see
+  [USB devices](../../docs/usb.md).
 
-The hardware and usage pages are for machines on this computer only.
+The other hardware settings are for machines on this computer only.
 
 ## Install
 
