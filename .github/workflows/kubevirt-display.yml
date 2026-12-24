@@ -60,7 +60,7 @@ jobs:
           docker build --build-arg KUBEVIRT_VERSION -t localhost/corral-display:test -f display/Containerfile display &
           display=$!
           docker build --build-arg KUBEVIRT_VERSION -t localhost/virt-launcher:dbus -f display/Containerfile.launcher display
-          docker build -t localhost/corral-display-guest:test display/e2e/guest
+          docker build -t localhost/corral-display-guest:test -f display/e2e/guest/Containerfile display/e2e/guest
           wait "$display"
           CGO_ENABLED=0 go build -o "$RUNNER_TEMP/corral" .
       - name: Create a cluster with KubeVirt
