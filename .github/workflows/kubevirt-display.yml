@@ -87,9 +87,7 @@ jobs:
           CORRAL_DEFAULT_BACKEND: kubevirt
           EVIDENCE: ${{ runner.temp }}/evidence
         run: PATH="$RUNNER_TEMP:$PATH" sh display/e2e/run.sh
-      - uses: actions/setup-node@v7.2.0
-        with:
-          node-version: 26
+      # With the Node of the runner.
       - name: Use it in the dashboard
         working-directory: e2e
         env:
