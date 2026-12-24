@@ -87,7 +87,7 @@ jobs:
   # After the binaries, so that a Flatpak that fails does not hold them back.
   flatpak:
     needs: binaries
-    uses: ./.github/workflows/flatpak.yml
+    uses: $/.github/workflows/flatpak.yml
     with:
       release: true
     permissions:
