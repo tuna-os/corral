@@ -4,7 +4,7 @@
 
 package catalog
 
-// bootables.org catalog of 2026-12-24T20:47:58+00:00
+// bootables.org catalog of 2026-12-24T22:38:20+00:00
 var generatedBootcImages = []BootcImage{
 	// checked: sha256:56024e27ae0e9bc322d1713d1ffb8f7b66dbf76e1186e3b726249bfc85fb61bf
 	{Name: "almalinux-atomic-desktop-cosmic", Description: "AlmaLinux Atomic (COSMIC) — AlmaLinux 10 with the COSMIC desktop, and a good base for your own Atomic AlmaLinux image.", Image: "quay.io/almalinuxorg/atomic-desktop-cosmic:latest", Source: "github.com/AlmaLinux/atomic-desktop", Publisher: "AlmaLinux Atomic", Logo: "linux", Desktop: "COSMIC", Base: "AlmaLinux 10", Architectures: []string{"amd64", "arm64"}, Page: "https://bootables.org/image.html?id=atomic-desktop-cosmic", Signer: BootcSigner{Key: "https://raw.githubusercontent.com/AlmaLinux/atomic-desktop/main/cosign.pub", KeySHA256: "66f7b8c1852c96702fbde91cbfdef644f52cf8b287ab6d7baf2ef579dcb0a2b0"}},
@@ -104,21 +104,23 @@ var generatedBootcImages = []BootcImage{
 	{Name: "nizho-os-nizho", Description: "Nizho — A developer preview of a KDE Plasma desktop with privacy settings on by default.", Image: "ghcr.io/nizho-os/nizho:latest", Source: "github.com/nizho-os/nizho", Publisher: "nizho-os", Logo: "kde", Desktop: "KDE Plasma", Base: "Fedora 44", Architectures: []string{"amd64"}, Experimental: true, Page: "https://bootables.org/image.html?id=nizho", Signer: BootcSigner{Key: "https://raw.githubusercontent.com/nizho-os/nizho/main/cosign.pub", KeySHA256: "62376c307e7f27f580e65c4905a9b8951220ae82d54e17ba2ef0af7480384d5e"}},
 	// checked: sha256:bd4383ec1da54bde2422eeed5c7a0e726565ff80834adc4895e4cb13fb98da90
 	{Name: "projectbluefin-dakota", Description: "Bluefin — A GNOME desktop built on GNOME OS, from Project Bluefin. Experimental: not fully tested yet.", Image: "ghcr.io/projectbluefin/dakota:stable", Source: "github.com/projectbluefin/dakota", Publisher: "Project Bluefin", Logo: "gnome", Desktop: "GNOME", Base: "GNOME OS", Architectures: []string{"amd64"}, Experimental: true, Page: "https://bootables.org/image.html?id=dakota", Signer: BootcSigner{Issuer: "https://token.actions.githubusercontent.com", Identity: "^https://github\\.com/projectbluefin/dakota/\\.github/workflows/publish\\.yml@refs/heads/(main|testing)$"}},
-	// checked: sha256:d815a2c0df84d3e995287932ed47de64f56527270bf732c8fddfba64b1d0ffcf
+	// checked: sha256:219489cb56c120e28baa6adfd32218b04ef9dfe1bf57f4fb53b237bcd3fd41ae
 	{Name: "tuna-brussels", Description: "Brussels — A light XFCE desktop on Wayland, built from source with BuildStream.", Image: "ghcr.io/tuna-os/brussels:latest", Source: "github.com/tuna-os/brussels", Publisher: "TunaOS", Logo: "xfce", Desktop: "XFCE", Base: "GNOME OS", Architectures: []string{"amd64"}, Experimental: true, Page: "https://bootables.org/image.html?id=brussels", Signer: BootcSigner{Issuer: "https://token.actions.githubusercontent.com", Identity: "^https://github\\.com/tuna-os/brussels/\\.github/workflows/[^@]+@refs/heads/main$"}},
 	// checked: sha256:28855490cea73fcc1b9f74c47f97a0177f11e694eafbc4a051acd3ffe9393a84
 	{Name: "tuna-flounder-gnome-sid", Description: "Flounder (GNOME, sid) — GNOME on Debian's development branch. New versions first, but things can break.", Image: "ghcr.io/tuna-os/flounder:gnome-sid", Source: "github.com/tuna-os/tunaOS", Publisher: "TunaOS", Logo: "gnome", Desktop: "GNOME", Base: "Debian sid", Architectures: []string{"amd64"}, Experimental: true, Page: "https://bootables.org/image.html?id=flounder-gnome-sid", Signer: BootcSigner{Issuer: "https://token.actions.githubusercontent.com", Identity: "^https://github\\.com/tuna-os/tunaOS/\\.github/workflows/[^@]+@refs/heads/main$"}},
-	// checked: sha256:2536722127041b07167ade253c9fbcc7c091d248580914c7967e9a74e498e499
+	// checked: sha256:8e8145ad77d7b94129e3a35e8586142eded67b34a0fb1cc60c52aadcf1879bcf
 	{Name: "tuna-icefish-cosmic", Description: "Icefish (COSMIC) — COSMIC on NixOS, as a sealed bootc image. Experimental, with no rollback yet.", Image: "ghcr.io/tuna-os/icefish:cosmic", Source: "github.com/tuna-os/tunaOS", Publisher: "TunaOS", Logo: "linux", Desktop: "COSMIC", Base: "NixOS", Architectures: []string{"amd64"}, Experimental: true, Page: "https://bootables.org/image.html?id=icefish-cosmic", Signer: BootcSigner{Issuer: "https://token.actions.githubusercontent.com", Identity: "^https://github\\.com/tuna-os/(tunaOS|icefish)/\\.github/workflows/[^@]+@refs/heads/main$"}},
-	// checked: sha256:228ab958cc0a1509799e5f5c90f9149ee2138fea7285540334476ce0649d6037
+	// checked: sha256:87609390de474bd93bf8ede87486830de42235ce5b15074ea5fbf5f68c8f41fb
 	{Name: "tuna-icefish-gnome", Description: "Icefish (GNOME) — GNOME on NixOS, as a sealed bootc image. Experimental, with no rollback yet.", Image: "ghcr.io/tuna-os/icefish:gnome", Source: "github.com/tuna-os/tunaOS", Publisher: "TunaOS", Logo: "gnome", Desktop: "GNOME", Base: "NixOS", Architectures: []string{"amd64"}, Experimental: true, Page: "https://bootables.org/image.html?id=icefish-gnome", Signer: BootcSigner{Issuer: "https://token.actions.githubusercontent.com", Identity: "^https://github\\.com/tuna-os/(tunaOS|icefish)/\\.github/workflows/[^@]+@refs/heads/main$"}},
-	// checked: sha256:c0cbf8e5e111d608f664a9661479e40f0758040f6637b412110e278448f4bf8b
+	// checked: sha256:f397ca858355b0412955fa5e8ea34fe3757a538b8780fc600b3ecb166d27b079
 	{Name: "tuna-icefish-kde", Description: "Icefish (KDE Plasma) — KDE Plasma on NixOS, as a sealed bootc image. Experimental, with no rollback yet.", Image: "ghcr.io/tuna-os/icefish:kde", Source: "github.com/tuna-os/tunaOS", Publisher: "TunaOS", Logo: "kde", Desktop: "KDE Plasma", Base: "NixOS", Architectures: []string{"amd64"}, Experimental: true, Page: "https://bootables.org/image.html?id=icefish-kde", Signer: BootcSigner{Issuer: "https://token.actions.githubusercontent.com", Identity: "^https://github\\.com/tuna-os/(tunaOS|icefish)/\\.github/workflows/[^@]+@refs/heads/main$"}},
-	// checked: sha256:bfe7b43fe208288270d5bea9a53b8ed4bb3d76f23eb79749913c6d9b3f354cb9
+	// checked: sha256:8e4e9c7f55db1df4c0545a0b6b83a058813bc14277ef11cc2be1db8297acc12b
+	{Name: "tuna-icefish-niri", Description: "Icefish (Niri) — Niri on NixOS, as a sealed bootc image. Experimental, with no rollback yet.", Image: "ghcr.io/tuna-os/icefish:niri", Source: "github.com/tuna-os/tunaOS", Publisher: "TunaOS", Logo: "niri", Desktop: "Niri", Base: "NixOS", Architectures: []string{"amd64"}, Experimental: true, Page: "https://bootables.org/image.html?id=icefish-niri", Signer: BootcSigner{Issuer: "https://token.actions.githubusercontent.com", Identity: "^https://github\\.com/tuna-os/(tunaOS|icefish)/\\.github/workflows/[^@]+@refs/heads/main$"}},
+	// checked: sha256:5675e3b8b4b98acf509c89eaf9d012799f827168a18d6adfc29aa508dce664f0
 	{Name: "tuna-icefish-pantheon", Description: "Icefish (Pantheon) — Pantheon on NixOS, as a sealed bootc image. Experimental, with no rollback yet.", Image: "ghcr.io/tuna-os/icefish:pantheon", Source: "github.com/tuna-os/tunaOS", Publisher: "TunaOS", Logo: "linux", Desktop: "Pantheon", Base: "NixOS", Architectures: []string{"amd64"}, Experimental: true, Page: "https://bootables.org/image.html?id=icefish-pantheon", Signer: BootcSigner{Issuer: "https://token.actions.githubusercontent.com", Identity: "^https://github\\.com/tuna-os/(tunaOS|icefish)/\\.github/workflows/[^@]+@refs/heads/main$"}},
-	// checked: sha256:b2b39946c09d1046be0af5c97f1bb97bb76dcda33d7f8e79e589ecd0eb72bf40
+	// checked: sha256:426545689609862452a5789c9451de23d62bd18fbb85e491f10779123e88d344
 	{Name: "tuna-icefish-tuna", Description: "Icefish (Tuna Desktop) — Tuna Desktop on NixOS, as a sealed bootc image. Experimental, with no rollback yet.", Image: "ghcr.io/tuna-os/icefish:tuna", Source: "github.com/tuna-os/tunaOS", Publisher: "TunaOS", Logo: "linux", Desktop: "Tuna Desktop", Base: "NixOS", Architectures: []string{"amd64"}, Experimental: true, Page: "https://bootables.org/image.html?id=icefish-tuna", Signer: BootcSigner{Issuer: "https://token.actions.githubusercontent.com", Identity: "^https://github\\.com/tuna-os/(tunaOS|icefish)/\\.github/workflows/[^@]+@refs/heads/main$"}},
-	// checked: sha256:25acacd9f9a9ff8cef90af204827d354a8d7100b48c5037ba36d534593399e4c
+	// checked: sha256:ec75490825d546d708cfbe5fd03bcd2ac7ef404699438d9c062d434241cb9733
 	{Name: "tuna-icefish-xfce", Description: "Icefish (XFCE) — XFCE on NixOS, as a sealed bootc image. Experimental, with no rollback yet.", Image: "ghcr.io/tuna-os/icefish:xfce", Source: "github.com/tuna-os/tunaOS", Publisher: "TunaOS", Logo: "xfce", Desktop: "XFCE", Base: "NixOS", Architectures: []string{"amd64"}, Experimental: true, Page: "https://bootables.org/image.html?id=icefish-xfce", Signer: BootcSigner{Issuer: "https://token.actions.githubusercontent.com", Identity: "^https://github\\.com/tuna-os/(tunaOS|icefish)/\\.github/workflows/[^@]+@refs/heads/main$"}},
 	// checked: sha256:e0f299f688187cf2e6380a320040bb688bb195963bd5466810e10eddcb0c752e
 	{Name: "tuna-ohio", Description: "Ohio — Bluefin with Tuna Desktop instead of GNOME Shell.", Image: "ghcr.io/tuna-os/ohio:stable", Source: "github.com/tuna-os/ohio", Publisher: "TunaOS", Logo: "linux", Desktop: "Tuna Desktop", Base: "GNOME OS", Architectures: []string{"amd64"}, Experimental: true, Page: "https://bootables.org/image.html?id=ohio", Signer: BootcSigner{Issuer: "https://token.actions.githubusercontent.com", Identity: "^https://github\\.com/tuna-os/(ohio|bst-image-template)/\\.github/workflows/[^@]+@refs/heads/[a-z]+$"}},
@@ -196,7 +198,6 @@ var generatedBootcImages = []BootcImage{
 	{Name: "zena-linux-zena-nvidia", Description: "Zena (NVIDIA) — Zena with the NVIDIA driver built in, for PCs with an NVIDIA graphics card.", Image: "ghcr.io/zena-linux/zena-nvidia:latest", Source: "github.com/Zena-Linux/Zena", Publisher: "Zena", Logo: "niri", Desktop: "Niri", Base: "Fedora", Architectures: []string{"amd64"}, MadeFor: "NVIDIA GPUs", Page: "https://bootables.org/image.html?id=zena-nvidia", Signer: BootcSigner{Key: "https://raw.githubusercontent.com/Zena-Linux/Zena/main/cosign.pub", KeySHA256: "3ab26ca47259a0082c2c59da91a6e1445f341be84cb8878484aee31db4b470fd"}},
 	// left out: kansei-os/t2-atomic-bluefin: did not pass its latest check
 	// left out: kansei-os/t2-atomic-silverblue: did not pass its latest check
-	// left out: tuna-os/icefish-niri: did not pass its latest check
 }
 
 var generatedBootcOldNames = []BootcOldName{
@@ -243,9 +244,10 @@ var generatedBootcOldNames = []BootcOldName{
 }
 
 var generatedISOs = []Image{
-	// upstream: 2026-10-31T12:49:58+00:00
+	// upstream: 2026-12-24T07:33:39+00:00
 	{Name: "aurora-iso", Description: "Aurora — KDE Plasma bootc desktop (installer ISO)", ISO: "https://dl.getaurora.dev/aurora-stable-x86_64.iso", Source: "getaurora.dev", Logo: "kde", Variant: "desktop"},
-	// upstream: 2026-10-31T12:51:13+00:00
+	// upstream: 2026-12-24T07:34:41+00:00
 	{Name: "aurora-nvidia-open-iso", Description: "Aurora — KDE, NVIDIA open driver (installer ISO)", ISO: "https://dl.getaurora.dev/aurora-nvidia-open-stable-x86_64.iso", Source: "getaurora.dev", Logo: "kde", Variant: "desktop"},
+	// upstream: 2026-11-30T21:07:48+00:00
 	{Name: "bluefin-iso", Description: "Bluefin — GNOME bootc desktop (installer ISO)", ISO: "https://download.projectbluefin.io/bluefin-stable-x86_64.iso", Source: "projectbluefin.io", Logo: "gnome", Variant: "desktop"},
 }
