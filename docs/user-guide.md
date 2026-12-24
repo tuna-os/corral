@@ -863,6 +863,7 @@ Corral provides single-command remote access to guest displays and shells:
 ![VM Summary & VNC](screenshots/vm-summary.png)
 
 - **VNC Display**: `corral viewer <vm-name>` opens a VNC session. In the Web UI, `noVNC` shows the display in the browser, with nothing to install.
+- **RDP**: The RDP tab of a VM opens its desktop in the browser when the guest runs an RDP server: Windows with remote desktop turned on, GNOME Remote Desktop, or xrdp. Type a user name and password, or leave both empty to sign in on the guest's own screen, if it allows that. Text that you copy goes both ways in browsers that let the page use the clipboard, which needs HTTPS or `localhost`. Corral does not store the password.
 - **Screenshot**: `corral screenshot <vm-name> -o screen.png` saves the display of a local QEMU or KubeVirt VM as a PNG. It also tells you if the screen is blank, and `--require-paint` fails on a blank screen. KubeVirt captures go through `virtctl vnc screenshot`.
 - **Interactive TTY / SSH**: `corral ssh <vm-name>` or `corral ct console <ct-name>` connects your terminal to a shell in the guest (through SSH, `virtctl ssh`, or `incus exec`).
 

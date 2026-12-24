@@ -46,12 +46,25 @@
     {
       "path": "vendor/iron-remote-desktop.js",
       "package": "@devolutions/iron-remote-desktop",
-      "version": "0.11.0",
-      "url": "https://cdn.jsdelivr.net/npm/@devolutions/iron-remote-desktop@0.11.0/iron-remote-desktop.js",
-      "sha256": "22359dfb201017ebf7f25c2e496dbbfd1668bcad1a34d0dabfd05a968e1aa50f",
-      "bytes": 128765,
-      "usedFor": "in-browser RDP (ADR-0002 phase 2)",
-      "note": "Provenance recovered by digesting every published version of @devolutions/iron-remote-desktop: 0.11.0's package/iron-remote-desktop.js matches the vendored bytes exactly (same sha256, same 128765 bytes), and re-downloading the recorded url reproduces them. The bundle carries no version string of its own, which is why the scoped package name was not obvious from the file. ADR-0002 names the component 'iron-remote-desktop-rdp'; that is the RDP backend package, while the file vendored here is the host web component it plugs into.",
+      "version": "0.12.1",
+      "license": "MIT OR Apache-2.0",
+      "url": "https://registry.npmjs.org/@devolutions/iron-remote-desktop/-/iron-remote-desktop-0.12.1.tgz",
+      "sha256": "8228cc9abf26fc9e93b1602340f14036b46160e687dd98d51b76805c3d6cd869",
+      "bytes": 131922,
+      "usedFor": "in-browser RDP (ADR-0002): the web component",
+      "note": "package/iron-remote-desktop.js in the npm tarball that url names; sha256 and bytes are of that file, not of the tarball. The component knows no protocol: iron-remote-desktop-rdp.js is its RDP module.",
+      "upstreamVerified": true
+    },
+    {
+      "path": "vendor/iron-remote-desktop-rdp.js",
+      "package": "@devolutions/iron-remote-desktop-rdp",
+      "version": "0.9.0",
+      "license": "MIT OR Apache-2.0",
+      "url": "https://registry.npmjs.org/@devolutions/iron-remote-desktop-rdp/-/iron-remote-desktop-rdp-0.9.0.tgz",
+      "sha256": "ed97888a241047c50525bfa2008e2e5af6e5fbec04ef173df02ed4f572e9ecc7",
+      "bytes": 6201268,
+      "usedFor": "in-browser RDP (ADR-0002): the RDP client",
+      "note": "package/iron-remote-desktop-rdp.js in the npm tarball that url names; sha256 and bytes are of that file, not of the tarball. It holds IronRDP as WebAssembly, which is why it is large. console/rdp.js loads it when an RDP console opens.",
       "upstreamVerified": true
     },
     {

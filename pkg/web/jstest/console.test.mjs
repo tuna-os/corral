@@ -133,64 +133,145 @@ describe('openTTY', () => {
 
 describe('openRDP', () => {
   let made;
+  let sizes;
   beforeEach(() => {
-    made = {};
-    globalThis.document = { createElement: () => ({}) };
-    class ConfigBuilder {
-      constructor() { this.cfg = {}; }
-      withUsername(v) { this.cfg.username = v; return this; }
-      withPassword(v) { this.cfg.password = v; return this; }
-      withDestination(v) { this.cfg.destination = v; return this; }
-      withProxyAddress(v) { this.cfg.proxy = v; return this; }
-      withAuthToken(v) { this.cfg.token = v; return this; }
-      build() { return this.cfg; }
-    }
-    class UserInteraction {
-      constructor(el) { this.el = el; made.ui = this; this.cad = 0; }
-      setVisibility() {}
-      connect(cfg) {
-        made.cfg = cfg;
-        return new Promise((resolve, reject) => { made.resolve = resolve; made.reject = reject; });
-      }
-      ctrlAltDel() { this.cad++; }
-      shutdown() { this.shut = true; }
-    }
-    globalThis.window = { IronRemoteDesktop: { ConfigBuilder, UserInteraction } };
+    made = { configs: [], results: [], calls: [] };
+    sizes = [];
+    globalThis.ResizeObserver = class {
+      constructor(fn) { this.fn = fn; sizes.push(this); }
+      observe() {}
+      disconnect() { this.off = true; }
+    };
+    const ui = {
+      configBuilder() {
+        const cfg = { ext: {} };
+        const b = {
+          withDestination(v) { cfg.destination = v; return b; },
+          withProxyAddress(v) { cfg.proxy = v; return b; },
+          withAuthToken(v) { cfg.token = v; return b; },
+          withDesktopSize(v) { cfg.size = v; return b; },
+          withExtension([k, v]) { cfg.ext[k] = v; return b; },
+          build: () => cfg,
+        };
+        return b;
+      },
+      async connect(cfg) {
+        made.configs.push(cfg);
+        const result = made.results.shift();
+        if (result) throw result;
+        return { run: () => new Promise((resolve, reject) => { made.end = resolve; made.break = reject; }) };
+      },
+      setVisibility() {},
+      setScale() { made.calls.push('scale'); },
+      resize(w, h) { made.calls.push(`resize ${w}x${h}`); },
+      ctrlAltDel() { made.calls.push('cad'); },
+      shutdown() { made.calls.push('shutdown'); },
+    };
+    globalThis.document = { createElement: (tag) => {
+      made.el = {
+        tag, attrs: {}, setAttribute(k, v) { this.attrs[k] = v; }, focus() {}, blur() {}, remove() { this.gone = true; },
+        // The real element says it is ready some time after it is on the page.
+        addEventListener(type, fn) { if (type === 'ready') this.ready = () => fn({ detail: { irgUserInteraction: ui } }); },
+      };
+      return made.el;
+    } };
   });
 
-  const screen = () => ({ children: [], appendChild(c) { this.children.push(c); } });
+  const ext = (name) => (value) => [name, value];
+  const module = {
+    Backend: 'the RDP module', displayControl: ext('resize'), enableCredssp: ext('nla'), credentialsCallback: ext('login'),
+  };
+  const screen = () => ({ clientWidth: 1071, clientHeight: 531, replaceChildren(el) { this.child = el; setImmediate(el.ready); } });
+  const guest = { namespace: 'ns', name: 'win11' };
+  const open = (options = {}, el = screen()) => openRDP(el, guest, { username: 'u', password: 'p', ...options }, async () => module);
+  const ironError = (kind, errorCode, trace = '') => ({
+    kind: () => kind, backtrace: () => trace, rdcleanpathDetails: () => (errorCode ? { errorCode } : undefined),
+  });
+  const settle = () => new Promise((r) => { setImmediate(r); });
 
-  test('connects through the RDCleanPath proxy with the credentials', () => {
+  test('connects through the RDCleanPath proxy with the credentials', async () => {
     const el = screen();
-    openRDP(el, { namespace: 'ns', name: 'win11' }, { username: 'u', password: 'p', onFail() {} });
-    assert.equal(el.children[0].id, 'rdp-iron');
-    assert.deepEqual(made.cfg, {
-      username: 'u', password: 'p', destination: 'win11',
-      proxy: 'ws://corral.test/api/rdp/ns/win11?rdcleanpath=1', token: 'corral',
+    await open({ domain: 'CORP' }, el);
+    assert.equal(el.child.tag, 'iron-remote-desktop');
+    assert.equal(el.child.module, 'the RDP module');
+    const [cfg] = made.configs;
+    assert.deepEqual(cfg.ext.login(), { username: 'u', password: 'p', domain: 'CORP' });
+    delete cfg.ext.login;
+    assert.deepEqual(cfg, {
+      destination: 'win11:3389', proxy: 'ws://corral.test/api/rdp/ns/win11?rdcleanpath=1', token: 'corral',
+      size: { width: 1068, height: 530 }, ext: { nla: true, resize: true },
     });
   });
 
-  test('Ctrl+Alt+Del waits for the session', async () => {
-    const s = openRDP(screen(), { namespace: 'ns', name: 'w' }, { username: 'u', password: 'p', onFail() {} });
-    s.ctrlAltDel();
-    assert.equal(made.ui.cad, 0);
-    made.resolve({ run() {} });
-    await new Promise((r) => setImmediate(r));
-    s.ctrlAltDel();
-    assert.equal(made.ui.cad, 1);
+  test('without credentials the guest asks for them itself', async () => {
+    await open({ username: '', password: '' });
+    assert.deepEqual(made.configs[0].ext, { nla: false, resize: false });
   });
 
-  test('a failed connection reaches onFail', async () => {
-    let failed;
-    openRDP(screen(), { namespace: 'ns', name: 'w' }, { username: 'u', password: 'p', onFail: (e) => { failed = e; } });
-    made.reject(new Error('refused'));
-    await new Promise((r) => setImmediate(r));
-    assert.equal(failed.message, 'refused');
+  test('a guest that wants plain TLS gets a second connection, with the same credentials', async () => {
+    made.results = [ironError(4, 0x4000)];
+    await open();
+    assert.equal(made.configs.length, 2);
+    assert.equal(made.configs[1].ext.nla, false);
+    assert.equal(made.configs[1].ext.login().password, 'p');
   });
 
-  test('close shuts the session down', () => {
-    const s = openRDP(screen(), { namespace: 'ns', name: 'w' }, { username: 'u', password: 'p', onFail() {} });
+  test('a failed connection says why and leaves nothing behind', async () => {
+    for (const [error, said] of [
+      [ironError(1), /did not accept the user name/],
+      [ironError(4, 103), /Nothing answers RDP/],
+      [ironError(4, 105), /encrypted connection/],
+      [ironError(0, 0, 'connect: boom\n  at somewhere'), /^connect: boom$/],
+      [new Error('refused'), /^refused$/],
+    ]) {
+      made.results = [error];
+      await assert.rejects(open(), (e) => said.test(e.message));
+      assert.equal(made.el.gone, true);
+    }
+    made.results = [ironError(6)];
+    await assert.rejects(open({ username: '', password: '' }), /needs a user name and password/);
+  });
+
+  test('the guest follows the size of the console, if it can', async () => {
+    const wait = () => new Promise((r) => { setTimeout(r, 450); });
+    const el = screen();
+    await open({}, el);
+    el.clientWidth = 803; el.clientHeight = 601;
+    sizes[0].fn();
+    sizes[0].fn();
+    await wait();
+    assert.deepEqual(made.calls, ['resize 800x600', 'scale']);
+
+    made.calls = [];
+    made.results = [ironError(4, 0x4000)];
+    const plain = screen();
+    await open({}, plain);
+    plain.clientWidth = 900;
+    sizes[1].fn();
+    await wait();
+    assert.deepEqual(made.calls, ['scale']);
+  });
+
+  test('onEnd gets the reason when the guest ends the session', async () => {
+    const ends = [];
+    await open({ onEnd: (r) => ends.push(r) });
+    made.end({ reason: () => '[A::B] reason: server ended the session with error info: [Protocol] Logged off' });
+    await settle();
+    assert.deepEqual(ends, ['Logged off']);
+    assert.equal(sizes[0].off, true);
+  });
+
+  test('close shuts the session down, once and without onEnd', async () => {
+    const ends = [];
+    const s = await open({ onEnd: (r) => ends.push(r) });
+    s.ctrlAltDel();
     s.close();
-    assert.equal(made.ui.shut, true);
+    s.close();
+    s.ctrlAltDel();
+    made.end({ reason: () => 'closed' });
+    await settle();
+    assert.deepEqual(made.calls, ['cad', 'shutdown']);
+    assert.deepEqual(ends, []);
+    assert.equal(made.el.gone, true);
   });
 });
