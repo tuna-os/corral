@@ -20,7 +20,44 @@ import (
 )
 
 var peerHTTPClient = &http.Client{Timeout: 5 * time.Second}
-var peerInventory sync.Map // encoded namespace/name -> types.VM
+var peerInventory sync.Map // encoded namespace/name -> peerVM
+
+// peerRelayClient carries requests about one VM to its peer. It has no total
+// limit: an export streams gigabytes, and the peer prepares the disk before it
+// answers at all. The caller's own request bounds it, and dialing is bounded.
+var peerRelayClient = &http.Client{Transport: peerRelayTransport()}
+
+func peerRelayTransport() http.RoundTripper {
+	t := http.DefaultTransport.(*http.Transport).Clone()
+	t.DialContext = (&net.Dialer{Timeout: 5 * time.Second, KeepAlive: 30 * time.Second}).DialContext
+	return t
+}
+
+// peerConsoleTimeout bounds opening a console on a peer: the connection and
+// the websocket handshake.
+var peerConsoleTimeout = 10 * time.Second
+
+// peerVM is a VM of a peer as this server lists it. ownContext says that
+// Context is the peer's own; otherwise it is only the peer's name, which this
+// server uses as a label for the peer's default context.
+type peerVM struct {
+	types.VM
+	ownContext bool
+}
+
+// relayQuery is the query of r as the peer must see it: without the context
+// if that is this server's label for the peer, which the peer does not know.
+func relayQuery(r *http.Request, peer config.PeerConfig) url.Values {
+	query := r.URL.Query()
+	if contexts := query["context"]; len(contexts) != 1 || contexts[0] != peer.Name {
+		return query
+	}
+	if value, ok := peerInventory.Load(r.PathValue("ns") + "/" + r.PathValue("name")); ok && value.(peerVM).ownContext {
+		return query
+	}
+	query.Del("context")
+	return query
+}
 
 func newPeerRequest(ctx context.Context, peer config.PeerConfig, method, target string, body io.Reader) (*http.Request, error) {
 	req, err := http.NewRequestWithContext(ctx, method, target, body)
@@ -44,7 +81,7 @@ func fetchPeerVMs(ctx context.Context) []types.VM {
 	for _, peer := range config.Peers() {
 		// Clear stale inventory for this peer before publishing the latest view.
 		peerInventory.Range(func(key, value any) bool {
-			if vm, ok := value.(types.VM); ok && vm.Peer == peer.Name {
+			if vm, ok := value.(peerVM); ok && vm.Peer == peer.Name {
 				peerInventory.Delete(key)
 			}
 			return true
@@ -81,7 +118,8 @@ func fetchPeerVMs(ctx context.Context) []types.VM {
 		vms := inventory.VMs
 		for i := range vms {
 			vms[i].Peer = peer.Name
-			if vms[i].Context == "" {
+			ownContext := vms[i].Context != ""
+			if !ownContext {
 				vms[i].Context = peer.Name
 			}
 			// Re-key the identity to this peer. Whatever ID the remote sent is
@@ -94,7 +132,7 @@ func fetchPeerVMs(ctx context.Context) []types.VM {
 			vms[i].SetIdentity()
 			payload := peer.Name + "\x00" + vms[i].Namespace
 			vms[i].Namespace = "peer-" + base64.RawURLEncoding.EncodeToString([]byte(payload))
-			peerInventory.Store(vms[i].Namespace+"/"+vms[i].Name, vms[i])
+			peerInventory.Store(vms[i].Namespace+"/"+vms[i].Name, peerVM{VM: vms[i], ownContext: ownContext})
 		}
 		all = append(all, vms...)
 	}
@@ -122,7 +160,7 @@ func dialPeerConsole(ws *websocket.Conn, kind string) (conn net.Conn, isPeer boo
 		return nil, false
 	}
 	if value, found := peerInventory.Load(ns + "/" + name); found {
-		vm := value.(types.VM)
+		vm := value.(peerVM)
 		port := ""
 		if kind == "vnc" {
 			port = "5900"
@@ -149,6 +187,10 @@ func dialPeerConsole(ws *websocket.Conn, kind string) (conn net.Conn, isPeer boo
 		u.Scheme = "ws"
 	}
 	u.Path = fmt.Sprintf("/api/%s/%s/%s", kind, url.PathEscape(remoteNS), url.PathEscape(name))
+	// Only the context: the other parameters are for this server's bridge.
+	if contexts, ok := relayQuery(ws.Request(), peer)["context"]; ok {
+		u.RawQuery = url.Values{"context": contexts}.Encode()
+	}
 	cfg, err := websocket.NewConfig(u.String(), peer.URL)
 	if err != nil {
 		return nil, true
@@ -156,7 +198,9 @@ func dialPeerConsole(ws *websocket.Conn, kind string) (conn net.Conn, isPeer boo
 	if peer.Token != "" {
 		cfg.Header.Set("Authorization", "Bearer "+peer.Token)
 	}
-	upstream, err := websocket.DialConfig(cfg)
+	ctx, cancel := context.WithTimeout(ws.Request().Context(), peerConsoleTimeout)
+	defer cancel()
+	upstream, err := cfg.DialContext(ctx)
 	if err != nil {
 		return nil, true
 	}
@@ -213,8 +257,8 @@ func proxyPeerVM(w http.ResponseWriter, r *http.Request, peer config.PeerConfig,
 	remotePrefix := "/api/vms/" + url.PathEscape(remoteNS) + "/" + url.PathEscape(r.PathValue("name"))
 	path := strings.Replace(r.URL.EscapedPath(), encodedPrefix, remotePrefix, 1)
 	target := peer.URL + path
-	if r.URL.RawQuery != "" {
-		target += "?" + r.URL.RawQuery
+	if query := relayQuery(r, peer); len(query) > 0 {
+		target += "?" + query.Encode()
 	}
 
 	// Send the client straight to the peer for bulk transfers. Only when the
@@ -231,7 +275,7 @@ func proxyPeerVM(w http.ResponseWriter, r *http.Request, peer config.PeerConfig,
 		return
 	}
 	req.Header.Set("Content-Type", r.Header.Get("Content-Type"))
-	resp, err := peerHTTPClient.Do(req)
+	resp, err := peerRelayClient.Do(req)
 	if err != nil {
 		errResp(w, 502, err)
 		return
@@ -253,8 +297,17 @@ func proxyPeerVM(w http.ResponseWriter, r *http.Request, peer config.PeerConfig,
 		_, _ = w.Write(redactCloudInit(body))
 		return
 	}
+	for _, name := range []string{"Content-Length", "Content-Disposition"} {
+		if value := resp.Header.Get(name); value != "" {
+			w.Header().Set(name, value)
+		}
+	}
 	w.WriteHeader(resp.StatusCode)
-	_, _ = io.Copy(w, resp.Body)
+	if _, err := io.Copy(w, resp.Body); err != nil {
+		// The status is sent already. Break the connection, so that the client
+		// sees a failed transfer and not a short but complete file.
+		panic(http.ErrAbortHandler)
+	}
 }
 
 // maxPeerVMInfo bounds the VM object that proxyPeerVM reads into memory to
