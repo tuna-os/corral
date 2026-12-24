@@ -4,6 +4,7 @@
 
 import { findVM, vmKey } from './api.js';
 import { markRendered, renderContent } from './router.js';
+import { droppedFiles, sendFiles, takesFiles } from './console/files.js';
 import { openRDP } from './console/rdp.js';
 import { openTTY } from './console/tty.js';
 import { bindChords, RELEASE } from './console/chords.js';
@@ -72,7 +73,7 @@ function stage(kind, vm, controls, { keys = true } = {}) {
 
 let fitWatch = null;
 
-function bindStage(kind, session, { cad } = {}) {
+function bindStage(kind, session, { cad, vm } = {}) {
   const el = $(`#${kind}-stage`);
   const screen = $(`#${kind}-screen`);
   const note = el.querySelector('.console-focus');
@@ -119,12 +120,15 @@ function bindStage(kind, session, { cad } = {}) {
     else if (e.clientY > el.querySelector('.console-bar').offsetHeight + 24) el.classList.remove('show-bar');
   }, true);
 
-  // There is no way to hand a file to a guest, and a browser that nobody stops
-  // leaves Corral to open it.
-  el.addEventListener('dragover', (e) => { if (e.dataTransfer?.types.includes('Files')) { e.preventDefault(); e.dataTransfer.dropEffect = 'none'; } });
+  // A browser that nobody stops leaves Corral to open the file.
+  const takes = takesFiles(vm);
+  el.addEventListener('dragover', (e) => { if (e.dataTransfer?.types.includes('Files')) { e.preventDefault(); e.dataTransfer.dropEffect = takes ? 'copy' : 'none'; } });
   el.addEventListener('drop', (e) => {
     e.preventDefault();
-    toast('Corral cannot send a file to a guest. Use scp, or a shared folder.');
+    if (!takes) { toast('This guest takes no files here. Use scp, or a shared folder.'); return; }
+    const { files, folder } = droppedFiles(e.dataTransfer);
+    if (folder) toast('A folder cannot go into the guest. Send an archive of it.');
+    else sendFiles(vm, files, toast);
   });
 
   // Fill what is left of the page, so that the console never runs below the
@@ -154,7 +158,14 @@ function stoppedNotice(body, { status = '', what = 'VM', start }) {
     <p>${coming ? `This ${what} is starting. Its console opens here when it runs.` : `This ${what} is stopped.`}</p>
     ${coming || !start ? '' : `<button class="btn primary mutate" id="console-start">${icon('play')} Start</button>`}</div>`;
   const b = body.querySelector('#console-start');
-  if (b) b.onclick = async () => { b.disabled = true; await start(); };
+  if (b) {
+    b.onclick = async () => {
+      b.disabled = true;
+      // After a start that worked, the notice is drawn again. After one that did
+      // not, it stays, and the operator can try again.
+      try { await start(); } finally { b.disabled = false; }
+    };
+  }
 }
 
 const CONSOLE_TABS_KEY = 'corral.consoleTabs.v1';
@@ -385,9 +396,16 @@ export async function connectRDP(vm, body, { username = '' } = {}) {
     stoppedNotice(body, { status: vm.status, start: () => vmAction(vm, 'start') });
     return;
   }
-  body.innerHTML = stage('rdp', vm, '<button class="btn sm" id="rdp-ctrlaltdel">Send Ctrl+Alt+Del</button>', { keys: false });
-  const { screen } = bindStage('rdp', () => rdp, { cad: () => rdp?.ctrlAltDel() });
+  body.innerHTML = stage('rdp', vm, `<button class="btn sm" id="rdp-ctrlaltdel">Send Ctrl+Alt+Del</button>
+      ${takesFiles(vm) ? `<button class="btn sm" id="rdp-files" title="Put files into the guest. You can also drop them on the screen.">Send files…</button>
+      <input type="file" id="rdp-files-input" multiple hidden>` : ''}`, { keys: false });
+  const { screen } = bindStage('rdp', () => rdp, { cad: () => rdp?.ctrlAltDel(), vm });
   $('#rdp-ctrlaltdel').onclick = () => { rdp?.ctrlAltDel(); rdp?.focus(); };
+  const picker = $('#rdp-files-input');
+  if (picker) {
+    $('#rdp-files').onclick = () => picker.click();
+    picker.onchange = () => { sendFiles(vm, [...picker.files], toast); picker.value = ''; };
+  }
   const mine = generation;
   const gone = () => mine !== generation || !screen.isConnected;
   const again = (text) => {

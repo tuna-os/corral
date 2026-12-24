@@ -1157,17 +1157,17 @@ fn named_key(sym: u32) -> Option<Scancode> {
 
 /// Turns X11 key symbols and pointer states into RDP input.
 #[derive(Default)]
-struct Keys {
+pub(crate) struct Keys {
     db: Database,
     /// What went down for each symbol, so the same thing comes up.
     down: HashMap<u32, Operation>,
     buttons: u8,
     /// See [`Login::keyboard`].
-    layout: Option<&'static Layout>,
+    pub(crate) layout: Option<&'static Layout>,
 }
 
 impl Keys {
-    fn act(&mut self, act: Act) -> Vec<FastPathInputEvent> {
+    pub(crate) fn act(&mut self, act: Act) -> Vec<FastPathInputEvent> {
         let ops = match act {
             Act::Key { sym, down: true } => self.press(sym),
             Act::Key { sym, down: false } => self.down.remove(&sym).into_iter().collect(),
@@ -1563,6 +1563,7 @@ mod tests {
 
     /// Needs Corral's display, so it does not run with the others:
     /// `RDP_URL=ws://… cargo test real_display -- --ignored --nocapture`
+    /// `RDP_PASTE=…` copies a text into the guest, and `RDP_SOUND=1` plays its sound.
     #[test]
     #[ignore = "needs a VM with the integrated display"]
     fn real_display() {
@@ -1570,7 +1571,10 @@ mod tests {
             url: std::env::var("RDP_URL").unwrap(),
             token: None,
             guest: "vm".into(),
-            login: Login::default(),
+            login: Login {
+                sound: std::env::var("RDP_SOUND").is_ok(),
+                ..Login::default()
+            },
             trusted: None,
             integrated: true,
             size: (1000, 700),
@@ -1599,6 +1603,10 @@ mod tests {
         crate::input::type_text("Hello, World_1", &mut |s, d| keys.extend(vnc::key(s, d)));
         out.send(keys);
         std::thread::sleep(Duration::from_secs(3));
+        if let Ok(text) = std::env::var("RDP_PASTE") {
+            out.send(vnc::clipboard(&text));
+            std::thread::sleep(Duration::from_secs(20));
+        }
         let s = screen.lock().unwrap();
         println!("{} pictures, {}x{}", s.1, s.0.w, s.0.h);
         if let Ok(file) = std::env::var("RDP_SHOT") {

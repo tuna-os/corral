@@ -181,8 +181,19 @@ func newHTTPServer(handler http.Handler) *http.Server {
 // Serve starts the background samplers and serves requests until ctx ends.
 // Then it stops accepting connections and returns nil.
 func (s *Server) Serve(ctx context.Context) error {
-	startMetricSampler()
+	ctx, cancel := context.WithCancel(ctx)
+	sampler := startMetricSampler(ctx)
+	defer func() {
+		cancel()
+		// A sample can wait for a cluster that does not answer. Do not wait
+		// with it for long.
+		select {
+		case <-sampler:
+		case <-time.After(time.Second):
+		}
+	}()
 	startVDIReclaim(ctx)
+	defer remoteUSB.end()
 	if MetricsEnabled {
 		StartMetrics(ctx)
 		fmt.Fprintln(os.Stderr, "Prometheus metrics on /metrics")

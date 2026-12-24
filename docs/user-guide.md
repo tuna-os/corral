@@ -969,6 +969,11 @@ corral pointer <vm-name> 1236 12 --click left  # click at x=1236, y=12
   It excludes a stripped PowerShell BOM and the optional appended Return.
   Corral never prints the source or its encoded payload.
 
+#### USB devices (KubeVirt)
+
+`corral usb attach desk 1050:0407` gives a USB device of your computer to a VM.
+See [USB devices for KubeVirt VMs](usb.md).
+
 ---
 
 ### 3. Bootable Container Images (`bootc`)

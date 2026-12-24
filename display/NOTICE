@@ -6,4 +6,5 @@ under the MIT license in LICENSE-MIT:
   src/clipboard.rs, src/display.rs, src/display/queue*, src/input.rs,
   src/sound.rs, src/utils.rs
 https://gitlab.com/marcandre.lureau/qemu-display
-Changed here: the arrow keys and other keys with a prefix, and the wheel.
+Changed here: the arrow keys and other keys with a prefix, the wheel,
+sound, and the clipboard, which is new and works through the guest agent.

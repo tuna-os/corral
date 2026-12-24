@@ -47,6 +47,13 @@ impl Engine {
 impl Drop for Engine {
     fn drop(&mut self) {
         drop(self.child.stdin.take());
+        // It gives the USB devices back to this computer first.
+        for _ in 0..40 {
+            if !matches!(self.child.try_wait(), Ok(None)) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
         let _ = self.child.kill();
         let _ = self.child.wait();
     }

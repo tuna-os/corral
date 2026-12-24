@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"net/http"
 	"sort"
 	"strconv"
@@ -138,17 +139,25 @@ func (r *cpuRing) current() []vmUsage {
 // startMetricSampler kicks off the background usage sampler. It samples on a
 // fixed interval regardless of whether metrics-server is up yet —
 // SampleAllUsage returns nil when it's absent, so ticks are cheap no-ops until
-// it comes online.
-func startMetricSampler() {
+// it comes online. It ends with ctx; the channel closes after the last sample.
+func startMetricSampler(ctx context.Context) <-chan struct{} {
 	sample := kubevirt.InContext(config.KubeContext()).SampleAllUsage
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		cpuHist.sampleWith(sample) // seed immediately so the first graph isn't empty
 		t := time.NewTicker(metricSampleInterval)
 		defer t.Stop()
-		for range t.C {
-			cpuHist.sampleWith(sample)
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-t.C:
+				cpuHist.sampleWith(sample)
+			}
 		}
 	}()
+	return done
 }
 
 func historyResp(w http.ResponseWriter, key string) {

@@ -247,7 +247,7 @@ With `CORRAL_DESKTOP=1` the server also ends when its standard input closes.
 | Route | Does |
 |-------|------|
 | `GET /api/local/usb` | The USB devices of this computer: `vendor`, `product`, `name`. |
-| `GET /api/local/vms/{name}/hardware` | Processors, memory, disc, sound, clipboard, shared folders, ports and USB devices, with `running`, `paused`, and `pending` when a change waits for the next start. |
+| `GET /api/local/vms/{name}/hardware` | Processors, memory, disc, sound, microphone (off by default), clipboard, shared folders, ports and USB devices, with `running`, `paused`, and `pending` when a change waits for the next start. |
 | `PUT /api/local/vms/{name}/hardware` | Changes them. Send what GET gave. |
 | `POST /api/local/vms/{name}/usb` | Gives a device to the VM, now and at each start: `{"vendor": 1921, "product": 21891, "name": "Stick"}`. |
 | `DELETE /api/local/vms/{name}/usb/{id}` | Takes it back. `id` is vendor and product, 8 hexadecimal digits. |
@@ -255,12 +255,48 @@ With `CORRAL_DESKTOP=1` the server also ends when its standard input closes.
 | `POST /api/local/vms/{name}/power/{action}` | `pause`, `resume`, `shutdown` (asks the guest) or `reset`. |
 | `POST /api/local/vms/{name}/clone` | Copies a VM that is off: `{"newName": "copy"}`. |
 | `GET /api/local/vms/{name}/stats` | Counters of the QEMU process: `cpuMillis`, `memoryBytes`, `readBytes`, `writeBytes`. `agent` is true when the guest's agent answers. |
+| `GET /api/local/vms/{name}/display` | `{"socket": "…/qmp.sock"}`: where a program on this computer gets [QEMU's D-Bus display](https://www.qemu.org/docs/master/interop/dbus-display.html) of a running VM, with `add_client` and the protocol `@dbus-display`. 404 if its QEMU has only VNC. |
 | `GET /api/local/vms/{name}/screenshot` | The display, as a PNG. |
 | `POST /api/local/vms/{name}/rename` | Gives a VM that is off another name: `{"newName": "desk"}`. |
 | `GET /api/local/vms/{name}/clipboard` | What was copied in the guest: `{"text": "…"}` or `{"png": "base64"}`. Needs the clipboard setting and `spice-vdagent` in the guest. |
 | `PUT /api/local/vms/{name}/clipboard` | Puts the same into the guest. |
 | `POST /api/local/vms/{name}/files?name=a.txt` | Puts the body into the guest as a file, normally in Downloads. |
 | `GET /api/local/vms/{name}/logs` | The ends of the logs: `qemu` and `serial`. |
+
+---
+
+## USB devices for KubeVirt VMs
+
+See [USB devices](usb.md). The device is on the client's computer.
+
+### `GET /api/vms/{ns}/{name}/usb`
+
+**Response**: `{"enabled": true, "ready": true, "running": true, "allowed": true}`.
+`enabled` is the setting of the VM, `ready` says that the running VM has the
+ports, and `allowed` says that this server has `CORRAL_USB=1`.
+
+### `PUT /api/vms/{ns}/{name}/usb`
+
+Gives the VM ports for USB devices at its next start, or takes them away. Body:
+`{"enabled": true}`. Answers 403 without `CORRAL_USB=1`.
+
+### `GET /api/usb/{ns}/{name}` (WebSocket)
+
+Passes one USB device on. It needs `CORRAL_USB=1` and the right to open the
+VM's console. The server first sends one line of JSON, `{}` or
+`{"error": "…"}`. After that line, both sides speak the usbredir protocol in
+binary messages.
+
+### On the desktop app's own server
+
+These routes exist with `CORRAL_DESKTOP=1` only, as in
+[Hardware of local VMs](#hardware-of-local-vms).
+
+| Route | Does |
+|-------|------|
+| `POST /api/local/usb/remote` | Gives a device of this computer to a VM on another Corral server: `{"server": "https://lab", "token": "…", "namespace": "vms", "name": "desk", "context": "", "device": {"vendor": 1921, "product": 21891, "name": "Stick"}}`. |
+| `GET /api/local/usb/remote` | The devices that VMs elsewhere have: `id`, the same fields without the token, `active`, and `error` if it ended by itself. |
+| `DELETE /api/local/usb/remote/{id}` | Takes one back. |
 
 ---
 
@@ -636,6 +672,26 @@ the browser.
 
 Upgrade to WebSocket → bridges `virtctl console`. Use with xterm.js in the
 browser.
+
+### `POST /api/files/{ns}/{name}?name=<file>`
+
+Puts a file into the guest of a running KubeVirt VM that has Corral's
+[integrated display](../display/README.md). The body is the file. The guest
+agent saves it, normally in the Downloads folder. `?context=<name>` selects the
+cluster. A VM that takes files has `"displayFiles": true` in `/api/vms`.
+
+The checks are those of the consoles: an admin, or the holder of a claimed
+desktop.
+
+**Response**: `{"status": "ok"}`, after the guest has the whole file.
+
+- `400`: there is no name, or the VM is on another Corral.
+- `403`: the caller may not open the console, or nobody allowed files for the
+  VM (`corral display on --files`).
+- `409`: the VM runs without the display, or the guest has no agent.
+- `411`: the request does not say how large the file is.
+- `413`: the file is larger than 4 GiB.
+- `502`: the file did not arrive. The message says why.
 
 ### `GET /console/{ns}/{name}`
 

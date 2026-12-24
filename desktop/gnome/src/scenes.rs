@@ -2,7 +2,7 @@
 //! looking at a change: `cargo run -- --snap out.png --scene hardware`.
 
 use crate::console::Status;
-use crate::hardware::{Forward, Hardware, Logs, Share, Usb};
+use crate::hardware::{Forward, Hardware, Logs, Share, Usb, UsbPorts, UsbShare};
 use crate::model::{Capabilities, Snapshot, Vm};
 use crate::state::{Ask, Corral, HERE, Server, Tab, Use};
 use adw::Shell;
@@ -128,6 +128,30 @@ pub fn open(a: &mut Corral, tab: Tab) {
     }
 }
 
+/// A machine on a server that has a USB device of this computer.
+pub fn open_remote_usb(a: &mut Corral) {
+    open(a, Tab::Hardware);
+    let vm = a.servers[1].vms[0].clone();
+    let (usb, server) = (std::mem::take(&mut a.details.usb), a.servers[1].id.clone());
+    a.select(Some((server.clone(), vm.key())));
+    a.details.usb_shares = vec![UsbShare {
+        id: 1,
+        server,
+        namespace: vm.namespace,
+        name: vm.name,
+        device: usb[1].clone(),
+        active: true,
+        ..UsbShare::default()
+    }];
+    a.details.usb = usb;
+    a.details.usb_ports = Some(Ok(UsbPorts {
+        enabled: true,
+        ready: true,
+        running: true,
+        allowed: true,
+    }));
+}
+
 type Scene = fn(&mut Shell<Corral>);
 
 pub const ALL: &[(&str, Scene)] = &[
@@ -140,6 +164,7 @@ pub const ALL: &[(&str, Scene)] = &[
     ("console", |s| open(&mut s.app, Tab::Console)),
     ("usage", |s| open(&mut s.app, Tab::Usage)),
     ("hardware", |s| open(&mut s.app, Tab::Hardware)),
+    ("remote-usb", |s| open_remote_usb(&mut s.app)),
     ("snapshots", |s| open(&mut s.app, Tab::Snapshots)),
     ("logs", |s| open(&mut s.app, Tab::Logs)),
     ("create", |s| {

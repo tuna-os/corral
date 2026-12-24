@@ -62,6 +62,34 @@ Nobody signs in to it. For another RDP client:
 corral display listen desk     # then connect to 127.0.0.1:3390, any user name
 ```
 
+## Clipboard, files and sound
+
+The clipboard and files reach further into the guest than the screen does. Each
+has its own switch for each VM, and both are off without it:
+
+```sh
+corral display on desk --image REGISTRY/corral-display:dev --clipboard --files
+corral restart desk
+```
+
+Running the command again replaces both switches. The container keeps to them
+itself, whoever connects.
+
+The guest needs the SPICE agent: `spice-vdagent` on Linux, the SPICE guest
+tools on Windows. The container adds its port, and a sound card on x86 if the
+VM has none.
+
+- **Clipboard**: text and pictures, both ways, for who has the console open.
+- **Files**: drop them on the console in the dashboard or an app, choose **Send
+  files…**, or use `corral display send desk FILE...`. The agent puts them in
+  the guest's Downloads folder. Who may open the console may send. A file can
+  have 4 GiB. Folders do not go, nor files out of the guest.
+- **Sound**: always on, out of the guest only. There is no microphone.
+
+Only one program can hold the port of the agent. The container holds it, does
+the clipboard, and passes on what is about files between the guest and Corral.
+Corral reaches that through a second `kubectl exec`.
+
 ## What works
 
 | | State |
@@ -69,7 +97,9 @@ corral display listen desk     # then connect to 127.0.0.1:3390, any user name
 | Picture, keyboard, mouse | Tested by hand with QEMU and FreeRDP, the dashboard and the apps |
 | Copies for scrolling, H.264 for what moves | The apps take the copies, but no H.264 yet: they get exact pictures. H.264 is tested with IronRDP's client. Not yet with an H.264 build of FreeRDP, nor with Windows |
 | In a cluster | Tested by `.github/workflows/kubevirt-display.yml` |
-| Sound, text clipboard | From `qemu-rdp`; not tested here yet |
+| Text and picture clipboard, files | Tested with QEMU and `spice-vdagent` 0.22: FreeRDP, the dashboard, `corral display send`. Text also with our apps, which take no pictures yet. Not tested with a Windows guest |
+| Sound | Tested with QEMU 8.2 and 11.1: FreeRDP and the client of our apps. The dashboard plays none |
+| All of that in a cluster | `e2e/agent.sh` in the same workflow. Not run in a cluster yet |
 | VNC of the same VM | Off: QEMU shows the VM in one place |
 | Live migration | Not tested |
 

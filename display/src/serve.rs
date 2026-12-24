@@ -1,16 +1,16 @@
 //! The RDP server on its socket, and the way to it.
 
-use crate::clipboard::ClipboardHandler;
+use crate::agent::{self, Agent};
+use crate::clipboard::Clipboard;
 use crate::display::DisplayHandler;
 use crate::graphics::Graphics;
 use crate::input::InputHandler;
 use crate::peer::Keys;
 use crate::sound::SoundHandler;
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use futures_util::StreamExt;
 use ironrdp_server::RdpServer;
 use qemu_display::Display;
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::Arc;
 use tokio::io::AsyncWriteExt;
@@ -19,8 +19,42 @@ use tokio_rustls::TlsAcceptor;
 use tokio_rustls::rustls::{ServerConfig, pki_types::PrivateKeyDer};
 use tracing::{info, warn};
 
+/// What reaches into the guest besides the keys and the mouse. Off by default,
+/// because more than one person can have the right to open a VM's screen.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Allow {
+    pub clipboard: bool,
+    pub files: bool,
+}
+
+impl Allow {
+    /// Reads a list such as `clipboard,files`.
+    pub fn from(list: &str) -> Result<Self> {
+        let mut allow = Self::default();
+        for word in list.split(',').filter(|w| !w.is_empty()) {
+            match word {
+                "clipboard" => allow.clipboard = true,
+                "files" => allow.files = true,
+                other => bail!("nobody can allow {other}"),
+            }
+        }
+        Ok(allow)
+    }
+}
+
 /// Serves until the VM is gone.
-pub async fn run(bus: &str, socket: PathBuf, keys: Keys) -> Result<()> {
+pub async fn run(
+    bus: &str,
+    socket: PathBuf,
+    keys: Keys,
+    port: Option<PathBuf>,
+    files: Option<PathBuf>,
+    allow: Allow,
+) -> Result<()> {
+    // First, because the guest says only once what it copied.
+    let agent = port
+        .map(|port| Agent::start(port, allow.clipboard, files.filter(|_| allow.files)))
+        .transpose()?;
     let bus = zbus::connection::Builder::address(bus)
         .build()
         .await
@@ -29,28 +63,48 @@ pub async fn run(bus: &str, socket: PathBuf, keys: Keys) -> Result<()> {
     Display::lookup(&bus, true, None).await?;
     let vm = Display::new::<()>(&bus, None).await?;
 
-    // A socket that an earlier run left. A bind would fail on it.
-    let _ = std::fs::remove_file(&socket);
     let listener =
-        UnixListener::bind(&socket).with_context(|| format!("listen on {}", socket.display()))?;
-    std::fs::set_permissions(&socket, std::fs::Permissions::from_mode(0o600))?;
+        agent::listen(&socket).with_context(|| format!("listen on {}", socket.display()))?;
     println!("ready");
+
+    // Once for all sessions: QEMU takes one listener, and keeps it.
+    let sound = SoundHandler::connect(&vm, &keys)
+        .await
+        .map_err(|e| info!("no sound: {e:#}"))
+        .ok();
+    let guest = Guest {
+        vm: &vm,
+        keys: &keys,
+        agent: agent.as_ref(),
+        sound: sound.as_ref(),
+        allow,
+    };
 
     let mut gone = vm.inner_proxy().receive_owner_changed().await?;
     tokio::select! {
         _ = gone.next() => { info!("the VM is gone"); Ok(()) }
-        r = accept(&vm, &listener, &keys) => r,
+        r = accept(guest, &listener) => r,
     }
+}
+
+/// What a session needs of the VM.
+#[derive(Clone, Copy)]
+struct Guest<'a> {
+    vm: &'a Display<'static>,
+    keys: &'a Keys,
+    agent: Option<&'a Agent>,
+    sound: Option<&'a SoundHandler>,
+    allow: Allow,
 }
 
 /// One viewer at a time. A new one takes the place of the one before, so a
 /// connection that the network lost does not keep people out.
-async fn accept(vm: &Display<'static>, listener: &UnixListener, keys: &Keys) -> Result<()> {
+async fn accept(guest: Guest<'_>, listener: &UnixListener) -> Result<()> {
     let tls = acceptor()?;
     let mut next = listener.accept().await?.0;
     loop {
         tokio::select! {
-            r = session(vm, tls.clone(), next, keys) => {
+            r = session(guest, tls.clone(), next) => {
                 if let Err(e) = r { warn!("a session ended: {e:#}"); }
                 next = listener.accept().await?.0;
             }
@@ -59,31 +113,26 @@ async fn accept(vm: &Display<'static>, listener: &UnixListener, keys: &Keys) -> 
     }
 }
 
-async fn session(
-    vm: &Display<'static>,
-    tls: TlsAcceptor,
-    stream: UnixStream,
-    keys: &Keys,
-) -> Result<()> {
-    let clipboard = ClipboardHandler::connect(vm)
-        .await
-        .map_err(|e| info!("no clipboard: {e:#}"))
-        .ok();
-    let sound = SoundHandler::connect(vm, keys)
-        .await
-        .map_err(|e| info!("no sound: {e:#}"))
-        .ok();
+async fn session(guest: Guest<'_>, tls: TlsAcceptor, stream: UnixStream) -> Result<()> {
+    let Guest {
+        vm,
+        keys,
+        agent,
+        sound,
+        allow,
+    } = guest;
+    let clipboard = agent.filter(|_| allow.clipboard).map(Clipboard::new);
     let graphics = Graphics::default();
     let mut server = RdpServer::builder()
         // Never used: the stream comes from the socket.
         .with_addr(([127, 0, 0, 1], 0))
         // TLS only because RDP clients insist. The socket is the protection.
         .with_tls(tls)
-        .with_input_handler(InputHandler::connect(vm).await?)
+        .with_input_handler(InputHandler::connect(vm, agent.cloned()).await?)
         .with_display_handler(DisplayHandler::connect(vm, graphics.clone(), keys.clone()).await?)
         .with_gfx_factory(Some(Box::new(graphics)))
         .with_cliprdr_factory(clipboard.map(|h| Box::new(h) as _))
-        .with_sound_factory(sound.map(|h| Box::new(h) as _))
+        .with_sound_factory(sound.map(|h| Box::new(h.clone()) as _))
         .build();
     server.run_connection(stream).await?;
     Ok(())
@@ -115,4 +164,17 @@ pub async fn connect(socket: PathBuf) -> Result<()> {
     }
     // A read of stdin cannot be cancelled, and would keep the runtime alive.
     std::process::exit(0);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Allow;
+
+    #[test]
+    fn nothing_is_allowed_by_itself() {
+        assert_eq!(Allow::from("").unwrap(), Allow::default());
+        let files = Allow::from("files").unwrap();
+        assert!(files.files && !files.clipboard);
+        assert!(Allow::from("clipboard,everything").is_err());
+    }
 }

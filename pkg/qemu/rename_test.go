@@ -72,7 +72,7 @@ func TestRename_AFailureLeavesTheVMAsItWas(t *testing.T) {
 
 func TestComposeArgs_BootDisc(t *testing.T) {
 	stubAudio(t, "")
-	args := strings.Join(composeArgs("/vm", x86Base, Hardware{ISO: "/a,b.iso", BootDisc: true}), " ")
+	args := strings.Join(composeArgs("/vm", launchCommand{Args: x86Base}, Hardware{ISO: "/a,b.iso", BootDisc: true}), " ")
 	if !strings.Contains(args, "file=/a,,b.iso,if=none,id=cdrom,") || !strings.Contains(args, "ide-cd,drive=cdrom,bootindex=0") ||
 		strings.Contains(args, "order=") || strings.Contains(args, "-cdrom") {
 		t.Error(args)

@@ -1289,6 +1289,49 @@ impl State {
         });
     }
 
+    /// Puts files into a guest, one after the other.
+    pub fn send_files(&mut self, id: u64, files: Vec<std::path::PathBuf>) {
+        let Some(c) = self.consoles.iter().find(|c| c.id == id) else {
+            return;
+        };
+        let vm = c.vm.clone();
+        if api::guest_file_path(&vm, "").is_none() {
+            // K3: say so, because nothing else shows it.
+            return self.notify(
+                Tone::Info,
+                "This guest does not take files here",
+                "To give a guest a disk image, drop it on Storage and images.",
+            );
+        }
+        let name = vm.name.clone();
+        let what = match files.len() {
+            1 => "a file".into(),
+            n => format!("{n} files"),
+        };
+        self.notify(Tone::Info, format!("Sending {what} to {name}"), "");
+        self.job(
+            move |c| {
+                files.iter().try_for_each(|f| {
+                    let name = f.file_name().unwrap_or_default().to_string_lossy();
+                    let to = api::guest_file_path(&vm, &name).unwrap_or_default();
+                    if !f.is_file() {
+                        return Err(format!("{name} is not a file. Send an archive of it."));
+                    }
+                    let sent = c.upload(&to, f);
+                    sent.map(drop).map_err(|e| format!("{name}: {}", e.message))
+                })
+            },
+            move |s, answer| match answer {
+                Ok(()) => s.notify(
+                    Tone::Good,
+                    format!("{name} got {what}"),
+                    "Look in Downloads first.",
+                ),
+                Err(e) => s.notify(Tone::Bad, "A file did not arrive", e),
+            },
+        );
+    }
+
     /// The guest let the person in, so the password is not needed any more.
     pub fn remote_open(&mut self, id: u64) {
         let Some(c) = self.consoles.iter_mut().find(|c| c.id == id) else {

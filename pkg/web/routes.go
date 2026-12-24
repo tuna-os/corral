@@ -118,6 +118,7 @@ func routes(useDemoConsole bool) (*http.ServeMux, error) {
 	mux.HandleFunc("POST /api/vms/{ns}/{name}/{action}", handleVMAction)
 	mux.HandleFunc("DELETE /api/vms/{ns}/{name}", handleDeleteVM)
 	registerLocalHardware(mux)
+	registerUSB(mux)
 
 	// Cluster-only operations. More specific patterns win over {action} above.
 	mux.HandleFunc("POST /api/vms/{ns}/{name}/migrate", noLocal(handleMigrate))
@@ -157,6 +158,7 @@ func routes(useDemoConsole bool) (*http.ServeMux, error) {
 	mux.Handle("GET /api/vnc/{ns}/{name}", requireConsole(vdiConsoleGate(consoleWebSocket(trackConsole(vncHandler)))))
 	mux.Handle("GET /api/tty/{ns}/{name}", requireConsole(vdiConsoleGate(consoleWebSocket(trackConsole(ttyBridge)))))
 	mux.Handle("GET /api/rdp/{ns}/{name}", requireConsole(vdiConsoleGate(consoleWebSocket(trackConsole(rdpBridge)))))
+	mux.Handle("POST /api/files/{ns}/{name}", requireConsole(vdiConsoleGate(noLocal(handleGuestFile))))
 
 	return mux, nil
 }

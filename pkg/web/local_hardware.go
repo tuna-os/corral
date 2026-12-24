@@ -40,6 +40,7 @@ func desktopOnly(h http.HandlerFunc) http.HandlerFunc {
 
 func registerLocalHardware(mux *http.ServeMux) {
 	registerLocalAgent(mux)
+	registerRemoteUSB(mux)
 	mux.HandleFunc("GET /api/local/usb", desktopOnly(handleUSBDevices))
 	mux.HandleFunc("GET /api/local/vms/{name}/hardware", desktopOnly(handleGetHardware))
 	mux.HandleFunc("PUT /api/local/vms/{name}/hardware", desktopOnly(handleSetHardware))
@@ -48,6 +49,7 @@ func registerLocalHardware(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/local/vms/{name}/disk", desktopOnly(handleGrowDisk))
 	mux.HandleFunc("POST /api/local/vms/{name}/power/{action}", desktopOnly(handleLocalPower))
 	mux.HandleFunc("GET /api/local/vms/{name}/screenshot", desktopOnly(handleLocalScreenshot))
+	mux.HandleFunc("GET /api/local/vms/{name}/display", desktopOnly(handleLocalDisplay))
 	mux.HandleFunc("GET /api/local/vms/{name}/logs", desktopOnly(handleLocalLogs))
 	mux.HandleFunc("GET /api/local/vms/{name}/stats", desktopOnly(handleLocalStats))
 	mux.HandleFunc("POST /api/local/vms/{name}/clone", desktopOnly(handleLocalClone))
@@ -59,7 +61,7 @@ func hardwareErr(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, qemu.ErrInvalidHardware), errors.Is(err, qemu.ErrInvalidVMName):
 		status = http.StatusBadRequest
-	case errors.Is(err, os.ErrNotExist):
+	case errors.Is(err, os.ErrNotExist), errors.Is(err, qemu.ErrNoDirectDisplay):
 		status = http.StatusNotFound
 	}
 	errResp(w, status, err)
@@ -201,6 +203,16 @@ func handleLocalScreenshot(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "image/png")
 	w.Header().Set("Cache-Control", "no-store")
 	http.ServeFile(w, r, file)
+}
+
+// handleLocalDisplay says where the app can ask QEMU itself for the display.
+func handleLocalDisplay(w http.ResponseWriter, r *http.Request) {
+	socket, err := qemu.DirectDisplay(r.PathValue("name"))
+	if err != nil {
+		hardwareErr(w, err)
+		return
+	}
+	jsonResp(w, http.StatusOK, map[string]string{"socket": socket})
 }
 
 // handleLocalLogs answers with the ends of the VM's two logs: what QEMU said,
