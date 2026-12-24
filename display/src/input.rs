@@ -60,6 +60,21 @@ async fn next(
     Some(event)
 }
 
+/// FreeRDP sends the wheel over a channel of its own, as both directions in
+/// one event and 65536 times finer than the usual one.
+fn plain_wheel(ev: InputEvent) -> InputEvent {
+    let step = |v: i32| i16::try_from(v.signum() * 120).unwrap_or(0);
+    match ev {
+        InputEvent::Mouse(MouseEvent::Scroll { x, y: 0 }) => {
+            InputEvent::Mouse(MouseEvent::HorizontalScroll { value: step(x) })
+        }
+        InputEvent::Mouse(MouseEvent::Scroll { y, .. }) => {
+            InputEvent::Mouse(MouseEvent::VerticalScroll { value: step(y) })
+        }
+        other => other,
+    }
+}
+
 async fn input_receive_task(
     mut rx: UnboundedReceiver<InputEvent>,
     console: Console,
@@ -70,7 +85,7 @@ async fn input_receive_task(
     let mut keys = BTreeSet::new();
     let mut buttons = Vec::new();
     loop {
-        let res = match next(&mut rx, &mut waiting).await {
+        let res = match next(&mut rx, &mut waiting).await.map(plain_wheel) {
             Some(InputEvent::Keyboard(ev)) => match ev {
                 KeyboardEvent::Pressed {
                     code,
@@ -257,6 +272,19 @@ async fn wheel(console: &Console, button: MouseButton) -> qemu_display::zbus::Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_wheel_of_freerdp_turns_too() {
+        let turned = |x, y| match plain_wheel(InputEvent::Mouse(MouseEvent::Scroll { x, y })) {
+            InputEvent::Mouse(MouseEvent::VerticalScroll { value }) => (0, value),
+            InputEvent::Mouse(MouseEvent::HorizontalScroll { value }) => (value, 0),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(turned(0, 120 << 16), (0, 120));
+        assert_eq!(turned(0, -120 << 16), (0, -120));
+        assert_eq!(turned(-120 << 16, 0), (-120, 0));
+        assert_eq!(turned(0, 0), (0, 0));
+    }
 
     #[tokio::test]
     async fn only_positions_that_nobody_needs_are_left_out() {
