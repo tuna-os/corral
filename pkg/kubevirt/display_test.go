@@ -1,0 +1,132 @@
+package kubevirt
+
+import (
+	"encoding/json"
+	"io"
+	"os/exec"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/tuna-os/corral/pkg/shell"
+)
+
+const theirSidecar = `{"image":"theirs","args":["--v"],"configMap":{"name":"c"}}`
+
+func imagesOf(t *testing.T, sidecars []hookSidecar) string {
+	t.Helper()
+	b, err := json.Marshal(sidecars)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(b)
+}
+
+func TestWithDisplay(t *testing.T) {
+	added, err := withDisplay("["+theirSidecar+"]", "", "ours:1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(added) != 2 || !strings.Contains(imagesOf(t, added), `"configMap":{"name":"c"}`) {
+		t.Fatalf("the other sidecar must stay whole: %s", imagesOf(t, added))
+	}
+	// A second "on" replaces the image and does not add another container.
+	again, err := withDisplay(imagesOf(t, added), "hook-sidecar-1", "ours:2")
+	if err != nil || len(again) != 2 || strings.Contains(imagesOf(t, again), "ours:1") {
+		t.Fatalf("again = %s, %v", imagesOf(t, again), err)
+	}
+	off, err := withDisplay(imagesOf(t, again), "hook-sidecar-1", "")
+	if err != nil || len(off) != 1 || strings.Contains(imagesOf(t, off), "ours") {
+		t.Fatalf("off = %s, %v", imagesOf(t, off), err)
+	}
+	if _, err := withDisplay("{", "", "x"); err == nil {
+		t.Fatal("a list that cannot be read must not be replaced")
+	}
+}
+
+func TestSetDisplay_PatchesTheTemplate(t *testing.T) {
+	fake := shell.NewFake()
+	fake.AddResponseKV("kubectl", []string{"get", "vm", "desk", "-n", "vms", "-o", "json"},
+		`{"metadata":{"resourceVersion":"7"},"spec":{"template":{"metadata":{"annotations":{}}}}}`, nil)
+	k := Kube{pkg: patchRunner{fake, t}}
+	if err := k.SetDisplay("vms", "desk", "ours:1"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// patchRunner checks the patch that SetDisplay sends.
+type patchRunner struct {
+	*shell.Fake
+	t *testing.T
+}
+
+func (r patchRunner) Run(name string, args ...string) ([]byte, error) {
+	if args[0] != "patch" {
+		return r.Fake.Run(name, args...)
+	}
+	patch := args[len(args)-1]
+	for _, want := range []string{
+		`"resourceVersion":"7"`, `"corral.dev/display":"hook-sidecar-0"`, `\"image\":\"ours:1\"`,
+	} {
+		if !strings.Contains(patch, want) {
+			r.t.Errorf("patch %s has no %s", patch, want)
+		}
+	}
+	return nil, nil
+}
+
+func TestFindDisplay(t *testing.T) {
+	args := []string{"get", "pods", "-n", "vms", "-l", "vm.kubevirt.io/name=desk",
+		"--field-selector=status.phase=Running", "-o", displayTemplate}
+	fake := shell.NewFake()
+	fake.AddResponseKV("kubectl", args, "virt-launcher-desk-a \nvirt-launcher-desk-b hook-sidecar-0\n", nil)
+	d, ok := Kube{pkg: fake}.FindDisplay("vms", "desk")
+	if !ok || d != (Display{"virt-launcher-desk-b", "hook-sidecar-0"}) {
+		t.Fatalf("d = %+v, %v", d, ok)
+	}
+	if _, ok := (Kube{pkg: fake}).FindDisplay("vms", "desk,a=b"); ok {
+		t.Fatal("a name must not change the selector")
+	}
+}
+
+func TestDialRDP_UsesTheDisplay(t *testing.T) {
+	old := consoleCommand
+	t.Cleanup(func() { consoleCommand = old })
+	var argv string
+	consoleCommand = func(_ string, name string, args ...string) *exec.Cmd {
+		argv = name + " " + strings.Join(args, " ")
+		return exec.Command("cat")
+	}
+	conn, err := RealConsoleDialer{}.dialDisplay("vms", Display{"pod-a", "hook-sidecar-0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "kubectl exec -i -n vms pod-a -c hook-sidecar-0 -- corral-display connect"; !strings.HasPrefix(argv, want) {
+		t.Errorf("argv = %q, want %q", argv, want)
+	}
+	if _, err := conn.Write([]byte("hello")); err != nil {
+		t.Fatal(err)
+	}
+	got := make([]byte, 5)
+	if _, err := io.ReadFull(conn, got); err != nil || string(got) != "hello" {
+		t.Fatalf("got %q, %v", got, err)
+	}
+	closed := make(chan struct{})
+	go func() { _ = conn.Close(); close(closed) }()
+	select {
+	case <-closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Close hangs")
+	}
+}
+
+func TestDialCommand_SaysWhyItEnded(t *testing.T) {
+	conn, err := dialCommand(exec.Command("sh", "-c", "echo no such container >&2; exit 1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = conn.Close() }()
+	if _, err := conn.Read(make([]byte, 1)); err == nil || !strings.Contains(err.Error(), "no such container") {
+		t.Fatalf("err = %v", err)
+	}
+}

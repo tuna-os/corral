@@ -1,0 +1,36 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: corral-display
+---
+apiVersion: kubevirt.io/v1
+kind: VirtualMachine
+metadata:
+  name: screen
+  namespace: corral-display
+spec:
+  runStrategy: Halted
+  template:
+    metadata:
+      labels:
+        vm.kubevirt.io/name: screen
+    spec:
+      terminationGracePeriodSeconds: 0
+      domain:
+        devices:
+          disks:
+            - name: root
+              disk:
+                bus: virtio
+          interfaces:
+            - name: default
+              masquerade: {}
+        memory:
+          guest: 256Mi
+      networks:
+        - name: default
+          pod: {}
+      volumes:
+        - name: root
+          containerDisk:
+            image: quay.io/kubevirt/cirros-container-disk-demo:v1.8.2

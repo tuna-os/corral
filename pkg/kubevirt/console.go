@@ -32,7 +32,8 @@ type ConsoleDialer interface {
 }
 
 // RealConsoleDialer is the production ConsoleDialer: it bridges through
-// `virtctl vnc --proxy-only` (VNC) or `virtctl port-forward` (RDP).
+// `virtctl vnc --proxy-only` (VNC) or `virtctl port-forward` (RDP). RDP goes to
+// Corral's integrated display instead when the VM has one.
 type RealConsoleDialer struct{ Context string }
 
 // consoleDialTries and consoleDialInterval bound how long Dial waits for the
@@ -49,6 +50,11 @@ var consoleDialInterval = 200 * time.Millisecond
 var consoleCommand = shell.CommandForContext
 
 func (d RealConsoleDialer) Dial(ns, name string, console Console) (net.Conn, error) {
+	if console == RDP {
+		if display, ok := InContext(d.Context).FindDisplay(ns, name); ok {
+			return d.dialDisplay(ns, display)
+		}
+	}
 	port, err := freePort()
 	if err != nil {
 		return nil, err

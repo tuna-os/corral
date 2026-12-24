@@ -1,6 +1,6 @@
 # RFC-0005: A display that is better than SPICE
 
-**Status:** Proposed. Nothing here is built, except where it says so.
+**Status:** Proposed. A prototype for KubeVirt is in [`display/`](../../display/README.md). The rest is not built, except where it says so.
 **Date:** 2026-12-24
 **Tracks:** [#884](https://github.com/tuna-os/corral/issues/884)
 
@@ -68,6 +68,95 @@ the guest agent, printers, and the sign-in and roles that exist. Before phase 4
 we compare QSM's and Kyber's streaming with RDP on a real GPU. Both run as
 their own process, so their licences need a decision by a maintainer before we
 ship either one.
+
+## The best way for each guest
+
+One protocol is not the best for every guest. Corral chooses, and the person
+can choose another one. The first that works wins.
+
+| Guest | On this computer | Over the network |
+|---|---|---|
+| **Linux** | 1. QEMU's D-Bus display: no video codec at all 2. One window for each app, see [Wayland](#linux-apps-in-their-own-windows) | 1. The integrated display 2. The guest's own RDP server, such as GNOME's 3. VNC |
+| **Windows** | 1. D-Bus for the desktop 2. RDP RemoteApp for one window for each app | 1. The guest's own RDP, which knows windows and text and not only pixels 2. The integrated display, for setup, sign-in problems and a guest with no network 3. VNC |
+| **macOS** | Only on a Mac, with Apple's Virtualization framework. Corral has no backend for it yet | Apple's Screen Sharing (VNC) |
+| **Any, for games** | GPU passthrough, with Looking Glass for Windows | Sunshine in the guest, or Kyber beside it |
+
+- **Windows.** [WinApps and WinBoat](https://www.theregister.com/2026/02/14/winapps_and_winboat/)
+  show that RemoteApp works well from Linux. IronRDP has the protocol part
+  (`ironrdp-rail`), so our own client can learn it.
+- **macOS.** Apple allows macOS guests on Apple hardware only. The fast mode of
+  Screen Sharing needs
+  [an Apple silicon Mac on both sides](https://support.apple.com/guide/remote-desktop/apdf8e09f5a9/mac),
+  and Apple does not say that it works in a VM. Our client can use only the
+  normal mode, which is VNC.
+
+## The stream: what is fast
+
+The D-Bus side stays the same whatever we send. So we measured what to send.
+1920×1080, on a CPU with 4 cores, no GPU; time to encode, and size of one
+picture:
+
+| | Typing | Scrolling | Moving picture |
+|---|---|---|---|
+| Lossless tiles (QOI with zstd) | **3 ms, 0.1 KiB** | 11 ms, **3 KiB** | 55 ms, 785 KiB |
+| RemoteFX, what `qemu-rdp` sends | 4 ms, 1.3 KiB | 17 ms, 80 KiB | 16 ms, 106 KiB |
+| H.264 with x264, fastest preset | 5 ms, 0.6 KiB | **6 ms**, 6 KiB | **9 ms, 17 KiB** |
+| AV1 with SVT-AV1, preset 12 | 15 ms, 0.2 KiB | 16 ms, 3 KiB | 27 ms, 10 KiB |
+| H.264 with OpenH264 | 48 ms, 0.3 KiB | 64 ms, 2 KiB | 62 ms, 13 KiB |
+
+The pictures are made by a program: a screenshot of Corral that scrolls, and a
+soft moving pattern. Real video is harder for every codec. The time for H.264
+and AV1 leaves out the change from RGB, except for OpenH264. The quality of
+x264 and AV1 was above 46 dB. This is the encoder alone, not the time from key
+to screen.
+
+**Decision:** exact tiles for the desktop, and H.264 only for the part that
+moves. Neither is good at the other's work. QSM Direct came to the same
+answer. RDP can carry both in one session (its graphics pipeline), and
+Windows, FreeRDP and our own clients speak it. So **RDP stays, but not with
+the codec that `qemu-rdp` uses today.** What RDP does not have is a transport
+that is made for games; there we use Sunshine or Kyber.
+
+A GPU makes H.264 almost free. Without one the choice of encoder matters:
+x264 is fast and GPL, OpenH264 is free of that but slow. A maintainer must
+decide this, and the patents on H.264, before we ship an image with an encoder.
+
+## Linux apps in their own windows
+
+Can the windows of a Linux guest go straight to the host's Wayland? Yes, in two
+ways. Each app gets a real window on the host, as with WSLg on Windows.
+
+1. **[Waypipe](https://gitlab.freedesktop.org/mstoeckl/waypipe)** passes the
+   Wayland messages of an app to the host. It works over `vsock` for a VM on
+   this computer and over SSH for a remote one. It handles GPU buffers and can
+   send video. Its README names one weakness: large, animated changes give
+   delays. Both sides need the program. It is GPL-3.0 and runs as its own
+   process.
+
+   ```
+   host>  waypipe --vsock -s 1234 client
+   guest> waypipe --vsock -s 1234 server gnome-text-editor
+   ```
+
+2. **virtio-gpu "cross-domain"** gives the guest a channel to the host's
+   Wayland and shares the GPU's memory, so nothing is copied or compressed.
+   QEMU has it through
+   [rutabaga](https://www.qemu.org/docs/master/system/devices/virtio-gpu.html).
+   It is the fastest way, for this computer only. The guest needs a proxy, and
+   QEMU must be built with rutabaga. The distributions' packages often are not.
+
+**Decision:** Waypipe first. It works with today's packages and for remote VMs
+too. Cross-domain comes later for local VMs with a GPU, behind the same button.
+
+The whole desktop is another matter. The guest's compositor can give its screen
+to a server in the guest (PipeWire), and that is what GNOME's RDP and Sunshine
+do. It needs a guest that runs, has a network and is set up. The D-Bus display
+sees the VM from the first line of its firmware.
+
+**Security.** An app on the host's Wayland can read the clipboard while its
+window has focus, and it can draw a window that looks like one of the host's.
+So this is off until a person turns it on for a VM, and each window shows the
+VM's name.
 
 ## Each feature
 
@@ -165,6 +254,7 @@ review by a maintainer before it is on by default.
 
 - Phase 4 depends on an alpha feature. We should tell the KubeVirt developers
   early that we want to build on it.
-- Is QEMU's D-Bus display on in KubeVirt's images? The talk's demo suggests it.
-  Check it on a cluster first.
-- Can `qemu-rdp` send video with H.264? Its README names only RemoteFX.
+- KubeVirt's image has QEMU without its D-Bus modules, although CentOS builds
+  them (`qemu-kvm-ui-dbus`). The prototype adds them. We should ask KubeVirt to
+  include the package.
+- Which H.264 encoder may we ship? See [the stream](#the-stream-what-is-fast).

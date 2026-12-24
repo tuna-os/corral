@@ -1,0 +1,25 @@
+# The container beside the VM: D-Bus for QEMU, and RDP on a private socket.
+ARG KUBEVIRT_VERSION=v1.8.2
+FROM quay.io/kubevirt/sidecar-shim:${KUBEVIRT_VERSION} AS shim
+
+FROM docker.io/library/rust:1.100-bookworm AS build
+RUN apt-get update && apt-get install -y --no-install-recommends cmake libclang-dev libopus-dev libpixman-1-dev pkg-config
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY src src
+RUN cargo build --release --locked
+
+FROM docker.io/library/debian:bookworm-slim
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends dbus-daemon libopus0 libpixman-1-0 \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=shim /sidecar-shim /sidecar-shim
+COPY --from=build /src/target/release/corral-display /usr/bin/corral-display
+# sidecar-shim starts the program with the name of the hook.
+RUN ln -s corral-display /usr/bin/onDefineDomain
+COPY LICENSE-MIT NOTICE /usr/share/doc/corral-display/
+COPY bus.conf /etc/corral-display/bus.conf
+COPY start.sh /usr/bin/corral-display-start
+RUN useradd --uid 107 --no-create-home qemu
+USER 107
+ENTRYPOINT ["/usr/bin/corral-display-start"]

@@ -21,13 +21,18 @@ var rdpDial = func(addr string) (net.Conn, error) {
 	return net.DialTimeout("tcp", addr, 1500*time.Millisecond)
 }
 
-// handleRDPCheck reports whether the VM answers on TCP 3389.
-// GET /api/vms/{ns}/{name}/rdp → {"open": bool, "ip": "…"}
+// handleRDPCheck reports whether the VM can be opened over RDP: with Corral's
+// integrated display beside it, or with its own server on TCP 3389.
+// GET /api/vms/{ns}/{name}/rdp → {"open": bool, "ip": "…", "display": bool}
 func handleRDPCheck(w http.ResponseWriter, r *http.Request) {
 	ns, name := r.PathValue("ns"), r.PathValue("name")
 	info, ok := vmiIndex()[ns+"/"+name]
 	if !ok || info.IP == "" {
 		jsonResp(w, http.StatusOK, map[string]any{"open": false, "reason": "VM is not running or has no IP"})
+		return
+	}
+	if _, ok := kubevirt.InContext(rURLContext(r)).FindDisplay(ns, name); ok {
+		jsonResp(w, http.StatusOK, map[string]any{"open": true, "ip": info.IP, "display": true})
 		return
 	}
 	conn, err := rdpDial(net.JoinHostPort(info.IP, "3389"))
