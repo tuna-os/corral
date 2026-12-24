@@ -53,7 +53,8 @@ jobs:
           run() { dbus-run-session flatpak run --command="$1" io.github.tuna_os.Corral "${@:2}"; }
           run corral version
           run qemu-system-x86_64 -device help | grep -E 'usb-host|tpm-crb|virtio-9p-pci'
-          run qemu-system-x86_64 -audiodev help | grep -x pa
+          run qemu-system-x86_64 -audiodev help | grep -x dbus
+          run qemu-system-x86_64 -display help | grep -x dbus
           run swtpm --version
           run test -e /app/share/qemu/edk2-x86_64-code.fd
           mv corral.flatpak "corral-$(uname -m).flatpak"

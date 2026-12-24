@@ -69,9 +69,13 @@ impl Painter {
         rfb.can_resize |= !rfb.ready();
         rfb.open_as_picture();
         let painted = paint(&mut rfb.screen, size, rect, data, stride, format);
+        let same = rfb.screen.dirty.is_empty();
         drop(rfb);
         if let Err(e) = painted {
             return (self.on)(Seen::Failed(e));
+        }
+        if same {
+            return;
         }
         // One update can take many pictures. The next one waits for it.
         if !self.feed.queued.swap(true, Ordering::AcqRel) {
@@ -201,7 +205,9 @@ fn parts(format: u32) -> Option<[Part; 3]> {
     Some([(at[0], r), (at[1], g), (at[2], b)])
 }
 
-/// Puts pixels in the screen. `data` starts at the first pixel of `rect`.
+/// Puts pixels in the screen. `data` starts at the first pixel of `rect`. Linux
+/// says that all of the screen is new after each letter, so this looks for the
+/// rows that are.
 fn paint(
     screen: &mut Screen,
     size: (usize, usize),
@@ -224,13 +230,20 @@ fn paint(
         return Err("QEMU sent a picture that is too short.".into());
     }
     let plain = format & 0x00ff_0fff == X8R8G8B8 & 0x00ff_0fff && pixel == 4;
+    let mut rows = Vec::new();
     for (row, from) in data.chunks(stride).take(h).enumerate() {
+        let mut differs = 0;
         let to = &mut screen.rgba[((y + row) * size.0 + x) * 4..][..w * 4];
         let to = to.as_chunks_mut::<4>().0;
+        let mut put = |to: &mut [u8; 4], new: [u8; 4]| {
+            differs |= u32::from_ne_bytes(*to) ^ u32::from_ne_bytes(new);
+            *to = new;
+        };
         if plain {
             for (to, from) in to.iter_mut().zip(from.as_chunks::<4>().0) {
-                *to = [from[2], from[1], from[0], 255];
+                put(to, [from[2], from[1], from[0], 255]);
             }
+            rows.extend((differs != 0).then_some(y + row));
             continue;
         }
         for (to, from) in to.iter_mut().zip(from.chunks_exact(pixel)) {
@@ -239,13 +252,18 @@ fn paint(
                 let max = (1 << bits) - 1;
                 ((v >> at & max) * 255 / max) as u8
             };
-            *to = [part(parts[0]), part(parts[1]), part(parts[2]), 255];
+            put(to, [part(parts[0]), part(parts[1]), part(parts[2]), 255]);
         }
+        rows.extend((differs != 0).then_some(y + row));
     }
+    let (Some(first), Some(last)) = (rows.first(), rows.last()) else {
+        return Ok(());
+    };
+    let changed = [x, *first, w, last + 1 - first];
     if screen.dirty.len() > 256 {
         screen.dirty = vec![[0, 0, size.0 as u32, size.1 as u32]];
     }
-    screen.dirty.push([x as u32, y as u32, w as u32, h as u32]);
+    screen.dirty.push(changed.map(|v| v as u32));
     Ok(())
 }
 
@@ -288,6 +306,12 @@ mod tests {
         assert_eq!((at(1, 1), at(1, 2)), (vec![200, 0, 0, 255], vec![200, 0, 0, 255]));
         assert_eq!((at(0, 0), at(2, 1)), (vec![0, 0, 0, 255], vec![0, 0, 0, 255]));
         assert_eq!(s.dirty.last(), Some(&[1, 1, 1, 2]));
+        s.dirty.clear();
+        paint(&mut s, (3, 3), [1, 1, 1, 2], &data, 8, X8R8G8B8).unwrap();
+        assert!(s.dirty.is_empty(), "nothing is new");
+        let data = [red, [9; 4], [1; 4]].concat();
+        paint(&mut s, (3, 3), [1, 1, 1, 2], &data, 8, X8R8G8B8).unwrap();
+        assert_eq!(s.dirty, [[1, 2, 1, 1]], "only the second row");
     }
 
     #[test]
