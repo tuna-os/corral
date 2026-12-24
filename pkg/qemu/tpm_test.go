@@ -112,6 +112,32 @@ func TestSwtpm_StartIsIdempotentAndStopEndsTheDaemon(t *testing.T) {
 	}
 }
 
+// In a Flatpak PIDs start from 1 again each time, so an old pid file often
+// names the swtpm of another VM.
+func TestStopSwtpm_LeavesTheDaemonOfAnotherVM(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("relies on /proc to name the process")
+	}
+	fakeSwtpm(t, "0")
+	withVMHome(t)
+	t.Cleanup(func() { _ = StopSwtpm("win") })
+	if err := StartSwtpm("win"); err != nil {
+		t.Fatal(err)
+	}
+	if err := EnsureTPMDir("old", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(TPMPidFile("old"), []byte(mustRead(t, TPMPidFile("win"))), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := StopSwtpm("old"); err != nil {
+		t.Fatal(err)
+	}
+	if _, alive := tpmPID("win"); !alive {
+		t.Fatal("stopping one VM ended the TPM of another")
+	}
+}
+
 // After a crash or a host reboot the pid file can name a PID that now
 // belongs to some unrelated process. Stopping the VM must not kill it.
 func TestStopSwtpm_StalePidFileNeverSignalsAnotherProcess(t *testing.T) {

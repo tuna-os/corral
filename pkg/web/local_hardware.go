@@ -1,7 +1,6 @@
 package web
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -47,6 +46,8 @@ func registerLocalHardware(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/local/vms/{name}/disk", desktopOnly(handleGrowDisk))
 	mux.HandleFunc("POST /api/local/vms/{name}/power/{action}", desktopOnly(handleLocalPower))
 	mux.HandleFunc("GET /api/local/vms/{name}/screenshot", desktopOnly(handleLocalScreenshot))
+	mux.HandleFunc("GET /api/local/vms/{name}/stats", desktopOnly(handleLocalStats))
+	mux.HandleFunc("POST /api/local/vms/{name}/clone", desktopOnly(handleLocalClone))
 }
 
 func hardwareErr(w http.ResponseWriter, err error) {
@@ -182,12 +183,27 @@ func handleLocalScreenshot(w http.ResponseWriter, r *http.Request) {
 		errResp(w, http.StatusConflict, err)
 		return
 	}
-	data, err := os.ReadFile(file)
+	w.Header().Set("Content-Type", "image/png")
+	w.Header().Set("Cache-Control", "no-store")
+	http.ServeFile(w, r, file)
+}
+
+func handleLocalStats(w http.ResponseWriter, r *http.Request) {
+	stats, err := qemu.GetStats(r.PathValue("name"))
 	if err != nil {
 		hardwareErr(w, err)
 		return
 	}
-	w.Header().Set("Content-Type", "image/png")
-	w.Header().Set("Cache-Control", "no-store")
-	_, _ = io.Copy(w, bytes.NewReader(data))
+	jsonResp(w, http.StatusOK, stats)
+}
+
+func handleLocalClone(w http.ResponseWriter, r *http.Request) {
+	var b struct {
+		NewName string `json:"newName"`
+	}
+	if err := decodeSmall(r, &b); err != nil {
+		hardwareErr(w, err)
+		return
+	}
+	localTask(w, r, "clone", func(name string) error { return qemu.Clone(name, b.NewName) })
 }

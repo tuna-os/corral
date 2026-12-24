@@ -33,6 +33,7 @@ type createRequest struct {
 	Target        string `json:"target"`       // named Corral context; legacy "cluster" and "local" remain accepted
 	Firmware      string `json:"firmware"`     // "uefi" or "bios"
 	UEFI          bool   `json:"uefi"`         // UEFI boot
+	TPM           bool   `json:"tpm"`          // a TPM 2.0 chip; local VMs only
 	// user is the caller's login, for the task log, and ctx the request, for
 	// the request ID of the task it starts. The handler sets both; neither is
 	// read from the request body.

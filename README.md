@@ -792,6 +792,7 @@ Full design document: [SPEC.md](SPEC.md).
 - **[`docs/talos-backend-setup.md`](docs/talos-backend-setup.md)** — Talos Hypervisor hosts: `talosctl`, storage pool and content library settings, and what delete keeps
 - **[`docs/client-gestures.md`](docs/client-gestures.md)** — what clicks, keys, drags and touch do in every Corral client (proposal)
 - **[`desktop/README.md`](desktop/README.md)** — the experimental desktop client: how to run it, and its limits
+- **[`desktop/gnome/README.md`](desktop/gnome/README.md)** — the client for GNOME: local QEMU machines with USB redirection, and your servers
 - **[`docs/testing.md`](docs/testing.md)** — test strategy & plan (unit, integration, E2E)
 - **[`docs/vdi.md`](docs/vdi.md)** — setup guide for the VDI plugin (desktop pools)
 - **[`docs/vdi-epic-status.md`](docs/vdi-epic-status.md)** — status of the VDI epic: dependency chain & hardware gates (#69)

@@ -9,6 +9,9 @@ server.
 client is not part of a Corral release and has no support. The plan for
 desktop clients is in [#884](https://github.com/tuna-os/corral/issues/884).
 
+**On GNOME**, use the client in [`gnome/`](gnome/README.md). It has the same
+base, looks like a GNOME app, and also runs machines on your own computer.
+
 ## What it does
 
 - Dashboards: the overview and each node have widgets that you add, move and
@@ -100,8 +103,7 @@ CORRAL_SERVER=http://127.0.0.1:8006 cargo run -- \
 `src/scenes.rs` has the names of the scenes. Look at a picture of each page
 that you change.
 
-CI does not build this folder. It would download and compile a second
-toolchain for an experiment. Run the commands above before you push.
+CI runs the commands above when a file in this folder changes.
 
 | File | Contents |
 |------|----------|

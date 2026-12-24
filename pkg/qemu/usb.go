@@ -28,7 +28,7 @@ var usbSysfs = "/sys/bus/usb/devices"
 func USBDevices() ([]USBDevice, error) {
 	entries, err := os.ReadDir(usbSysfs)
 	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil // no USB here
+		return []USBDevice{}, nil // no USB here
 	}
 	if err != nil {
 		return nil, err

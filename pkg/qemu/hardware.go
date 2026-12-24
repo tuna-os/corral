@@ -455,6 +455,10 @@ var audioDriver = sync.OnceValue(func() string {
 	if runtime.GOOS == "darwin" {
 		return "coreaudio"
 	}
+	// A Flatpak has its PulseAudio socket elsewhere and names it here.
+	if os.Getenv("PULSE_SERVER") != "" && qemuHasAudio("pa") {
+		return "pa"
+	}
 	run := os.Getenv("XDG_RUNTIME_DIR")
 	if run == "" {
 		return ""
@@ -543,7 +547,7 @@ func Reset(name string) error { return qmpSimple(name, "system_reset", "reset") 
 // Paused reports whether a running guest is paused.
 func Paused(name string) bool {
 	paused := false
-	_ = withQMP(name, func(m monitor) error {
+	err := withQMP(name, func(m monitor) error {
 		raw, err := m.run("query-status", nil)
 		var status struct {
 			Status string `json:"status"`
@@ -554,7 +558,7 @@ func Paused(name string) bool {
 		paused = status.Status == "paused"
 		return err
 	})
-	return paused
+	return err == nil && paused
 }
 
 // GrowDisk makes a VM's disk larger. The guest must then grow its partition.

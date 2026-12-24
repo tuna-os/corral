@@ -1,0 +1,1207 @@
+//! What the app knows, and what it asks the servers.
+
+use crate::api::{self, Client, console_path, vm_path};
+use crate::config::{self, Address, Config, Remote};
+use crate::console::{Console, Kind, Status};
+use crate::engine::Engine;
+use crate::hardware::{Hardware, Stats, Usb, tag};
+use crate::model::{Contexts, Image, Power, Sample, Snapshot, Vm};
+use crate::{rdp, wire};
+use adw::{Event, Shell};
+use rune::{AppHandle, Pixels};
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+
+/// The window that a console is in. There is one, but the shared console code asks.
+pub const MAIN: &str = "main";
+
+/// The server for the machines on this computer.
+pub const HERE: &str = "here";
+
+const TICK: Duration = Duration::from_secs(2);
+const TOAST: Duration = Duration::from_secs(5);
+
+/// How many measurements a graph shows: two minutes.
+pub const HISTORY: usize = 60;
+
+pub struct Server {
+    /// [`HERE`], or the address.
+    pub id: String,
+    pub name: String,
+    pub client: Option<Client>,
+    pub vms: Vec<Vm>,
+    /// It has answered at least once.
+    pub loaded: bool,
+    pub error: Option<String>,
+    busy: bool,
+}
+
+impl Server {
+    pub fn new(id: &str, name: &str, client: Option<Client>) -> Self {
+        Self {
+            id: id.into(),
+            name: name.into(),
+            client,
+            vms: Vec::new(),
+            loaded: false,
+            error: None,
+            busy: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tab {
+    #[default]
+    Console,
+    Usage,
+    Hardware,
+    Snapshots,
+}
+
+/// One point of the graphs.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Use {
+    /// Processor cores in use.
+    pub cpu: f64,
+    /// Bytes.
+    pub memory: f64,
+    /// Bytes each second.
+    pub read: f64,
+    pub write: f64,
+}
+
+/// Everything about the machine on screen that the list does not say.
+#[derive(Default)]
+pub struct Details {
+    pub hardware: Option<Hardware>,
+    /// The USB devices of this computer.
+    pub usb: Vec<Usb>,
+    pub snapshots: Option<Vec<Snapshot>>,
+    pub history: Vec<Use>,
+    last: Option<(Instant, Stats)>,
+    /// The settings are on their way. A change in between goes after them.
+    saving: bool,
+    changed: bool,
+    measuring: bool,
+}
+
+/// A question or a form on top of the window.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Ask {
+    Create(NewMachine),
+    Server(NewServer),
+    Delete(String),
+    /// Power off without asking the guest.
+    ForceOff(String),
+    Clone(String, String),
+    Snapshot(String),
+    Restore(String),
+    DeleteSnapshot(String),
+    Grow(f64),
+    Forward(crate::hardware::Forward),
+    /// The account inside the guest, for Remote Desktop: user, password, sound.
+    SignIn(String, String, bool),
+    ForgetServer(String),
+    /// Machines here still run, and end with the app.
+    Quit,
+    Shortcuts,
+    About,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct NewMachine {
+    pub server: String,
+    /// The hypervisor behind a remote server.
+    pub target: String,
+    pub source: Source,
+    pub name: String,
+    pub cpu: u32,
+    pub memory: f64,
+    pub disk: f64,
+    pub uefi: bool,
+    pub tpm: bool,
+    pub contexts: Vec<(String, String)>,
+    pub images: Vec<Image>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Source {
+    /// A file of this computer.
+    File(String),
+    /// Something to download.
+    Url(String),
+    /// A ready image from [`READY`], by its place there.
+    Ready(usize),
+    /// An image that the server's catalog names.
+    Catalog(String),
+}
+
+/// Systems with an address that always has the newest version.
+pub const READY: [(&str, &str); 4] = [
+    (
+        "Arch Linux",
+        "https://geo.mirror.pkgbuild.com/iso/latest/archlinux-x86_64.iso",
+    ),
+    (
+        "openSUSE Tumbleweed (network installer)",
+        "https://download.opensuse.org/tumbleweed/iso/openSUSE-Tumbleweed-NET-x86_64-Current.iso",
+    ),
+    (
+        "NixOS with GNOME",
+        "https://channels.nixos.org/nixos-unstable/latest-nixos-graphical-x86_64-linux.iso",
+    ),
+    (
+        "Debian 13 (no installer, root without a password)",
+        "https://cloud.debian.org/images/cloud/trixie/latest/debian-13-nocloud-amd64.qcow2",
+    ),
+];
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NewServer {
+    /// The address of the server that this replaces.
+    pub old: Option<String>,
+    pub name: String,
+    pub url: String,
+    pub token: String,
+}
+
+pub struct Corral {
+    pub handle: Option<AppHandle<Shell<Corral>>>,
+    engine: Option<Engine>,
+    pub config: Config,
+    pub servers: Vec<Server>,
+    /// The machine on screen: its server and its key there.
+    pub selected: Option<(String, String)>,
+    pub tab: Tab,
+    pub details: Details,
+    pub console: Option<Console>,
+    /// Which console the person chose for the machine on screen.
+    pub kind: Option<Kind>,
+    pub full_screen: bool,
+    /// When the pointer last touched the top edge in full screen.
+    pub edge: Option<Instant>,
+    pub ask: Option<Ask>,
+    pub toast: Option<(String, Instant)>,
+    /// The last picture of each machine here, for the overview.
+    pub pictures: HashMap<String, Pixels>,
+    drawing: HashSet<String>,
+    turns: u64,
+    ids: u64,
+    pub leaving: bool,
+}
+
+pub type Answer<T> = api::Result<T>;
+
+impl Corral {
+    pub fn new(handle: Option<AppHandle<Shell<Corral>>>, config: Config) -> Self {
+        let mut servers = vec![Server::new(HERE, "This Computer", None)];
+        servers.extend(config.servers.iter().map(|a| Server::new(&a.url, &a.name, None)));
+        Self {
+            handle,
+            engine: None,
+            config,
+            servers,
+            selected: None,
+            tab: Tab::default(),
+            details: Details::default(),
+            console: None,
+            kind: None,
+            full_screen: false,
+            edge: None,
+            ask: None,
+            toast: None,
+            pictures: HashMap::new(),
+            drawing: HashSet::new(),
+            turns: 0,
+            ids: 0,
+            leaving: false,
+        }
+    }
+
+    /// Starts the engine and the clock, off the interface's thread.
+    pub fn start(&mut self) {
+        let Some(handle) = self.handle.clone() else { return };
+        self.start_engine();
+        let remote: Vec<String> = self.config.servers.iter().map(|a| a.url.clone()).collect();
+        std::thread::spawn(move || {
+            // The keyring can ask for a password first.
+            for url in remote {
+                let client = Client::new(url.clone(), config::token(&url));
+                handle.update(move |s, _| s.app.connected(&url, client));
+            }
+            loop {
+                handle.update(|s, _| s.app.tick());
+                std::thread::sleep(TICK);
+            }
+        });
+    }
+
+    pub fn start_engine(&mut self) {
+        let Some(handle) = self.handle.clone() else { return };
+        if let Some(s) = self.server_mut(HERE) {
+            s.error = None;
+        }
+        std::thread::spawn(move || {
+            let started = Engine::start();
+            handle.update(move |s, _| {
+                let app = &mut s.app;
+                match started {
+                    Ok((engine, client)) => {
+                        app.engine = Some(engine);
+                        app.connected(HERE, client);
+                    }
+                    Err(e) => {
+                        if let Some(s) = app.server_mut(HERE) {
+                            s.error = Some(e);
+                        }
+                    }
+                }
+            });
+        });
+    }
+
+    fn connected(&mut self, id: &str, client: Client) {
+        if let Some(s) = self.server_mut(id) {
+            s.client = Some(client);
+        }
+        self.refresh(id);
+    }
+
+    pub fn say(&mut self, message: impl Into<String>) {
+        self.toast = Some((message.into(), Instant::now()));
+    }
+
+    // ── Servers and machines ────────────────────────────────────
+
+    pub fn server(&self, id: &str) -> Option<&Server> {
+        self.servers.iter().find(|s| s.id == id)
+    }
+
+    pub fn server_mut(&mut self, id: &str) -> Option<&mut Server> {
+        self.servers.iter_mut().find(|s| s.id == id)
+    }
+
+    pub fn vm(&self) -> Option<&Vm> {
+        let (server, key) = self.selected.as_ref()?;
+        self.server(server)?.vms.iter().find(|v| v.key() == *key)
+    }
+
+    /// The machine on screen runs on this computer.
+    pub fn is_here(&self) -> bool {
+        self.selected.as_ref().is_some_and(|(s, _)| s == HERE)
+    }
+
+    pub fn is_paused(&self, vm: &Vm) -> bool {
+        vm.is_paused() || (self.is_here() && self.details.hardware.as_ref().is_some_and(|h| h.paused))
+    }
+
+    /// The machines here that run now.
+    pub fn running_here(&self) -> Vec<Vm> {
+        let vms = self.server(HERE).map_or(&[][..], |s| &s.vms);
+        vms.iter().filter(|v| v.running).cloned().collect()
+    }
+
+    /// Runs `work` on a thread, and `done` with its answer.
+    pub fn job<T: Send + 'static>(
+        &self,
+        server: &str,
+        work: impl FnOnce(&Client) -> Answer<T> + Send + 'static,
+        done: impl FnOnce(&mut Corral, Answer<T>) + Send + 'static,
+    ) -> bool {
+        let client = self.server(server).and_then(|s| s.client.clone());
+        let Some((client, handle)) = client.zip(self.handle.clone()) else {
+            return false;
+        };
+        std::thread::spawn(move || {
+            let answer = work(&client);
+            handle.update(move |s, _| done(&mut s.app, answer));
+        });
+        true
+    }
+
+    /// Asks a server for something and says how it went.
+    pub fn send(
+        &mut self,
+        server: &str,
+        method: &'static str,
+        path: String,
+        body: Option<Value>,
+        good: &str,
+    ) {
+        let (id, good) = (server.to_string(), good.to_string());
+        self.job(
+            server,
+            move |c| c.call_slow(method, &path, body),
+            move |app, answer| {
+                match answer {
+                    Ok(_) if good.is_empty() => {}
+                    Ok(_) => app.say(good),
+                    Err(e) => app.say(e.message),
+                }
+                app.refresh(&id);
+                app.load_details();
+            },
+        );
+    }
+
+    pub fn refresh(&mut self, id: &str) {
+        if self.server(id).is_none_or(|s| s.busy) {
+            return;
+        }
+        let server = id.to_string();
+        let started = self.job(
+            id,
+            |c| c.get::<Option<Vec<Vm>>>("/api/vms"),
+            move |app, answer| {
+                app.listed(&server, answer.map(Option::unwrap_or_default));
+            },
+        );
+        if let Some(s) = self.server_mut(id) {
+            s.busy = started;
+        }
+    }
+
+    pub fn listed(&mut self, id: &str, answer: Answer<Vec<Vm>>) {
+        if let Some(s) = self.server_mut(id) {
+            s.busy = false;
+            s.loaded = true;
+            match answer {
+                Ok(vms) => {
+                    s.vms = vms;
+                    s.error = None;
+                    if id != HERE {
+                        // A server can show this computer too, but not as its own.
+                        s.vms.sort_by(|a, b| a.name.cmp(&b.name));
+                    }
+                }
+                Err(e) => s.error = Some(e.message),
+            }
+        }
+        let gone = self.selected.as_ref().is_some_and(|(s, _)| s == id)
+            && self.vm().is_none()
+            && self.server(id).is_some_and(|s| s.error.is_none());
+        if gone {
+            self.select(None);
+        }
+        self.keep_console();
+    }
+
+    /// Runs every two seconds.
+    pub fn tick(&mut self) {
+        if self.toast.as_ref().is_some_and(|(_, at)| at.elapsed() >= TOAST) {
+            self.toast = None;
+        }
+        if self.edge.is_some_and(|at| at.elapsed() >= Duration::from_secs(3)) {
+            self.edge = None;
+        }
+        for id in self.servers.iter().map(|s| s.id.clone()).collect::<Vec<_>>() {
+            self.refresh(&id);
+        }
+        self.measure();
+        if self.selected.is_none() && self.turns.is_multiple_of(3) {
+            for vm in self.running_here() {
+                self.draw(&vm.name);
+            }
+        }
+        if self.tab == Tab::Hardware && self.is_here() {
+            self.load_usb();
+        }
+        self.turns += 1;
+    }
+
+    pub fn select(&mut self, machine: Option<(String, String)>) {
+        if machine == self.selected {
+            return;
+        }
+        self.close_console();
+        self.selected = machine;
+        self.kind = None;
+        self.full_screen = false;
+        self.details = Details::default();
+        self.load_details();
+        self.keep_console();
+    }
+
+    pub fn show(&mut self, tab: Tab) {
+        self.tab = tab;
+        self.load_details();
+        self.keep_console();
+    }
+
+    // ── What the machine on screen has ──────────────────────────
+
+    /// True if the answer to a question about `at` still has a place to go.
+    fn still(&self, at: &(String, String)) -> bool {
+        self.selected.as_ref() == Some(at)
+    }
+
+    pub fn load_details(&mut self) {
+        let Some((at, vm)) = self.selected.clone().zip(self.vm().cloned()) else {
+            return;
+        };
+        if at.0 == HERE {
+            let (path, place) = (local(&vm.name, "/hardware"), at.clone());
+            self.job(
+                HERE,
+                move |c| c.get::<Hardware>(&path),
+                move |app, answer| {
+                    // A change that is on its way is newer than this answer.
+                    if app.still(&place)
+                        && !app.details.saving
+                        && let Ok(h) = answer
+                    {
+                        app.details.hardware = Some(h);
+                    }
+                },
+            );
+            self.load_usb();
+        }
+        if vm.capabilities.snapshots && self.tab == Tab::Snapshots {
+            let path = vm_path(&vm, "/snapshots");
+            self.job(
+                &at.0.clone(),
+                move |c| c.get::<Option<Vec<Snapshot>>>(&path),
+                move |app, answer| {
+                    if app.still(&at) {
+                        match answer {
+                            Ok(all) => app.details.snapshots = Some(all.unwrap_or_default()),
+                            Err(e) => app.say(e.message),
+                        }
+                    }
+                },
+            );
+        }
+    }
+
+    fn load_usb(&mut self) {
+        self.job(
+            HERE,
+            |c| c.get::<Option<Vec<Usb>>>("/api/local/usb"),
+            |app, answer| {
+                if let Ok(all) = answer {
+                    app.details.usb = all.unwrap_or_default();
+                }
+            },
+        );
+    }
+
+    fn measure(&mut self) {
+        let Some((at, vm)) = self.selected.clone().zip(self.vm().cloned()) else {
+            return;
+        };
+        if !vm.running || self.details.measuring {
+            return;
+        }
+        let server = at.0.clone();
+        self.details.measuring = if at.0 == HERE {
+            let path = local(&vm.name, "/stats");
+            self.job(
+                &server,
+                move |c| c.get::<Stats>(&path),
+                move |app, answer| {
+                    if app.still(&at) {
+                        app.details.measuring = false;
+                        if let Ok(now) = answer {
+                            app.details.measured(now, Instant::now());
+                        }
+                    }
+                },
+            )
+        } else {
+            let path = vm_path(&vm, "/metrics/history");
+            self.job(
+                &server,
+                move |c| c.get::<Option<Vec<Sample>>>(&path),
+                move |app, answer| {
+                    if app.still(&at) {
+                        app.details.measuring = false;
+                        let all = answer.ok().flatten().unwrap_or_default();
+                        let from = all.len().saturating_sub(HISTORY);
+                        app.details.history = all[from..]
+                            .iter()
+                            .map(|s| Use {
+                                cpu: s.cpu / 1000.0,
+                                memory: s.mem,
+                                ..Use::default()
+                            })
+                            .collect();
+                    }
+                },
+            )
+        };
+    }
+
+    /// Takes a small picture of a machine's screen for the overview.
+    fn draw(&mut self, name: &str) {
+        if !self.drawing.insert(name.to_string()) {
+            return;
+        }
+        let path = local(name, "/screenshot");
+        let name = name.to_string();
+        let started = self.job(
+            HERE,
+            move |c| {
+                let file = scratch()?;
+                let read = c.download(&path, &file).and_then(|_| decode(&file));
+                let _ = std::fs::remove_file(&file);
+                read
+            },
+            {
+                let name = name.clone();
+                move |app, answer| {
+                    app.drawing.remove(&name);
+                    if let Ok((w, h, rgba)) = answer {
+                        app.pictures
+                            .entry(name)
+                            .or_insert_with(Pixels::new)
+                            .set(w, h, rgba);
+                    }
+                }
+            },
+        );
+        if !started {
+            self.drawing.remove(&name);
+        }
+    }
+
+    // ── Hardware ────────────────────────────────────────────────
+
+    /// Changes the settings of the machine on screen, and sends them.
+    pub fn change(&mut self, f: impl FnOnce(&mut Hardware)) {
+        let Some(h) = &mut self.details.hardware else {
+            return;
+        };
+        f(h);
+        self.details.changed = true;
+        self.save_hardware();
+    }
+
+    fn save_hardware(&mut self) {
+        let Some((at, vm)) = self.selected.clone().zip(self.vm().cloned()) else {
+            return;
+        };
+        if self.details.saving || !self.details.changed {
+            return;
+        }
+        let Some(h) = &self.details.hardware else { return };
+        let (body, path) = (serde_json::to_value(h).ok(), local(&vm.name, "/hardware"));
+        self.details.changed = false;
+        self.details.saving = self.job(
+            HERE,
+            move |c| c.call_slow("PUT", &path, body),
+            move |app, answer| {
+                if !app.still(&at) {
+                    return;
+                }
+                app.details.saving = false;
+                if app.details.changed {
+                    return app.save_hardware();
+                }
+                if let Err(e) = answer {
+                    app.say(e.message);
+                }
+                // The engine's answer is the truth, also after a refusal.
+                app.load_details();
+            },
+        );
+    }
+
+    pub fn share(&mut self, folder: &std::path::Path) {
+        let path = folder.to_string_lossy().into_owned();
+        self.change(|h| {
+            let tag = tag(&path, &h.shares);
+            h.shares.push(crate::hardware::Share {
+                path,
+                tag,
+                read_only: true,
+            });
+        });
+    }
+
+    /// Gives a USB device to the machine on screen, or takes it back.
+    pub fn plug(&mut self, device: Usb, on: bool) {
+        let Some(vm) = self.vm().cloned() else { return };
+        if let Some(h) = &mut self.details.hardware {
+            h.usb.retain(|u| !u.same(&device));
+            if on {
+                h.usb.push(device.clone());
+            }
+        }
+        let path = local(&vm.name, "/usb");
+        if on {
+            let good = format!("{} is now in {}", device.name, vm.name);
+            self.send(HERE, "POST", path, serde_json::to_value(&device).ok(), &good);
+        } else {
+            self.send(HERE, "DELETE", format!("{path}/{}", device.id()), None, "");
+        }
+    }
+
+    // ── Power ───────────────────────────────────────────────────
+
+    /// start, shutdown, stop, restart, pause, resume or reset.
+    pub fn power(&mut self, action: &'static str) {
+        let Some(((server, _), vm)) = self.selected.clone().zip(self.vm().cloned()) else {
+            return;
+        };
+        let here = server == HERE;
+        let (path, good) = match action {
+            "shutdown" if here => (
+                local(&vm.name, "/power/shutdown"),
+                "The guest was asked to shut down",
+            ),
+            "pause" | "resume" | "reset" if here => (local(&vm.name, &format!("/power/{action}")), ""),
+            // A server asks the guest first and has no separate word for it.
+            "shutdown" => (vm_path(&vm, "/stop"), ""),
+            "resume" => (vm_path(&vm, "/unpause"), ""),
+            _ => (vm_path(&vm, &format!("/{action}")), ""),
+        };
+        self.send(&server, "POST", path, None, good);
+    }
+
+    pub fn delete(&mut self) {
+        let Some(((server, _), vm)) = self.selected.clone().zip(self.vm().cloned()) else {
+            return;
+        };
+        let mut path = vm_path(&vm, "");
+        if vm.backend == "libvirt" {
+            path = api::join_query(&path, &["destroyStorage=true".into()]);
+        }
+        self.pictures.remove(&vm.name);
+        self.send(&server, "DELETE", path, None, &format!("{} was deleted", vm.name));
+        self.select(None);
+    }
+
+    /// Shuts the machines here down and then closes the window.
+    pub fn leave(&mut self, force: bool) {
+        self.leaving = true;
+        let (vms, handle) = (self.running_here(), self.handle.clone());
+        let client = self.server(HERE).and_then(|s| s.client.clone());
+        let Some((client, handle)) = client.zip(handle) else {
+            return;
+        };
+        std::thread::spawn(move || {
+            for vm in &vms {
+                let path = if force {
+                    vm_path(vm, "/stop")
+                } else {
+                    local(&vm.name, "/power/shutdown")
+                };
+                let _ = client.call_slow("POST", &path, None);
+            }
+            // A guest that ignores the power button keeps the app open.
+            for _ in 0..90 {
+                let left = client.get::<Option<Vec<Vm>>>("/api/vms");
+                if left.is_ok_and(|v| !v.unwrap_or_default().iter().any(|v| v.running)) {
+                    handle.update(|_, tx| tx.close_window());
+                    return;
+                }
+                std::thread::sleep(Duration::from_secs(1));
+            }
+            handle.update(|s, _| {
+                s.app.leaving = false;
+                s.app.say("Some machines did not shut down");
+            });
+        });
+    }
+
+    // ── New machines and servers ────────────────────────────────
+
+    pub fn ask_create(&mut self, server: &str) {
+        let new = NewMachine {
+            server: server.into(),
+            target: String::new(),
+            source: if server == HERE {
+                Source::Ready(0)
+            } else {
+                Source::Catalog(String::new())
+            },
+            name: String::new(),
+            cpu: 2,
+            memory: 4.0,
+            disk: 30.0,
+            uefi: true,
+            tpm: false,
+            contexts: Vec::new(),
+            images: Vec::new(),
+        };
+        self.ask = Some(Ask::Create(new));
+        if server != HERE {
+            let place = server.to_string();
+            self.job(
+                server,
+                |c| {
+                    Ok((
+                        c.get::<Contexts>("/api/contexts")?,
+                        c.get::<Vec<Image>>("/api/images")?,
+                    ))
+                },
+                move |app, answer| match answer {
+                    Ok((contexts, images)) => {
+                        let Some(Ask::Create(n)) = &mut app.ask else {
+                            return;
+                        };
+                        if n.server != place {
+                            return;
+                        }
+                        n.target = contexts.default;
+                        n.contexts = contexts
+                            .contexts
+                            .into_iter()
+                            .map(|c| (c.name, c.backend))
+                            .collect();
+                        n.source =
+                            Source::Catalog(images.first().map(|i| i.name.clone()).unwrap_or_default());
+                        n.images = images;
+                    }
+                    Err(e) => app.say(e.message),
+                },
+            );
+        }
+    }
+
+    pub fn create(&mut self, n: &NewMachine) -> Result<(), String> {
+        let body = n.body()?;
+        self.send(
+            &n.server,
+            "POST",
+            "/api/vms".into(),
+            Some(body),
+            &format!("{} is being made", n.name),
+        );
+        Ok(())
+    }
+
+    pub fn add_server(&mut self, n: &NewServer) -> Result<(), String> {
+        let url = api::normalize_server(&n.url)?;
+        let clash = self
+            .servers
+            .iter()
+            .any(|s| s.id == url && n.old.as_ref() != Some(&url));
+        if clash {
+            return Err("This server is in the list already.".into());
+        }
+        let name = match n.name.trim() {
+            "" => url.split("://").last().unwrap_or(&url).to_string(),
+            name => name.to_string(),
+        };
+        // An empty field keeps the token of a server that is there already.
+        let token = Some(n.token.trim().to_string()).filter(|t| !t.is_empty());
+        if let Some(t) = &token {
+            config::set_token(&url, Some(t))?;
+        }
+        if let Some(old) = &n.old {
+            self.forget(old, *old != url);
+        }
+        let address = Address {
+            name: name.clone(),
+            url: url.clone(),
+        };
+        self.config.servers.push(address);
+        self.servers.push(Server::new(&url, &name, None));
+        self.save_config();
+        if let Some(handle) = self.handle.clone() {
+            std::thread::spawn(move || {
+                let client = Client::new(url.clone(), token.or_else(|| config::token(&url)));
+                handle.update(move |s, _| s.app.connected(&url, client));
+            });
+        }
+        Ok(())
+    }
+
+    pub fn forget(&mut self, url: &str, with_token: bool) {
+        if self.selected.as_ref().is_some_and(|(s, _)| s == url) {
+            self.select(None);
+        }
+        self.servers.retain(|s| s.id != url);
+        self.config.servers.retain(|a| a.url != url);
+        self.save_config();
+        if with_token && let Err(e) = config::set_token(url, None) {
+            self.say(e);
+        }
+    }
+
+    pub fn save_config(&mut self) {
+        // Tests and pictures must not change a person's settings.
+        if self.handle.is_some()
+            && let Err(e) = config::save(&self.config)
+        {
+            self.say(e);
+        }
+    }
+
+    // ── The console ─────────────────────────────────────────────
+
+    /// The console to show: what the person chose, or the best that there is.
+    pub fn wanted(&self) -> Option<Kind> {
+        let vm = self.vm().filter(|v| v.running)?;
+        let offered = |k: &Kind| k.offered(vm);
+        self.kind.filter(offered).or_else(|| {
+            [Kind::Display, Kind::Terminal, Kind::Remote]
+                .into_iter()
+                .find(offered)
+        })
+    }
+
+    /// Opens or closes the console so that it fits what is on screen.
+    pub fn keep_console(&mut self) {
+        let wanted = self
+            .wanted()
+            .filter(|_| self.tab == Tab::Console || self.full_screen);
+        let has = self.console.as_ref().map(|c| c.kind);
+        // One that ended stays, with its last picture and the reason.
+        if has == wanted {
+            return;
+        }
+        self.close_console();
+        let Some((kind, vm)) = wanted.zip(self.vm().cloned()) else {
+            return;
+        };
+        self.ids += 1;
+        let mut c = Console::new(self.ids, vm, kind);
+        if kind == Kind::Remote {
+            // Nothing connects before a person gives a name and a password.
+            c.status = Status::SignIn(None);
+        }
+        self.console = Some(c);
+        if kind != Kind::Remote {
+            self.connect();
+        }
+    }
+
+    pub fn close_console(&mut self) {
+        if let Some(mut c) = self.console.take() {
+            c.release();
+        }
+    }
+
+    pub fn reconnect(&mut self) {
+        self.close_console();
+        self.keep_console();
+    }
+
+    pub fn on_console(&mut self, id: u64, f: impl FnOnce(&mut Console)) {
+        if let Some(c) = self.console.as_mut().filter(|c| c.id == id) {
+            f(c);
+        }
+    }
+
+    fn connect(&mut self) {
+        let client = self
+            .selected
+            .as_ref()
+            .and_then(|(s, _)| self.server(s)?.client.clone());
+        let (Some(c), Some(client), Some(handle)) = (&mut self.console, client, self.handle.clone()) else {
+            return;
+        };
+        let (id, kind, feed) = (c.id, c.kind, c.feed.clone());
+        let url = client.ws_url(&console_path(kind.path(), &c.vm));
+        let token = client.token().map(str::to_string);
+        c.out = Some(wire::connect(url, token, move |event| {
+            let mut reply = Vec::new();
+            let on =
+                |f: Box<dyn FnOnce(&mut Console) + Send>| handle.update(move |s, _| s.app.on_console(id, f));
+            let closed = match event {
+                wire::Event::Open if kind == Kind::Terminal => {
+                    on(Box::new(|c| c.status = Status::Open));
+                    None
+                }
+                wire::Event::Open => None,
+                wire::Event::Data(bytes) if kind == Kind::Terminal => {
+                    on(Box::new(move |c| c.term.feed(&bytes)));
+                    None
+                }
+                wire::Event::Data(bytes) => {
+                    let fed = feed.rfb().feed(&bytes);
+                    match fed {
+                        Ok(r) => {
+                            reply = r;
+                            // One update can take many pictures. The next one waits for it.
+                            if !feed.queued.swap(true, Ordering::AcqRel) {
+                                on(Box::new(take_frame));
+                            }
+                            None
+                        }
+                        Err(e) => Some(e),
+                    }
+                }
+                wire::Event::Closed(reason) => Some(reason),
+            };
+            if let Some(reason) = closed {
+                on(Box::new(move |c| {
+                    // The first reason is the real one.
+                    if !matches!(c.status, Status::Closed(_)) {
+                        c.status = Status::Closed(reason);
+                        c.out = None;
+                    }
+                    c.focused = false;
+                }));
+            }
+            reply
+        }));
+    }
+
+    // ── Remote Desktop ──────────────────────────────────────────
+
+    /// The machine's place in [`Config::remote`].
+    fn remote_key(&self) -> String {
+        let (server, key) = self.selected.clone().unwrap_or_default();
+        format!("{server}|{key}")
+    }
+
+    pub fn remote(&self) -> Remote {
+        self.config
+            .remote
+            .get(&self.remote_key())
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub fn sign_in(&mut self, user: String, password: String, sound: bool) {
+        if let Some(c) = &mut self.console {
+            c.login = Some(rdp::Login {
+                user,
+                password,
+                sound,
+                folder: None,
+                keyboard: String::new(),
+            });
+        }
+        self.start_remote();
+    }
+
+    /// Signs in with the name and the password that the console holds.
+    fn start_remote(&mut self) {
+        let trusted = Some(self.remote().certificate).filter(|c| !c.is_empty());
+        let client = self
+            .selected
+            .as_ref()
+            .and_then(|(s, _)| self.server(s)?.client.clone());
+        let (Some(c), Some(client), Some(handle)) = (&mut self.console, client, self.handle.clone()) else {
+            return;
+        };
+        let Some(login) = c.login.clone() else { return };
+        let size = |v: f32, or: f32, max: f32| if v > 0.0 { v.clamp(200.0, max) } else { or };
+        let target = rdp::Target {
+            url: client.ws_url(&console_path(Kind::Remote.path(), &c.vm)),
+            token: client.token().map(str::to_string),
+            guest: c.vm.name.clone(),
+            login,
+            trusted,
+            // The protocol takes even widths only.
+            size: (
+                size(c.area.0, 1280.0, 7680.0) as u16 & !1,
+                size(c.area.1, 800.0, 4320.0) as u16,
+            ),
+        };
+        let (id, feed) = (c.id, c.feed.clone());
+        c.status = Status::Connecting;
+        c.out = Some(rdp::connect(target, move |event| {
+            match event {
+                rdp::Event::Open => {
+                    feed.rfb().open_as_picture();
+                    handle.update(move |s, _| s.app.remote_open(id));
+                }
+                rdp::Event::CanResize => feed.rfb().can_resize = true,
+                rdp::Event::CanPaste => feed.rfb().can_paste = true,
+                rdp::Event::Text(t) => feed.rfb().guest_text = Some(t),
+                rdp::Event::Picture(image, rects) => rdp::copy(&mut feed.rfb().screen, image, rects)?,
+                rdp::Event::Ended(end) => {
+                    handle.update(move |s, _| s.app.remote_ended(id, end));
+                    return Ok(());
+                }
+            }
+            if !feed.queued.swap(true, Ordering::AcqRel) {
+                handle.update(move |s, _| s.app.on_console(id, take_frame));
+            }
+            Ok(())
+        }));
+    }
+
+    /// The guest let the person in, so the password is not needed any more.
+    fn remote_open(&mut self, id: u64) {
+        let Some(c) = self.console.as_mut().filter(|c| c.id == id) else {
+            return;
+        };
+        c.status = Status::Open;
+        let user = c.login.take().unwrap_or_default().user;
+        let key = self.remote_key();
+        self.config.remote.entry(key).or_default().user = user;
+        self.save_config();
+    }
+
+    pub fn remote_ended(&mut self, id: u64, end: rdp::End) {
+        let changed = !self.remote().certificate.is_empty();
+        self.on_console(id, |c| {
+            c.release();
+            c.out = None;
+            c.focused = false;
+            c.status = match end {
+                rdp::End::Certificate(print) => Status::Certificate { print, changed },
+                rdp::End::Refused(why) => Status::SignIn(Some(why)),
+                rdp::End::Closed(why) => Status::Closed(why),
+            };
+            // The password waits only for the answer about the certificate.
+            if !matches!(c.status, Status::Certificate { .. }) {
+                c.login = None;
+            }
+        });
+    }
+
+    /// A person accepted the certificate on screen.
+    pub fn accept_certificate(&mut self) {
+        let Some(Status::Certificate { print, .. }) = self.console.as_ref().map(|c| c.status.clone()) else {
+            return;
+        };
+        let key = self.remote_key();
+        self.config.remote.entry(key).or_default().certificate = print;
+        self.save_config();
+        self.start_remote();
+    }
+}
+
+fn take_frame(c: &mut Console) {
+    c.feed.queued.store(false, Ordering::Release);
+    c.take_frame();
+}
+
+impl Details {
+    /// Turns the counters into a rate since the last time.
+    pub fn measured(&mut self, now: Stats, at: Instant) {
+        if let Some((before, last)) = self.last {
+            let seconds = at.duration_since(before).as_secs_f64().max(0.001);
+            // The counters start again with the machine.
+            let rate = |now: i64, last: i64| (now - last).max(0) as f64 / seconds;
+            self.history.push(Use {
+                cpu: rate(now.cpu_millis, last.cpu_millis) / 1000.0,
+                memory: now.memory_bytes as f64,
+                read: rate(now.read_bytes, last.read_bytes),
+                write: rate(now.write_bytes, last.write_bytes),
+            });
+            let extra = self.history.len().saturating_sub(HISTORY);
+            self.history.drain(..extra);
+        }
+        self.last = Some((at, now));
+    }
+}
+
+impl NewMachine {
+    /// The request for the server, or what is missing.
+    pub fn body(&self) -> Result<Value, String> {
+        let name = self.name.trim();
+        let good = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-';
+        if name.is_empty() || !name.chars().all(good) || name.starts_with('-') || name.ends_with('-') {
+            return Err("A name has small letters, digits and dashes.".into());
+        }
+        let here = self.server == HERE;
+        // GNOME Files writes a size such as 30 GB, and the engine 30G.
+        let unit = if here { "G" } else { "Gi" };
+        let mut body = json!({
+            "name": name,
+            "cpu": self.cpu,
+            "mem": if here { crate::hardware::memory(self.memory) } else { format!("{}Mi", (self.memory * 1024.0) as u64) },
+            "disk": format!("{}{unit}", self.disk as u64),
+            "target": if here { "local" } else { &self.target },
+            "firmware": if self.uefi { "uefi" } else { "bios" },
+        });
+        let address = match &self.source {
+            Source::File(f) if f.is_empty() => return Err("Choose a file.".into()),
+            Source::Url(u) if !u.starts_with("https://") && !u.starts_with("http://") => {
+                return Err("The address must start with https://.".into());
+            }
+            Source::File(a) | Source::Url(a) => a.trim(),
+            Source::Ready(i) => READY.get(*i).map_or("", |r| r.1),
+            Source::Catalog(image) if image.is_empty() => return Err("Choose an image.".into()),
+            Source::Catalog(image) => {
+                body["image"] = json!(image);
+                return Ok(body);
+            }
+        };
+        let file = address.split(['?', '#']).next().unwrap_or(address);
+        let disc = file.to_ascii_lowercase().ends_with(".iso");
+        body[if disc { "iso" } else { "import" }] = json!(address);
+        if here && self.tpm {
+            body["tpm"] = json!(true);
+        }
+        Ok(body)
+    }
+}
+
+pub fn local(name: &str, suffix: &str) -> String {
+    format!("/api/local/vms/{}{suffix}", api::escape(name))
+}
+
+/// A new file name for one picture, in a folder that only this account reads.
+fn scratch() -> Answer<std::path::PathBuf> {
+    use std::sync::atomic::AtomicU64;
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    // Not /tmp: another account could wait there for the name.
+    let Some(dir) = std::env::var_os("XDG_RUNTIME_DIR").map(std::path::PathBuf::from) else {
+        return Err(api::ApiError {
+            message: "This session has no runtime folder.".into(),
+            status: 0,
+        });
+    };
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    Ok(dir.join(format!("corral-gnome-{}-{n}.png", std::process::id())))
+}
+
+fn decode(file: &std::path::Path) -> Answer<(u32, u32, Vec<u8>)> {
+    let bad = |e: String| api::ApiError {
+        message: e,
+        status: 0,
+    };
+    let file = std::fs::File::open(file).map_err(|e| bad(e.to_string()))?;
+    let mut decoder = png::Decoder::new(std::io::BufReader::new(file));
+    decoder.set_transformations(png::Transformations::normalize_to_color8() | png::Transformations::ALPHA);
+    let mut reader = decoder.read_info().map_err(|e| bad(e.to_string()))?;
+    let size = reader
+        .output_buffer_size()
+        .ok_or_else(|| bad("The picture is too large.".into()))?;
+    let mut data = vec![0; size];
+    let info = reader.next_frame(&mut data).map_err(|e| bad(e.to_string()))?;
+    data.truncate(info.buffer_size());
+    match info.color_type {
+        png::ColorType::Rgba => Ok((info.width, info.height, data)),
+        png::ColorType::GrayscaleAlpha => {
+            let rgba = data
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .flat_map(|&[l, a]| [l, l, l, a])
+                .collect();
+            Ok((info.width, info.height, rgba))
+        }
+        other => Err(bad(format!("The picture has an unknown form: {other:?}."))),
+    }
+}
+
+/// Reads the clipboard into the guest.
+pub fn paste(ev: &mut Event<'_>, id: u64) {
+    ev.tx.read_clipboard(move |s: &mut Shell<Corral>, content, _| {
+        let text = content.text().to_string();
+        if text.is_empty() {
+            return s.app.say("The clipboard has no text");
+        }
+        s.app.on_console(id, |c| match c.kind {
+            Kind::Terminal => {
+                let bytes = c.term.paste(&text);
+                c.type_bytes(bytes);
+            }
+            _ if c.can_paste => c.send(crate::vnc::clipboard(&text)),
+            _ => c.keys(|_, mut send| crate::input::type_text(&text, &mut send)),
+        });
+    });
+}
+
+/// What a machine does, in a word or two.
+pub fn status(vm: &Vm, paused: bool) -> String {
+    match vm.state() {
+        _ if paused => "Paused".into(),
+        Power::On => "Running".into(),
+        Power::Off if vm.status_text().is_empty() || vm.status_text() == "Stopped" => "Off".into(),
+        _ => vm.status_text().to_string(),
+    }
+}

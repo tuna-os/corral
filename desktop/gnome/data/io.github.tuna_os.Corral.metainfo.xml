@@ -1,0 +1,41 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.tuna_os.Corral</id>
+  <name>Corral</name>
+  <summary>Virtual machines here and on your servers</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>Apache-2.0</project_license>
+  <developer id="io.github.tuna_os">
+    <name>Tuna OS</name>
+  </developer>
+  <description>
+    <p>Corral runs virtual machines on this computer with QEMU. It also shows and manages the machines of your Corral servers, such as Proxmox VE and KubeVirt.</p>
+    <ul>
+      <li>Make a machine from a disc image, a disk image or a download</li>
+      <li>Give a USB device to a machine while it runs</li>
+      <li>Use its screen in the window or full screen, with sound and a shared clipboard</li>
+      <li>Change processors, memory, disk, discs, shared folders and ports</li>
+      <li>Take snapshots, make copies and see how much each machine uses</li>
+      <li>UEFI and TPM 2.0, for Windows 11</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">io.github.tuna_os.Corral.desktop</launchable>
+  <url type="homepage">https://github.com/tuna-os/corral</url>
+  <url type="bugtracker">https://github.com/tuna-os/corral/issues</url>
+  <branding>
+    <color type="primary" scheme_preference="light">#99c1f1</color>
+    <color type="primary" scheme_preference="dark">#1a5fb4</color>
+  </branding>
+  <content_rating type="oars-1.1"/>
+  <recommends>
+    <control>pointing</control>
+    <control>keyboard</control>
+  </recommends>
+  <releases>
+    <release version="0.1.0" date="2026-12-24">
+      <description>
+        <p>First version.</p>
+      </description>
+    </release>
+  </releases>
+</component>

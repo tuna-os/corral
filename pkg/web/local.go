@@ -126,6 +126,7 @@ func createLocalVM(w http.ResponseWriter, req createRequest) {
 		Name: req.Name, Backend: "qemu",
 		CPU: req.CPU, Mem: req.Mem, Disk: req.Disk,
 		UEFI:  req.Firmware == "uefi" || req.UEFI,
+		TPM:   req.TPM,
 		Force: true,
 	}
 	assign := func(path string) {

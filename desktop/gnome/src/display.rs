@@ -1,0 +1,319 @@
+//! The console: the guest's screen or terminal, and the keys on their way there.
+
+use crate::console::{Console, Kind, Status};
+use crate::input::{ALT, CTRL, DELETE, Reserved, press_together, terminal_bytes};
+use crate::state::{Corral, paste};
+use crate::term;
+use adw::{Shell, Style};
+use rune::{Color, Cursor, El, Key, KeyEvent, Phase, PointerButton, Span, TextStyle, Tx, el, text};
+
+type S = Shell<Corral>;
+
+pub const KEY: &str = "console";
+
+/// The area that shows the guest and takes the pointer and the keyboard.
+pub fn surface(c: &Console, style: &Style) -> El {
+    let id = c.id;
+    let area = el()
+        .key(KEY)
+        .w_full()
+        .h_full()
+        .clip_rounded(0.0)
+        .fill(Color::BLACK)
+        .focusable(true)
+        .role("application")
+        .label(format!("{} of {}", c.kind.label(), c.vm.name))
+        .on_focus_change(move |s: &mut S, on, tx| {
+            s.app.on_console(id, |c| {
+                if !on {
+                    c.release();
+                }
+                c.focused = on;
+            });
+            tx.set_inhibit_shortcuts(on);
+        })
+        .on_layout(move |s: &mut S, [_, _, w, h]| {
+            s.app.on_console(id, |c| {
+                c.area = (w, h);
+                c.fit_terminal();
+            });
+        });
+    let area = if c.kind.is_picture() {
+        picture(area, c)
+    } else {
+        terminal(area, c)
+    };
+    if c.focused && c.status == Status::Open {
+        let frame = el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
+        return area.child(frame.border(2.0, style.accent_bg).inert());
+    }
+    area
+}
+
+fn picture(area: El, c: &Console) -> El {
+    let (id, p) = (c.id, c.placement());
+    let screen = el()
+        .absolute(p.x, p.y)
+        .size(c.screen.0 * p.scale, c.screen.1 * p.scale)
+        .pixels(&c.pixels)
+        .inert();
+    area.child(screen)
+        .cursor(Cursor::Crosshair)
+        .pointer_buttons([PointerButton::Secondary, PointerButton::Middle])
+        .on_drag(move |s: &mut S, d, tx| {
+            let button = tx.button();
+            match d.phase {
+                Phase::Down => {
+                    tx.focus(KEY, false);
+                    s.app.on_console(id, |c| c.button(button, true, d.x, d.y));
+                }
+                Phase::Move => s.app.on_console(id, |c| c.pointer_move(d.x, d.y)),
+                Phase::Up => s.app.on_console(id, |c| c.button(button, false, d.x, d.y)),
+            }
+        })
+        .on_pointer_move_local(move |s: &mut S, e, _| {
+            if s.app.full_screen && e.window_y < 2.0 {
+                s.app.edge = Some(std::time::Instant::now());
+            }
+            s.app.on_console(id, |c| c.pointer_move(e.x, e.y));
+        })
+        .on_wheel(move |s: &mut S, w, _| {
+            // A notch is one step. A trackpad moves in points, and 40 of them make a step.
+            let y = w.ticks.unwrap_or(w.unrouted_dy.unwrap_or(w.dy) / 40.0);
+            let sideways = if w.unrouted_dy.is_some() { 0.0 } else { w.dx / 40.0 };
+            s.app
+                .on_console(id, |c| c.wheel(w.ticks_x.unwrap_or(sideways), y));
+            true
+        })
+        .on_magnify(move |s: &mut S, m, _| {
+            s.app.on_console(id, |c| {
+                if m.wheel {
+                    // Ctrl+wheel belongs to the guest, which already has Ctrl down.
+                    c.wheel(0.0, m.ticks.unwrap_or(m.delta * 10.0));
+                } else {
+                    c.zoom_at(1.0 + m.delta, m.x, m.y);
+                }
+            });
+            true
+        })
+}
+
+/// The colours of GNOME Console.
+const ANSI: [u32; 16] = [
+    0x241f31, 0xc01c28, 0x2ec27e, 0xf5c211, 0x1e78e4, 0x9841bb, 0x0ab9dc, 0xc0bfbc, 0x5e5c64, 0xed333b,
+    0x57e389, 0xf8e45c, 0x51a1ff, 0xc061cb, 0x4fd2fd, 0xf6f5f4,
+];
+
+fn ink(c: vt100::Color, bright: bool) -> Option<Color> {
+    match c {
+        vt100::Color::Default => None,
+        vt100::Color::Rgb(r, g, b) => Some(Color::srgb_u8(r, g, b)),
+        vt100::Color::Idx(i @ 0..=7) if bright => Some(Color::srgb(ANSI[i as usize + 8])),
+        vt100::Color::Idx(i @ 0..=15) => Some(Color::srgb(ANSI[i as usize])),
+        vt100::Color::Idx(i @ 16..=231) => {
+            let step = |n: u8| if n == 0 { 0 } else { 55 + n * 40 };
+            let n = i - 16;
+            Some(Color::srgb_u8(step(n / 36), step(n / 6 % 6), step(n % 6)))
+        }
+        vt100::Color::Idx(i) => {
+            let grey = 8 + (i - 232) * 10;
+            Some(Color::srgb_u8(grey, grey, grey))
+        }
+    }
+}
+
+fn line(r: term::Row, style: TextStyle, top: f32) -> El {
+    let (fg, bg) = (Color::WHITE, Color::BLACK);
+    let spans: Vec<Span> = r
+        .runs
+        .iter()
+        .filter_map(|run| {
+            let mut front = ink(run.fg, run.bold).unwrap_or(fg);
+            let mut back = ink(run.bg, false);
+            if run.inverse {
+                (front, back) = (back.unwrap_or(bg), Some(front));
+            }
+            if run.selected {
+                (front, back) = (Color::WHITE, Some(Color::srgb(0x3584e4)));
+            }
+            if back.is_none() && front == fg {
+                return None;
+            }
+            let span = Span::new(run.range.start, run.range.end).color(front);
+            Some(match back {
+                Some(b) => span.bg(b, 0.0),
+                None => span,
+            })
+        })
+        .collect();
+    let line = text(r.text).font(style).color(fg).spans(spans).span_radius(0.0);
+    line.absolute(0.0, top).h(style.line_height)
+}
+
+fn terminal(area: El, c: &Console) -> El {
+    let id = c.id;
+    let height = (c.font_size * 1.3).round();
+    let style = TextStyle {
+        line_height: height,
+        ..TextStyle::new(c.font_size, 400.0).mono()
+    };
+    // Ten letters, drawn where nobody sees them, give the width of a cell.
+    let ruler = text("MMMMMMMMMM")
+        .font(style)
+        .absolute(0.0, 0.0)
+        .opacity(0.0)
+        .inert();
+    let ruler = ruler.on_layout(move |s: &mut S, [_, _, w, _]| {
+        s.app.on_console(id, |c| {
+            c.cell = (w / 10.0, height);
+            c.fit_terminal();
+        });
+    });
+    let rows = c.term.rows().into_iter().enumerate();
+    let rows = rows.map(|(i, r)| line(r, style, i as f32 * height));
+    area.child(ruler)
+        .child(el().w_full().h_full().inert().children(rows))
+        .cursor(Cursor::Text)
+        .on_drag(move |s: &mut S, d, tx| {
+            let (x, y, clicks) = (d.x, d.y, d.clicks);
+            let mut selected = None;
+            s.app.on_console(id, |c| match d.phase {
+                Phase::Down => {
+                    let (row, col) = c.cell_at(x, y);
+                    match clicks {
+                        2 => c.term.select_word(row, col),
+                        n if n > 2 => c.term.select_line(row),
+                        _ => c.term.clear_selection(),
+                    }
+                }
+                Phase::Move if clicks < 2 => {
+                    let (from, to) = (c.cell_at(d.start_x, d.start_y), c.cell_at(x, y));
+                    c.term.select(from, to);
+                }
+                Phase::Move => {}
+                Phase::Up => selected = c.term.selected_text(),
+            });
+            if d.phase == Phase::Down {
+                tx.focus(KEY, false);
+            }
+            // Linux puts a selection in the primary selection.
+            if selected.is_some() {
+                tx.offer_primary_selection(move |_: &S| selected.clone().unwrap_or_default());
+            }
+        })
+        .on_button(move |_: &mut S, b, tx| {
+            if b != PointerButton::Middle {
+                return false;
+            }
+            tx.focus(KEY, false);
+            tx.read_primary_selection(move |s: &mut S, t, _| {
+                if let Some(t) = t.filter(|t| !t.is_empty()) {
+                    s.app.on_console(id, |c| {
+                        let bytes = c.term.paste(&t);
+                        c.type_bytes(bytes);
+                    });
+                }
+            });
+            true
+        })
+        .on_wheel(move |s: &mut S, w, _| {
+            let lines = w.ticks.map_or(w.dy / height, |t| t * 3.0);
+            s.app.on_console(id, |c| {
+                let n = c.wheel_lines(lines);
+                if !c.term.screen().alternate_screen() {
+                    c.term.scroll(n);
+                } else if n != 0 {
+                    // A full-screen program has no history here. It gets arrow keys, as in other terminals.
+                    let arrow = match (n > 0, c.term.screen().application_cursor()) {
+                        (true, false) => "\x1b[A",
+                        (true, true) => "\x1bOA",
+                        (false, false) => "\x1b[B",
+                        (false, true) => "\x1bOB",
+                    };
+                    c.send(arrow.repeat(n.unsigned_abs().min(20) as usize).into_bytes());
+                }
+            });
+            true
+        })
+}
+
+/// Sees each key before anything else. With the focus in the console, every
+/// key goes to the guest except the reserved ones.
+pub fn capture(s: &mut S, e: &KeyEvent, tx: &mut Tx) -> bool {
+    let Some(c) = s.app.console.as_mut().filter(|c| c.focused) else {
+        return false;
+    };
+    let id = c.id;
+    let reserved = if c.kind.is_picture() {
+        c.keys(|k, mut send| k.down(e, &mut send))
+    } else {
+        // Ctrl+C is for the guest. Ctrl+Shift+C and V copy and paste.
+        let clipboard = e.mods.ctrl && e.mods.shift;
+        if clipboard && e.is_command('c') {
+            if let Some(t) = c.term.selected_text() {
+                tx.copy(t);
+            }
+            return true;
+        }
+        if clipboard && e.is_command('v') {
+            s.act(tx, |_, ev| paste(ev, id));
+            return true;
+        }
+        if e.mods.shift && matches!(e.key, Key::PageUp | Key::PageDown) {
+            let page = c.term.size().0 as i32 - 1;
+            c.term.scroll(if e.key == Key::PageUp { page } else { -page });
+            return true;
+        }
+        let reserved = c.keyboard.down(e, &mut |_, _| {});
+        if reserved.is_none() && !matches!(e.key, Key::Modifier { .. }) {
+            let app = c.term.screen().application_cursor();
+            if let Some(bytes) = terminal_bytes(e, app) {
+                c.type_bytes(bytes);
+            }
+        }
+        reserved
+    };
+    match reserved {
+        Some(Reserved::Release) => tx.blur(),
+        Some(Reserved::FullScreen) => {
+            let on = !s.app.full_screen;
+            full_screen(&mut s.app, on, tx);
+        }
+        Some(Reserved::CtrlAltDel) => s.app.on_console(id, |c| press(c, &[CTRL, ALT, DELETE])),
+        _ => {}
+    }
+    true
+}
+
+pub fn capture_up(s: &mut S, e: &KeyEvent, _: &mut Tx) -> bool {
+    if matches!(e.key, Key::Modifier { .. }) {
+        return false;
+    }
+    let Some(c) = s.app.console.as_mut().filter(|c| c.focused) else {
+        return false;
+    };
+    if c.kind.is_picture() {
+        c.keys(|k, mut send| k.up(e, &mut send));
+    } else {
+        c.keyboard.up(e, &mut |_, _| {});
+    }
+    true
+}
+
+/// Presses keys together in the guest's display.
+pub fn press(c: &mut Console, keys: &[u32]) {
+    c.release();
+    if c.kind != Kind::Terminal {
+        c.keys(|_, mut send| press_together(keys, &mut send));
+    }
+}
+
+pub fn full_screen(app: &mut Corral, on: bool, tx: &mut Tx) {
+    if let Some(c) = &mut app.console {
+        c.release();
+    }
+    app.full_screen = on;
+    app.edge = on.then(std::time::Instant::now);
+    tx.set_full_screen(on);
+    tx.focus_when_shown(KEY, false);
+}

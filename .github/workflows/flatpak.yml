@@ -1,0 +1,88 @@
+name: Flatpak
+
+# Builds the GNOME client as a Flatpak. A pull request that changes the package
+# gets the file as an artifact. A release gets it as an asset, with a signature
+# (Sigstore, GitHub OIDC) of this workflow on the release's tag.
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/flatpak.yml
+      - desktop/gnome/data/**
+      - desktop/gnome/flatpak/**
+  workflow_dispatch:
+  workflow_call:
+    inputs:
+      release:
+        description: Attach the file to the release of this tag
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: flatpak-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Install flatpak-builder
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends flatpak flatpak-builder
+          # The build sandbox needs user namespaces, which Ubuntu restricts.
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+      - name: Build
+        run: dbus-run-session desktop/gnome/flatpak/build.sh "$GITHUB_REF_NAME"
+      - name: Try what is inside
+        run: |
+          cd desktop/gnome/flatpak
+          flatpak install --user --noninteractive ./corral.flatpak
+          run() { dbus-run-session flatpak run --command="$1" io.github.tuna_os.Corral "${@:2}"; }
+          run corral version
+          run qemu-system-x86_64 -device help | grep -E 'usb-host|tpm-crb|virtio-9p-pci'
+          run qemu-system-x86_64 -audiodev help | grep -x pa
+          run swtpm --version
+          run test -e /app/share/qemu/edk2-x86_64-code.fd
+          mv corral.flatpak "corral-$(uname -m).flatpak"
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: flatpak
+          path: desktop/gnome/flatpak/corral-*.flatpak
+          retention-days: 14
+
+  attach:
+    if: inputs.release && startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-26.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      id-token: write # Sigstore keyless signing
+    steps:
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: flatpak
+      - uses: sigstore/cosign-installer@v4.1.4
+        with:
+          cosign-release: v3.1.6
+      - name: Sign and attach to the GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          file=$(echo corral-*.flatpak)
+          cosign sign-blob --yes --bundle "$file.sigstore.json" "$file"
+          gh release upload "$GITHUB_REF_NAME" "$file" "$file.sigstore.json" --clobber

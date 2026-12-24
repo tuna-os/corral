@@ -305,6 +305,40 @@ func TestHardware_RunningVM(t *testing.T) {
 		t.Errorf("resume: %v", err)
 	}
 
+	checkLiveUSB(t)
+	if use, err := GetStats("live"); err != nil || use.MemoryBytes == 0 || use.CPUMillis == 0 {
+		t.Errorf("stats: %+v, %v", use, err)
+	}
+
+	if err := Clone("live", "copy"); err == nil {
+		t.Error("cloned a running VM")
+	}
+	if err := Stop("live"); err != nil {
+		t.Fatal(err)
+	}
+	if state, err := readHardware("live"); err != nil || len(state.Hardware.USB) != 1 {
+		t.Errorf("remembered: %v, %v", state.Hardware.USB, err)
+	}
+	t.Cleanup(func() { _ = Delete("copy") })
+	if err := Clone("live", "copy"); err != nil {
+		t.Fatal(err)
+	}
+	copied, _, err := GetHardware("copy")
+	if err != nil || copied.CPU != 3 || !copied.Clipboard || len(copied.Shares) != 1 || len(copied.USB) != 0 {
+		t.Errorf("the clone has %+v, %v", copied, err)
+	}
+	if err := Clone("live", "copy"); err == nil {
+		t.Error("cloned over another VM")
+	}
+	if _, err := os.Stat(filepath.Join(VMHome(), "copy", "disk.qcow2")); err != nil {
+		t.Errorf("the second clone took the first one's disk: %v", err)
+	}
+}
+
+// checkLiveUSB changes the USB devices of the running VM "live", which started
+// with one that is not plugged in.
+func checkLiveUSB(t *testing.T) {
+	t.Helper()
 	usb := func() []string {
 		var ids []string
 		if err := withQMP("live", func(m monitor) (err error) { ids, err = usbDevicesOf(m); return }); err != nil {
@@ -353,11 +387,5 @@ func TestHardware_RunningVM(t *testing.T) {
 	// QEMU opened the descriptor, and libusb then refused what is not a device.
 	if err == nil || !strings.Contains(err.Error(), "failed to open host usb device /dev/fdset/") {
 		t.Errorf("a descriptor that is no USB device: %v", err)
-	}
-	if err := Stop("live"); err != nil {
-		t.Fatal(err)
-	}
-	if state, err := readHardware("live"); err != nil || len(state.Hardware.USB) != 1 {
-		t.Errorf("remembered: %v, %v", state.Hardware.USB, err)
 	}
 }
