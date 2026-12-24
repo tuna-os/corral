@@ -73,6 +73,34 @@ impl Usb {
     }
 }
 
+/// What a server says about USB devices for one of its machines.
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct UsbPorts {
+    /// The machine gets ports at each start.
+    pub enabled: bool,
+    /// It runs and has them.
+    pub ready: bool,
+    pub running: bool,
+    /// The server passes devices on.
+    pub allowed: bool,
+}
+
+/// A USB device of this computer that a machine on a server has, or had.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct UsbShare {
+    pub id: u32,
+    pub server: String,
+    pub namespace: String,
+    pub name: String,
+    pub context: String,
+    pub device: Usb,
+    pub active: bool,
+    /// Why it ended.
+    pub error: String,
+}
+
 /// The ends of the logs of a machine.
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]

@@ -284,7 +284,7 @@ impl Corral {
             (Tab::Console, "console", "Console", "video-display-symbolic"),
             (Tab::Usage, "usage", "Usage", "power-profile-performance-symbolic"),
         ];
-        if self.is_here() {
+        if self.is_here() || vm.is_kubevirt() {
             all.push((
                 Tab::Hardware,
                 "hardware",
@@ -316,7 +316,8 @@ impl Corral {
         let page = match tab {
             Tab::Console => self.console_page(vm, cx),
             Tab::Usage => Page::content(&vm.name, self.usage(vm, cx)),
-            Tab::Hardware => self.hardware(vm),
+            Tab::Hardware if self.is_here() => self.hardware(vm),
+            Tab::Hardware => self.remote_hardware(vm),
             Tab::Snapshots => self.snapshots(vm),
             Tab::Logs => self.logs(vm),
         };
@@ -645,6 +646,68 @@ impl Corral {
                 .subtitle(words)
                 .active(on)
                 .on_toggle(move |a: &mut Self, on, _| a.plug(device.clone(), on))
+        }))
+    }
+
+    /// A machine on a server gets USB devices of this computer.
+    fn remote_hardware(&self, vm: &Vm) -> Page<Self> {
+        let usb = StatusPage::new("applications-engineering-symbolic", "Loading…");
+        let ports = match &self.details.usb_ports {
+            None => return Page::status(&vm.name, usb),
+            Some(Err(why)) => {
+                let page =
+                    StatusPage::new("dialog-warning-symbolic", "No USB Devices").description(why.clone());
+                return Page::status(&vm.name, page);
+            }
+            Some(Ok(p)) if !p.allowed && !p.enabled => {
+                let page = StatusPage::new("dialog-information-symbolic", "USB Devices Are Off")
+                    .description("The operator of this server can turn them on with CORRAL_USB=1.");
+                return Page::status(&vm.name, page);
+            }
+            Some(Ok(p)) => *p,
+        };
+        let setting = PreferencesGroup::new().title("USB").row(
+            SwitchRow::new("usb-ports", "Ports for USB Devices")
+                .subtitle("The machine gets them when it starts")
+                .active(ports.enabled)
+                .on_toggle(|a: &mut Self, on, _| a.usb_ports(on)),
+        );
+        let mut page = Page::new(&vm.name).group(setting);
+        if ports.ready && ports.allowed {
+            page = page.group(self.shared_usb_group(vm));
+        }
+        if ports.running && ports.enabled != ports.ready {
+            let restart =
+                Button::new("restart-now", "Restart").on_press(|a: &mut Self, _| a.power("restart"));
+            return page.banner("Some changes take effect at the next start", Some(restart));
+        }
+        page
+    }
+
+    fn shared_usb_group(&self, vm: &Vm) -> PreferencesGroup<Self> {
+        let group = PreferencesGroup::new()
+            .title("USB Devices of This Computer")
+            .description("The machine has full control of a device that is on, and this computer cannot use it then. It comes back when you quit.")
+            .placeholder("No USB devices are plugged in");
+        group.rows(self.details.usb.iter().enumerate().map(|(i, d)| {
+            let share = self.usb_share(d);
+            let ours = share.is_some_and(|s| self.shared_with(s, vm));
+            let waits = self.details.usb_waits.as_ref().is_some_and(|w| w.same(d));
+            let words = match share {
+                _ if waits => "Connecting…".into(),
+                Some(s) if s.active && ours => "In use by this machine".into(),
+                Some(s) if s.active => format!("In use by {}", s.name),
+                Some(s) if ours => s.error.clone(),
+                _ => String::new(),
+            };
+            let on = waits || (ours && share.is_some_and(|s| s.active));
+            let name = if d.name.is_empty() { d.id() } else { d.name.clone() };
+            let device = d.clone();
+            // Two equal devices can be plugged in, so the number is part of the key.
+            SwitchRow::new(format!("share-{}-{i}", d.id()), name)
+                .subtitle(words)
+                .active(on)
+                .on_toggle(move |a: &mut Self, on, _| a.share_usb(device.clone(), on))
         }))
     }
 

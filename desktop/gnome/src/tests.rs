@@ -1,5 +1,5 @@
 use crate::console::Kind;
-use crate::hardware::{Hardware, Share, Stats, bytes, gib, memory, tag};
+use crate::hardware::{Hardware, Share, Stats, UsbPorts, UsbShare, bytes, gib, memory, tag};
 use crate::model::Vm;
 use crate::scenes::{fill, open, vm};
 use crate::state::{Ask, Corral, HERE, NewMachine, NewServer, READY, Source, Tab, status};
@@ -63,17 +63,53 @@ fn a_machine_that_is_off_can_start_and_has_no_console() {
 }
 
 #[test]
-fn hardware_is_for_machines_on_this_computer_only() {
+fn most_hardware_is_for_machines_on_this_computer_only() {
     let mut t = tester(|a| open(a, Tab::Hardware));
     assert!(t.has("cpu") && t.has("disc"));
     let remote = t.app().servers[1].vms[0].key();
     t.act(|a, _| a.select(Some(("https://lab.example:8006".into(), remote))));
     t.settle();
-    assert!(!t.has("cpu"), "a server's machine has no hardware page");
-    assert!(
-        t.app().console.is_none(),
-        "its page is the console, which opens when asked for"
-    );
+    assert!(!t.has("cpu"), "a server's machine has only USB there");
+    assert!(t.app().console.is_none(), "the console opens when asked for");
+}
+
+#[test]
+fn a_remote_machine_gets_usb_devices() {
+    let mut t = tester(crate::scenes::open_remote_usb);
+    assert!(t.has("usb-ports") && t.has("share-07815583-0"));
+    assert!(t.reads("In use by this machine"));
+    // Another machine has the same device. It ended there, or it did not.
+    t.act(|a, _| a.details.usb_shares[0].name = "database".into());
+    t.settle();
+    assert!(t.reads("In use by database"));
+    t.act(|a, _| {
+        a.details.usb_shares[0].name = "build-runner".into();
+        a.details.usb_shares[0].active = false;
+        a.details.usb_shares[0].error = "the USB device was unplugged".into();
+    });
+    t.settle();
+    assert!(t.reads("the USB device was unplugged"));
+    // The ports come with a restart, and only on a server that allows them.
+    t.act(|a, _| {
+        a.details.usb_ports = Some(Ok(UsbPorts {
+            ready: false,
+            ..a.details.usb_ports.clone().unwrap().unwrap()
+        }))
+    });
+    t.settle();
+    assert!(t.has("restart-now") && !t.has("share-07815583-0"));
+    t.act(|a, _| a.details.usb_ports = Some(Ok(UsbPorts::default())));
+    t.settle();
+    assert!(t.reads("USB Devices Are Off") && !t.has("usb-ports"));
+}
+
+#[test]
+fn the_engine_says_who_has_a_usb_device() {
+    let words = r#"[{"id":3,"server":"https://lab","namespace":"vms","name":"desk",
+        "device":{"vendor":1921,"product":21891,"name":"Stick"},"active":false,"error":"gone"}]"#;
+    let all: Vec<UsbShare> = serde_json::from_str(words).unwrap();
+    assert_eq!((all[0].id, all[0].device.id()), (3, "07815583".into()));
+    assert!(!all[0].active && all[0].context.is_empty());
 }
 
 #[test]
