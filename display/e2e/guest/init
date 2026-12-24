@@ -1,0 +1,39 @@
+#!/usr/bin/busybox sh
+# The guest of the test. It says on the serial console what arrives, and
+# answers the first text on the clipboard with one of its own.
+/usr/bin/busybox --install -s /usr/bin 2>/dev/null
+export PATH=/usr/bin:/usr/sbin HOME=/root DISPLAY=:0 XDG_RUNTIME_DIR=/run/me
+mount -t proc p /proc
+mount -t sysfs s /sys
+mount -t devtmpfs d /dev
+mkdir -p /dev/pts /dev/shm /dev/virtio-ports /run/me /run/spice-vdagentd /tmp/.X11-unix /root/Downloads /root/.config
+mount -t devpts x /dev/pts
+for k in /mods/*; do insmod "$k"; done
+echo 'XDG_DOWNLOAD_DIR="$HOME/Downloads"' >/root/.config/user-dirs.dirs
+# What udev would do.
+sleep 1
+for p in /sys/class/virtio-ports/*; do ln -sf "/dev/$(basename "$p")" "/dev/virtio-ports/$(cat "$p/name")"; done
+cat /proc/asound/cards
+Xvfb :0 -screen 0 1024x768x24 >/tmp/x.log 2>&1 &
+until [ -S /tmp/.X11-unix/X0 ]; do sleep 1; done
+spice-vdagentd -x -X >/dev/ttyS0 2>&1 &
+until [ -S /run/spice-vdagentd/spice-vdagent-sock ]; do sleep 1; done
+dbus-run-session spice-vdagent -x >/dev/ttyS0 2>&1 &
+sleep 2
+echo GUEST-READY
+last=
+while true; do
+	sleep 1
+	for f in /root/Downloads/*; do
+		[ -f "$f" ] || continue
+		sum=$(sha256sum <"$f")
+		grep -qF "$sum$f" /tmp/seen 2>/dev/null && continue
+		echo "$sum$f" >>/tmp/seen
+		echo "GUEST-FILE ${sum%% *} ${f##*/}"
+	done
+	text=$(timeout 5 xclip -selection clipboard -o 2>/dev/null)
+	[ -n "$text" ] && [ "$text" != "$last" ] || continue
+	echo "GUEST-CLIPBOARD $text"
+	[ -n "$last" ] || printf 'hello from the guest' | xclip -selection clipboard -i >/dev/null 2>&1
+	last=$text
+done
