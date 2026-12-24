@@ -491,6 +491,18 @@ pub struct VdiPool {
     pub mode: String,
     pub free: u32,
     pub members: u32,
+    pub reserved: u32,
+}
+
+impl VdiPool {
+    /// The free desktops, and why there can be fewer than expected.
+    pub fn free_text(&self) -> String {
+        let updating = match self.reserved {
+            0 => String::new(),
+            n => format!(", {n} updating"),
+        };
+        format!("{} of {} free{updating}, {}", self.free, self.members, self.mode)
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
@@ -504,6 +516,15 @@ pub struct VdiDesktop {
     pub phase: String,
     pub running: bool,
     pub start_error: String,
+    /// The version of an update that waits for the owner, or empty.
+    pub update_ready: String,
+    pub update_accepted: bool,
+}
+
+impl VdiDesktop {
+    pub fn asks_to_update(&self) -> bool {
+        !self.update_ready.is_empty() && !self.update_accepted
+    }
 }
 
 /// Bytes as GiB, or MiB below one GiB.
@@ -528,6 +549,17 @@ pub fn cores(milli: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_desktop_asks_to_update_once() {
+        let read = |j: &str| serde_json::from_str::<VdiDesktop>(j).unwrap();
+        assert!(!read("{}").asks_to_update());
+        assert!(read(r#"{"updateReady":"v2"}"#).asks_to_update());
+        assert!(!read(r#"{"updateReady":"v2","updateAccepted":true}"#).asks_to_update());
+        let pool: VdiPool =
+            serde_json::from_str(r#"{"free":1,"members":3,"reserved":2,"mode":"persistent"}"#).unwrap();
+        assert_eq!(pool.free_text(), "1 of 3 free, 2 updating, persistent");
+    }
 
     fn vm(json: &str) -> Vm {
         serde_json::from_str(json).unwrap()

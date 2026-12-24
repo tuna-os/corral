@@ -333,3 +333,57 @@ func TestClaim_SessionIDChangesWithEachClaim(t *testing.T) {
 		t.Fatal("expiry boundary")
 	}
 }
+
+func TestBroker_UpdateNeedsAnOfferAndTheHolder(t *testing.T) {
+	b, c, events := newBroker(t)
+	mustClaim(t, b, alice, vmPool)
+	if _, err := b.Update(alice, desk1); !errors.Is(err, vdi.ErrNoUpdate) {
+		t.Fatalf("no update waits, got %v", err)
+	}
+	offer := func(version string) {
+		cl, _ := c.Claim(desk1)
+		cl.Update.Ready = version
+		c.SetClaim(cl)
+	}
+	offer("v2")
+	if d, _ := b.Desktop(alice, desk1); d.UpdateReady != "v2" || d.UpdateAccepted {
+		t.Fatalf("desktop = %+v", d)
+	}
+	if _, err := b.Update(bob, desk1); !errors.Is(err, vdi.ErrForbidden) {
+		t.Fatalf("bob updated alice's desktop: %v", err)
+	}
+	d, err := b.Update(alice, desk1)
+	if err != nil || !d.UpdateAccepted {
+		t.Fatalf("Update = %+v, %v", d, err)
+	}
+	before := c.Updates()
+	if _, err := b.Update(alice, desk1); err != nil || c.Updates() != before {
+		t.Fatalf("a second yes wrote again: %v", err)
+	}
+	if e := (*events)[len(*events)-1]; e.Action != "update" || e.Actor != alice.Identity || e.Reason != "v2" {
+		t.Errorf("audit = %+v", e)
+	}
+	offer("v3")
+	if d, _ := b.Desktop(alice, desk1); d.UpdateAccepted {
+		t.Error("the yes to v2 counts for v3")
+	}
+	if err := release(t, b, alice, desk1); err != nil {
+		t.Fatal(err)
+	}
+	mustClaim(t, b, bob, vmPool)
+	if d, _ := b.Desktop(bob, desk1); d.UpdateReady != "" || d.UpdateAccepted {
+		t.Errorf("alice's yes passed to bob: %+v", d)
+	}
+}
+
+func TestBroker_UpdateFailureIsReported(t *testing.T) {
+	b, c, _ := newBroker(t)
+	mustClaim(t, b, alice, vmPool)
+	cl, _ := c.Claim(desk1)
+	cl.Update.Ready = "v2"
+	c.SetClaim(cl)
+	c.FailUpdates(1)
+	if _, err := b.Update(alice, desk1); err == nil {
+		t.Fatal("the failure was lost")
+	}
+}

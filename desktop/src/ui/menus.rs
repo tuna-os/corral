@@ -215,6 +215,12 @@ pub fn target_items(s: &State, t: &Target) -> (String, Vec<Option<Item>>) {
             } else {
                 out.push(Some(item("Start", false, move |s| s.start_desktop(&start))));
             }
+            if d.asks_to_update() {
+                let update = d.clone();
+                out.push(Some(item("Restart and update…", false, move |s| {
+                    s.ask_update(&update)
+                })));
+            }
             out.push(Some(danger("Give back…", false, move |s| s.ask_release(&back))));
             d.member
         }
@@ -279,6 +285,17 @@ impl State {
     pub fn start_desktop(&mut self, d: &crate::model::VdiDesktop) {
         let path = format!("/api/vdi/desktops/{}/start", escape(&d.id));
         self.change(format!("Start {}", d.member), "POST", path, None);
+    }
+
+    pub fn ask_update(&mut self, d: &crate::model::VdiDesktop) {
+        let path = format!("/api/vdi/desktops/{}/update", escape(&d.id));
+        self.ask(
+            Form::new(format!("Update {}?", d.member), "Restart and update", move |s, _| {
+                s.submit("Update desktop", "POST", path.clone(), None);
+                Ok(())
+            })
+            .text("The desktop restarts. Save your work first. If you do nothing, it updates after you give it back."),
+        );
     }
 
     pub fn ask_release(&mut self, d: &crate::model::VdiDesktop) {

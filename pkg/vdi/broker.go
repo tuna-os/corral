@@ -63,6 +63,9 @@ type PoolStatus struct {
 	Members int    `json:"members"`
 	Claimed int    `json:"claimed"`
 	Free    int    `json:"free"`
+	// Reserved counts members that another program holds for a while, for
+	// example to update them. Nobody can claim one.
+	Reserved int `json:"reserved,omitempty"`
 }
 
 // MemberClaim is the cluster-visible claim on a member: its Lease.
@@ -77,11 +80,24 @@ type MemberClaim struct {
 	Version string
 	// Session is the console presence the broker recorded on the Lease.
 	Session SessionMarks
+	// Update is what an update program and the holder say on the Lease.
+	Update UpdateMarks
 	// Golden is the golden VM that a Release of an ephemeral VM member
 	// recorded on the Lease before it began to recycle the member. Empty
 	// for all other claims.
 	Golden string
 }
+
+// UpdateMarks connect a desktop to the program that updates it, such as the
+// bootc-vdi plugin (docs/vdi.md). That program sets Ready to the version that
+// waits for the holder. When the holder says yes, Now gets the same value, and
+// the program may restart the desktop. Both end with the claim.
+type UpdateMarks struct {
+	Ready, Now string
+}
+
+// Accepted reports a yes to the version that waits, not to an older one.
+func (u UpdateMarks) Accepted() bool { return u.Ready != "" && u.Now == u.Ready }
 
 // SessionMarks is the console presence of a claim, as the broker records
 // it on the claim's Lease. It is presence, not activity: an open console
@@ -151,6 +167,7 @@ var (
 	ErrUnauthenticated = errors.New("VDI self-service needs an authenticated identity")
 	ErrForbidden       = errors.New("the desktop belongs to another user")
 	ErrNotFound        = errors.New("no claimed desktop by that ID")
+	ErrNoUpdate        = errors.New("no update waits for this desktop")
 )
 
 // Actor is the caller of a broker operation. Identity comes from the
@@ -211,6 +228,10 @@ type Desktop struct {
 	// changes, and ReclaimReason why.
 	ReclaimAt     *time.Time `json:"reclaimAt,omitempty"`
 	ReclaimReason string     `json:"reclaimReason,omitempty"`
+	// UpdateReady is the version of an update that restarts the desktop and
+	// waits for the owner. UpdateAccepted is the owner's yes to it.
+	UpdateReady    string `json:"updateReady,omitempty"`
+	UpdateAccepted bool   `json:"updateAccepted,omitempty"`
 }
 
 // Broker is the self-service layer over a Cluster.
@@ -383,6 +404,30 @@ func (b *Broker) Start(a Actor, ref MemberRef) (Desktop, error) {
 	return d, nil
 }
 
+// Update records the actor's yes to the update that waits. The program that
+// offered it then restarts the desktop. A second yes changes nothing.
+func (b *Broker) Update(a Actor, ref MemberRef) (Desktop, error) {
+	for range 5 { // the update program and Reconcile write to the Lease too
+		c, err := b.authorize(a, ref)
+		if err != nil {
+			return Desktop{}, err
+		}
+		if c.Update.Ready == "" {
+			return Desktop{}, ErrNoUpdate
+		}
+		if c.Update.Accepted() {
+			return b.desktop(c), nil
+		}
+		c.Update.Now = c.Update.Ready
+		saved, err := b.cluster.UpdateClaim(c)
+		if err != nil || saved {
+			b.audit(AuditEvent{Action: "update", Actor: a.Identity, Target: ref.ID(), Holder: c.Holder, Reason: c.Update.Ready, Err: err})
+			return b.desktop(c), err
+		}
+	}
+	return Desktop{}, fmt.Errorf("the claim on %s keeps changing, try again", ref.ID())
+}
+
 // BeginRelease authorizes the actor to release ref and returns the release
 // itself, which may run for minutes (an ephemeral member is recreated).
 // Callers run it in the background. The holder keeps the desktop if the
@@ -428,5 +473,6 @@ func (b *Broker) desktopWithState(c MemberClaim, state MemberState) Desktop {
 		d.ReclaimAt, d.ReclaimReason = &at, reason
 	}
 	d.Phase, d.Running = state.Phase, state.Running
+	d.UpdateReady, d.UpdateAccepted = c.Update.Ready, c.Update.Accepted()
 	return d
 }

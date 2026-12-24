@@ -723,6 +723,11 @@ pub fn desktops(s: &State, k: &Kit) -> El {
                 format!("Start {}", d.member),
             ));
         }
+        if d.asks_to_update() {
+            let update = d.clone();
+            let id = format!("vdi-update-{}", d.id);
+            buttons.push(small(k, "Update", &id, move |s, _| s.ask_update(&update)));
+        }
         let back = d.clone();
         buttons.push(small(
             k,
@@ -733,7 +738,13 @@ pub fn desktops(s: &State, k: &Kit) -> El {
         let l = line(
             k,
             &d.member,
-            format!("{} from {} {}", d.phase, d.pool, d.start_error),
+            format!(
+                "{} from {}{} {}",
+                d.phase,
+                d.pool,
+                if d.update_accepted { ", updating" } else { "" },
+                d.start_error
+            ),
             buttons,
         );
         mine = mine.child(target_handler(l, Target::Desktop(d.id.clone())));
@@ -749,12 +760,7 @@ pub fn desktops(s: &State, k: &Kit) -> El {
             format!("/api/vdi/pools/{}/claim", escape(&p.id)),
             format!("Desktop from {}", p.name),
         );
-        let l = line(
-            k,
-            &p.name,
-            format!("{} of {} free, {}", p.free, p.members, p.mode),
-            vec![b],
-        );
+        let l = line(k, &p.name, p.free_text(), vec![b]);
         from = from.child(target_handler(l, Target::VdiPool(p.id.clone())));
     }
     if pools.is_empty() {

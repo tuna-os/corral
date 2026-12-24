@@ -254,6 +254,25 @@ func TestVDI_StartRetryAndInspect(t *testing.T) {
 	}
 }
 
+func TestVDI_UpdateThatWaits(t *testing.T) {
+	f := newVDIFixture(t)
+	f.claim(t, "alice@example.com")
+	path := "/api/vdi/desktops/" + vdiDesk1.ID() + "/update"
+	if code := f.do(t, "POST", path, "alice@example.com", nil, nil); code != http.StatusConflict {
+		t.Fatalf("no update waits: HTTP %d, want 409", code)
+	}
+	cl, _ := f.cluster.Claim(vdiDesk1)
+	cl.Update.Ready = "v2"
+	f.cluster.SetClaim(cl)
+	if code := f.do(t, "POST", path, "bob@example.com", nil, nil); code != http.StatusForbidden {
+		t.Fatalf("bob updated alice's desktop: HTTP %d", code)
+	}
+	var d vdi.Desktop
+	if code := f.do(t, "POST", path, "alice@example.com", nil, &d); code != http.StatusOK || !d.UpdateAccepted || d.UpdateReady != "v2" {
+		t.Fatalf("update: HTTP %d %+v", code, d)
+	}
+}
+
 func TestVDI_OffByDefault(t *testing.T) {
 	t.Setenv("CORRAL_VDI_BROKER", "")
 	f := NewTestFixture()

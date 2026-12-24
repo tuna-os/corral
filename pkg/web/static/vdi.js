@@ -34,6 +34,18 @@ export function consoleSelection(target, vms, cts) {
   return vm ? { selected: { type: 'vm', key: vmKey(vm) }, tab: TAB_FOR[target.protocol] || 'console' } : null;
 }
 
+// updateState is what a desktop's row says about an update that waits: null,
+// 'ready' for a question to the owner, or 'accepted' after the yes.
+export function updateState(d) {
+  if (!d.updateReady) return null;
+  return d.updateAccepted ? 'accepted' : 'ready';
+}
+
+// freeText is a pool's free count, and why it can be lower than expected.
+export function freeText(p) {
+  return `${p.free} of ${p.members}${p.reserved ? `, ${p.reserved} updating` : ''}`;
+}
+
 function minutesUntil(at, now) {
   const mins = Math.round((Date.parse(at) - now) / 60000);
   return mins < 1 ? 'now' : `in ${mins} min`;

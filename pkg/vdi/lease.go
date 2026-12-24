@@ -15,6 +15,15 @@ import (
 
 const labelVDIMember = "corral.dev/vdi-member"
 
+// The contract with a program that updates desktops (docs/vdi.md). It takes a
+// free member with a Lease that has labelReserved, and talks to the holder of a
+// used one through the annotations on the holder's Lease.
+const (
+	labelReserved   = "corral.dev/vdi-reserved"
+	annoUpdateReady = "corral.dev/vdi-update-ready"
+	annoUpdateNow   = "corral.dev/vdi-update-now"
+)
+
 type lease struct {
 	Metadata struct {
 		Name            string            `json:"name"`

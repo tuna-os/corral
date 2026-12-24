@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"sort"
+	"strings"
 	"time"
 
 	"github.com/tuna-os/corral/pkg/kubevirt"
@@ -33,6 +34,21 @@ func listClaimLeases(namespace string) ([]lease, error) {
 	return res.Items, nil
 }
 
+// reservedMembers lists the VM members whose Lease another program holds. Its
+// label is not labelVDIMember, so nothing here takes the Lease for a session.
+func reservedMembers(namespace string) (map[string]bool, error) {
+	out, err := run("kubectl", "get", "lease", "-n", namespace, "-l", labelReserved, "-o",
+		"jsonpath={range .items[*]}{.metadata.labels."+strings.ReplaceAll(labelReserved, ".", `\.`)+`}{"\n"}{end}`)
+	if err != nil {
+		return nil, err
+	}
+	names := map[string]bool{}
+	for _, name := range strings.Fields(string(out)) {
+		names[name] = true
+	}
+	return names, nil
+}
+
 // claimOf converts a member Lease to a MemberClaim. A Lease with a CT pool label
 // belongs to a CT pool member; any other belongs to a VM pool member.
 func claimOf(namespace string, l lease) MemberClaim {
@@ -51,6 +67,7 @@ func claimOf(namespace string, l lease) MemberClaim {
 	c.Session.ConnectedAt, _ = time.Parse(time.RFC3339Nano, l.Metadata.Annotations[annoConnectedAt])
 	c.Session.DisconnectedAt, _ = time.Parse(time.RFC3339Nano, l.Metadata.Annotations[annoDisconnectedAt])
 	c.Golden = l.Metadata.Annotations[annoGolden]
+	c.Update = UpdateMarks{Ready: l.Metadata.Annotations[annoUpdateReady], Now: l.Metadata.Annotations[annoUpdateNow]}
 	return c
 }
 
@@ -73,8 +90,10 @@ func claimLease(c MemberClaim) lease {
 	if !c.Session.DisconnectedAt.IsZero() {
 		marks[annoDisconnectedAt] = c.Session.DisconnectedAt.UTC().Format(time.RFC3339Nano)
 	}
-	if c.Golden != "" {
-		marks[annoGolden] = c.Golden
+	for key, value := range map[string]string{annoGolden: c.Golden, annoUpdateReady: c.Update.Ready, annoUpdateNow: c.Update.Now} {
+		if value != "" {
+			marks[key] = value
+		}
 	}
 	if len(marks) > 0 {
 		l.Metadata.Annotations = marks
@@ -98,6 +117,10 @@ func (kubeBrokerCluster) Pools(namespace string) ([]PoolStatus, error) {
 			live[l.Metadata.Labels[labelVDIMember]] = true
 		}
 	}
+	reserved, err := reservedMembers(namespace)
+	if err != nil {
+		return nil, fmt.Errorf("list reserved members: %w", err)
+	}
 	byPool := map[string]*PoolStatus{}
 	for _, v := range vms {
 		name := v.Metadata.Labels[labelPool]
@@ -114,6 +137,8 @@ func (kubeBrokerCluster) Pools(namespace string) ([]PoolStatus, error) {
 		switch {
 		case live[v.Metadata.Name]:
 			p.Claimed++
+		case reserved[v.Metadata.Name]:
+			p.Reserved++
 		case assignedIdentity(v) == "":
 			p.Free++
 		}

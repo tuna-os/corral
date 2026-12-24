@@ -174,6 +174,7 @@ the member.
 | `GET /api/vdi/desktops` | any user | The caller's desktops. `?all=1` lists every user's desktops (admin only). |
 | `GET /api/vdi/desktops/{kind}/{ns}/{member}` | holder or admin | One desktop. |
 | `POST /api/vdi/desktops/{kind}/{ns}/{member}/start` | holder or admin | Starts the desktop; a running desktop is left alone. |
+| `POST /api/vdi/desktops/{kind}/{ns}/{member}/update` | holder or admin | Says yes to the [update that waits](#updates-that-wait-for-people). 409 when there is none. |
 | `POST /api/vdi/desktops/{kind}/{ns}/{member}/release` | holder or admin | 202 with a task ID (`GET /api/tasks/{id}`). A VM member stops and keeps its disks; a CT member is destroyed and recreated from its image. |
 
 A claim whose member fails to start still succeeds. The response carries
@@ -290,6 +291,28 @@ curl -X POST https://corral.example.ts.net/api/vdi/pools/vm/corral-vms/devpool/c
 curl -X POST https://corral.example.ts.net/api/vdi/desktops/vm/corral-vms/devpool-1/release
 #   {"desktop":"vm/corral-vms/devpool-1","task":"vdi-release-corral-vms-devpool-1-…"}
 ```
+
+### Updates that wait for people
+
+Corral does not update what is in a desktop. Another program can, and this
+contract keeps it from restarting a desktop under a person. The
+[bootc-vdi](https://github.com/tuna-os/bootc-vdi) plugin uses it for bootc
+images and Flight Control. All of it is on the Lease `corral-vdi-<member>`:
+
+- **A free desktop.** The program creates the Lease with its own holder name
+  and the label `corral.dev/vdi-reserved=<member>`, without
+  `corral.dev/vdi-member`. While the Lease exists, nobody can claim the desktop,
+  and Corral shows it as updating and not as free. The program deletes the Lease
+  when the desktop is ready and stopped.
+- **A desktop in use.** The program sets the annotation
+  `corral.dev/vdi-update-ready` on the holder's Lease to the version that waits.
+  Corral then shows **Update** beside the desktop. When the holder agrees,
+  Corral sets `corral.dev/vdi-update-now` to the same value, and the program may
+  restart the desktop. A yes to an older version does not count.
+
+Both annotations end with the claim, so a yes never passes to the next person.
+A program must change a holder's Lease with a `resourceVersion`, because Corral
+writes to it too.
 
 ## Native USB Redirection
 
