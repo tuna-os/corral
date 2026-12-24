@@ -60,6 +60,9 @@ export const vmKey = (vm) => `${vm.peer || ''}/${vm.context || ''}/${vm.namespac
 // would send the request to another guest.
 const guestPath = (g) => `${encodeURIComponent(g.namespace)}/${encodeURIComponent(g.name)}`;
 export const vmURL = (vm, suffix = '') => `/api/vms/${guestPath(vm)}${suffix}${vm.context ? `?context=${encodeURIComponent(vm.context)}` : ''}`;
+// Where a file for the guest goes. It is beside the consoles, because who may
+// open those may send.
+export const filesURL = (vm, file) => `/api/files/${guestPath(vm)}?name=${encodeURIComponent(file)}${vm.context ? `&context=${encodeURIComponent(vm.context)}` : ''}`;
 export const findVM = (key) => state.vms.find((v) => vmKey(v) === key);
 export const ctKey = (c) => `${c.namespace}/${c.name}`;
 export const ctURL = (c, suffix = '') => `/api/cts/${guestPath(c)}${suffix}`;
