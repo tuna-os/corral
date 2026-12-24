@@ -23,7 +23,6 @@ use ironrdp::connector::{
 };
 use ironrdp::displaycontrol::{client::DisplayControlClient, pdu::MonitorLayoutEntry};
 use ironrdp::dvc::DrdynvcClient;
-use ironrdp_egfx::client::{GraphicsPipelineClient, GraphicsPipelineHandler};
 use ironrdp::graphics::image_processing::PixelFormat;
 use ironrdp::input::{Database, MouseButton, MousePosition, Operation, Scancode, WheelRotations};
 use ironrdp::pdu::input::fast_path::FastPathInputEvent;
@@ -34,6 +33,7 @@ use ironrdp::pdu::{Action, gcc, mcs, nego::NegoRequestData};
 use ironrdp::session::image::DecodedImage;
 use ironrdp::session::{ActiveStage, ActiveStageBuilder, ActiveStageOutput};
 use ironrdp_blocking::Framed;
+use ironrdp_egfx::client::{GraphicsPipelineClient, GraphicsPipelineHandler};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{CryptoProvider, verify_tls12_signature, verify_tls13_signature};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
@@ -461,14 +461,14 @@ impl GraphicsPipelineHandler for Quiet {}
 /// person allowed.
 fn connector(target: &Target, clip: Clip) -> Result<ClientConnector, End> {
     let address = std::net::SocketAddr::from(([127, 0, 0, 1], 0));
-    let mut dynamic = DrdynvcClient::new().with_dynamic_channel(DisplayControlClient::new(|_| Ok(Vec::new())));
+    let mut dynamic =
+        DrdynvcClient::new().with_dynamic_channel(DisplayControlClient::new(|_| Ok(Vec::new())));
     if target.integrated {
         // The library puts the picture together. It says that it has no H.264.
         dynamic = dynamic.with_dynamic_channel(GraphicsPipelineClient::new(Box::new(Quiet), None));
     }
-    let mut client =
-        ClientConnector::new(settings(&target.login, target.size, target.integrated), address)
-            .with_static_channel(dynamic);
+    let mut client = ClientConnector::new(settings(&target.login, target.size, target.integrated), address)
+        .with_static_channel(dynamic);
     // Only the clipboard has a limit of its own.
     client.static_channels.set_max_message_size(MAX_MESSAGE);
     client.attach_static_channel(CliprdrClient::new(Box::new(clip)));

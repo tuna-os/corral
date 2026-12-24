@@ -1152,7 +1152,10 @@ impl State {
             // Nothing connects before a person gives a name and a password.
             console.status = Status::SignIn(None);
         } else if kind.integrated(&console.vm) {
-            console.login = Some(rdp::Login { sound: true, ..Default::default() });
+            console.login = Some(rdp::Login {
+                sound: true,
+                ..Default::default()
+            });
             self.consoles.push(console);
             return self.start_remote(id);
         } else if let (Some(handle), Some(client)) = (self.handle.clone(), &self.client) {
