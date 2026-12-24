@@ -2,7 +2,7 @@
 //! looking at a change: `cargo run -- --snap out.png --scene hardware`.
 
 use crate::console::Status;
-use crate::hardware::{Forward, Hardware, Share, Usb};
+use crate::hardware::{Forward, Hardware, Logs, Share, Usb};
 use crate::model::{Capabilities, Snapshot, Vm};
 use crate::state::{Ask, Corral, HERE, Server, Tab, Use};
 use adw::Shell;
@@ -95,6 +95,10 @@ pub fn open(a: &mut Corral, tab: Tab) {
         created: "2026-12-20T18:04:11Z".into(),
         ..Snapshot::default()
     }]);
+    a.details.logs = Some(Logs {
+        qemu: "2026-12-24T09:12:03+0000 desk qemu: warning: host doesn't support requested feature: CPUID.07H:EDX.md-clear".into(),
+        serial: "[    0.000000] Linux version 6.18.4-200.fc43.x86_64\n[    1.204417] virtio_gpu virtio0: [drm] features: +virgl +edid\n[  OK  ] Started gdm.service - GNOME Display Manager.\n\nfedora login:".into(),
+    });
     a.details.history = (0..48)
         .map(|i| {
             let wave = (f64::from(i) / 6.0).sin() + 1.2;
@@ -134,6 +138,7 @@ pub const ALL: &[(&str, Scene)] = &[
     ("usage", |s| open(&mut s.app, Tab::Usage)),
     ("hardware", |s| open(&mut s.app, Tab::Hardware)),
     ("snapshots", |s| open(&mut s.app, Tab::Snapshots)),
+    ("logs", |s| open(&mut s.app, Tab::Logs)),
     ("create", |s| {
         fill(&mut s.app);
         s.app.ask_create(HERE);

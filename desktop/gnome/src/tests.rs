@@ -274,6 +274,13 @@ fn the_engine_does_not_get_its_own_answers_back() {
     assert!(sent.get("pending").is_none() && sent.get("running").is_none());
 }
 
+#[test]
+fn a_log_shows_its_newest_lines() {
+    assert_eq!(crate::ui::last_lines("a\nb\nc", 2), "b\nc");
+    assert_eq!(crate::ui::last_lines("a\nb", 2), "a\nb");
+    assert_eq!(crate::ui::last_lines("", 2), "");
+}
+
 /// The app's own server and a real machine. `CORRAL_BIN` names the server; CI
 /// builds it first.
 #[test]
@@ -314,6 +321,7 @@ fn the_engine_runs_a_machine() {
         post(crate::state::local(&name, "/power/pause"))?;
         let h: Hardware = client.get(&path)?;
         let stats: Stats = client.get(&crate::state::local(&name, "/stats"))?;
+        let _: crate::hardware::Logs = client.get(&crate::state::local(&name, "/logs"))?;
         let console = crate::wire::open(&client.ws_url(&api::console_path("vnc", &made)), client.token());
         Ok::<_, api::ApiError>((h, stats, console.map(|_| ())))
     })();

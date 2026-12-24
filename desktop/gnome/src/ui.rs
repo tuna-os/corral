@@ -296,6 +296,9 @@ impl Corral {
                 "document-open-recent-symbolic",
             ));
         }
+        if self.is_here() {
+            all.push((Tab::Logs, "logs", "Logs", "text-x-generic-symbolic"));
+        }
         all
     }
 
@@ -311,6 +314,7 @@ impl Corral {
             Tab::Usage => Page::content(&vm.name, self.usage(vm, cx)),
             Tab::Hardware => self.hardware(vm),
             Tab::Snapshots => self.snapshots(vm),
+            Tab::Logs => self.logs(vm),
         };
         let active = tabs.iter().find(|t| t.0 == tab).map_or("", |t| t.1);
         let views = tabs.iter().map(|t| adw::View::new(t.1, t.2).icon(t.3));
@@ -319,6 +323,7 @@ impl Corral {
                 "usage" => Tab::Usage,
                 "hardware" => Tab::Hardware,
                 "snapshots" => Tab::Snapshots,
+                "logs" => Tab::Logs,
                 _ => Tab::Console,
             });
         });
@@ -377,6 +382,15 @@ impl Corral {
             if self.console.is_some() {
                 menu = menu.item("Full Screen", |a: &mut Self, ev| {
                     display::full_screen(a, true, ev.tx)
+                });
+            }
+            if here {
+                let name = vm.name.clone();
+                menu = menu.item("Save Screenshot…", move |_: &mut Self, ev| {
+                    let name = name.clone();
+                    ev.open_folder("Save the Screenshot In", move |a: &mut Self, dir, _| {
+                        a.save_screen(&name, &dir);
+                    });
                 });
             }
             menu = menu.item("Restart", |a: &mut Self, _| a.power("restart"));
@@ -608,6 +622,53 @@ impl Corral {
         }))
     }
 
+    /// What to read when a machine does not start.
+    fn logs(&self, vm: &Vm) -> Page<Self> {
+        let Some(logs) = &self.details.logs else {
+            return Page::status(&vm.name, StatusPage::new("text-x-generic-symbolic", "Loading…"));
+        };
+        if logs.qemu.is_empty() && logs.serial.is_empty() {
+            return Page::status(
+                &vm.name,
+                StatusPage::new("text-x-generic-symbolic", "No Logs Yet")
+                    .description("What the hypervisor and the guest say while the machine runs comes here."),
+            );
+        }
+        let mut all = vbox(24.0).margin(0.0, 24.0);
+        for (key, name, about, words) in [
+            ("qemu", "Hypervisor", "What QEMU said", &logs.qemu),
+            (
+                "serial",
+                "Serial Port",
+                "What the guest wrote while it started",
+                &logs.serial,
+            ),
+        ] {
+            if words.is_empty() {
+                continue;
+            }
+            let copied = words.clone();
+            let title = hbox(6.0)
+                .child(
+                    vbox(3.0)
+                        .child(Label::new(name).style(LabelStyle::Heading))
+                        .child(Label::new(about).dimmed()),
+                )
+                .child(icon(
+                    &format!("copy-{key}"),
+                    "edit-copy-symbolic",
+                    &format!("Copy the Log of the {name}"),
+                    move |a, ev| {
+                        ev.tx.copy(copied.clone());
+                        a.say("The log was copied");
+                    },
+                ));
+            let lines = Label::new(last_lines(words, 200)).style(LabelStyle::Monospace);
+            all = all.child(vbox(9.0).child(title).child(lines));
+        }
+        Page::content(&vm.name, Clamp::new(all).max_width(1000.0))
+    }
+
     fn snapshots(&self, vm: &Vm) -> Page<Self> {
         let take = icon("take-snapshot", "list-add-symbolic", "Take Snapshot", |a, _| {
             a.ask = Some(Ask::Snapshot(String::new()));
@@ -655,6 +716,12 @@ impl Corral {
 /// The id of a machine in the list: its server and its key there.
 fn id_of(s: &Server, vm: &Vm) -> String {
     format!("{}\n{}", s.id, vm.key())
+}
+
+/// The end of a log. The newest lines are the ones that matter.
+pub fn last_lines(words: &str, most: usize) -> &str {
+    let from = words.rmatch_indices('\n').nth(most - 1);
+    from.map_or(words, |(i, _)| &words[i + 1..])
 }
 
 fn disc_group(h: &Hardware) -> PreferencesGroup<Corral> {

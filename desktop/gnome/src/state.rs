@@ -4,7 +4,7 @@ use crate::api::{self, Client, console_path, vm_path};
 use crate::config::{self, Address, Config, Remote};
 use crate::console::{Console, Kind, Status};
 use crate::engine::Engine;
-use crate::hardware::{Hardware, Stats, Usb, tag};
+use crate::hardware::{Hardware, Logs, Stats, Usb, tag};
 use crate::model::{Contexts, Image, Power, Sample, Snapshot, Vm};
 use crate::{rdp, wire};
 use adw::{Event, Shell};
@@ -59,6 +59,7 @@ pub enum Tab {
     Usage,
     Hardware,
     Snapshots,
+    Logs,
 }
 
 /// One point of the graphs.
@@ -80,6 +81,7 @@ pub struct Details {
     /// The USB devices of this computer.
     pub usb: Vec<Usb>,
     pub snapshots: Option<Vec<Snapshot>>,
+    pub logs: Option<Logs>,
     pub history: Vec<Use>,
     last: Option<(Instant, Stats)>,
     /// The settings are on their way. A change in between goes after them.
@@ -409,6 +411,9 @@ impl Corral {
         if self.tab == Tab::Hardware && self.is_here() {
             self.load_usb();
         }
+        if self.tab == Tab::Logs {
+            self.load_logs();
+        }
         self.turns += 1;
     }
 
@@ -428,6 +433,9 @@ impl Corral {
     pub fn show(&mut self, tab: Tab) {
         self.tab = tab;
         self.load_details();
+        if tab == Tab::Logs {
+            self.load_logs();
+        }
         self.keep_console();
     }
 
@@ -532,6 +540,54 @@ impl Corral {
                 },
             )
         };
+    }
+
+    fn load_logs(&mut self) {
+        let Some((at, vm)) = self.selected.clone().zip(self.vm()) else {
+            return;
+        };
+        if at.0 != HERE {
+            return;
+        }
+        let path = local(&vm.name, "/logs");
+        self.job(
+            HERE,
+            move |c| c.get::<Logs>(&path),
+            move |app, answer| {
+                if app.still(&at) {
+                    match answer {
+                        Ok(logs) => app.details.logs = Some(logs),
+                        Err(e) => app.say(e.message),
+                    }
+                }
+            },
+        );
+    }
+
+    /// Saves the guest's screen as a file in `dir`.
+    pub fn save_screen(&mut self, name: &str, dir: &std::path::Path) {
+        let path = local(name, "/screenshot");
+        let file = (1..)
+            .map(|n| match n {
+                1 => dir.join(format!("{name}.png")),
+                n => dir.join(format!("{name} {n}.png")),
+            })
+            .find(|f| !f.exists())
+            .unwrap_or_else(|| dir.join(name));
+        self.job(
+            HERE,
+            {
+                let file = file.clone();
+                move |c| c.download(&path, &file)
+            },
+            move |app, answer| match answer {
+                Ok(_) => app.say(format!(
+                    "Saved as {}",
+                    file.file_name().unwrap_or_default().to_string_lossy()
+                )),
+                Err(e) => app.say(e.message),
+            },
+        );
     }
 
     /// Takes a small picture of a machine's screen for the overview.

@@ -46,6 +46,7 @@ func registerLocalHardware(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/local/vms/{name}/disk", desktopOnly(handleGrowDisk))
 	mux.HandleFunc("POST /api/local/vms/{name}/power/{action}", desktopOnly(handleLocalPower))
 	mux.HandleFunc("GET /api/local/vms/{name}/screenshot", desktopOnly(handleLocalScreenshot))
+	mux.HandleFunc("GET /api/local/vms/{name}/logs", desktopOnly(handleLocalLogs))
 	mux.HandleFunc("GET /api/local/vms/{name}/stats", desktopOnly(handleLocalStats))
 	mux.HandleFunc("POST /api/local/vms/{name}/clone", desktopOnly(handleLocalClone))
 }
@@ -186,6 +187,17 @@ func handleLocalScreenshot(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "image/png")
 	w.Header().Set("Cache-Control", "no-store")
 	http.ServeFile(w, r, file)
+}
+
+// handleLocalLogs answers with the ends of the VM's two logs: what QEMU said,
+// and what the guest wrote to its serial port.
+func handleLocalLogs(w http.ResponseWriter, r *http.Request) {
+	logs, err := qemu.GetLogs(r.PathValue("name"))
+	if err != nil {
+		hardwareErr(w, err)
+		return
+	}
+	jsonResp(w, http.StatusOK, logs)
 }
 
 func handleLocalStats(w http.ResponseWriter, r *http.Request) {

@@ -256,6 +256,7 @@ With `CORRAL_DESKTOP=1` the server also ends when its standard input closes.
 | `POST /api/local/vms/{name}/clone` | Copies a VM that is off: `{"newName": "copy"}`. |
 | `GET /api/local/vms/{name}/stats` | Counters of the QEMU process: `cpuMillis`, `memoryBytes`, `readBytes`, `writeBytes`. |
 | `GET /api/local/vms/{name}/screenshot` | The display, as a PNG. |
+| `GET /api/local/vms/{name}/logs` | The ends of the logs: `qemu` and `serial`. |
 
 ---
 

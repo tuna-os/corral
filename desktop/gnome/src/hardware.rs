@@ -64,6 +64,14 @@ impl Usb {
     }
 }
 
+/// The ends of the logs of a machine.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Logs {
+    pub qemu: String,
+    pub serial: String,
+}
+
 /// Counters since the machine started.
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq)]
 #[serde(default, rename_all = "camelCase")]
