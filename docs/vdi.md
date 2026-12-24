@@ -301,6 +301,8 @@ curl -X POST https://corral.example.ts.net/api/vdi/desktops/vm/corral-vms/devpoo
   - The desktop member must be **assigned**, and it must **run** in KubeVirt.
   - An ownership authorization check (`--user`) ensures that a user can redirect local devices only to their own desktop.
   - KubeVirt VMs support USB redirection; CT and non-KubeVirt backends report actionable unsupported errors.
+  - The VM needs USB ports: `corral usb on <member>`, and then a restart.
+  - The command `virtctl usbredir` starts the program `usbredirect`, which must be on your computer. [`corral usb attach`](usb.md) needs neither that program nor an assignment.
   - Before it attaches a device, the command displays the security implications (host device exclusivity, migration blockage, guest trust boundaries).
 
 
