@@ -338,7 +338,7 @@ func Preflight(src Source, dst Target) Plan {
 	// what the destination will allocate.
 	scratch := firstNonEmpty(dst.Scratch, os.TempDir())
 	plan.Artifact = filepath.Join(scratch, scratchDirName(), artifactName(from, plan.Format))
-	if size, err := parseSize(src.VM.Disk); err == nil {
+	if size, err := types.ParseSize(src.VM.Disk); err == nil {
 		plan.EstimatedBytes = size
 		if free, err := freeSpace(scratch); err == nil && free > 0 && free < size {
 			refuse(fmt.Sprintf("%s has %s free and the disk needs up to %s",
@@ -715,30 +715,6 @@ func firstNonEmpty(values ...string) string {
 		}
 	}
 	return ""
-}
-
-// parseSize accepts the sizes the rest of Corral uses: 20G, 20Gi, 20480M.
-func parseSize(s string) (int64, error) {
-	value := strings.TrimSpace(s)
-	if value == "" {
-		return 0, fmt.Errorf("empty size")
-	}
-	var multiplier int64 = 1
-	upper := strings.ToUpper(value)
-	switch {
-	case strings.HasSuffix(upper, "TIB"), strings.HasSuffix(upper, "TI"), strings.HasSuffix(upper, "T"):
-		multiplier = 1 << 40
-	case strings.HasSuffix(upper, "GIB"), strings.HasSuffix(upper, "GI"), strings.HasSuffix(upper, "G"):
-		multiplier = 1 << 30
-	case strings.HasSuffix(upper, "MIB"), strings.HasSuffix(upper, "MI"), strings.HasSuffix(upper, "M"):
-		multiplier = 1 << 20
-	}
-	digits := strings.TrimRight(upper, "GIMBT")
-	var n int64
-	if _, err := fmt.Sscanf(digits, "%d", &n); err != nil || n <= 0 {
-		return 0, fmt.Errorf("%q is not a size like 20G", s)
-	}
-	return n * multiplier, nil
 }
 
 func human(bytes int64) string {

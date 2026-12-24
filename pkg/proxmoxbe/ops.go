@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/tuna-os/corral/pkg/types"
 )
 
 // DefaultTimeout bounds a wait a caller did not size itself.
@@ -297,6 +299,8 @@ func (c *Client) ExpandDisk(name, disk, size string) error {
 		// Corral offers, so the sign is added rather than surfaced.
 		size = "+" + size
 	}
+	// PVE knows 10G and refuses 10Gi, which the other backends use.
+	size = strings.TrimSuffix(strings.TrimSuffix(size, "B"), "i")
 	return c.put(guest.path()+"/resize", form(map[string]string{"disk": disk, "size": size}))
 }
 
@@ -306,11 +310,35 @@ func (c *Client) AddDisk(name, storage, slot, size string) error {
 	if err != nil {
 		return err
 	}
-	if slot == "" {
-		slot = "scsi1"
+	bytes, err := types.ParseSize(size)
+	if err != nil {
+		return err
 	}
-	return c.put(guest.path()+"/config",
-		form(map[string]string{slot: fmt.Sprintf("%s:%s", storage, strings.TrimSuffix(size, "G"))}))
+	if slot == "" {
+		if slot, err = c.freeSCSISlot(name); err != nil {
+			return err
+		}
+	}
+	// PVE takes the size of a new volume as a bare number of GiB.
+	gib := (bytes + 1<<30 - 1) >> 30
+	return c.put(guest.path()+"/config", form(map[string]string{slot: fmt.Sprintf("%s:%d", storage, gib)}))
+}
+
+// freeSCSISlot finds a slot for a new disk. A slot that is in use must not be
+// named: PVE detaches the disk in it to make room. scsi0 stays for the boot
+// disk.
+func (c *Client) freeSCSISlot(name string) (string, error) {
+	cfg, err := c.GuestConfig(name)
+	if err != nil {
+		return "", err
+	}
+	for i := 1; i <= 30; i++ {
+		slot := fmt.Sprintf("scsi%d", i)
+		if _, used := cfg.Raw[slot]; !used {
+			return slot, nil
+		}
+	}
+	return "", fmt.Errorf("proxmox: every SCSI slot of %s is in use", name)
 }
 
 // RemoveDisk detaches and deletes a disk.

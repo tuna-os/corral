@@ -691,13 +691,13 @@ func TestParseSize(t *testing.T) {
 		{"20G", 20 << 30}, {"20Gi", 20 << 30}, {"20GiB", 20 << 30},
 		{"512M", 512 << 20}, {"2Ti", 2 << 40}, {"1024", 1024},
 	} {
-		got, err := parseSize(tc.in)
+		got, err := types.ParseSize(tc.in)
 		if err != nil || got != tc.want {
 			t.Errorf("parseSize(%q) = %d, %v; want %d", tc.in, got, err, tc.want)
 		}
 	}
 	for _, bad := range []string{"", "lots", "-5G", "0G"} {
-		if _, err := parseSize(bad); err == nil {
+		if _, err := types.ParseSize(bad); err == nil {
 			t.Errorf("parseSize(%q) should have failed", bad)
 		}
 	}

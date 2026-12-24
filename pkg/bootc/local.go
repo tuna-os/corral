@@ -538,7 +538,7 @@ func lastLine(s string) string {
 // allocate creates a sparse file of the requested size. Sparse so a 20G disk
 // costs only what is written — bootc populates a few gigabytes at most.
 func allocate(path, size string) error {
-	bytes, err := parseSize(size)
+	bytes, err := types.ParseSize(size)
 	if err != nil {
 		return err
 	}
@@ -552,30 +552,6 @@ func allocate(path, size string) error {
 		return fmt.Errorf("allocating %s: %w", path, err)
 	}
 	return nil
-}
-
-// parseSize accepts the sizes the rest of Corral uses: 20G, 20Gi, 20480M.
-func parseSize(s string) (int64, error) {
-	value := strings.TrimSpace(s)
-	if value == "" {
-		return 0, fmt.Errorf("empty size")
-	}
-	var multiplier int64 = 1
-	upper := strings.ToUpper(value)
-	switch {
-	case strings.HasSuffix(upper, "GIB"), strings.HasSuffix(upper, "GI"), strings.HasSuffix(upper, "G"):
-		multiplier = 1 << 30
-	case strings.HasSuffix(upper, "MIB"), strings.HasSuffix(upper, "MI"), strings.HasSuffix(upper, "M"):
-		multiplier = 1 << 20
-	case strings.HasSuffix(upper, "TIB"), strings.HasSuffix(upper, "TI"), strings.HasSuffix(upper, "T"):
-		multiplier = 1 << 40
-	}
-	digits := strings.TrimRight(upper, "GIMBT")
-	var n int64
-	if _, err := fmt.Sscanf(digits, "%d", &n); err != nil || n <= 0 {
-		return 0, fmt.Errorf("%q is not a size like 20G", s)
-	}
-	return n * multiplier, nil
 }
 
 // ── local QEMU target ─────────────────────────────────────────────

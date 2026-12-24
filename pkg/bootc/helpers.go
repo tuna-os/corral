@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/tuna-os/corral/pkg/qemu"
+	"github.com/tuna-os/corral/pkg/types"
 )
 
 // Seams for the local-QEMU target, so a test can exercise Import without a
@@ -75,7 +76,7 @@ func memoryMiB(mem string) string {
 		}
 		return fallback
 	}
-	bytes, err := parseSize(value)
+	bytes, err := types.ParseSize(value)
 	if err != nil || bytes < 1<<20 {
 		return fallback
 	}
