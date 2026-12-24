@@ -108,6 +108,9 @@ struct State {
     viewer: Option<(u64, mpsc::Sender<Wanted>)>,
     /// The guest was told that the viewer copied something.
     grabbed: bool,
+    /// What the viewer copied, until somebody copies something else. An agent
+    /// that starts later hears of it then.
+    copied: Vec<Kind>,
     /// What the viewer waits for. The guest answers in this order.
     asked: VecDeque<(Kind, Answer)>,
     senders: HashMap<u64, mpsc::Sender<Message>>,
@@ -299,7 +302,7 @@ impl Agent {
             CAPABILITIES => {
                 let mut words = numbers(body);
                 let ask = words.next();
-                self.0.caps.send_replace(Some(words.collect()));
+                let new = self.0.caps.send_replace(Some(words.collect())).is_none();
                 if ask == Some(1) {
                     // A new agent. It does not know of anything before.
                     self.state().asked.clear();
@@ -307,9 +310,15 @@ impl Agent {
                     let m = self.announcement(false);
                     self.send(m.kind, m.body);
                 }
+                if new || ask == Some(1) {
+                    self.tell_copied();
+                }
             }
             GRAB => {
-                self.state().grabbed = false;
+                let mut s = self.state();
+                s.grabbed = false;
+                s.copied.clear();
+                drop(s);
                 self.0
                     .offered
                     .send_replace(numbers(body).filter_map(Kind::from).collect());
@@ -378,12 +387,29 @@ impl Agent {
         });
     }
 
+    /// Tells the guest what the viewer copied last, once its agent can hear it.
+    fn tell_copied(&self) {
+        if !self.has(CAP_BY_DEMAND) {
+            return;
+        }
+        let mut s = self.state();
+        if s.copied.is_empty() {
+            return;
+        }
+        s.grabbed = true;
+        let kinds = le32(s.copied.iter().map(|k| *k as u32));
+        drop(s);
+        self.0.offered.send_replace(Vec::new());
+        self.send(GRAB, [self.selection(), kinds].concat());
+    }
+
     /// Makes the caller the one that has the screen. It gets what the guest
     /// wants, until it is dropped or somebody else comes.
     pub fn view(&self) -> (Viewer, mpsc::Receiver<Wanted>) {
         let (tx, rx) = mpsc::channel(8);
         let mut s = self.state();
         s.last += 1;
+        s.copied.clear();
         s.viewer = Some((s.last, tx));
         let viewer = Viewer {
             agent: self.clone(),
@@ -535,21 +561,21 @@ impl Viewer {
 
     /// Tells the guest what the viewer copied. An empty list takes it back.
     pub fn offer(&self, kinds: &[Kind]) {
-        if !self.agent.has(CAP_BY_DEMAND) {
-            return;
+        let mut s = self.agent.state();
+        if s.viewer.as_ref().is_none_or(|v| v.0 != self.id) {
+            return; // Somebody else has the screen now.
         }
-        let mut body = self.agent.selection();
-        let had = std::mem::replace(&mut self.agent.state().grabbed, !kinds.is_empty());
-        if kinds.is_empty() {
-            // What the guest itself copied stays.
-            if had {
-                self.agent.send(RELEASE, body);
-            }
-            return;
+        s.copied = kinds.to_vec();
+        if !kinds.is_empty() {
+            drop(s);
+            return self.agent.tell_copied();
         }
-        body.extend(le32(kinds.iter().map(|k| *k as u32)));
-        self.agent.0.offered.send_replace(Vec::new());
-        self.agent.send(GRAB, body);
+        // What the guest itself copied stays.
+        let had = std::mem::take(&mut s.grabbed);
+        drop(s);
+        if had {
+            self.agent.send(RELEASE, self.agent.selection());
+        }
     }
 }
 
@@ -558,6 +584,7 @@ impl Drop for Viewer {
         let mut s = self.agent.state();
         if s.viewer.as_ref().is_some_and(|v| v.0 == self.id) {
             s.viewer = None;
+            s.copied.clear();
             if std::mem::take(&mut s.grabbed) {
                 drop(s);
                 self.agent.send(RELEASE, self.agent.selection());
@@ -721,6 +748,31 @@ mod tests {
         assert_eq!(s.guest.next().await.kind, RELEASE);
         s.guest.say(REQUEST, le32([0, 1])).await;
         assert_eq!(s.guest.next().await.body, le32([0, 0]));
+    }
+
+    #[tokio::test]
+    async fn an_agent_that_starts_later_hears_what_was_copied() {
+        let mut s = setup("late", true, 0).await;
+        let (viewer, _wanted) = s.agent.view();
+        viewer.offer(&[Kind::Text]);
+        // The one that starts now can do more, and asks what we can do.
+        s.guest.say(CAPABILITIES, le32([1, MODERN])).await;
+        assert_eq!(s.guest.next().await.kind, CAPABILITIES);
+        let m = s.guest.next().await;
+        assert_eq!((m.kind, m.body), (GRAB, le32([0, 1])));
+
+        // The guest copies something, so the next agent hears nothing old.
+        s.guest.say(GRAB, le32([0, 1])).await;
+        s.guest.say(CAPABILITIES, le32([1, MODERN])).await;
+        assert_eq!(s.guest.next().await.kind, CAPABILITIES);
+
+        // Nor what somebody copied who no longer has the screen.
+        let (_second, _wanted) = s.agent.view();
+        viewer.offer(&[Kind::Text]);
+        s.guest.say(CAPABILITIES, le32([1, MODERN])).await;
+        assert_eq!(s.guest.next().await.kind, CAPABILITIES);
+        s.guest.say(CAPABILITIES, le32([1, MODERN])).await;
+        assert_eq!(s.guest.next().await.kind, CAPABILITIES);
     }
 
     #[tokio::test]
