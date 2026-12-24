@@ -76,10 +76,24 @@ func (ss *ServerState) SetRunner(runner shell.Runner) {
 // TODO: Once all handlers accept ServerState via context, this global can be removed.
 var defaultRunner shell.Runner = shell.DefaultKubectl
 
-// requestRunner is defaultRunner bound to r, so the commands a handler runs
-// log the request ID.
+// requestRunner is defaultRunner bound to r: the commands a handler runs log
+// the request ID, and kubectl acts on the cluster the request names, as the
+// clients of kubeClient and requestKube do.
 func requestRunner(r *http.Request) shell.Runner {
-	return shell.Bind(r.Context(), defaultRunner)
+	return kubeRunner(r.Context(), requestKubeContext(r))
+}
+
+// kubeRunner is defaultRunner bound to ctx (which may be nil) and to one
+// kubeconfig context. Demo mode has a single cluster and no contexts.
+func kubeRunner(ctx context.Context, kubeContext string) shell.Runner {
+	runner := defaultRunner
+	if ctx != nil {
+		runner = shell.Bind(ctx, runner)
+	}
+	if demoMode {
+		return runner
+	}
+	return shell.WithKubeContext(runner, kubeContext)
 }
 
 //go:embed static

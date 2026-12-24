@@ -62,8 +62,8 @@ type vmGPU struct {
 	DeviceName string `json:"deviceName"`
 }
 
-func vmGPUList(ns, name string) ([]vmGPU, error) {
-	out, err := defaultRunner.Run("kubectl", "get", "vm", name, "-n", ns, "-o",
+func vmGPUList(r *http.Request, ns, name string) ([]vmGPU, error) {
+	out, err := requestRunner(r).Run("kubectl", "get", "vm", name, "-n", ns, "-o",
 		"jsonpath={.spec.template.spec.domain.devices.gpus}")
 	if err != nil {
 		return nil, fmt.Errorf("reading VM %s: %s", name, strings.TrimSpace(string(out)))
@@ -77,12 +77,12 @@ func vmGPUList(ns, name string) ([]vmGPU, error) {
 	return gpus, nil
 }
 
-func patchVMGPUList(ns, name string, gpus []vmGPU) error {
+func patchVMGPUList(r *http.Request, ns, name string, gpus []vmGPU) error {
 	patch := map[string]any{"spec": map[string]any{"template": map[string]any{"spec": map[string]any{
 		"domain": map[string]any{"devices": map[string]any{"gpus": gpus}},
 	}}}}
 	body, _ := json.Marshal(patch)
-	out, err := defaultRunner.Run("kubectl", "patch", "vm", name, "-n", ns,
+	out, err := requestRunner(r).Run("kubectl", "patch", "vm", name, "-n", ns,
 		"--type", "merge", "-p", string(body))
 	if err != nil {
 		return fmt.Errorf("patching VM: %s", strings.TrimSpace(string(out)))
@@ -93,7 +93,7 @@ func patchVMGPUList(ns, name string, gpus []vmGPU) error {
 // GET /api/vms/{ns}/{name}/gpus — devices attached to the VM.
 func handleGetVMGPUs(w http.ResponseWriter, r *http.Request) {
 	ns, name := r.PathValue("ns"), r.PathValue("name")
-	gpus, err := vmGPUList(ns, name)
+	gpus, err := vmGPUList(r, ns, name)
 	if err != nil {
 		errResp(w, http.StatusBadGateway, err)
 		return
@@ -115,7 +115,7 @@ func handleAttachGPU(w http.ResponseWriter, r *http.Request) {
 		errResp(w, http.StatusBadRequest, fmt.Errorf("device (resourceName) is required"))
 		return
 	}
-	gpus, err := vmGPUList(ns, name)
+	gpus, err := vmGPUList(r, ns, name)
 	if err != nil {
 		errResp(w, http.StatusBadGateway, err)
 		return
@@ -131,7 +131,7 @@ func handleAttachGPU(w http.ResponseWriter, r *http.Request) {
 	}
 	done := taskBegin(requestUser(r), "attach GPU", ns+"/"+name)
 	gpus = append(gpus, vmGPU{Name: b.Name, DeviceName: b.Device})
-	if err := patchVMGPUList(ns, name, gpus); err != nil {
+	if err := patchVMGPUList(r, ns, name, gpus); err != nil {
 		done(err)
 		errResp(w, http.StatusInternalServerError, err)
 		return
@@ -143,7 +143,7 @@ func handleAttachGPU(w http.ResponseWriter, r *http.Request) {
 // DELETE /api/vms/{ns}/{name}/gpus/{gpu} — detach by gpu name.
 func handleDetachGPU(w http.ResponseWriter, r *http.Request) {
 	ns, name, gpu := r.PathValue("ns"), r.PathValue("name"), r.PathValue("gpu")
-	gpus, err := vmGPUList(ns, name)
+	gpus, err := vmGPUList(r, ns, name)
 	if err != nil {
 		errResp(w, http.StatusBadGateway, err)
 		return
@@ -159,7 +159,7 @@ func handleDetachGPU(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	done := taskBegin(requestUser(r), "detach GPU", ns+"/"+name)
-	if err := patchVMGPUList(ns, name, kept); err != nil {
+	if err := patchVMGPUList(r, ns, name, kept); err != nil {
 		done(err)
 		errResp(w, http.StatusInternalServerError, err)
 		return
