@@ -41,6 +41,16 @@ const changed = (page, a, b) => page.evaluate(async (pictures) => {
   return x.length === y.length ? x.reduce((n, v, i) => n + (v !== y[i]), 0) : -1;
 }, [a.toString('base64'), b.toString('base64')]);
 
+test('a start that fails can be tried again on the console', async ({ page }) => {
+  await page.route('**/api/vms/*/screen/start*', (route) => route.fulfill({ status: 500, json: { error: 'no such luck' } }));
+  await page.goto(web.url);
+  await page.locator('#tree [data-guest="screen"]').first().click();
+  await page.click('[data-tab="console"]');
+  await page.locator('#console-start').click();
+  await expect(page.locator('.toast')).toContainText('no such luck');
+  await expect(page.locator('#console-start')).toBeEnabled();
+});
+
 test('the dashboard shows the guest, and what is typed appears', async ({ page }) => {
   const screen = await openConsole(page, 'screen');
   // Nobody hears the keys while the guest starts. Letters must come, and go

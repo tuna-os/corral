@@ -158,7 +158,14 @@ function stoppedNotice(body, { status = '', what = 'VM', start }) {
     <p>${coming ? `This ${what} is starting. Its console opens here when it runs.` : `This ${what} is stopped.`}</p>
     ${coming || !start ? '' : `<button class="btn primary mutate" id="console-start">${icon('play')} Start</button>`}</div>`;
   const b = body.querySelector('#console-start');
-  if (b) b.onclick = async () => { b.disabled = true; await start(); };
+  if (b) {
+    b.onclick = async () => {
+      b.disabled = true;
+      // After a start that worked, the notice is drawn again. After one that did
+      // not, it stays, and the operator can try again.
+      try { await start(); } finally { b.disabled = false; }
+    };
+  }
 }
 
 const CONSOLE_TABS_KEY = 'corral.consoleTabs.v1';
