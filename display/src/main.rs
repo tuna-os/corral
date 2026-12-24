@@ -13,6 +13,7 @@ mod display;
 mod domain;
 mod graphics;
 mod input;
+mod peer;
 mod screen;
 mod serve;
 mod sound;
@@ -24,6 +25,7 @@ use std::path::PathBuf;
 const HELP: &str = "corral-display: the screen of a QEMU virtual machine over RDP
 
   corral-display serve --bus ADDRESS --socket FILE   serve the VM on that D-Bus
+                       [--keys DIR]                  where QEMU keeps its D-Bus cookies
   corral-display connect --socket FILE               join the socket to stdin and stdout
   corral-display on-define-domain --domain XML       print the VM with a D-Bus display
 ";
@@ -53,13 +55,14 @@ fn main() -> Result<()> {
         "on-define-domain" => {
             print!(
                 "{}",
-                domain::with_dbus_display(&need("--domain")?, domain::BUS)?
+                domain::with_dbus_display(&need("--domain")?, domain::BUS, domain::KEYS)?
             );
             Ok(())
         }
         "serve" => runtime()?.block_on(serve::run(
             &need("--bus")?,
             PathBuf::from(need("--socket")?),
+            option(&args, "--keys").map(PathBuf::from),
         )),
         "connect" => runtime()?.block_on(serve::connect(PathBuf::from(need("--socket")?))),
         "" | "help" | "--help" | "-h" => {

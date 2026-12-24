@@ -430,11 +430,15 @@ dependencies = [
  "qemu-display",
  "quick-xml",
  "rcgen",
+ "rustix",
+ "serde_bytes",
+ "sha1 0.11.0",
  "tokio",
  "tokio-rustls",
  "tracing",
  "tracing-subscriber",
  "yuv",
+ "zbus",
 ]
 
 [[package]]

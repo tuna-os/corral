@@ -20,6 +20,10 @@ Nothing listens on the network. RDP is on a Unix socket in the pod, and Corral
 reaches it with `kubectl exec`. So the right to use `pods/exec` in the
 namespace is the right to see and control the screen.
 
+QEMU cannot see processes of another container, so D-Bus's usual proof of who
+asks does not work between the two. A cookie in a folder that only they share
+takes its place.
+
 ## Try it
 
 You need a test cluster with KubeVirt 1.8, and a registry it can pull from.

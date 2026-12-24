@@ -1,5 +1,6 @@
 use std::{
     num::NonZeroUsize,
+    os::unix::net::UnixStream,
     sync::{Arc, Mutex},
     thread,
 };
@@ -19,6 +20,7 @@ use ironrdp::{
 use tracing::{debug, warn};
 
 use crate::graphics::{Graphics, Pipeline};
+use crate::peer::{self, Keys};
 use crate::{cast, utils::PixmanFormat};
 
 mod queue;
@@ -27,25 +29,25 @@ use queue::DisplayQueue;
 pub struct DisplayHandler {
     console: Console,
     graphics: Graphics,
+    keys: Keys,
 }
 
 struct DisplayUpdates {
     receiver: queue::Receiver,
-    console: Console,
     pipeline: Option<Pipeline>,
-}
-
-impl Drop for DisplayUpdates {
-    fn drop(&mut self) {
-        self.console.unregister_listener();
-    }
+    /// QEMU sends the picture until this ends.
+    _qemu: zbus::Connection,
 }
 
 impl DisplayHandler {
-    pub async fn connect(display: &Display<'_>, graphics: Graphics) -> Result<Self> {
+    pub async fn connect(display: &Display<'_>, graphics: Graphics, keys: Keys) -> Result<Self> {
         let console = display.console(0).await?;
 
-        Ok(Self { console, graphics })
+        Ok(Self {
+            console,
+            graphics,
+            keys,
+        })
     }
 
     async fn listen(&self, ctx: &DisplayContext) -> Result<DisplayUpdates> {
@@ -56,24 +58,27 @@ impl DisplayHandler {
         );
         let desktop_size = DesktopSize { width, height };
         let listener = Listener::new(sender, desktop_size);
-        self.console.unregister_listener();
+        let (ours, theirs) = UnixStream::pair()?;
         self.console
-            .listener(listener.clone())
+            .proxy
+            .register_listener((&theirs).into())
+            .await?;
+        drop(theirs);
+        let qemu = peer::connect(ours, self.keys.clone())
             .await?
-            .serve_map(listener.clone())
-            .await?
-            .register()
+            .serve_at(peer::SCREEN, peer::Screen(listener.clone()))
+            .serve_at(peer::SCREEN, peer::ScreenMap(listener))
+            .build()
             .await?;
 
-        let console = self.console.clone();
         let pipeline = ctx
             .gfx_handle
             .clone()
             .map(|handle| Pipeline::start(handle, self.graphics.clone(), width, height));
         Ok(DisplayUpdates {
             receiver,
-            console,
             pipeline,
+            _qemu: qemu,
         })
     }
 }

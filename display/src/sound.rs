@@ -1,4 +1,5 @@
 use std::{
+    os::unix::net::UnixStream,
     sync::{Arc, Mutex},
     time::Instant,
 };
@@ -17,7 +18,8 @@ use ironrdp::{
 };
 use tokio::sync::mpsc;
 
-use qemu_display::{Audio, AudioOutHandler, Display, PCMInfo, Volume};
+use crate::peer::{self, Keys};
+use qemu_display::{AudioOutHandler, Display, PCMInfo, Volume};
 use tracing::{debug, trace, warn};
 
 #[derive(Debug, PartialEq)]
@@ -35,7 +37,7 @@ pub struct Inner {
     client_fmt: Option<pdu::AudioFormat>,
     volume: Option<Volume>,
     opus_enc: opus::Encoder,
-    _audio: Option<Audio>,
+    _qemu: Option<zbus::Connection>,
 }
 
 #[derive(Debug)]
@@ -262,8 +264,8 @@ impl SoundServerFactory for SoundHandler {
 }
 
 impl SoundHandler {
-    pub async fn connect(display: &Display<'_>) -> Result<Self> {
-        let mut audio = display
+    pub async fn connect(display: &Display<'_>, keys: &Keys) -> Result<Self> {
+        let audio = display
             .audio()
             .await?
             .ok_or_else(|| anyhow::anyhow!("audio interface not available"))?;
@@ -276,15 +278,22 @@ impl SoundHandler {
             client_fmt: None,
             volume: None,
             opus_enc: opus::Encoder::new(48000, opus::Channels::Stereo, opus::Application::Audio)?,
-            _audio: None,
+            _qemu: None,
         }));
 
         // TODO: register only after connection?
         let handler = DBusHandler {
             inner: inner.clone(),
         };
-        audio.register_out_listener(handler).await?;
-        inner.lock().unwrap()._audio = Some(audio);
+        let (ours, theirs) = UnixStream::pair()?;
+        audio.proxy.register_out_listener((&theirs).into()).await?;
+        drop(theirs);
+        let qemu = peer::connect(ours, keys.clone())
+            .await?
+            .serve_at(peer::SOUND, peer::Sound(handler))
+            .build()
+            .await?;
+        inner.lock().unwrap()._qemu = Some(qemu);
 
         Ok(Self { inner })
     }

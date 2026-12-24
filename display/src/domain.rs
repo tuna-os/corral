@@ -9,23 +9,30 @@ use quick_xml::{Reader, Writer};
 /// bus is one folder deeper.
 pub const BUS: &str = "unix:path=/var/run/kubevirt-hooks/hook-sidecar-0/display/bus";
 
+/// Where QEMU finds the folder for its D-Bus cookies. See `peer`.
+pub const KEYS: &str = "/var/run/kubevirt-hooks/hook-sidecar-0/display/keys";
+
+/// GLib in QEMU reads the folder from here.
+const KEYS_ENV: &str = "G_DBUS_COOKIE_SHA1_KEYRING_DIR";
+
 /// The port that the guest agent opens.
 const AGENT: &str = "com.redhat.spice.0";
 
-/// Puts a D-Bus display in the place of the VNC one, and adds the port of the
-/// guest agent for the clipboard.
+/// Puts a D-Bus display in the place of the VNC one, adds the port of the
+/// guest agent for the clipboard, and tells QEMU where its cookies go.
 ///
 /// KubeVirt calls the hook more than once for a start, also with what the hook
 /// gave before. So a second time adds nothing.
 ///
 /// KubeVirt's own VNC console does not work for this VM then: QEMU can have
 /// both, but KubeVirt's libvirt takes one kind of display only for now.
-pub fn with_dbus_display(xml: &str, bus: &str) -> Result<String> {
+pub fn with_dbus_display(xml: &str, bus: &str, keys: &str) -> Result<String> {
     let mut reader = Reader::from_str(xml);
     let mut writer = Writer::new(Vec::new());
     let mut skip = 0usize;
     let mut done = false;
     let mut agent = false;
+    let mut env = xml.contains(KEYS_ENV);
     loop {
         let event = reader.read_event().context("the VM's XML is not valid")?;
         match &event {
@@ -45,6 +52,26 @@ pub fn with_dbus_display(xml: &str, bus: &str) -> Result<String> {
                 let name = e.try_get_attribute("name")?;
                 agent |= name.is_some_and(|n| n.value.as_ref() == AGENT.as_bytes());
             }
+            // Two of these are one too many for KubeVirt.
+            Event::Empty(e) if !env && e.name().as_ref() == COMMANDLINE.as_bytes() => {
+                env = true;
+                writer.write_event(Event::Start(e.borrow()))?;
+                variable(&mut writer, keys)?;
+                writer.write_event(Event::End(e.to_end()))?;
+                continue;
+            }
+            Event::Start(e) if !env && e.name().as_ref() == COMMANDLINE.as_bytes() => {
+                env = true;
+                writer.write_event(event.borrow())?;
+                variable(&mut writer, keys)?;
+                continue;
+            }
+            Event::End(e) if !env && e.name().as_ref() == b"domain" => {
+                writer
+                    .create_element(COMMANDLINE)
+                    .with_attribute(("xmlns:qemu", "http://libvirt.org/schemas/domain/qemu/1.0"))
+                    .write_inner_content(|w| variable(w, keys))?;
+            }
             Event::End(e) if e.name().as_ref() == b"devices" => {
                 display(&mut writer, bus)?;
                 if !agent {
@@ -60,6 +87,15 @@ pub fn with_dbus_display(xml: &str, bus: &str) -> Result<String> {
         bail!("the VM's XML has no <devices>");
     }
     Ok(String::from_utf8(writer.into_inner())?)
+}
+
+const COMMANDLINE: &str = "qemu:commandline";
+
+fn variable(w: &mut Writer<Vec<u8>>, keys: &str) -> std::io::Result<()> {
+    w.create_element("qemu:env")
+        .with_attributes([("name", KEYS_ENV), ("value", keys)])
+        .write_empty()?;
+    Ok(())
 }
 
 fn display(w: &mut Writer<Vec<u8>>, bus: &str) -> Result<()> {
@@ -98,7 +134,7 @@ mod tests {
 
     #[test]
     fn the_dbus_display_takes_the_place_of_vnc() {
-        let out = with_dbus_display(VM, "unix:path=/b").unwrap();
+        let out = with_dbus_display(VM, "unix:path=/b", "/k").unwrap();
         assert!(
             out.contains(r#"<graphics type="dbus" address="unix:path=/b"/>"#),
             "{out}"
@@ -108,22 +144,47 @@ mod tests {
     }
 
     #[test]
+    fn qemu_knows_where_its_cookies_go() {
+        let env = r#"<qemu:env name="G_DBUS_COOKIE_SHA1_KEYRING_DIR" value="/k"/>"#;
+        let arg = r#"<qemu:arg value="-x"/>"#;
+        for (has, want) in [
+            (
+                "",
+                format!(
+                    r#"<qemu:commandline xmlns:qemu="http://libvirt.org/schemas/domain/qemu/1.0">{env}</qemu:commandline>"#
+                ),
+            ),
+            (
+                "<qemu:commandline/>",
+                format!("<qemu:commandline>{env}</qemu:commandline>"),
+            ),
+            (
+                &format!("<qemu:commandline>{arg}</qemu:commandline>"),
+                format!("<qemu:commandline>{env}{arg}</qemu:commandline>"),
+            ),
+        ] {
+            let vm = VM.replace("<qemu:commandline/>", has);
+            let out = with_dbus_display(&vm, "b", "/k").unwrap();
+            assert!(out.contains(&want), "{has}: {out}");
+        }
+    }
+
+    #[test]
     fn a_second_time_adds_nothing() {
-        let once = with_dbus_display(VM, "unix:path=/b").unwrap();
-        let twice = with_dbus_display(&once, "unix:path=/b").unwrap();
+        let once = with_dbus_display(VM, "unix:path=/b", "/k").unwrap();
+        let twice = with_dbus_display(&once, "unix:path=/b", "/k").unwrap();
         assert_eq!(twice.len(), once.len(), "{twice}");
-        for part in [AGENT, "<graphics"] {
+        for part in [AGENT, "<graphics", KEYS_ENV] {
             assert_eq!(twice.matches(part).count(), 1, "{twice}");
         }
     }
 
     #[test]
     fn everything_else_stays_as_it_was() {
-        let out = with_dbus_display(VM, "b").unwrap();
+        let out = with_dbus_display(VM, "b", "k").unwrap();
         for part in [
             "<name>a &amp; b</name>",
             r#"<video><model type="vga"/></video>"#,
-            "<qemu:commandline/>",
             "xmlns:qemu=",
         ] {
             assert!(out.contains(part), "{part} is missing in {out}");
@@ -132,7 +193,7 @@ mod tests {
 
     #[test]
     fn a_vm_without_devices_is_an_error() {
-        assert!(with_dbus_display("<domain/>", "b").is_err());
-        assert!(with_dbus_display("<domain><devices>", "b").is_err());
+        assert!(with_dbus_display("<domain/>", "b", "k").is_err());
+        assert!(with_dbus_display("<domain><devices>", "b", "k").is_err());
     }
 }

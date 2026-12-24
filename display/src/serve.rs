@@ -4,11 +4,12 @@ use crate::clipboard::ClipboardHandler;
 use crate::display::DisplayHandler;
 use crate::graphics::Graphics;
 use crate::input::InputHandler;
+use crate::peer::Keys;
 use crate::sound::SoundHandler;
 use anyhow::{Context, Result};
 use futures_util::StreamExt;
 use ironrdp_server::RdpServer;
-use qemu_display::{Display, zbus};
+use qemu_display::Display;
 use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -19,7 +20,7 @@ use tokio_rustls::rustls::{ServerConfig, pki_types::PrivateKeyDer};
 use tracing::{info, warn};
 
 /// Serves until the VM is gone.
-pub async fn run(bus: &str, socket: PathBuf) -> Result<()> {
+pub async fn run(bus: &str, socket: PathBuf, keys: Keys) -> Result<()> {
     let bus = zbus::connection::Builder::address(bus)
         .build()
         .await
@@ -38,18 +39,18 @@ pub async fn run(bus: &str, socket: PathBuf) -> Result<()> {
     let mut gone = vm.inner_proxy().receive_owner_changed().await?;
     tokio::select! {
         _ = gone.next() => { info!("the VM is gone"); Ok(()) }
-        r = accept(&vm, &listener) => r,
+        r = accept(&vm, &listener, &keys) => r,
     }
 }
 
 /// One viewer at a time. A new one takes the place of the one before, so a
 /// connection that the network lost does not keep people out.
-async fn accept(vm: &Display<'static>, listener: &UnixListener) -> Result<()> {
+async fn accept(vm: &Display<'static>, listener: &UnixListener, keys: &Keys) -> Result<()> {
     let tls = acceptor()?;
     let mut next = listener.accept().await?.0;
     loop {
         tokio::select! {
-            r = session(vm, tls.clone(), next) => {
+            r = session(vm, tls.clone(), next, keys) => {
                 if let Err(e) = r { warn!("a session ended: {e:#}"); }
                 next = listener.accept().await?.0;
             }
@@ -58,12 +59,17 @@ async fn accept(vm: &Display<'static>, listener: &UnixListener) -> Result<()> {
     }
 }
 
-async fn session(vm: &Display<'static>, tls: TlsAcceptor, stream: UnixStream) -> Result<()> {
+async fn session(
+    vm: &Display<'static>,
+    tls: TlsAcceptor,
+    stream: UnixStream,
+    keys: &Keys,
+) -> Result<()> {
     let clipboard = ClipboardHandler::connect(vm)
         .await
         .map_err(|e| info!("no clipboard: {e:#}"))
         .ok();
-    let sound = SoundHandler::connect(vm)
+    let sound = SoundHandler::connect(vm, keys)
         .await
         .map_err(|e| info!("no sound: {e:#}"))
         .ok();
@@ -74,7 +80,7 @@ async fn session(vm: &Display<'static>, tls: TlsAcceptor, stream: UnixStream) ->
         // TLS only because RDP clients insist. The socket is the protection.
         .with_tls(tls)
         .with_input_handler(InputHandler::connect(vm).await?)
-        .with_display_handler(DisplayHandler::connect(vm, graphics.clone()).await?)
+        .with_display_handler(DisplayHandler::connect(vm, graphics.clone(), keys.clone()).await?)
         .with_gfx_factory(Some(Box::new(graphics)))
         .with_cliprdr_factory(clipboard.map(|h| Box::new(h) as _))
         .with_sound_factory(sound.map(|h| Box::new(h) as _))
