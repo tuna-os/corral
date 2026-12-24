@@ -162,7 +162,7 @@ pub fn target_items(s: &State, t: &Target) -> (String, Vec<Option<Item>>) {
         Target::Volume(v) => {
             // Only KubeVirt can start a guest from a disk that is in the cluster.
             let ready = v.phase == "Succeeded" && s.contexts.iter().any(|c| c.backend == "kubevirt");
-            let (disk, gone) = (v.name.clone(), v.clone());
+            let (disk, gone) = (v.path(), v.clone());
             out.push(Some(item("New VM from this disk…", ro || !ready, move |s| {
                 s.ask_create_from("pvc", &disk)
             })));

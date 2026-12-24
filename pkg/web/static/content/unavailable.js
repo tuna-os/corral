@@ -4,6 +4,7 @@
 // pkg/web/jstest/unavailable.test.mjs.
 
 import { api } from '../api.js';
+import { state } from '../state.js';
 import { $, esc } from '../ui/dom.js';
 
 // The page lost the identity corral authorises against.
@@ -43,11 +44,13 @@ export function renderIdentityLost(onRetry) {
 export async function renderOffline(msg, onRetry) {
   const content = $('#content');
   if (!content) return;
+  const { selected } = state;
   let backends = [];
   try {
     const r = await api('/api/contexts');
     backends = (r.contexts || []).map((c) => c.backend);
   } catch { /* fall through to the cluster-oriented default */ }
+  if (state.selected !== selected) return; // the operator opened another page meanwhile
   content.innerHTML = offlineMarkup(backends, msg);
   const b = $('#offline-retry');
   if (b) b.onclick = onRetry;

@@ -1,6 +1,7 @@
 package web
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -191,8 +192,20 @@ func handleGetTheme(w http.ResponseWriter, r *http.Request) {
 	jsonResp(w, http.StatusOK, activeTheme)
 }
 
-// applyThemeUpdate modifies activeTheme with non-zero fields in req.
-func applyThemeUpdate(req ThemeConfig) {
+// themeUpdate is the body of PUT /api/theme. A field that is not sent stays as
+// it is. An empty brand or CSS field clears what was set, and the built-in
+// default is back; an empty accent keeps the one there is.
+type themeUpdate struct {
+	Accent        string  `json:"accent"`
+	Accent2       string  `json:"accent_2"`
+	BrandTitle    *string `json:"brand_title"`
+	BrandEmoji    *string `json:"brand_emoji"`
+	BrandSubtitle *string `json:"brand_subtitle"`
+	CustomCSS     *string `json:"custom_css"`
+}
+
+// applyThemeUpdate modifies activeTheme with the fields that req sets.
+func applyThemeUpdate(req themeUpdate) {
 	if req.Accent != "" {
 		activeTheme.Accent = req.Accent
 		activeTheme.Accent2 = deriveAccent2(req.Accent)
@@ -200,25 +213,22 @@ func applyThemeUpdate(req ThemeConfig) {
 	if req.Accent2 != "" {
 		activeTheme.Accent2 = req.Accent2
 	}
-	if req.BrandTitle != "" {
-		activeTheme.BrandTitle = req.BrandTitle
+	set := func(field, value *string, fallback string) {
+		if value != nil {
+			*field = cmp.Or(*value, fallback)
+		}
 	}
-	if req.BrandEmoji != "" {
-		activeTheme.BrandEmoji = req.BrandEmoji
-	}
-	if req.BrandSubtitle != "" {
-		activeTheme.BrandSubtitle = req.BrandSubtitle
-	}
-	if req.CustomCSS != "" {
-		activeTheme.CustomCSS = req.CustomCSS
-	}
+	set(&activeTheme.BrandTitle, req.BrandTitle, themeDefaults.BrandTitle)
+	set(&activeTheme.BrandEmoji, req.BrandEmoji, themeDefaults.BrandEmoji)
+	set(&activeTheme.BrandSubtitle, req.BrandSubtitle, themeDefaults.BrandSubtitle)
+	set(&activeTheme.CustomCSS, req.CustomCSS, themeDefaults.CustomCSS)
 }
 
-// handlePutTheme accepts a partial theme JSON, merges non-zero values into
+// handlePutTheme accepts a partial theme JSON, merges the fields it sets into
 // config.yaml, and writes it back (or keeps changes in memory only in demo mode).
 // The active theme is updated immediately.
 func handlePutTheme(w http.ResponseWriter, r *http.Request) {
-	var req ThemeConfig
+	var req themeUpdate
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		errResp(w, http.StatusBadRequest, err)
 		return
@@ -232,24 +242,24 @@ func handlePutTheme(w http.ResponseWriter, r *http.Request) {
 
 	var cfg *config.Config
 	err := config.Update(func(c *config.Config) error {
-		// Merge incoming values into c.Web (non-zero only).
+		// Merge incoming values into c.Web. See themeUpdate for what an empty one means.
 		if req.Accent != "" {
 			c.Web.Accent = req.Accent
 		}
 		if req.Accent2 != "" {
 			c.Web.Accent2 = req.Accent2
 		}
-		if req.BrandTitle != "" {
-			c.Web.BrandTitle = req.BrandTitle
+		if req.BrandTitle != nil {
+			c.Web.BrandTitle = *req.BrandTitle
 		}
-		if req.BrandEmoji != "" {
-			c.Web.BrandEmoji = req.BrandEmoji
+		if req.BrandEmoji != nil {
+			c.Web.BrandEmoji = *req.BrandEmoji
 		}
-		if req.BrandSubtitle != "" {
-			c.Web.BrandSubtitle = req.BrandSubtitle
+		if req.BrandSubtitle != nil {
+			c.Web.BrandSubtitle = *req.BrandSubtitle
 		}
-		if req.CustomCSS != "" {
-			c.Web.CustomCSS = req.CustomCSS
+		if req.CustomCSS != nil {
+			c.Web.CustomCSS = *req.CustomCSS
 		}
 		cfg = c
 		return nil
@@ -260,6 +270,8 @@ func handlePutTheme(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Update the active theme so the change takes effect on next page load.
+	// The config only adds to it, so what was cleared has to go first.
+	applyThemeUpdate(req)
 	loadThemeFromConfig(cfg)
 	applyCLITheme()
 	jsonResp(w, http.StatusOK, activeTheme)

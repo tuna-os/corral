@@ -15,14 +15,15 @@ import { setOptions } from './ui/select.js';
 // context menu's "Create VM from …" asks for. Both lists load asynchronously,
 // so the choice is applied when its options arrive, not before; setting it
 // earlier matched no option and the dialog showed the first one instead.
+// Disks in two namespaces can share a name, so a disk comes with its own.
 // Resolves once the requested list has loaded.
-export function openCreateDialog({ catalogImage = '', pvcSource = '' } = {}) {
+export function openCreateDialog({ catalogImage = '', pvcSource = '', pvcNamespace = '' } = {}) {
   const catalogLoaded = loadCatalog(catalogImage);
   const srcType = document.querySelector('[name=sourceType]');
   if (srcType) srcType.value = pvcSource ? 'pvc' : 'catalog';
   const nsInput = document.querySelector('#create-form [name=namespace]');
   if (nsInput && !nsInput.value) nsInput.value = state.caps.defaultNamespace || '';
-  const pvcLoaded = updateSourceFields(pvcSource);
+  const pvcLoaded = updateSourceFields(pvcSource, pvcNamespace);
   wizardReset();
   if (catalogImage || pvcSource) {
     $('#wizard-simple').hidden = true;
@@ -302,7 +303,7 @@ const CREATE_HINTS = {
   iso: 'The installer ISO boots with a blank disk — finish the install in the Console tab.',
   bootc: 'The SSH key is baked into the built disk. Bootc builds take a few minutes — a live build log opens after submit.',
   windows: 'UEFI + TPM + Hyper-V tuned, with the virtio-win driver CD-ROM attached. After boot, in Setup click “Load driver” → the virtio CD-ROM. Provide a Windows installer ISO URL.',
-  pvc: 'Boots an existing disk as-is; cloud-init does not run again.',
+  pvc: 'Boots an existing disk as-is; cloud-init does not run again. The VM goes in the namespace of the disk.',
 };
 const DEFAULT_HINT = 'Cloud-init VMs get your SSH key and Tailscale auth key (if configured) automatically.';
 
@@ -319,9 +320,9 @@ function isLocalTarget() {
 }
 
 // updateSourceFields shows the fields for the chosen source type. For an
-// existing disk it also reloads the disk list, choosing `pvcWant` if listed,
-// and returns that load.
-function updateSourceFields(pvcWant = '') {
+// existing disk it also reloads the disk list, choosing `pvcWant` in namespace
+// `pvcNamespace` if listed, and returns that load.
+function updateSourceFields(pvcWant = '', pvcNamespace = '') {
   const backend = selectedCreateBackend();
   const local = backend === 'qemu';
   const fileBacked = backend === 'qemu' || backend === 'libvirt' || backend === 'talos';
@@ -347,6 +348,8 @@ function updateSourceFields(pvcWant = '') {
   }
 
   const type = srcSel.value;
+  // A VM can only use a disk in its own namespace, so the disk decides.
+  if (type === 'pvc') document.querySelector('#create-form [name=namespace]').closest('label').hidden = true;
   $('#catalog-field').hidden = type !== 'catalog';
   $('#source-field').hidden = type === 'catalog' || type === 'pvc';
   $('#pvc-source-field').hidden = type !== 'pvc';
@@ -376,7 +379,7 @@ function updateSourceFields(pvcWant = '') {
     else if (type === 'windows') src.setAttribute('list', 'windows-iso-catalog');
     else src.removeAttribute('list');
   }
-  if (type === 'pvc') return loadPVCSources(pvcWant);
+  if (type === 'pvc') return loadPVCSources(pvcWant, pvcNamespace);
   return Promise.resolve();
 }
 
@@ -413,15 +416,15 @@ export async function loadInstanceTypes() {
 // (#49) — includes uploaded ISOs and imported images, not just a free-text
 // PVC name. Ready-only (Succeeded) entries, since anything still importing
 // isn't bootable yet.
-async function loadPVCSources(want = '') {
+async function loadPVCSources(want = '', namespace = '') {
   const sel = document.querySelector('[name=pvcSource]');
   if (!sel) return;
   let dvs;
   try { dvs = await api('/api/datavolumes'); } catch { dvs = []; }
   const ready = dvs.filter((d) => d.phase === 'Succeeded');
   setOptions(sel, ready.length
-    ? ready.map((d) => `<option value="${esc(d.name)}">${esc(d.name)} (${esc(d.size || '?')}, ${esc(d.namespace)})</option>`).join('')
-    : `<option value="">— no ready images in the library, use Import/Upload first —</option>`, want);
+    ? ready.map((d) => `<option value="${esc(d.name)}" data-namespace="${esc(d.namespace)}"${d.name === want && d.namespace === namespace ? ' selected' : ''}>${esc(d.name)} (${esc(d.size || '?')}, ${esc(d.namespace)})</option>`).join('')
+    : `<option value="">— no ready images in the library, use Import/Upload first —</option>`);
 }
 
 document.querySelector('[name=sourceType]').onchange = () => { updateSourceFields(); };
@@ -466,7 +469,11 @@ $('#create-form').onsubmit = async (e) => {
   else if (type === 'iso') body.iso = src;
   else if (type === 'bootc') body.bootc = src;
   else if (type === 'windows') { body.windows = true; body.iso = src; }
-  else body.pvc = f.get('pvcSource') || src; // pvc: prefer the library dropdown, fall back to free text
+  else {
+    body.pvc = f.get('pvcSource') || src; // pvc: prefer the library dropdown, fall back to free text
+    const disk = document.querySelector('[name=pvcSource]').selectedOptions[0];
+    if (disk?.dataset.namespace) body.namespace = disk.dataset.namespace;
+  }
 
   try {
     const res = await sendJSON('/api/vms', body);
@@ -479,7 +486,9 @@ $('#create-form').onsubmit = async (e) => {
   }
 };
 
-// Poll a bootc build task, streaming its log into the build dialog.
+// Poll a bootc build task, streaming its log into the build dialog. There is
+// one dialog, and the newest task has it. An older one reports with a toast.
+let shownTask = null;
 export function watchBuild(taskID, vmName, opts = {}) {
   const dlg = $('#build-dialog');
   const log = $('#build-log');
@@ -489,22 +498,32 @@ export function watchBuild(taskID, vmName, opts = {}) {
   const titleFail = opts.titleFail || `❌ Build failed`;
   title.textContent = titleRun;
   log.textContent = '';
-  dlg.showModal();
+  if (!dlg.open) dlg.showModal();
+  shownTask = taskID;
+  const show = (text, heading) => {
+    if (shownTask !== taskID) { if (heading) toast(heading); return; }
+    log.textContent = text;
+    log.scrollTop = log.scrollHeight;
+    if (heading) title.textContent = heading;
+  };
 
   const timer = setInterval(async () => {
     let t;
-    try { t = await api(`/api/tasks/${taskID}`); } catch { return; }
-    log.textContent = t.log;
-    log.scrollTop = log.scrollHeight;
+    try { t = await api(`/api/tasks/${taskID}`); } catch (e) {
+      if (e.status !== 404) return; // a short fault does not end the task
+      clearInterval(timer);
+      show(`${log.textContent}\nThe server no longer knows this task. It may have restarted.`, `⚠️ Lost track of ${vmName}`);
+      refresh();
+      return;
+    }
     if (t.status === 'done') {
       clearInterval(timer);
-      title.textContent = titleDone;
+      show(t.log, titleDone);
       refresh();
       if (opts.onDone) opts.onDone();
     } else if (t.status === 'error') {
       clearInterval(timer);
-      title.textContent = titleFail;
-      log.textContent += `\n${t.error}`;
-    }
+      show(`${t.log}\n${t.error}`, titleFail);
+    } else show(t.log);
   }, 2000);
 }

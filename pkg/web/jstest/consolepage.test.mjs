@@ -41,6 +41,8 @@ describe('runConsolePage', () => {
       emit: (ev) => listeners[ev](),
       setScale(mode) { this.scale = mode; },
       focus() { this.focused++; },
+      closed: 0,
+      close() { this.closed++; },
     };
     sessions.push(session);
     return session;
@@ -84,6 +86,7 @@ describe('runConsolePage', () => {
     sessions[2].emit('disconnect');
     assert.deepEqual(scheduled.map((s) => s.ms), [1000, 2000, 1000]);
     assert.equal(sessions.length, 3);
+    assert.deepEqual(sessions.map((s) => s.closed), [1, 1, 1], 'an ended session keeps no listeners');
   });
 
   test('a failed open is retried', async () => {

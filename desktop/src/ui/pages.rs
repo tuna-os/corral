@@ -466,7 +466,7 @@ pub fn storage(s: &State, k: &Kit) -> El {
         } else {
             format!("{} {}", v.phase, v.progress)
         };
-        let disk = v.name.clone();
+        let disk = v.path();
         let l = line(
             k,
             &v.name,

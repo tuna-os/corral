@@ -1,7 +1,7 @@
 // Bottom dock: the task panel and the cluster events panel (an Alpine.js
 // island, see ADR-0004).
 
-import { api, ctKey, findVM, vmKey } from './api.js';
+import { api, ctKey, findVM, vmKey, vmURL } from './api.js';
 import { select } from './router.js';
 import { emit, on, state } from './state.js';
 import { onPageVisible, pageHidden } from './ui/visibility.js';
@@ -84,6 +84,7 @@ document.addEventListener('alpine:init', () => {
     events: [],
     eventsFor: '',
     eventsError: '',
+    _eventsKey: '',
     _lastFp: '',
 
     start() {
@@ -182,10 +183,18 @@ document.addEventListener('alpine:init', () => {
         return;
       }
       this.eventsFor = vm.name;
+      // The operator may select something else while this loads.
+      const { key } = state.selected;
+      const stale = () => state.selected.key !== key;
+      if (this._eventsKey !== key) this.events = []; // another VM's
+      this._eventsKey = key;
       try {
-        this.events = await api(`/api/vms/${vm.namespace}/${vm.name}/events`);
+        const events = await api(vmURL(vm, '/events'));
+        if (stale()) return;
+        this.events = events;
         this.eventsError = '';
       } catch (e) {
+        if (stale()) return;
         // A backend with no Kubernetes behind it has no events to give, which
         // is not a failure worth a toast: the panel says so and the rest of the
         // dock carries on.
