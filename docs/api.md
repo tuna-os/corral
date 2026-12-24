@@ -636,6 +636,26 @@ the browser.
 Upgrade to WebSocket → bridges `virtctl console`. Use with xterm.js in the
 browser.
 
+### `POST /api/files/{ns}/{name}?name=<file>`
+
+Puts a file into the guest of a running KubeVirt VM that has Corral's
+[integrated display](../display/README.md). The body is the file. The guest
+agent saves it, normally in the Downloads folder. `?context=<name>` selects the
+cluster. A VM that takes files has `"displayFiles": true` in `/api/vms`.
+
+The checks are those of the consoles: an admin, or the holder of a claimed
+desktop.
+
+**Response**: `{"status": "ok"}`, after the guest has the whole file.
+
+- `400`: there is no name, or the VM is on another Corral.
+- `403`: the caller may not open the console, or nobody allowed files for the
+  VM (`corral display on --files`).
+- `409`: the VM runs without the display, or the guest has no agent.
+- `411`: the request does not say how large the file is.
+- `413`: the file is larger than 4 GiB.
+- `502`: the file did not arrive. The message says why.
+
 ### `GET /console/{ns}/{name}`
 
 An HTML page that shows only the VNC console of one VM. Scripts and browser automation use it. The page connects through `/api/vnc/{ns}/{name}`, so the same origin, identity, and VDI checks apply.

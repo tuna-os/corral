@@ -18,7 +18,8 @@ has the plan for desktop clients.
   forwarded ports.
 - **Clipboard and files**: copy text and pictures both ways, and drop files on
   the console. The guest needs `spice-vdagent`, or the SPICE guest tools on
-  Windows. The guest gets the clipboard only when you paste.
+  Windows. The guest gets the clipboard only when you paste. A KubeVirt VM with
+  Corral's [display](../../display/README.md) copies text only.
 - **Console**: in the window or full screen, with every key sent to the guest.
 - **Usage**: graphs of processor, memory and disk.
 - **Snapshots**, copies, new names, pause, reset and shut down.

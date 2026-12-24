@@ -54,6 +54,7 @@ func TestGuestFile_NeedsWhatTheConsoleNeeds(t *testing.T) {
 	for path, want := range map[string]int{
 		"/api/files/local/desk?name=a":   http.StatusBadRequest,
 		"/api/files/vms/--all?name=a":    http.StatusBadRequest,
+		"/api/files/vms/desk":            http.StatusBadRequest,
 		"/api/files/vms/a,b=c?name=a":    http.StatusConflict,
 		"/api/files/vms/desk/more?name=": http.StatusNotFound,
 	} {

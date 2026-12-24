@@ -238,6 +238,9 @@ func (k Kube) SendFile(ctx context.Context, namespace, name, file string, size i
 	if err = agent.Wait(first); err == nil {
 		err = agent.SendFile(ctx, file, size, from)
 	}
+	if err != nil && ctx.Err() != nil {
+		return ctx.Err() // Not what broke when the connection went away.
+	}
 	if c, ok := conn.(*commandConn); ok && err != nil && !agent.Alive() {
 		// Without the right to use exec, kubectl says so here.
 		if why := c.why.Load(); why != nil {
