@@ -96,7 +96,7 @@ var findInstance = backend.Find
 // name is an old one or stands for an image that suits other hardware.
 func resolveImage(nameOrRef string) string {
 	if notice := catalog.BootcNotice(nameOrRef); notice != "" {
-		_, _ = fmt.Fprintln(os.Stderr, "note: "+notice)
+		fmt.Fprintln(os.Stderr, "note: "+notice)
 	}
 	return catalog.ResolveBootc(nameOrRef)
 }

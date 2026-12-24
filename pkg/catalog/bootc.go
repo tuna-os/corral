@@ -166,25 +166,32 @@ func WriteBootcTable(w io.Writer, images []BootcImage, withRef bool) error {
 	if withRef {
 		last = "IMAGE"
 	}
-	table := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	_, _ = fmt.Fprintln(table, "NAME\tDESKTOP\tBASE\tARCH\tNOTES\t"+last) // Flush reports the error
+	lines := []string{"NAME\tDESKTOP\tBASE\tARCH\tNOTES\t" + last}
 	for _, b := range images {
 		end := b.Description
 		if withRef {
 			end = b.Image
 		}
-		_, _ = fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\n", b.Name, dash(b.Desktop), dash(b.Base),
-			dash(strings.Join(b.Architectures, ",")), dash(strings.Join(b.Notes(), ", ")), end)
+		lines = append(lines, strings.Join([]string{b.Name, dash(b.Desktop), dash(b.Base),
+			dash(strings.Join(b.Architectures, ",")), dash(strings.Join(b.Notes(), ", ")), end}, "\t"))
 	}
-	return table.Flush()
+	return writeTable(w, lines)
 }
 
 // WriteBootcOldNames prints the names of earlier catalogs.
 func WriteBootcOldNames(w io.Writer) error {
-	table := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
-	_, _ = fmt.Fprintln(table, "OLD NAME\tIMAGE\tWHY IT IS NOT LISTED") // Flush reports the error
+	lines := []string{"OLD NAME\tIMAGE\tWHY IT IS NOT LISTED"}
 	for _, old := range BootcOldNames {
-		_, _ = fmt.Fprintf(table, "%s\t%s\t%s\n", old.Name, old.Image, old.Note)
+		lines = append(lines, old.Name+"\t"+old.Image+"\t"+old.Note)
+	}
+	return writeTable(w, lines)
+}
+
+// writeTable aligns the columns, which a tab separates.
+func writeTable(w io.Writer, lines []string) error {
+	table := tabwriter.NewWriter(w, 0, 0, 2, ' ', 0)
+	if _, err := io.WriteString(table, strings.Join(lines, "\n")+"\n"); err != nil {
+		return err
 	}
 	return table.Flush()
 }

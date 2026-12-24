@@ -162,7 +162,7 @@ func (o *vmtestOptions) apply(cmd *cobra.Command, spec *vmtest.Spec, args []stri
 		// Catalog names resolve the same way `corral bootc create --image`
 		// resolves them, so "fedora-bootc" works here too.
 		if notice := catalog.BootcNotice(o.bootc); notice != "" {
-			_, _ = fmt.Fprintln(cmd.ErrOrStderr(), "note: "+notice)
+			cmd.PrintErrln("note: " + notice)
 		}
 		spec.Bootc = catalog.ResolveBootc(o.bootc)
 	}
