@@ -164,7 +164,7 @@ func pvcName(name string) string { return name + "-data" }
 // generatePVC builds the CT's persistent data volume, annotated with the
 // spec Start needs to recreate the pod later.
 func generatePVC(opts CreateOpts) (map[string]any, error) {
-	spec := ctSpec{Image: opts.Image, CPU: opts.CPU, Mem: opts.Mem, Privileged: opts.Privileged, Init: opts.Init, Labels: opts.Labels}
+	spec := ctSpec{Image: opts.Image, CPU: opts.CPU, Mem: opts.Mem, Privileged: opts.Privileged, Init: opts.Init, Mounts: opts.Mounts, Labels: opts.Labels}
 	specJSON, err := json.Marshal(spec)
 	if err != nil {
 		return nil, err
@@ -540,12 +540,46 @@ func WaitReady(name, namespace string, timeout time.Duration) error {
 	}
 }
 
+// locate decides which of the two CT backends a name means. A Kubernetes CT in
+// that namespace goes first, because the namespace says which one is meant:
+// an Incus container has none. With an Incus container of the same name in the
+// way, a cluster that does not answer is an error and not a "no".
+func locate(name, namespace string) (inIncus bool, err error) {
+	if !incusExists(name) {
+		return false, nil
+	}
+	if namespace == "" {
+		return true, nil
+	}
+	out, err := run("kubectl", "get", "pvc", pvcName(name), "-n", namespace, "-o", "name", "--ignore-not-found")
+	if err != nil {
+		return false, fmt.Errorf("an Incus container %q exists, and the cluster could not say whether %s/%s does too: %w",
+			name, namespace, name, err)
+	}
+	return strings.TrimSpace(string(out)) == "", nil
+}
+
+// Resolve is for a caller that was given a bare name. It returns the namespace
+// to pass on: "" for an Incus container, and defaultNamespace for a Kubernetes
+// CT. A name that both have is refused.
+func Resolve(name, defaultNamespace string) (namespace string, err error) {
+	if !incusExists(name) {
+		return defaultNamespace, nil
+	}
+	if Exists(name, defaultNamespace) {
+		return "", fmt.Errorf("%q is an Incus container and also a CT in namespace %s; use --backend incus, or --namespace %s",
+			name, defaultNamespace, defaultNamespace)
+	}
+	return "", nil
+}
+
 // Start creates the pod from the spec recorded on the data PVC — the PVC
 // (and its annotation) survives Stop, so this recreates an identical pod
 // without the caller re-specifying image/cpu/mem/privileged.
 func Start(name, namespace string) error {
-	// Try incus first.
-	if incusExists(name) {
+	if inIncus, err := locate(name, namespace); err != nil {
+		return err
+	} else if inIncus {
 		return incusStart(name)
 	}
 	return StartPod(name, namespace)
@@ -565,7 +599,9 @@ func StartPod(name, namespace string) error {
 // Stop deletes the pod, keeping the data PVC (and its spec annotation) so
 // Start can bring it back.
 func Stop(name, namespace string) error {
-	if incusExists(name) {
+	if inIncus, err := locate(name, namespace); err != nil {
+		return err
+	} else if inIncus {
 		return incusStop(name)
 	}
 	_, err := run("kubectl", "delete", "pod", name, "-n", namespace, "--ignore-not-found")
@@ -575,7 +611,9 @@ func Stop(name, namespace string) error {
 // Delete removes the CT entirely: pod, data PVC, and (if present) its
 // Service.
 func Delete(name, namespace string) error {
-	if incusExists(name) {
+	if inIncus, err := locate(name, namespace); err != nil {
+		return err
+	} else if inIncus {
 		return incusDelete(name)
 	}
 	run("kubectl", "delete", "pod", name, "-n", namespace, "--ignore-not-found")
@@ -707,10 +745,18 @@ func Scale(name, namespace string, cpu int, mem string) error {
 	}
 
 	// Persist the updated spec on the PVC annotation.
-	raw, _ := json.Marshal(spec)
+	raw, err := json.Marshal(spec)
+	if err != nil {
+		return err
+	}
+	// An annotation is a string, so the spec goes in as JSON inside a string.
+	value, err := json.Marshal(string(raw))
+	if err != nil {
+		return err
+	}
 	patch := fmt.Sprintf(
 		`[{"op":"replace","path":"/metadata/annotations/corral.ct~1spec","value":%s}]`,
-		string(raw))
+		string(value))
 	if _, err := run("kubectl", "patch", "pvc", pvcName(name), "-n", namespace,
 		"--type=json", "-p", patch); err != nil {
 		return fmt.Errorf("updating CT spec annotation: %w", err)
@@ -756,7 +802,20 @@ func Scale(name, namespace string, cpu int, mem string) error {
 
 func incusCTClient() incus.Client { return incus.NewClient("") }
 
-func incusExists(name string) bool { return incusCTClient().Exists(name) }
+// incusExists reports whether Incus has a container of that name. A virtual
+// machine is not a CT, and `incus delete` would take one just the same.
+func incusExists(name string) bool {
+	containers, err := incusCTClient().Containers()
+	if err != nil {
+		return false
+	}
+	for _, c := range containers {
+		if c.Name == name {
+			return true
+		}
+	}
+	return false
+}
 
 func incusStart(name string) error { return incusCTClient().Start(name) }
 

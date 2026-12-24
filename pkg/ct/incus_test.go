@@ -5,6 +5,8 @@ package ct
 // this file exists as much to prove the seam is there as to check the mapping.
 
 import (
+	"encoding/json"
+	"errors"
 	"testing"
 
 	"github.com/tuna-os/corral/pkg/incus"
@@ -129,9 +131,89 @@ func TestIncusCTLifecycleUsesTheSeam(t *testing.T) {
 			verbs[call.Args[0]] = true
 		}
 	}
-	for _, verb := range []string{"info", "start", "stop", "delete"} {
+	for _, verb := range []string{"list", "start", "stop", "delete"} {
 		if !verbs[verb] {
 			t.Errorf("no incus %s call recorded — the operation bypassed the runner", verb)
 		}
+	}
+}
+
+// A name can be an Incus container, an Incus VM and a cluster CT at once. Each
+// call must reach the one it means, and delete must never guess.
+func TestDeleteReachesTheCTThatWasNamed(t *testing.T) {
+	const pvcLookup = "kubectl get pvc web-ct-data -n team -o name --ignore-not-found"
+	for _, tc := range []struct {
+		name, ct, namespace string
+		pvc                 string
+		pvcErr              error
+		wantIncus, wantKube bool
+	}{
+		{"cluster CT with an Incus namesake", "web-ct", "team", "persistentvolumeclaim/web-ct-data", nil, false, true},
+		{"Incus container only", "web-ct", "team", "", nil, true, false},
+		{"no namespace means Incus", "web-ct", "", "", nil, true, false},
+		{"an Incus VM is not a CT", "builder-vm", "team", "", nil, false, true},
+		{"a silent cluster is not a no", "web-ct", "team", "", errors.New("timeout"), false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			kube := withFake(t)
+			kube.AddPrefixResponse("kubectl delete", "", nil)
+			kube.AddPrefixResponse(pvcLookup, tc.pvc, tc.pvcErr)
+			inc := fakeIncus(t, incusRemoteJSON)
+
+			err := Delete(tc.ct, tc.namespace)
+			if (err != nil) != (tc.pvcErr != nil) {
+				t.Fatalf("Delete: %v", err)
+			}
+			if got := deleted(inc); got != tc.wantIncus {
+				t.Errorf("incus delete = %v, want %v", got, tc.wantIncus)
+			}
+			if got := deleted(kube); got != tc.wantKube {
+				t.Errorf("kubectl delete = %v, want %v", got, tc.wantKube)
+			}
+		})
+	}
+}
+
+func deleted(f *shell.Fake) bool {
+	for _, call := range f.Calls() {
+		if len(call.Args) > 0 && call.Args[0] == "delete" {
+			return true
+		}
+	}
+	return false
+}
+
+func TestResolveRefusesANameThatBothBackendsHave(t *testing.T) {
+	kube := withFake(t)
+	fakeIncus(t, incusRemoteJSON)
+	kube.AddPrefixResponse("kubectl get pvc web-ct-data", "persistentvolumeclaim/web-ct-data", nil)
+	if _, err := Resolve("web-ct", "team"); err == nil {
+		t.Error("an ambiguous name was accepted")
+	}
+	if ns, err := Resolve("other", "team"); err != nil || ns != "team" {
+		t.Errorf("Resolve(other) = %q, %v", ns, err)
+	}
+	kube = withFake(t)
+	kube.AddPrefixResponse("kubectl get pvc", "", errors.New("NotFound"))
+	if ns, err := Resolve("web-ct", "team"); err != nil || ns != "" {
+		t.Errorf("Resolve(web-ct) = %q, %v; want the Incus container", ns, err)
+	}
+}
+
+// Start rebuilds the pod from the stored spec, so a mount that is not in it is
+// gone after the first stop.
+func TestStoredSpecKeepsMounts(t *testing.T) {
+	pvc, err := generatePVC(CreateOpts{Name: "dev", Namespace: "team", Image: "alpine", Disk: "1Gi",
+		Mounts: []DevContainerMount{{PVCName: "dev-cache", MountPath: "/cache"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	stored := pvc["metadata"].(map[string]any)["annotations"].(map[string]any)[specAnnotation].(string)
+	var spec ctSpec
+	if err := json.Unmarshal([]byte(stored), &spec); err != nil {
+		t.Fatal(err)
+	}
+	if len(spec.Mounts) != 1 || spec.Mounts[0].MountPath != "/cache" {
+		t.Errorf("stored mounts = %+v", spec.Mounts)
 	}
 }

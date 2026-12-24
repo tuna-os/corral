@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -253,7 +254,11 @@ var ctStartCmd = &cobra.Command{
 	Short: "Start a stopped Container",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(_ *cobra.Command, args []string) error {
-		return ct.Start(args[0], ctNamespaceOrDefault())
+		ns, err := ctTargetNamespace(args[0])
+		if err != nil {
+			return err
+		}
+		return ct.Start(args[0], ns)
 	},
 }
 
@@ -262,7 +267,11 @@ var ctStopCmd = &cobra.Command{
 	Short: "Stop a Container (its data volume is kept)",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(_ *cobra.Command, args []string) error {
-		return ct.Stop(args[0], ctNamespaceOrDefault())
+		ns, err := ctTargetNamespace(args[0])
+		if err != nil {
+			return err
+		}
+		return ct.Stop(args[0], ns)
 	},
 }
 
@@ -271,7 +280,11 @@ var ctDeleteCmd = &cobra.Command{
 	Short: "Delete a Container and its data volume",
 	Args:  cobra.ExactArgs(1),
 	RunE: func(_ *cobra.Command, args []string) error {
-		return ct.Delete(args[0], ctNamespaceOrDefault())
+		ns, err := ctTargetNamespace(args[0])
+		if err != nil {
+			return err
+		}
+		return ct.Delete(args[0], ns)
 	},
 }
 
@@ -282,6 +295,23 @@ var ctConsoleCmd = &cobra.Command{
 	RunE: func(_ *cobra.Command, args []string) error {
 		return ct.Console(args[0], ctNamespaceOrDefault())
 	},
+}
+
+// ctLifecycleBackend is --backend of start, stop and delete.
+var ctLifecycleBackend string
+
+// ctTargetNamespace is the namespace to act in, or "" for an Incus container.
+func ctTargetNamespace(name string) (string, error) {
+	if !slices.Contains([]string{"", "kubevirt", "incus"}, ctLifecycleBackend) {
+		return "", fmt.Errorf("unknown CT backend %q: use kubevirt or incus", ctLifecycleBackend)
+	}
+	if ctLifecycleBackend == "incus" {
+		return "", nil
+	}
+	if ctLifecycleBackend != "" || ctNamespace != "" {
+		return ctNamespaceOrDefault(), nil
+	}
+	return ct.Resolve(name, ctNamespaceOrDefault())
 }
 
 func ctNamespaceOrDefault() string {
@@ -296,6 +326,9 @@ func init() {
 	ctCmd.PersistentFlags().StringVarP(&ctNamespace, "namespace", "n", "", "Namespace (default: corral's default)")
 	ctCmd.AddCommand(ctCreateCmd, ctListCmd, ctStartCmd, ctStopCmd, ctDeleteCmd, ctConsoleCmd)
 
+	for _, c := range []*cobra.Command{ctStartCmd, ctStopCmd, ctDeleteCmd} {
+		c.Flags().StringVar(&ctLifecycleBackend, "backend", "", "Where the Container is: kubevirt or incus (needed only when both have the name)")
+	}
 	ctCreateCmd.Flags().StringVar(&ctImage, "image", "", "OCI image (required, unless --devcontainer's json has one)")
 	ctCreateCmd.Flags().IntVar(&ctCPU, "cpu", 1, "vCPU cores")
 	ctCreateCmd.Flags().StringVar(&ctMem, "mem", "512Mi", "Memory")
