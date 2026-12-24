@@ -39,7 +39,8 @@ while [ $typed = no ] && [ "$(date +%s)" -lt $end ]; do
 	kill -0 "$client"
 	shot 1-connected
 	[ "$(changed 0-black 1-connected)" -gt 1000 ] || continue
-	xdotool mousemove 500 400 click 1 type --delay 100 "hello from rdp"
+	# In the window: that of a text console is 720x400 only.
+	xdotool mousemove 300 200 click 1 type --delay 100 "hello from rdp"
 	sleep 2
 	shot 2-typed
 	xdotool key --delay 100 --repeat 14 BackSpace
