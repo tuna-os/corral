@@ -117,7 +117,10 @@ try {
     viewport: {width: 390, height: 844}, deviceScaleFactor: 2, isMobile: true, hasTouch: true,
   });
   await mobile.goto(base);
-  await mobile.waitForSelector('text=web-prod', {timeout: 30000});
+  // On a phone the sidebar is a drawer, hidden until the menu button opens it.
+  await mobile.waitForSelector('#tree >> text=web-prod', {state: 'attached', timeout: 30000});
+  await mobile.click('#btn-menu');
+  await mobile.waitForSelector('#tree.open >> text=web-prod');
   await delay(500);
   await mobile.screenshot({path: `${output}/web-mobile.png`});
   await mobile.close();
