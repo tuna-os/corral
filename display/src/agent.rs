@@ -618,3 +618,182 @@ async fn answer(
     // The guest is gone, and Corral should know.
     let _ = to.shutdown().await;
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
+
+    /// The other end of a port, or of the socket for files.
+    struct End(Reader<OwnedReadHalf>, OwnedWriteHalf);
+
+    impl End {
+        fn new(s: UnixStream) -> Self {
+            let (r, w) = s.into_split();
+            Self(Reader::new(r, MAX_CLIPBOARD), w)
+        }
+
+        async fn next(&mut self) -> Message {
+            let next = tokio::time::timeout(Duration::from_secs(5), self.0.next());
+            next.await.expect("no message").unwrap()
+        }
+
+        async fn say(&mut self, kind: u32, body: Vec<u8>) {
+            self.1
+                .write_all(&frame(&Message { kind, body }))
+                .await
+                .unwrap();
+        }
+    }
+
+    struct Setup {
+        agent: Agent,
+        guest: End,
+        files: PathBuf,
+        dir: PathBuf,
+    }
+
+    impl Drop for Setup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    /// A guest whose agent can do what `caps` says.
+    async fn setup(name: &str, clipboard: bool, caps: u32) -> Setup {
+        let dir = std::env::temp_dir().join(format!("corral-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (port, files) = (dir.join("port"), dir.join("files"));
+        let qemu = listen(&port).unwrap();
+        let agent = Agent::start(port, clipboard, Some(files.clone())).unwrap();
+        let mut guest = End::new(qemu.accept().await.unwrap().0);
+        let hello = guest.next().await;
+        assert_eq!(hello.kind, CAPABILITIES);
+        let sees: Vec<u32> = numbers(&hello.body).collect();
+        assert_eq!(sees[0], 1, "it asks what the agent can do");
+        assert_eq!(sees[1] & (1 << CAP_CLIPBOARD) != 0, clipboard);
+        guest.say(CAPABILITIES, le32([0, caps])).await;
+        let mut known = agent.0.caps.subscribe();
+        known.wait_for(Option::is_some).await.unwrap();
+        Setup {
+            agent,
+            guest,
+            files,
+            dir,
+        }
+    }
+
+    const MODERN: u32 = 1 << CAP_BY_DEMAND | 1 << CAP_SELECTION;
+
+    #[tokio::test]
+    async fn the_clipboard_goes_both_ways() {
+        let mut s = setup("clip", true, MODERN).await;
+        // Out of the guest. The picture is larger than a chunk.
+        let mut offered = s.agent.offered();
+        s.guest.say(GRAB, le32([0, 2])).await;
+        offered.wait_for(|k| k[..] == [Kind::Png]).await.unwrap();
+        assert_eq!(s.agent.fetch(Kind::Text).await, None, "it has no text");
+        let picture = vec![7; 5000];
+        let (got, ()) = tokio::join!(s.agent.fetch(Kind::Png), async {
+            let m = s.guest.next().await;
+            assert_eq!((m.kind, m.body), (REQUEST, le32([0, 2])));
+            let body = [le32([0, 2]), picture.clone()].concat();
+            s.guest.say(CLIPBOARD, body).await;
+        });
+        assert_eq!(got, Some(picture));
+
+        // Into the guest, only once it asks.
+        let (viewer, mut wanted) = s.agent.view();
+        viewer.offer(&[Kind::Text]);
+        let m = s.guest.next().await;
+        assert_eq!((m.kind, m.body), (GRAB, le32([0, 1])));
+        s.guest.say(REQUEST, le32([0, 1])).await;
+        let w = wanted.recv().await.unwrap();
+        assert_eq!(w.kind, Kind::Text);
+        w.answer.send(Some(b"hi".into())).unwrap();
+        let m = s.guest.next().await;
+        assert_eq!(
+            (m.kind, m.body),
+            (CLIPBOARD, [&le32([0, 1])[..], b"hi"].concat())
+        );
+        // The guest gets nothing of a viewer that left.
+        drop(viewer);
+        assert_eq!(s.guest.next().await.kind, RELEASE);
+        s.guest.say(REQUEST, le32([0, 1])).await;
+        assert_eq!(s.guest.next().await.body, le32([0, 0]));
+    }
+
+    #[tokio::test]
+    async fn the_clipboard_stays_shut_without_the_permission() {
+        let mut s = setup("shut", false, MODERN).await;
+        s.guest.say(GRAB, le32([0, 1])).await;
+        s.guest.say(REQUEST, le32([0, 1])).await;
+        s.guest.say(CAPABILITIES, le32([1, MODERN])).await;
+        // The answer to the last question is the first thing it says.
+        assert_eq!(s.guest.next().await.kind, CAPABILITIES);
+        assert!(s.agent.offered().borrow().is_empty());
+    }
+
+    #[tokio::test]
+    async fn files_of_two_senders_do_not_mix() {
+        let mut s = setup("files", true, MODERN).await;
+        let mut a = End::new(UnixStream::connect(&s.files).await.unwrap());
+        let mut b = End::new(UnixStream::connect(&s.files).await.unwrap());
+        let hello = a.next().await;
+        assert_eq!((hello.kind, hello.body), (CAPABILITIES, le32([0, MODERN])));
+        b.next().await;
+        // Only files get through this socket.
+        a.say(GRAB, le32([0, 1])).await;
+        a.say(FILE_DATA, le32([9, 0, 0])).await;
+        a.say(FILE_START, [&le32([1])[..], b"a"].concat()).await;
+        let first = s.guest.next().await;
+        assert_eq!((first.kind, &first.body[4..]), (FILE_START, &b"a"[..]));
+        b.say(FILE_START, [&le32([1])[..], b"b"].concat()).await;
+        let second = s.guest.next().await;
+        assert_eq!((second.kind, &second.body[4..]), (FILE_START, &b"b"[..]));
+        assert_ne!(first.body[..4], second.body[..4]);
+
+        // The answers find the way back.
+        let id = |m: &Message| numbers(&m.body).next().unwrap();
+        s.guest
+            .say(FILE_STATUS, le32([id(&second), CAN_SEND]))
+            .await;
+        let m = b.next().await;
+        assert_eq!((m.kind, m.body), (FILE_STATUS, le32([1, CAN_SEND])));
+
+        // Somebody who goes away leaves no half of a file.
+        drop(b);
+        let m = s.guest.next().await;
+        assert_eq!(
+            (m.kind, m.body),
+            (FILE_STATUS, le32([id(&second), CANCELLED]))
+        );
+        // A file that the guest has needs no end.
+        s.guest.say(FILE_STATUS, le32([id(&first), 3])).await;
+        a.next().await;
+        drop(a);
+        s.agent.mouse(1, 2, 0);
+        s.agent.send(RELEASE, Vec::new());
+        assert_eq!(s.guest.next().await.kind, RELEASE);
+    }
+
+    #[tokio::test]
+    async fn a_viewer_without_a_tablet_moves_the_mouse() {
+        let mut s = setup("mouse", false, 1 << CAP_MOUSE).await;
+        s.agent.mouse(300, 200, 2);
+        let m = s.guest.next().await;
+        let want = [le32([300, 200, 2]), vec![0]].concat();
+        assert_eq!((m.kind, m.body), (MOUSE, want));
+    }
+
+    #[tokio::test]
+    async fn a_message_has_a_limit() {
+        let whole = frame(&Message {
+            kind: CLIPBOARD,
+            body: vec![0; 3000],
+        });
+        assert!(Reader::new(&whole[..], 2999).next().await.is_err());
+        let m = Reader::new(&whole[..], 3000).next().await.unwrap();
+        assert_eq!(m.body.len(), 3000);
+    }
+}

@@ -286,3 +286,32 @@ impl CliprdrBackend for Backend {
     fn on_unlock(&mut self, _: LockDataId) {}
     fn on_request_format_list(&mut self) {}
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_gets_the_line_ends_of_who_reads_it() {
+        let Some(answer) = to_viewer(Kind::Text, "ä\nb\0".as_bytes()) else {
+            panic!("no text");
+        };
+        let wire = answer.data().to_vec();
+        assert_eq!(
+            wire,
+            "ä\r\nb\0"
+                .encode_utf16()
+                .flat_map(u16::to_le_bytes)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(to_guest(TEXT, &wire, false).unwrap(), "ä\nb".as_bytes());
+        assert_eq!(to_guest(TEXT, &wire, true).unwrap(), "ä\r\nb".as_bytes());
+    }
+
+    #[test]
+    fn a_picture_that_is_none_gives_no_answer() {
+        assert!(to_viewer(Kind::Png, b"not a picture").is_none());
+        assert!(to_guest(DIB, &[1; 50], false).is_none());
+        assert!(to_guest(DIBV5, &[1; 50], false).is_none());
+    }
+}

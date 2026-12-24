@@ -165,3 +165,16 @@ pub async fn connect(socket: PathBuf) -> Result<()> {
     // A read of stdin cannot be cancelled, and would keep the runtime alive.
     std::process::exit(0);
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Allow;
+
+    #[test]
+    fn nothing_is_allowed_by_itself() {
+        assert_eq!(Allow::from("").unwrap(), Allow::default());
+        let files = Allow::from("files").unwrap();
+        assert!(files.files && !files.clipboard);
+        assert!(Allow::from("clipboard,everything").is_err());
+    }
+}
