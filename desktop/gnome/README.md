@@ -21,6 +21,7 @@ has the plan for desktop clients.
   Windows. The guest gets the clipboard only when you paste. A KubeVirt VM with
   Corral's [display](../../display/README.md) copies text only.
 - **Console**: in the window or full screen, with every key sent to the guest.
+  For machines on this computer it is [QEMU's own display](#the-console-of-a-local-machine).
 - **Usage**: graphs of processor, memory and disk.
 - **Snapshots**, copies, new names, pause, reset and shut down.
 - **Logs** of the hypervisor and of the guest's serial port, and screenshots.
@@ -57,6 +58,51 @@ computers have on. Machines run slowly without it.
 USB devices need write access to `/dev/bus/usb`, which is usually for root
 only. A udev rule can give it to you. Machines keep running after you quit.
 
+## The console of a local machine
+
+The app talks to QEMU's D-Bus display. There is no bus and no network: the app
+gives QEMU one end of a socket through the machine's QMP socket. QEMU 11.1
+shares the memory of the picture; QEMU 8.2 sends a copy.
+
+- The guest gets the size of the window. A Linux guest with `virtio` graphics
+  follows it.
+- Some guests have no tablet and need a mouse that moves. Click the console and
+  the guest has the mouse. Left Ctrl and left Alt give it back.
+- A machine that the app starts sends its sound to the app, and records from
+  your microphone through the app. **It is silent while the app is closed.** A
+  machine that the `corral` command starts uses PipeWire or PulseAudio.
+- QEMU has one place for such an app. A second one takes it from the first.
+
+VNC stays on beside it, for the dashboard and `corral vnc`. The app uses VNC
+itself when QEMU has no D-Bus display, and for a machine that was started
+before Corral had it. On Debian and Ubuntu, the display is in the package
+`qemu-system-modules-opengl`.
+
+### How fast it is
+
+Time from a key press to the new letter in the app's copy of the screen, in a
+Linux text console of 1280×800. It leaves out the drawing of the window, which
+is the same for both.
+
+| QEMU | | Median | 90 % are under |
+|---|---|---|---|
+| 11.1.4 | D-Bus | 12.6 to 15.8 ms | 18.5 to 22.8 ms |
+| | VNC | 24.0 to 30.3 ms | 37.9 to 44.1 ms |
+| 8.2.2 | D-Bus | 20.3 ms | 29.6 to 33.6 ms |
+| | VNC | 27.7 to 29.5 ms | 43.1 to 43.3 ms |
+
+That is the range of three runs with 11.1.4 and two with 8.2.2, with 90 keys
+for each display in a run. There was no KVM, and the computer had other work.
+To measure yours, with a disc that starts and echoes what you type:
+
+```sh
+CORRAL_BIN=/tmp/corral CORRAL_GUEST_ISO=/tmp/guest.iso CORRAL_GUEST_SECONDS=20 \
+  CARGO_PROFILE_DEV_OPT_LEVEL=2 cargo test key_to_picture -- --ignored --nocapture
+```
+
+`CORRAL_GUEST_SECONDS` is how long the guest needs to start. Without the
+optimisation, the app's own work hides the difference.
+
 ## Run it from the source
 
 ```sh
@@ -85,6 +131,7 @@ cargo run -- --snap hardware.png --settle --scene hardware   # a picture of a pa
 | `engine.rs` | The app's own `corral web` |
 | `ui.rs`, `asks.rs`, `graph.rs` | Pages, dialogs and graphs |
 | `display.rs` | The console, its keys and full screen |
+| `direct.rs`, `direct/` | QEMU's D-Bus display: picture, input and sound |
 | `hardware.rs` | Types of the [local hardware API](../../docs/api.md) |
 | `scenes.rs` | Pages with made-up machines, for pictures and tests |
 

@@ -26,6 +26,7 @@ shared!(
 
 mod asks;
 mod config;
+mod direct;
 mod display;
 mod engine;
 mod graph;
@@ -51,6 +52,10 @@ fn main() {
         #[cfg(debug_assertions)]
         scenes: scenes::ALL,
         families: ("Adwaita Sans, Inter", "Adwaita Mono, ui-monospace"),
+        poll: Some(|s, _, tx| {
+            s.app.poll_pointer(tx);
+            false
+        }),
         on_key: Some(|s, key, tx| {
             // Rune gives a modifier pressed on its own to this handler, and not to the other.
             if matches!(key.key, rune::Key::Modifier { .. }) {

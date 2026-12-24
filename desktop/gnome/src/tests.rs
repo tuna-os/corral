@@ -1,10 +1,13 @@
-use crate::console::Kind;
+use crate::console::{Console, Kind, Status};
+use crate::direct::{Link, Seen};
 use crate::hardware::{Hardware, Share, Stats, UsbPorts, UsbShare, bytes, gib, memory, tag};
 use crate::model::Vm;
 use crate::scenes::{fill, open, vm};
 use crate::state::{Ask, Corral, HERE, NewMachine, NewServer, READY, Source, Tab, status};
 use crate::{api, config, rdp};
 use adw::testing::Tester;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 const SIZE: (f32, f32) = (1100.0, 720.0);
@@ -447,4 +450,276 @@ fn the_engine_runs_a_machine() {
     assert!(stats.memory_bytes > 0, "{stats:?}");
     console.unwrap();
     assert!(find().is_none());
+}
+
+/// A machine that a test starts, with its engine. It goes when the test ends.
+struct Machine {
+    client: api::Client,
+    vm: Vm,
+    _engine: crate::engine::Engine,
+}
+
+impl Machine {
+    /// Starts one from a disc. `None` without an engine, which CI must have.
+    fn start(name: &str, disc: std::path::PathBuf) -> Option<Self> {
+        if std::env::var_os("CORRAL_BIN").is_none() {
+            assert!(std::env::var_os("CI").is_none(), "CI must set CORRAL_BIN");
+            eprintln!("CORRAL_BIN is not set, so there is no engine to try");
+            return None;
+        }
+        // A machine's ports come from its name, and another program can have them.
+        (0..5)
+            .find_map(|i| {
+                let name = format!("app-{name}-{}-{i}", std::process::id());
+                Self::try_start(&name, &disc)
+            })
+            .expect("no machine started")
+            .into()
+    }
+
+    fn try_start(name: &str, disc: &std::path::Path) -> Option<Self> {
+        let (engine, client) = crate::engine::Engine::start().unwrap();
+        let mut n = new();
+        (n.name, n.cpu, n.memory, n.disk, n.uefi) = (name.into(), 1, 1.0, 1.0, false);
+        n.source = Source::File(disc.to_string_lossy().into_owned());
+        client
+            .call_slow("POST", "/api/vms", Some(n.body().unwrap()))
+            .unwrap();
+        let vms = client.get::<Vec<Vm>>("/api/vms").unwrap();
+        let vm = vms.into_iter().find(|v| v.name == name).unwrap();
+        let m = Self {
+            client,
+            vm,
+            _engine: engine,
+        };
+        let path = crate::state::local(name, "/hardware");
+        let mut h: Hardware = m.client.get(&path).unwrap();
+        h.sound = true;
+        let h = serde_json::to_value(&h).ok();
+        m.client.call_slow("PUT", &path, h).unwrap();
+        let started = m.client.call_slow("POST", &api::vm_path(&m.vm, "/start"), None);
+        started.is_ok().then_some(m)
+    }
+
+    /// Its own display. `None` if this QEMU has only VNC.
+    fn link(&self) -> Option<Link> {
+        let path = crate::state::local(&self.vm.name, "/display");
+        let socket = within(20, || match self.client.get::<serde_json::Value>(&path) {
+            Ok(v) => Some(v["socket"].as_str().map(std::path::PathBuf::from)),
+            Err(e) => (e.status == 404).then_some(None),
+        });
+        socket.map(|s| Link::open(&s).unwrap())
+    }
+
+    /// A console over the link, or over VNC. The number counts its pictures.
+    fn console(&self, link: Option<&Link>) -> (Console, Arc<AtomicUsize>) {
+        let mut c = Console::new(1, self.vm.clone(), Kind::Display);
+        let count = Arc::new(AtomicUsize::new(0));
+        let (feed, shown, pictures) = (c.feed.clone(), c.feed.clone(), count.clone());
+        c.out = Some(match link {
+            Some(link) => link.show(feed, move |seen| match seen {
+                Seen::Failed(e) => panic!("{e}"),
+                _ => {
+                    shown.queued.store(false, Ordering::Release);
+                    pictures.fetch_add(1, Ordering::Release);
+                }
+            }),
+            None => {
+                let url = self.client.ws_url(&api::console_path("vnc", &self.vm));
+                let token = self.client.token().map(str::to_string);
+                crate::wire::connect(url, token, move |e| match e {
+                    crate::wire::Event::Data(b) => {
+                        let reply = feed.rfb().feed(&b).unwrap();
+                        pictures.fetch_add(1, Ordering::Release);
+                        reply
+                    }
+
+                    _ => Vec::new(),
+                })
+            }
+        });
+        within(10, || {
+            c.take_frame();
+            (c.status == Status::Open && c.screen.0 > 0.0).then_some(())
+        });
+        (c, count)
+    }
+}
+
+impl Drop for Machine {
+    fn drop(&mut self) {
+        let _ = self.client.call_slow("DELETE", &api::vm_path(&self.vm, ""), None);
+    }
+}
+
+/// Waits for something, and fails after some seconds.
+#[track_caller]
+fn within<T>(seconds: u64, mut f: impl FnMut() -> Option<T>) -> T {
+    let end = Instant::now() + Duration::from_secs(seconds);
+    loop {
+        if let Some(v) = f() {
+            return v;
+        }
+        assert!(Instant::now() < end, "it did not happen in {seconds} seconds");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A disc with a program that clears the screen and shows what is typed.
+fn typing_disc() -> Vec<u8> {
+    const PROGRAM: [u8; 18] = [
+        0xb8, 0x03, 0x00, 0xcd, 0x10, // the text mode, which clears the screen
+        0x30, 0xe4, 0xcd, 0x16, // wait for a key
+        0xb4, 0x0e, 0xbb, 0x07, 0x00, 0xcd, 0x10, // show it
+        0xeb, 0xf3, // again
+    ];
+    let mut d = vec![0u8; 21 * 2048];
+    let mut put = |sector: usize, at: usize, b: &[u8]| d[sector * 2048 + at..][..b.len()].copy_from_slice(b);
+    put(16, 0, b"\x01CD001\x01");
+    // El Torito: where the catalog is, and in it where the program is.
+    put(17, 0, b"\0CD001\x01EL TORITO SPECIFICATION");
+    put(17, 0x47, &[19]);
+    put(18, 0, b"\xffCD001\x01");
+    put(19, 0, &[1]);
+    put(19, 0x1c, &[0xaa, 0x55, 0x55, 0xaa]);
+    put(19, 0x20, &[0x88, 0, 0, 0, 0, 0, 4, 0, 20]);
+    put(20, 0, &PROGRAM);
+    d
+}
+
+/// How many pixels are not black.
+fn lit(c: &Console) -> usize {
+    let rfb = c.feed.rfb();
+    let (pixels, _) = rfb.screen.rgba.as_chunks::<4>();
+    pixels.iter().filter(|p| p[..3] != [0; 3]).count()
+}
+
+/// How many pixels changed since the last call. It looks only where the display
+/// said so, because the time that this takes is measured too.
+fn changes(c: &Console, shown: &mut [u8]) -> usize {
+    let mut rfb = c.feed.rfb();
+    let (width, mut n) = (rfb.screen.w, 0);
+    for [x, y, w, h] in std::mem::take(&mut rfb.screen.dirty) {
+        for row in y..y + h {
+            let at = (row as usize * width + x as usize) * 4..;
+            let (new, old) = (&rfb.screen.rgba[at.clone()], &mut shown[at]);
+            let w = w as usize * 4;
+            let pixels = new[..w]
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(old[..w].as_chunks::<4>().0);
+            n += pixels.filter(|(a, b)| a != b).count();
+            old[..w].copy_from_slice(&new[..w]);
+        }
+    }
+    n
+}
+
+fn type_key(c: &mut Console, sym: u32) {
+    c.keys(|_, send| {
+        send(sym, true);
+        send(sym, false);
+    });
+}
+
+#[test]
+fn a_machine_here_takes_keys_over_its_own_display() {
+    let disc = std::env::temp_dir().join(format!("app-typing-{}.iso", std::process::id()));
+    std::fs::write(&disc, typing_disc()).unwrap();
+    let m = Machine::start("typing", disc.clone());
+    // QEMU has it open.
+    std::fs::remove_file(&disc).unwrap();
+    let Some(m) = m else { return };
+    let link = m.link();
+    if link.is_none() {
+        let help = std::process::Command::new("qemu-system-x86_64")
+            .args(["-display", "help"])
+            .output()
+            .unwrap();
+        let has = String::from_utf8_lossy(&help.stdout).lines().any(|l| l == "dbus");
+        assert!(!has, "this QEMU has the display, but the machine does not");
+        eprintln!("this QEMU has VNC only");
+    }
+    // Whichever way the first console goes. The firmware writes whole lines, so one
+    // letter on an empty screen is the program's answer.
+    let (mut c, _) = m.console(link.as_ref());
+    let one = |n: usize| (30..200).contains(&n);
+    within(60, || {
+        let empty = lit(&c) < 30;
+        if empty {
+            type_key(&mut c, u32::from('W'));
+            std::thread::sleep(Duration::from_millis(500));
+        }
+        (empty && one(lit(&c))).then_some(())
+    });
+    // The other way still works at the same time: other programs use VNC.
+    let (mut vnc, _) = m.console(None);
+    type_key(&mut vnc, u32::from('M'));
+    let both = |c: &Console| (75..300).contains(&lit(c));
+    within(10, || (both(&vnc) && both(&c)).then_some(()));
+    if link.is_some() {
+        // A console that ends leaves the machine's display to the next one.
+        drop(c);
+        let (c, _) = m.console(link.as_ref());
+        assert!(both(&c));
+    }
+}
+
+/// From a key to the changed picture, through the app's own code, for QEMU's
+/// display and for VNC. Drawing the window comes after both and is not in it.
+/// The disc must show what is typed:
+/// `CORRAL_BIN=… CORRAL_GUEST_ISO=… cargo test key_to_picture -- --ignored --nocapture`
+#[test]
+#[ignore = "a measurement that needs a guest"]
+fn key_to_picture() {
+    let disc = std::env::var_os("CORRAL_GUEST_ISO")
+        .expect("CORRAL_GUEST_ISO")
+        .into();
+    let m = Machine::start("speed", disc).unwrap();
+    let link = m.link().expect("this QEMU has no D-Bus display");
+    let wait = std::env::var("CORRAL_GUEST_SECONDS").map_or(60, |s| s.parse().unwrap());
+    std::thread::sleep(Duration::from_secs(wait));
+    // In turns, so a machine that gets slower or faster does so for both.
+    let mut times = [Vec::new(), Vec::new()];
+    for round in 0..6 {
+        let direct = round % 2 == 0;
+        let (mut c, count) = m.console(direct.then_some(&link));
+        std::thread::sleep(Duration::from_secs(1));
+        let mut shown = c.feed.rfb().screen.rgba.clone();
+        for i in 0..30u32 {
+            let sym = if i % 2 == 0 { u32::from('W') } else { 0xff08 };
+            changes(&c, &mut shown);
+            let mut seen = count.load(Ordering::Acquire);
+            let start = Instant::now();
+            type_key(&mut c, sym);
+            let took = loop {
+                let now = count.load(Ordering::Acquire);
+                // The cursor blinks too, and has fewer pixels than a letter.
+                if now != seen && changes(&c, &mut shown) > 24 {
+                    break Some(start.elapsed());
+                }
+                seen = now;
+                if start.elapsed() > Duration::from_secs(2) {
+                    break None;
+                }
+                std::thread::sleep(Duration::from_micros(100));
+            };
+            times[usize::from(!direct)].extend(took);
+            // Not a multiple of any clock in QEMU.
+            std::thread::sleep(Duration::from_millis(203 + u64::from(i * 37 % 61)));
+        }
+    }
+    for (name, mut t) in ["D-Bus", "VNC"].into_iter().zip(times) {
+        t.sort();
+        assert!(!t.is_empty(), "the guest shows nothing over {name}");
+        let ms = |i: usize| t[i.min(t.len() - 1)].as_secs_f64() * 1000.0;
+        println!(
+            "{name}: {} of 90 keys, median {:.1} ms, 9 of 10 under {:.1} ms, worst {:.1} ms",
+            t.len(),
+            ms(t.len() / 2),
+            ms(t.len() * 9 / 10),
+            ms(t.len())
+        );
+    }
 }

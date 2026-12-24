@@ -1157,17 +1157,17 @@ fn named_key(sym: u32) -> Option<Scancode> {
 
 /// Turns X11 key symbols and pointer states into RDP input.
 #[derive(Default)]
-struct Keys {
+pub(crate) struct Keys {
     db: Database,
     /// What went down for each symbol, so the same thing comes up.
     down: HashMap<u32, Operation>,
     buttons: u8,
     /// See [`Login::keyboard`].
-    layout: Option<&'static Layout>,
+    pub(crate) layout: Option<&'static Layout>,
 }
 
 impl Keys {
-    fn act(&mut self, act: Act) -> Vec<FastPathInputEvent> {
+    pub(crate) fn act(&mut self, act: Act) -> Vec<FastPathInputEvent> {
         let ops = match act {
             Act::Key { sym, down: true } => self.press(sym),
             Act::Key { sym, down: false } => self.down.remove(&sym).into_iter().collect(),

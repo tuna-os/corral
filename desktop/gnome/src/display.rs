@@ -12,7 +12,7 @@ type S = Shell<Corral>;
 pub const KEY: &str = "console";
 
 /// The area that shows the guest and takes the pointer and the keyboard.
-pub fn surface(c: &Console, style: &Style) -> El {
+pub fn surface(app: &Corral, c: &Console, style: &Style) -> El {
     let id = c.id;
     let area = el()
         .key(KEY)
@@ -31,15 +31,22 @@ pub fn surface(c: &Console, style: &Style) -> El {
                 c.focused = on;
             });
             tx.set_inhibit_shortcuts(on);
+            if !on {
+                s.app.let_go(tx);
+            }
         })
         .on_layout(move |s: &mut S, [_, _, w, h]| {
+            let linked = s.app.console.as_ref().is_some_and(|c| s.app.is_linked(c));
             s.app.on_console(id, |c| {
-                c.area = (w, h);
+                let new = std::mem::replace(&mut c.area, (w, h)) != (w, h);
                 c.fit_terminal();
+                if new && linked && c.can_resize && !c.actual_size {
+                    c.ask_for_size();
+                }
             });
         });
     let area = if c.kind.is_picture() {
-        picture(area, c)
+        picture(area, app, c)
     } else {
         terminal(area, c)
     };
@@ -55,18 +62,34 @@ pub fn surface(c: &Console, style: &Style) -> El {
     area
 }
 
-fn picture(area: El, c: &Console) -> El {
+fn picture(area: El, app: &Corral, c: &Console) -> El {
     let (id, p) = (c.id, c.placement());
+    let (look, relative) = (app.look(c), app.is_relative(c));
+    let pointer = look.drawn.map(|((x, y), (w, h), pixels)| {
+        el().absolute(p.x + x as f32 * p.scale, p.y + y as f32 * p.scale)
+            .size(w as f32 * p.scale, h as f32 * p.scale)
+            .pixels(&pixels)
+            .inert()
+    });
     let screen = el()
         .absolute(p.x, p.y)
         .size(c.screen.0 * p.scale, c.screen.1 * p.scale)
         .pixels(&c.pixels)
         .inert();
     area.child(screen)
-        .cursor(Cursor::Crosshair)
+        .children(pointer)
+        .cursor(look.cursor)
         .pointer_buttons([PointerButton::Secondary, PointerButton::Middle])
         .on_drag(move |s: &mut S, d, tx| {
             let button = tx.button();
+            if relative {
+                // The first click only gives the mouse to the guest.
+                if d.phase == Phase::Down {
+                    tx.focus(KEY, false);
+                    s.app.grab(tx);
+                }
+                return;
+            }
             match d.phase {
                 Phase::Down => {
                     tx.focus(KEY, false);
@@ -80,7 +103,9 @@ fn picture(area: El, c: &Console) -> El {
             if s.app.full_screen && e.window_y < 2.0 {
                 s.app.edge = Some(std::time::Instant::now());
             }
-            s.app.on_console(id, |c| c.pointer_move(e.x, e.y));
+            if !relative {
+                s.app.on_console(id, |c| c.pointer_move(e.x, e.y));
+            }
         })
         .on_wheel(move |s: &mut S, w, _| {
             // A notch is one step. A trackpad moves in points, and 40 of them make a step.

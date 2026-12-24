@@ -79,7 +79,9 @@ modules:
       - --enable-tcg
       - --enable-slirp
       - --enable-libusb
-      - --enable-pa
+      # The app shows the screen and plays the sound, so QEMU needs no PulseAudio.
+      - --enable-gio
+      - --enable-dbus-display
       - --enable-virtfs
       - --enable-attr
       - --enable-vnc
