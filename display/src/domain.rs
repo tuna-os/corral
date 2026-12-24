@@ -131,7 +131,22 @@ fn display(w: &mut Writer<Vec<u8>>, bus: &str) -> Result<()> {
         })?;
     w.create_element("audio")
         .with_attributes([("id", "1"), ("type", "dbus")])
-        .write_empty()?;
+        .write_inner_content(|w| {
+            w.create_element("output")
+                .with_attributes([("mixingEngine", "yes"), ("fixedSettings", "yes")])
+                .write_inner_content(|w| {
+                    // The one rate of Opus. QEMU's own choice is 44100.
+                    w.create_element("settings")
+                        .with_attributes([
+                            ("frequency", "48000"),
+                            ("channels", "2"),
+                            ("format", "s16"),
+                        ])
+                        .write_empty()?;
+                    Ok(())
+                })?;
+            Ok(())
+        })?;
     Ok(())
 }
 

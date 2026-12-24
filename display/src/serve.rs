@@ -67,27 +67,44 @@ pub async fn run(
         agent::listen(&socket).with_context(|| format!("listen on {}", socket.display()))?;
     println!("ready");
 
+    // Once for all sessions: QEMU takes one listener, and keeps it.
+    let sound = SoundHandler::connect(&vm, &keys)
+        .await
+        .map_err(|e| info!("no sound: {e:#}"))
+        .ok();
+    let guest = Guest {
+        vm: &vm,
+        keys: &keys,
+        agent: agent.as_ref(),
+        sound: sound.as_ref(),
+        allow,
+    };
+
     let mut gone = vm.inner_proxy().receive_owner_changed().await?;
     tokio::select! {
         _ = gone.next() => { info!("the VM is gone"); Ok(()) }
-        r = accept(&vm, &listener, &keys, agent.as_ref(), allow) => r,
+        r = accept(guest, &listener) => r,
     }
+}
+
+/// What a session needs of the VM.
+#[derive(Clone, Copy)]
+struct Guest<'a> {
+    vm: &'a Display<'static>,
+    keys: &'a Keys,
+    agent: Option<&'a Agent>,
+    sound: Option<&'a SoundHandler>,
+    allow: Allow,
 }
 
 /// One viewer at a time. A new one takes the place of the one before, so a
 /// connection that the network lost does not keep people out.
-async fn accept(
-    vm: &Display<'static>,
-    listener: &UnixListener,
-    keys: &Keys,
-    agent: Option<&Agent>,
-    allow: Allow,
-) -> Result<()> {
+async fn accept(guest: Guest<'_>, listener: &UnixListener) -> Result<()> {
     let tls = acceptor()?;
     let mut next = listener.accept().await?.0;
     loop {
         tokio::select! {
-            r = session(vm, tls.clone(), next, keys, agent, allow) => {
+            r = session(guest, tls.clone(), next) => {
                 if let Err(e) = r { warn!("a session ended: {e:#}"); }
                 next = listener.accept().await?.0;
             }
@@ -96,19 +113,15 @@ async fn accept(
     }
 }
 
-async fn session(
-    vm: &Display<'static>,
-    tls: TlsAcceptor,
-    stream: UnixStream,
-    keys: &Keys,
-    agent: Option<&Agent>,
-    allow: Allow,
-) -> Result<()> {
+async fn session(guest: Guest<'_>, tls: TlsAcceptor, stream: UnixStream) -> Result<()> {
+    let Guest {
+        vm,
+        keys,
+        agent,
+        sound,
+        allow,
+    } = guest;
     let clipboard = agent.filter(|_| allow.clipboard).map(Clipboard::new);
-    let sound = SoundHandler::connect(vm, keys)
-        .await
-        .map_err(|e| info!("no sound: {e:#}"))
-        .ok();
     let graphics = Graphics::default();
     let mut server = RdpServer::builder()
         // Never used: the stream comes from the socket.
@@ -119,7 +132,7 @@ async fn session(
         .with_display_handler(DisplayHandler::connect(vm, graphics.clone(), keys.clone()).await?)
         .with_gfx_factory(Some(Box::new(graphics)))
         .with_cliprdr_factory(clipboard.map(|h| Box::new(h) as _))
-        .with_sound_factory(sound.map(|h| Box::new(h) as _))
+        .with_sound_factory(sound.map(|h| Box::new(h.clone()) as _))
         .build();
     server.run_connection(stream).await?;
     Ok(())
