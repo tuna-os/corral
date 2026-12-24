@@ -52,5 +52,5 @@ jobs:
           kubectl get pods -A -o wide
           kubectl get vm,vmi -A
           kubectl get events -A --sort-by=.lastTimestamp | tail -60
-          kubectl -n desks logs -l corral.dev/vdi-pool=desk -c guest-console-log --tail=250 --prefix
+          kubectl -n desks logs -l corral.dev/vdi-pool=desk -c guest-console-log --tail=600 --prefix
           kubectl -n flightctl logs -l flightctl.service=flightctl-api --tail=80 --prefix

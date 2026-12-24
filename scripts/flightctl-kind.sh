@@ -53,8 +53,8 @@ kubevirt() {
   local from=https://github.com/kubevirt/kubevirt/releases/download/$KUBEVIRT_VERSION
   kubectl apply -f "$from/kubevirt-operator.yaml" >/dev/null
   kubectl apply -f "$from/kubevirt-cr.yaml"
-  # Only where /dev/kvm is missing.
-  kubectl -n kubevirt patch kubevirt kubevirt --type merge \
+  # With this set, KubeVirt does not use /dev/kvm even where there is one.
+  [ -e /dev/kvm ] || kubectl -n kubevirt patch kubevirt kubevirt --type merge \
     -p '{"spec":{"configuration":{"developerConfiguration":{"useEmulation":true}}}}'
 }
 
@@ -138,7 +138,8 @@ SH
 FROM $BASE_IMAGE
 RUN dnf -y config-manager --add-repo https://rpm.flightctl.io/flightctl-epel.repo && \\
     dnf -y install flightctl-agent cloud-init && dnf -y clean all && \\
-    systemctl enable flightctl-agent.service
+    systemctl enable flightctl-agent.service && \\
+    ln -s ../cloud-init.target /usr/lib/systemd/system/default.target.wants
 COPY registry.conf /etc/containers/registries.conf.d/50-corral-test.conf
 COPY --chmod=755 refuse /usr/libexec/corral-refuse
 COPY refuse.yaml /usr/lib/flightctl/hooks.d/beforeupdating/10-corral.yaml
@@ -154,7 +155,8 @@ FILE
   sudo podman run --rm --privileged --pid=host --security-opt label=type:unconfined_t \
     -v /var/lib/containers:/var/lib/containers -v /dev:/dev -v "$dir:/out" "$reg/desk:v1" \
     bootc install to-disk --generic-image --via-loopback --filesystem xfs --wipe \
-    --target-imgref "$reg/desk:v1" --karg console=ttyS0 --karg console=tty0 /out/disk.raw
+    --target-imgref "$reg/desk:v1" --karg console=tty0 --karg console=ttyS0 \
+    --karg systemd.journald.forward_to_console=1 /out/disk.raw
   qemu-img convert -O qcow2 "$dir/disk.raw" "$dir/disk.qcow2"
   rm "$dir/disk.raw"
   # KubeVirt runs QEMU as user 107.
