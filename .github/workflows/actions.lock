@@ -39,8 +39,6 @@ workflows:
         - 'actions/setup-go@v7.1.0'
         - 'actions/upload-artifact@v7.0.2'
         - 'sigstore/cosign-installer@v4.1.4'
-    '.github/workflows/flightctl.yml':
-        - 'actions/checkout@v7.0.1'
     '.github/workflows/kubevirt-display.yml':
         - 'actions/checkout@v7.0.1'
         - 'actions/setup-go@v7.1.0'

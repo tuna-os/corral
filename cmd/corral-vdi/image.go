@@ -10,7 +10,7 @@ import (
 
 // goldenImage is a pool's template built from a bootc image. Its disk never
 // runs before the clones are made, so each member makes its own machine ID,
-// SSH host keys and agent identity at its first start (RFC-0006).
+// SSH host keys and agent identity at its first start.
 type goldenImage struct {
 	image, disk, mem, storageClass, sshKey string
 	cpu                                    int
