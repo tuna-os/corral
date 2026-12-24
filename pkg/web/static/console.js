@@ -269,6 +269,8 @@ function bindConsoleControls(vm, body) {
 }
 
 export async function connectVNC(vm, body) {
+  // Corral's own display has taken the place of VNC.
+  if (vm.integratedDisplay) return connectRDP(vm, body);
   if (!vm.running) {
     stoppedNotice(body, { status: vm.status, start: () => vmAction(vm, 'start') });
     return;
@@ -376,6 +378,8 @@ export function disconnectConsoles() {
 
 // ── RDP console (IronRDP via RDCleanPath) ────────────────────────
 
+// Corral's integrated display uses it too. That is not a server in the guest, so
+// nobody signs in: Corral has checked who asks.
 export async function connectRDP(vm, body, { username = '' } = {}) {
   if (!vm.running) {
     stoppedNotice(body, { status: vm.status, start: () => vmAction(vm, 'start') });
@@ -388,12 +392,12 @@ export async function connectRDP(vm, body, { username = '' } = {}) {
   const gone = () => mine !== generation || !screen.isConnected;
   const again = (text) => {
     screen.innerHTML = `<div class="console-msg"><p>${esc(text)}</p>
-      <button class="btn sm" id="rdp-retry">Sign in…</button></div>`;
+      <button class="btn sm" id="rdp-retry">${vm.integratedDisplay ? 'Reconnect' : 'Sign in…'}</button></div>`;
     $('#rdp-retry').onclick = () => { rdp?.close(); rdp = null; connectRDP(vm, body, { username }); };
   };
 
-  screen.innerHTML = '<p class="console-msg">Waiting for you to sign in…</p>';
-  const answer = await ask({
+  if (!vm.integratedDisplay) screen.innerHTML = '<p class="console-msg">Waiting for you to sign in…</p>';
+  const answer = vm.integratedDisplay ? { username: '', password: '' } : await ask({
     title: `Sign in to ${vm.name}`,
     note: 'Leave both empty to sign in on the guest\'s own screen, if it allows that. Corral does not store the password.',
     fields: [
