@@ -1,6 +1,6 @@
 #!/bin/sh
 # Turns the display on for a VM, opens it with FreeRDP through Corral, types,
-# and keeps two pictures. Needs a cluster with the images of display/.
+# and keeps the pictures. Needs a cluster with the images of display/.
 set -eu
 evidence=${EVIDENCE:-evidence}
 ns=corral-display
@@ -28,29 +28,31 @@ shot() { import -window root "$EVIDENCE/$1.png"; }
 # The points that differ between two pictures.
 changed() { compare -metric AE "$EVIDENCE/$1.png" "$EVIDENCE/$2.png" null: 2>&1 | cut -d' ' -f1; }
 
-# The guest starts. It waits for a name when there is text and it stays the
-# same for 15 seconds. A cursor that blinks is 16 points.
+# Nobody hears the keys while the guest starts, so this tries again. Letters
+# must come, and go when they are erased: a message of the guest does not do
+# that. A cursor that blinks is 16 points.
 convert -size 1280x900 xc:black "$EVIDENCE/0-black.png"
-still=0
-for _ in $(seq 60); do
-	shot 1-before
+typed=no
+end=$(($(date +%s) + 300))
+while [ $typed = no ] && [ "$(date +%s)" -lt $end ]; do
 	sleep 5
 	kill -0 "$client"
 	shot 1-connected
-	if [ "$(changed 0-black 1-connected)" -gt 1000 ] && [ "$(changed 1-before 1-connected)" -lt 50 ]; then
-		still=$((still + 1))
-	else
-		still=0
+	[ "$(changed 0-black 1-connected)" -gt 1000 ] || continue
+	xdotool mousemove 500 400 click 1 type --delay 100 "hello from rdp"
+	sleep 2
+	shot 2-typed
+	xdotool key --delay 100 --repeat 14 BackSpace
+	sleep 2
+	shot 3-erased
+	points=$(changed 1-connected 2-typed)
+	left=$(changed 1-connected 3-erased)
+	echo "changed points: $points, after erasing: $left"
+	if [ "$points" -gt 200 ] && [ "$points" -lt 5000 ] && [ "$left" -lt 50 ]; then
+		typed=yes
 	fi
-	[ $still -lt 3 ] || break
 done
-xdotool mousemove 500 400 click 1 type --delay 100 "hello from rdp"
-sleep 5
-shot 2-typed
 kill "$client"
-# The letters are on the screen, and nothing else is new.
-points=$(changed 1-connected 2-typed)
-echo "changed points: $points"
-[ "$points" -gt 200 ] && [ "$points" -lt 5000 ]
+[ $typed = yes ]
 C
 EVIDENCE=$evidence xvfb-run -a -s "-screen 0 1280x900x24" sh -eu "$evidence/client.sh"
