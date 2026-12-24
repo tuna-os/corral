@@ -60,9 +60,12 @@ func (e *StartError) Error() string {
 
 func (e *StartError) Unwrap() error { return e.Err }
 
-// cloneWaitTimeout and clonePollInterval are vars (not consts) so tests can
-// shrink them instead of waiting out a real 2-minute timeout.
+// The clone timeouts are vars (not consts) so tests can shrink them.
 var (
+	// poolCloneTimeout is long because some storage copies the whole disk, and
+	// for a disk of 10 GB that alone can take longer than two minutes.
+	poolCloneTimeout = 30 * time.Minute
+	// cloneWaitTimeout is for a release, which holds up the broker's others.
 	cloneWaitTimeout  = 2 * time.Minute
 	clonePollInterval = time.Second
 )
@@ -441,7 +444,7 @@ func CreatePool(opts CreateOpts) (Pool, error) {
 		// target VM — labeling it immediately races the controller. Found
 		// live: the very first CreatePool run against a real cluster failed
 		// here because the label command ran before the VM object existed.
-		if err := waitForVM(ns, name, cloneWaitTimeout); err != nil {
+		if err := waitForVM(ns, name, poolCloneTimeout); err != nil {
 			return pool, fmt.Errorf("cloning member %d/%d (%s): %w", i, opts.Size, name, err)
 		}
 		if err := labelMember(ns, name, opts.Name, ""); err != nil {
@@ -458,7 +461,7 @@ func CreatePool(opts CreateOpts) (Pool, error) {
 }
 
 // waitForVM polls until the clone controller has actually created the
-// target VM object, or timeout elapses.
+// target VM object, the clone fails, or timeout elapses.
 func waitForVM(ns, name string, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	client := kubevirt.NewClient(ns)
@@ -466,11 +469,22 @@ func waitForVM(ns, name string, timeout time.Duration) error {
 		if client.VMExists(name) {
 			return nil
 		}
+		if cloneFailed(ns, name) {
+			return fmt.Errorf("KubeVirt could not make the clone %q: see kubectl describe vmclone -n %s", name, ns)
+		}
 		if time.Now().After(deadline) {
 			return fmt.Errorf("timed out after %s waiting for the clone to produce VM %q", timeout, name)
 		}
 		time.Sleep(clonePollInterval)
 	}
+}
+
+// cloneFailed reports whether the newest clone into the VM name has failed. An
+// error counts as not failed: the caller asks again.
+func cloneFailed(ns, name string) bool {
+	out, err := run("kubectl", "get", "vmclone", "-n", ns, "-l", kubevirt.VMLabel+"="+name,
+		"--sort-by=.metadata.creationTimestamp", "-o", "jsonpath={.items[-1:].status.phase}")
+	return err == nil && strings.TrimSpace(string(out)) == "Failed"
 }
 
 // labelMember writes a member's presentation state: the pool label and, for
