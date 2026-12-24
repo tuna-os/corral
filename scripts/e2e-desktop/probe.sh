@@ -5,6 +5,9 @@
 # That way in is from Bootables (https://github.com/tuna-os/bootables,
 # scripts/vmshot.py and vm-show.sh, Apache-2.0).
 #
+# In a cluster, KubeVirt gives it to the desktop on a disk, and it is started with
+# the argument "console".
+#
 # It says CORRAL-READY first: what the test sends before that is lost. Then one
 # command per line. Each answer ends with the line CORRAL-END.
 port=/dev/virtio-ports/org.corral.probe
@@ -99,6 +102,32 @@ journal() {
   journalctl -b --no-pager -o short-monotonic -p warning | tail -n 150
 }
 
+# search WORD: in names and in files, but not on the program's own command line.
+search() {
+  { grep -rIlwi -e "$1" /etc /var/lib/AccountsService /home/; find /etc /home/ /var/lib /var/spool -xdev -iname "*$1*"; } 2>/dev/null | sed 's/^/found /'
+}
+write_note() {
+  # shellcheck disable=SC2016 # $1 is for the inner shell
+  as_user sh -c 'printf "%s" "$1" >"$HOME/corral-note" && sync' sh "$1"
+}
+read_note() { echo "note $(cat /home/person/corral-note 2>/dev/null)"; }
+
+# In a cluster nobody can ask: the test only reads the log of the serial console.
+# The mark tells these lines from others there.
+if [ "${1:-}" = console ]; then
+  {
+    wait_user
+    report
+    read_note
+    if [ "$(login)" != alice ]; then search alice; fi
+    write_note "the desktop of $(login)"
+    echo "# journal"
+    journal
+    echo CORRAL-END
+  } 2>&1 | sed 's/^/corral| /' >/dev/ttyS0
+  exit
+fi
+
 while :; do
   # A redirection that fails would end the shell.
   if [ ! -c "$port" ]; then sleep 1; continue; fi
@@ -112,15 +141,9 @@ while :; do
       report) report ;;
       lock) lock_screen ;;
       journal) journal ;;
-      "write "*)
-        # shellcheck disable=SC2016 # $1 is for the inner shell
-        as_user sh -c 'printf "%s" "$1" >"$HOME/corral-note" && sync' sh "$word"
-        ;;
-      read) echo "note $(cat /home/person/corral-note 2>/dev/null)" ;;
-      "search "*)
-        # In names and in files, but not on the program's own command line.
-        { grep -rIlwi -e "$word" /etc /var/lib/AccountsService /home/; find /etc /home/ /var/lib /var/spool -xdev -iname "*$word*"; } 2>/dev/null | sed 's/^/found /'
-        ;;
+      "write "*) write_note "$word" ;;
+      read) read_note ;;
+      "search "*) search "$word" ;;
       off) echo "off"; systemctl --no-block poweroff ;;
       *) echo "unknown $line" ;;
     esac >&3 2>&1

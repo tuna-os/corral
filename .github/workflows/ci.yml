@@ -574,12 +574,18 @@ jobs:
     # Not 26.04: there `bootc install` fails for some of these images ("root
     # partition 3 has type <none>"), as Bootables found.
     runs-on: ubuntu-24.04
-    timeout-minutes: 55
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
         # One of Fedora and one of AlmaLinux.
         id: [silverblue-main, yellowfin-gnome]
+    env:
+      # The same versions as e2e-kind.
+      KUBEVIRT_VERSION: v1.8.2
+      CDI_VERSION: v1.62.0
+      KIND_VERSION: v0.30.0
+      IMAGE_ID: ${{ matrix.id }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -610,10 +616,21 @@ jobs:
 
       - name: Test the desktop
         env:
-          IMAGE_ID: ${{ matrix.id }}
           DESKTOP_E2E_DIR: ${{ runner.temp }}/desktop
           DESKTOP_E2E_OUT: ${{ runner.temp }}/desktop-out
         run: scripts/e2e-desktop.sh "$IMAGE_ID"
+
+      - name: Install kind and virtctl
+        run: |
+          curl -fsSLo kind "https://kind.sigs.k8s.io/dl/${KIND_VERSION}/kind-linux-amd64"
+          curl -fsSLo virtctl "https://github.com/kubevirt/kubevirt/releases/download/${KUBEVIRT_VERSION}/virtctl-${KUBEVIRT_VERSION}-linux-amd64"
+          sudo install kind virtctl /usr/local/bin/
+
+      - name: Test a pool of it in a cluster
+        env:
+          DESKTOP_E2E_DIR: ${{ runner.temp }}/desktop
+          DESKTOP_E2E_OUT: ${{ runner.temp }}/desktop-out
+        run: scripts/e2e-desktop/cluster.sh "$IMAGE_ID"
 
       # The pictures, what each guest answered, and its serial console.
       - uses: actions/upload-artifact@v7.0.2

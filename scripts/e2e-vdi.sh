@@ -25,7 +25,8 @@
 # The cirros guest does not read the session disk, so nothing here tests that a
 # desktop signs a person in. That needs a GNOME image with GDM, without an
 # account with the ID 1000, built with `corral bootc create --session-disk`:
-# scripts/e2e-desktop.sh does it in QEMU, without a cluster.
+# scripts/e2e-desktop.sh does it in QEMU, and scripts/e2e-desktop/cluster.sh in a
+# cluster.
 #
 # The update clones VMs, which needs the Snapshot feature gate of KubeVirt. The
 # templates have no PVC, so it needs no VolumeSnapshotClass.

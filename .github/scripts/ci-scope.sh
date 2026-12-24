@@ -68,7 +68,7 @@ else
             desktop/*) hit[desktop]=1 ;;
         esac
         case "$f" in
-            pkg/bootc/session.go | pkg/bootc/home.go | scripts/e2e-desktop.sh | scripts/e2e-desktop/*) hit[vdi]=1 ;;
+            pkg/bootc/session.go | pkg/bootc/home.go | pkg/vdi/accounts.go | pkg/vdi/home.go | scripts/e2e-desktop.sh | scripts/e2e-desktop/*) hit[vdi]=1 ;;
         esac
     done
 fi

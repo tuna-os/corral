@@ -20,6 +20,7 @@
 # DESKTOP_E2E_OUT.
 #
 # KubeVirt is not in this test. The session disk is made as KubeVirt 1.8 makes it.
+# scripts/e2e-desktop/cluster.sh tests the same disk in a cluster after this.
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -108,10 +109,20 @@ echo "ok - the signature of $REF is good"
 # ── the disk, as Corral makes it for a pool ──────────────────────
 (cd "$HERE/.." && go build -tags bootc -o "$WORK/corral-bootc" ./cmd/corral-bootc)
 # The home folder is where Corral keeps local VMs. The serial console is only for
-# the log; the screen stays the main one.
+# the log; the screen stays the main one. The other arguments are the way in for the
+# test in a cluster: a unit that runs only if the VM has a disk with the test on it.
+unit='[Unit]
+After=corral-session.service
+ConditionPathExists=/dev/disk/by-id/virtio-corral-probe
+[Service]
+ExecStart=/bin/sh -c "mkdir -p /run/corral-probe && mount -o ro /dev/disk/by-id/virtio-corral-probe /run/corral-probe && exec sh /run/corral-probe/probe.sh console"
+'
+credential() { echo "systemd.set_credential_binary=$1:$(printf '%s' "$2" | base64 -w0)"; }
 mkdir -p "$WORK/home"
 HOME=$WORK/home CORRAL_DEFAULT_BACKEND=qemu "$WORK/corral-bootc" create desktop --image "$REF" \
-  --session-disk --home-disk --disk 40G --sudo --karg console=ttyS0,115200 --karg console=tty0
+  --session-disk --home-disk --disk 40G --sudo --karg console=ttyS0,115200 --karg console=tty0 \
+  --karg "$(credential systemd.extra-unit.corral-cluster-probe.service "$unit")" \
+  --karg "$(credential systemd.unit-dropin.graphical.target "$(printf '[Unit]\nWants=corral-cluster-probe.service\n')")"
 BASE=$WORK/home/.local/share/corral/vms/desktop/disk.qcow2
 [ -f "$BASE" ] || die "corral bootc create made no disk"
 sudo podman rmi -f "$REF" >/dev/null || true # its space is for the VMs
@@ -123,9 +134,8 @@ session_iso "$WORK/bad.iso" 2 alice
 truncate -s 5G "$WORK/alice-home.raw" "$WORK/bob-home.raw"
 
 # ── the boots ────────────────────────────────────────────────────
-failed=0
-fail() { echo "FAIL - $STEP: $*"; failed=1; }
-ok() { echo "ok - $STEP: $*"; }
+# shellcheck source=scripts/e2e-desktop/checks.sh
+. "$HERE/e2e-desktop/checks.sh"
 # boot STEP [--session ISO] [--home RAW] COMMAND...
 boot() {
   STEP=$1
@@ -135,56 +145,6 @@ boot() {
     fail "the desktop did not start, answer or stop"
   cat "$OUT/$STEP.txt" 2>/dev/null || true
   echo "::endgroup::"
-}
-# has REGEX MESSAGE and hasnt REGEX MESSAGE look at the answers of the guest.
-answers() { sed '/^# journal$/,$d' "$OUT/$STEP.txt" 2>/dev/null; }
-has() { if grep -Eq -- "$1" <<<"$(answers)"; then ok "$2"; else fail "$2 (no line $1)"; fi; }
-hasnt() {
-  if [ -z "$(answers)" ]; then
-    fail "$2 (no answer)"
-  elif grep -E -- "$1" <<<"$(answers)"; then
-    fail "$2"
-  else
-    ok "$2"
-  fi
-}
-
-# Domains and names of what Corral's units do. Others are not about Corral; the
-# report has them.
-DENIED='^avc .*(corral|session-login|name="(person|custom\.conf)"|tcontext=[^ ]*:unlabeled_t|scontext=[^ ]*:(useradd|groupadd|setfiles|mount|fsadm|initrc|unconfined_service)_t)'
-# Each useradd on Fedora 45 gets this one: libnss_systemd looks for a socket of
-# systemd, and the policy of Fedora does not let it. The account is made anyway.
-KNOWN='^avc .* \{ read \} .*comm="(useradd|groupadd)" name="io\.systemd\.NamespaceResource" .*tcontext=[^ ]*:systemd_nsresourced_runtime_t:'
-allowed() {
-  local found
-  found=$(answers | grep -E -- "$DENIED" | grep -Ev -- "$KNOWN" || true)
-  if [ -z "$(answers)" ]; then
-    fail "SELinux denies nothing of Corral (no answer)"
-  elif [ -n "$found" ]; then
-    echo "$found"
-    fail "SELinux denies nothing of Corral"
-  else
-    ok "SELinux denies nothing of Corral"
-  fi
-}
-nobody() {
-  hasnt '^session [^ ]+ user ' "nobody has a session"
-  has '^shell no$' "GNOME runs for no person"
-  has '^gdm-login $' "GDM signs nobody in"
-  allowed
-}
-person() { # LOGIN
-  has "^session $1 user (wayland|x11) yes " "$1 is signed in"
-  has '^shell yes$' "GNOME runs for $1"
-  has "^account $1:1000:1000:/home/person$|^account $1:1000:1000:/var/home/person$" "$1 has the user ID 1000"
-  has '^shadow !$' "$1 has no password"
-  has '^groups 1000$' "$1 is in no other group"
-  has '^sudo no$' "$1 cannot use sudo"
-  has '^home 1000:1000 700 .*:user_home_dir_t:' "the home folder is private and has its SELinux label"
-  has '^home-mount /dev/.* ext4 .*nodev' "the home folder is on the home disk"
-  has '^first-setup no$' "GNOME asks for no first setup"
-  has '^selinux Enforcing$' "SELinux is on"
-  allowed
 }
 
 boot free "wait nobody" report
