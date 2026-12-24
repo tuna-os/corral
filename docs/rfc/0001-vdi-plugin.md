@@ -52,8 +52,9 @@ These exclusions come from the research (full brief: link in the issue that
 tracks this RFC). They are deliberate, not oversights:
 
 - **Not a new remote-display protocol.** noVNC/RDP-over-websocket stay. SPICE
-  is dead upstream. Per a 2025 kubevirt-dev thread, QEMU is on track to drop
-  SPICE server support entirely. Do not build on it.
+  has few developers, and KubeVirt's images cannot have its server.
+  Do not build on it. For a richer
+  display see [RFC-0005](0005-integrated-display.md).
 - **Not a general-purpose connection broker as a product.** oVirt's
   engine+portal architecture and Leostream (commercial, KubeVirt-aware since
   2025) are the reference points for the *pattern* (pool + ticket +

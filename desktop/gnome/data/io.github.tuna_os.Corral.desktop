@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Corral
+GenericName=Virtual Machines
+Comment=Run virtual machines here and manage those on your servers
+Exec=corral-gnome
+Icon=io.github.tuna_os.Corral
+Terminal=false
+StartupNotify=true
+StartupWMClass=io.github.tuna_os.Corral
+Categories=GNOME;System;Emulator;
+Keywords=virtual machine;vm;qemu;kvm;hypervisor;proxmox;kubevirt;remote;vnc;rdp;

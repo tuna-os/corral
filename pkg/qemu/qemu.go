@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -478,6 +479,9 @@ func Start(name string) error {
 			return err
 		}
 	}
+	if err := applyHardware(name); err != nil {
+		return err
+	}
 	if !userSystemd() {
 		// No unit can run here, so the VM's own state directory is what says
 		// whether it exists.
@@ -501,12 +505,38 @@ func Start(name string) error {
 	if out, err := systemctlRun("start", svc); err != nil {
 		return fmt.Errorf("starting VM: %w: %s", err, strings.TrimSpace(string(out)))
 	}
+	if err := waitForMonitor(name, unitPath); err != nil {
+		return err
+	}
 
 	fmt.Fprintf(os.Stderr, "VM %q started.\n", name)
 
 	// Show VNC info
 	if meta, err := readMetadata(name); err == nil {
 		fmt.Fprintf(os.Stderr, "  VNC: vnc://%s:%d\n", meta.Tailscale, meta.VncPort)
+	}
+	return nil
+}
+
+// monitorWait is how long Start gives QEMU to open its monitor.
+var monitorWait = 5 * time.Second
+
+// waitForMonitor waits until QEMU answers. systemd says that the unit started
+// as soon as the process exists, and a pause or a USB device right after that
+// would find no monitor. A slow QEMU is not an error; one that ended is.
+func waitForMonitor(name, unitPath string) error {
+	socket := filepath.Join(VMHome(), name, "qmp.sock")
+	if unit, err := os.ReadFile(unitPath); err != nil || !strings.Contains(string(unit), socket) {
+		return nil // An older unit has no monitor to wait for.
+	}
+	for end := time.Now().Add(monitorWait); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+		if conn, err := net.Dial("unix", socket); err == nil {
+			return conn.Close()
+		}
+		out, _ := systemctlRun("is-active", "corral-"+name)
+		if state := strings.TrimSpace(string(out)); state == "failed" || state == "inactive" {
+			return fmt.Errorf("QEMU ended right after the start. See: journalctl --user -u corral-%s", name)
+		}
 	}
 	return nil
 }
@@ -974,7 +1004,7 @@ func qemuArgs(opts generateUnitOpts) []string {
 	)
 	if arch == types.ArchARM64 {
 		args = append(args, "-device", "virtio-gpu-pci",
-			"-device", "qemu-xhci", "-device", "usb-kbd", "-device", "usb-tablet")
+			"-device", "qemu-xhci,id=usb,p2=8,p3=8", "-device", "usb-kbd", "-device", "usb-tablet")
 	} else {
 		args = append(args, "-vga", "virtio")
 	}
@@ -1098,7 +1128,11 @@ func accelArgsFor(goos, hostArch string, guestArch types.GuestArch, hasKVM bool,
 // request, so every argument is quoted, and one that would end the line, and
 // with it start a new directive, is refused.
 func generateUnit(opts generateUnitOpts) (string, error) {
-	args := append([]string{opts.QemuPath}, qemuArgs(opts)...)
+	return renderUnit(opts.Name, opts.QemuPath, qemuArgs(opts))
+}
+
+func renderUnit(name, binary string, qemuArgs []string) (string, error) {
+	args := append([]string{binary}, qemuArgs...)
 	for i, arg := range args {
 		if strings.ContainsFunc(arg, unicode.IsControl) {
 			return "", fmt.Errorf("%q has a control character, which a VM's settings cannot hold", arg)
@@ -1119,7 +1153,7 @@ StandardError=journal
 
 [Install]
 WantedBy=default.target
-`, opts.Name, strings.Join(args, " ")), nil
+`, name, strings.Join(args, " ")), nil
 }
 
 // plainUnitArg matches what systemd takes literally without quotes.

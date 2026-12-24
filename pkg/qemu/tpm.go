@@ -144,5 +144,10 @@ func tpmPID(name string) (int, bool) {
 			return pid, false
 		}
 	}
+	// It can also be the swtpm of another VM. In a Flatpak each start counts
+	// PIDs from 1 again, so that is likely there.
+	if argv, err := procCmdline(pid); err == nil && !strings.Contains(string(argv), "path="+TPMSock(name)+"\x00") {
+		return pid, false
+	}
 	return pid, true
 }

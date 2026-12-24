@@ -1,0 +1,186 @@
+package cmd
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"os"
+
+	"github.com/spf13/cobra"
+
+	"github.com/tuna-os/corral/pkg/kubevirt"
+	"github.com/tuna-os/corral/pkg/logging"
+	"github.com/tuna-os/corral/pkg/types"
+)
+
+var displayImage string
+
+var displayCmd = &cobra.Command{
+	Use:   "display",
+	Short: "Show a KubeVirt VM over RDP from outside the guest (experimental)",
+	Long: `Give a KubeVirt VM Corral's integrated display. A container beside the VM takes
+the screen, sound and clipboard from QEMU and speaks RDP. The guest needs no
+network and no RDP server, and Corral shows the VM from its first screen on.
+
+This is an experiment. The cluster needs the "Sidecar" feature gate and a
+virt-launcher with QEMU's D-Bus display. display/README.md has the steps.`,
+}
+
+// displayVM finds a VM and says when it is not on KubeVirt.
+func displayVM(name string) (types.VM, kubevirt.Kube, error) {
+	vm, err := resolveVM(name)
+	if err != nil {
+		return vm, kubevirt.Kube{}, err
+	}
+	if vm.Backend != "" && vm.Backend != "kubevirt" {
+		return vm, kubevirt.Kube{}, fmt.Errorf("%s is on %s; the integrated display is for KubeVirt", vm.Name, vm.Backend)
+	}
+	return vm, kubevirt.InContext(vm.Context), nil
+}
+
+func setDisplay(cmd *cobra.Command, name, image string) error {
+	vm, kube, err := displayVM(name)
+	if err != nil {
+		return err
+	}
+	if err := kube.SetDisplay(vm.Namespace, vm.Name, image); err != nil {
+		return err
+	}
+	state := "on"
+	if image == "" {
+		state = "off"
+	}
+	fmt.Fprintf(os.Stderr, "The integrated display of %s is %s.\n", vm.Name, state)
+	if vm.Running {
+		fmt.Fprintf(os.Stderr, "Restart the VM to use the change: corral restart %s\n", vm.Name)
+	}
+	return nil
+}
+
+var displayOnCmd = &cobra.Command{
+	Use:     "on <name> --image <image>",
+	Short:   "Add the integrated display to a VM",
+	Example: "  corral display on desk --image registry.example/corral-display:dev",
+	Args:    cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		if displayImage == "" {
+			return errors.New("--image is missing: Corral does not publish this image yet, see display/README.md")
+		}
+		return setDisplay(cmd, args[0], displayImage)
+	},
+}
+
+var displayOffCmd = &cobra.Command{
+	Use:   "off <name>",
+	Short: "Take the integrated display out of a VM",
+	Args:  cobra.ExactArgs(1),
+	RunE:  func(cmd *cobra.Command, args []string) error { return setDisplay(cmd, args[0], "") },
+}
+
+var displayStatusCmd = &cobra.Command{
+	Use:   "status <name>",
+	Short: "Say whether a running VM has the integrated display",
+	Args:  cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		vm, kube, err := displayVM(args[0])
+		if err != nil {
+			return err
+		}
+		d, ok := kube.FindDisplay(vm.Namespace, vm.Name)
+		if jsonOutput {
+			return json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{
+				"vm": vm.Name, "namespace": vm.Namespace, "display": ok, "pod": d.Pod, "container": d.Container,
+			})
+		}
+		if !ok {
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s does not run with the integrated display.\n", vm.Name)
+			return err
+		}
+		_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s runs with the integrated display (%s in pod %s).\n", vm.Name, d.Container, d.Pod)
+		return err
+	},
+}
+
+var displayAddr string
+
+var displayListenCmd = &cobra.Command{
+	Use:   "listen <name>",
+	Short: "Open a VM's display on a local port for any RDP client",
+	Long: `Open a local port that leads to a VM's RDP, so that Remmina, FreeRDP or Windows
+can show it. The port is for this computer only, and every program on this
+computer can use it while the command runs.`,
+	Args: cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		vm, _, err := displayVM(args[0])
+		if err != nil {
+			return err
+		}
+		l, err := listenLoopback(displayAddr)
+		if err != nil {
+			return err
+		}
+		ctx, stop := signalContext(cmd.Context())
+		defer stop()
+		fmt.Fprintf(os.Stderr, "RDP of %s is on %s. Press Ctrl+C to end.\n", vm.Name, l.Addr())
+		dialer := kubevirt.RealConsoleDialer{Context: vm.Context}
+		return forward(ctx, l, func() (net.Conn, error) { return dialer.Dial(vm.Namespace, vm.Name, kubevirt.RDP) })
+	},
+}
+
+// listenLoopback listens on an address of this computer only.
+func listenLoopback(addr string) (net.Listener, error) {
+	l, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, err
+	}
+	if tcp, ok := l.Addr().(*net.TCPAddr); !ok || !tcp.IP.IsLoopback() {
+		return nil, errors.Join(fmt.Errorf("%s is not an address of this computer only, and the port has no sign-in", addr), l.Close())
+	}
+	return l, nil
+}
+
+// forward joins each connection to l with one that dial opens, until ctx ends.
+func forward(ctx context.Context, l net.Listener, dial func() (net.Conn, error)) error {
+	stop := context.AfterFunc(ctx, func() { logging.Close(l) })
+	defer stop()
+	for {
+		client, err := l.Accept()
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			return err
+		}
+		go func() {
+			defer logging.Close(client)
+			vm, err := dial()
+			if err != nil {
+				fmt.Fprintln(os.Stderr, "The display does not answer:", err)
+				return
+			}
+			end := context.AfterFunc(ctx, func() { logging.Close(client) })
+			defer end()
+			go func() {
+				if _, err := io.Copy(vm, client); err != nil {
+					slog.Debug("the RDP client left", "error", err)
+				}
+				logging.Close(vm)
+			}()
+			if _, err := io.Copy(client, vm); err != nil && !errors.Is(err, net.ErrClosed) && !errors.Is(err, io.ErrClosedPipe) {
+				fmt.Fprintln(os.Stderr, err)
+			}
+			logging.Close(vm)
+		}()
+	}
+}
+
+func init() {
+	displayListenCmd.Flags().StringVar(&displayAddr, "addr", "127.0.0.1:3390", "Address on this computer")
+	displayOnCmd.Flags().StringVar(&displayImage, "image", "", "Image of the display container")
+	displayCmd.AddCommand(displayOnCmd, displayOffCmd, displayStatusCmd, displayListenCmd)
+	rootCmd.AddCommand(displayCmd)
+}

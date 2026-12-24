@@ -83,6 +83,13 @@ func runWeb(ctx context.Context, out, errOut io.Writer, addr string, allowedHost
 	if err != nil {
 		return err
 	}
+	if os.Getenv("CORRAL_DESKTOP") == "1" {
+		// The desktop app holds the other end of stdin. The server ends with it.
+		var stop context.CancelFunc
+		ctx, stop = context.WithCancel(ctx)
+		defer stop()
+		go func() { _, _ = io.Copy(io.Discard, os.Stdin); stop() }()
+	}
 	return srv.Serve(ctx)
 }
 

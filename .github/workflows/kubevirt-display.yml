@@ -1,0 +1,97 @@
+name: KubeVirt display
+
+# Tests display/ (docs/rfc/0005): first the program alone, then with a real VM
+# in a real cluster, seen by a normal RDP client through Corral.
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/kubevirt-display.yml
+      - cmd/display.go
+      - display/**
+      - pkg/kubevirt/console.go
+      - pkg/kubevirt/display.go
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: kubevirt-display-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  program:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: display
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends cmake libclang-dev libopus-dev libpixman-1-dev nasm pkg-config
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+
+  cluster:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    env:
+      # The same versions as e2e-kind in ci.yml.
+      KUBEVIRT_VERSION: v1.8.2
+      KIND_VERSION: v0.30.0
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build the two images and Corral
+        run: |
+          docker build --build-arg KUBEVIRT_VERSION -t localhost/corral-display:test -f display/Containerfile display &
+          display=$!
+          docker build --build-arg KUBEVIRT_VERSION -t localhost/virt-launcher:dbus -f display/Containerfile.launcher display
+          wait "$display"
+          CGO_ENABLED=0 go build -o "$RUNNER_TEMP/corral" .
+      - name: Create a cluster with KubeVirt
+        run: |
+          curl -fsSLo kind "https://kind.sigs.k8s.io/dl/${KIND_VERSION}/kind-linux-amd64"
+          sudo install kind /usr/local/bin/kind
+          kind create cluster --wait 120s
+          kind load docker-image localhost/corral-display:test localhost/virt-launcher:dbus
+          from="https://github.com/kubevirt/kubevirt/releases/download/${KUBEVIRT_VERSION}"
+          kubectl create -f "$from/kubevirt-operator.yaml"
+          kubectl -n kubevirt set env deployment/virt-operator VIRT_LAUNCHER_IMAGE=localhost/virt-launcher:dbus
+          kubectl create -f "$from/kubevirt-cr.yaml"
+          kubectl -n kubevirt patch kubevirt kubevirt --type merge \
+            -p '{"spec":{"configuration":{"developerConfiguration":{"useEmulation":true,"featureGates":["Sidecar"]}}}}'
+          kubectl -n kubevirt wait kv/kubevirt --for condition=Available --timeout=10m
+      - name: Install an RDP client
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends freerdp3-x11 xvfb xauth xdotool imagemagick
+      - name: Show a VM over RDP
+        env:
+          CORRAL_DEFAULT_BACKEND: kubevirt
+          EVIDENCE: ${{ runner.temp }}/evidence
+        run: PATH="$RUNNER_TEMP:$PATH" sh display/e2e/run.sh
+      - name: Say what the cluster did
+        if: failure()
+        run: |
+          kubectl -n kubevirt get pods -o wide
+          kubectl get vm,vmi,pods -A
+          kubectl describe vmi,pods -n corral-display
+          kubectl logs -n corral-display -l vm.kubevirt.io/name=screen --all-containers --tail=200 --prefix
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: kubevirt-display
+          path: ${{ runner.temp }}/evidence

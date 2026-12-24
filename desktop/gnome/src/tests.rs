@@ -1,0 +1,345 @@
+use crate::console::Kind;
+use crate::hardware::{Hardware, Share, Stats, bytes, gib, memory, tag};
+use crate::model::Vm;
+use crate::scenes::{fill, open, vm};
+use crate::state::{Ask, Corral, HERE, NewMachine, NewServer, READY, Source, Tab, status};
+use crate::{api, config, rdp};
+use adw::testing::Tester;
+use std::time::{Duration, Instant};
+
+const SIZE: (f32, f32) = (1100.0, 720.0);
+
+fn app() -> Corral {
+    Corral::new(None, config::Config::default())
+}
+
+fn tester(f: impl FnOnce(&mut Corral)) -> Tester<Corral> {
+    let mut a = app();
+    f(&mut a);
+    Tester::new(a, SIZE)
+}
+
+fn here(a: &Corral, i: usize) -> Option<(String, String)> {
+    Some((HERE.into(), a.server(HERE)?.vms.get(i)?.key()))
+}
+
+#[test]
+fn the_overview_opens_a_machine() {
+    let mut t = tester(fill);
+    let (server, key) = here(t.app(), 0).unwrap();
+    t.click(&format!("card-{server}\n{key}"));
+    assert_eq!(t.app().selected, Some((server, key)));
+    assert!(t.app().console.is_some(), "a machine that runs shows its screen");
+    assert!(t.has("console"));
+    assert!(t.has("shutdown") && t.has("pause"));
+}
+
+#[test]
+fn the_first_page_offers_a_new_machine() {
+    let mut t = tester(|a| a.server_mut(HERE).unwrap().loaded = true);
+    t.click("first");
+    assert!(matches!(t.app().ask, Some(Ask::Create(_))));
+}
+
+#[test]
+fn a_narrow_window_shows_one_pane_at_a_time() {
+    let mut a = app();
+    fill(&mut a);
+    let mut t = Tester::new(a, (420.0, 720.0));
+    assert!(t.reads("windows-11") && !t.has("start-here"));
+    let (server, key) = here(t.app(), 1).unwrap();
+    t.click(&format!("nav-{server}\n{key}"));
+    assert!(t.has("start-here"), "a click on a machine opens its page");
+}
+
+#[test]
+fn a_machine_that_is_off_can_start_and_has_no_console() {
+    let mut t = tester(fill);
+    let at = here(t.app(), 1);
+    t.act(|a, _| a.select(at));
+    t.settle();
+    assert!(t.app().console.is_none());
+    assert!(t.has("start") && t.has("start-here") && !t.has("shutdown"));
+}
+
+#[test]
+fn hardware_is_for_machines_on_this_computer_only() {
+    let mut t = tester(|a| open(a, Tab::Hardware));
+    assert!(t.has("cpu") && t.has("disc"));
+    let remote = t.app().servers[1].vms[0].key();
+    t.act(|a, _| a.select(Some(("https://lab.example:8006".into(), remote))));
+    t.settle();
+    assert!(!t.has("cpu"), "a server's machine has no hardware page");
+    assert!(
+        t.app().console.is_none(),
+        "its page is the console, which opens when asked for"
+    );
+}
+
+#[test]
+fn a_console_opens_and_closes_with_its_page() {
+    let mut a = app();
+    open(&mut a, Tab::Console);
+    let first = a.console.as_ref().map(|c| c.id);
+    a.keep_console();
+    assert_eq!(a.console.as_ref().map(|c| c.id), first, "the same console stays");
+    a.show(Tab::Usage);
+    assert!(a.console.is_none());
+    a.show(Tab::Console);
+    // The machine stopped.
+    let mut all = a.server(HERE).unwrap().vms.clone();
+    (all[0].running, all[0].ready) = (false, false);
+    a.listed(HERE, Ok(all.clone()));
+    assert!(a.console.is_none());
+    // And now it is gone.
+    all.remove(0);
+    a.listed(HERE, Ok(all));
+    assert_eq!(a.selected, None);
+}
+
+#[test]
+fn a_server_that_does_not_answer_keeps_its_machines() {
+    let mut t = tester(|a| open(a, Tab::Usage));
+    let down = api::ApiError {
+        message: "Cannot reach the server".into(),
+        status: 0,
+    };
+    t.act(|a, _| a.listed(HERE, Err(down)));
+    assert!(t.app().vm().is_some(), "one lost answer does not close the page");
+    t.act(|a, _| a.select(None));
+    t.settle();
+    assert!(t.has("retry-here"));
+}
+
+#[test]
+fn remote_desktop_asks_before_it_connects() {
+    let mut t = tester(|a| {
+        fill(a);
+        let lab = &mut a.servers[1];
+        lab.vms[0].capabilities.rdp = true;
+        let at = (lab.id.clone(), lab.vms[0].key());
+        a.select(Some(at));
+        a.kind = Some(Kind::Remote);
+        a.keep_console();
+    });
+    assert!(t.has("sign-in"));
+    let id = t.app().console.as_ref().unwrap().id;
+    t.act(|a, _| a.remote_ended(id, rdp::End::Certificate("ab:cd".into())));
+    t.settle();
+    t.click("trust");
+    assert_eq!(t.app().remote().certificate, "ab:cd");
+}
+
+#[test]
+fn delete_asks_first() {
+    let mut t = tester(|a| open(a, Tab::Console));
+    t.act(|a, _| a.ask = Some(Ask::Delete("fedora".into())));
+    t.settle();
+    assert!(t.reads("Delete fedora?"));
+    assert!(t.app().selected.is_some());
+}
+
+fn new() -> NewMachine {
+    let mut a = app();
+    a.ask_create(HERE);
+    let Some(Ask::Create(mut n)) = a.ask else {
+        panic!("no form")
+    };
+    n.name = "test".into();
+    n
+}
+
+#[test]
+fn a_new_machine_becomes_a_request() {
+    let mut n = new();
+    n.source = Source::File("/run/user/1000/doc/ab/Some System.ISO".into());
+    n.tpm = true;
+    let body = n.body().unwrap();
+    assert_eq!(body["iso"], "/run/user/1000/doc/ab/Some System.ISO");
+    assert_eq!((&body["mem"], &body["disk"]), (&"4096M".into(), &"30G".into()));
+    assert_eq!(
+        (&body["target"], &body["firmware"], &body["tpm"]),
+        (&"local".into(), &"uefi".into(), &true.into())
+    );
+    n.source = Source::Url("https://example.com/disk.qcow2?mirror=x.iso".into());
+    assert_eq!(
+        n.body().unwrap()["import"],
+        "https://example.com/disk.qcow2?mirror=x.iso"
+    );
+    for i in 0..READY.len() {
+        n.source = Source::Ready(i);
+        let body = n.body().unwrap();
+        assert!(body["iso"].is_string() || body["import"].is_string());
+    }
+    n.server = "https://lab.example:8006".into();
+    n.target = "prod".into();
+    n.source = Source::Catalog("fedora".into());
+    let body = n.body().unwrap();
+    assert_eq!(
+        (&body["image"], &body["mem"], &body["target"]),
+        (&"fedora".into(), &"4096Mi".into(), &"prod".into())
+    );
+}
+
+#[test]
+fn a_new_machine_that_cannot_work_is_not_sent() {
+    let bad = |f: fn(&mut NewMachine)| {
+        let mut n = new();
+        f(&mut n);
+        n.body().is_err()
+    };
+    assert!(bad(|n| n.name = String::new()));
+    assert!(bad(|n| n.name = "My Machine".into()));
+    assert!(bad(|n| n.name = "-a".into()));
+    assert!(bad(|n| n.source = Source::File(String::new())));
+    assert!(bad(|n| n.source = Source::Url("file:///etc/passwd".into())));
+    assert!(bad(|n| n.source = Source::Catalog(String::new())));
+}
+
+#[test]
+fn servers_come_and_go() {
+    let mut a = app();
+    let new = |url: &str, name: &str| NewServer {
+        url: url.into(),
+        name: name.into(),
+        ..NewServer::default()
+    };
+    a.add_server(&new("lab:8006", "")).unwrap();
+    assert_eq!(
+        (&*a.servers[1].id, &*a.servers[1].name),
+        ("http://lab:8006", "lab:8006")
+    );
+    assert!(a.add_server(&new("http://lab:8006/", "again")).is_err());
+    assert!(a.add_server(&new("", "")).is_err());
+    let edited = NewServer {
+        old: Some("http://lab:8006".into()),
+        ..new("lab:8006", "Lab")
+    };
+    a.add_server(&edited).unwrap();
+    assert_eq!((a.servers.len(), &*a.servers[1].name), (2, "Lab"));
+    a.forget("http://lab:8006", false);
+    assert_eq!((a.servers.len(), a.config.servers.len()), (1, 0));
+}
+
+#[test]
+fn counters_become_rates() {
+    let mut a = app();
+    let start = Instant::now();
+    let at = |s: u64| start + Duration::from_secs(s);
+    let d = &mut a.details;
+    let stats = |cpu: i64, read: i64| Stats {
+        cpu_millis: cpu,
+        read_bytes: read,
+        ..Stats::default()
+    };
+    d.measured(stats(1000, 0), at(0));
+    assert!(d.history.is_empty(), "one reading is not a rate");
+    d.measured(stats(4000, 2048), at(2));
+    assert_eq!((d.history[0].cpu, d.history[0].read), (1.5, 1024.0));
+    d.measured(stats(10, 0), at(4));
+    assert_eq!(d.history[1].cpu, 0.0, "a restart is not negative use");
+    for i in 0..100 {
+        d.measured(stats(10, 0), at(6 + i));
+    }
+    assert_eq!(d.history.len(), crate::state::HISTORY);
+}
+
+#[test]
+fn sizes_and_names() {
+    assert_eq!(
+        (gib("4G"), gib("512M"), gib("4Gi"), gib("1.5T"), gib("")),
+        (4.0, 0.5, 4.0, 1536.0, 0.0)
+    );
+    assert_eq!(memory(1.5), "1536M");
+    assert_eq!(
+        (bytes(512.0), bytes(1536.0), bytes(5e9)),
+        ("512 B".into(), "1.5 KiB".into(), "4.7 GiB".into())
+    );
+    let taken = [Share {
+        tag: "my-files".into(),
+        ..Share::default()
+    }];
+    assert_eq!(tag("/home/me/My Files/", &taken), "my-files2");
+    assert_eq!(tag("/", &[]), "share");
+    assert_eq!(status(&vm("a", false, "qemu"), false), "Off");
+    assert_eq!(status(&vm("a", true, "qemu"), true), "Paused");
+}
+
+#[test]
+fn the_engine_does_not_get_its_own_answers_back() {
+    let h: Hardware =
+        serde_json::from_str(r#"{"cpu":2,"memory":"2G","usb":null,"shares":null,"pending":true}"#).unwrap();
+    assert!(h.pending && h.usb.is_empty());
+    let sent = serde_json::to_value(&h).unwrap();
+    assert!(sent.get("pending").is_none() && sent.get("running").is_none());
+}
+
+#[test]
+fn a_log_shows_its_newest_lines() {
+    assert_eq!(crate::ui::last_lines("a\nb\nc", 2), "b\nc");
+    assert_eq!(crate::ui::last_lines("a\nb", 2), "a\nb");
+    assert_eq!(crate::ui::last_lines("", 2), "");
+}
+
+/// The app's own server and a real machine. `CORRAL_BIN` names the server; CI
+/// builds it first.
+#[test]
+fn the_engine_runs_a_machine() {
+    if std::env::var_os("CORRAL_BIN").is_none() {
+        assert!(std::env::var_os("CI").is_none(), "CI must set CORRAL_BIN");
+        eprintln!("CORRAL_BIN is not set, so there is no engine to try");
+        return;
+    }
+    let (_engine, client) = crate::engine::Engine::start().unwrap();
+    let stranger = api::Client::new(client.base().into(), None);
+    assert_eq!(stranger.get::<Vec<Vm>>("/api/vms").unwrap_err().status, 401);
+
+    let name = format!("app-test-{}", std::process::id());
+    let disc = std::env::temp_dir().join(format!("{name}.iso"));
+    std::fs::write(&disc, vec![0u8; 1 << 20]).unwrap();
+    let mut n = new();
+    (n.name, n.cpu, n.memory, n.disk, n.uefi) = (format!("{name}-first"), 1, 0.25, 1.0, false);
+    n.source = Source::File(disc.to_string_lossy().into_owned());
+    client
+        .call_slow("POST", "/api/vms", Some(n.body().unwrap()))
+        .unwrap();
+    let find = || {
+        client
+            .get::<Vec<Vm>>("/api/vms")
+            .unwrap()
+            .into_iter()
+            .find(|v| v.name == name)
+    };
+    // It starts under another name, and gets the right one while it is off.
+    let first = format!("{name}-first");
+    let post = |path: String| client.call_slow("POST", &path, None);
+    client
+        .call_slow(
+            "POST",
+            &crate::state::local(&first, "/rename"),
+            Some(serde_json::json!({"newName": name})),
+        )
+        .unwrap();
+    let made = find().unwrap();
+    let result = (|| {
+        post(api::vm_path(&made, "/start"))?;
+        let path = crate::state::local(&name, "/hardware");
+        let mut h: Hardware = client.get(&path)?;
+        assert!(h.disk_used > 0.0 && h.disk_free > 0.0, "{h:?}");
+        (h.cpu, h.iso, h.boot_disc) = (2, String::new(), true);
+        client.call_slow("PUT", &path, serde_json::to_value(&h).ok())?;
+        post(crate::state::local(&name, "/power/pause"))?;
+        let h: Hardware = client.get(&path)?;
+        let stats: Stats = client.get(&crate::state::local(&name, "/stats"))?;
+        let _: crate::hardware::Logs = client.get(&crate::state::local(&name, "/logs"))?;
+        let console = crate::wire::open(&client.ws_url(&api::console_path("vnc", &made)), client.token());
+        Ok::<_, api::ApiError>((h, stats, console.map(|_| ())))
+    })();
+    let _ = client.call_slow("DELETE", &api::vm_path(&made, ""), None);
+    let _ = std::fs::remove_file(&disc);
+    let (h, stats, console) = result.unwrap();
+    assert!(h.paused && h.pending && h.running && h.boot_disc, "{h:?}");
+    assert!(stats.memory_bytes > 0, "{stats:?}");
+    console.unwrap();
+    assert!(find().is_none());
+}

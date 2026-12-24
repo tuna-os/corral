@@ -1,0 +1,142 @@
+# The Flatpak of the GNOME client, with QEMU, UEFI firmware and a TPM inside.
+# Build it with ./build.sh, which puts the sources in ./stage first.
+id: io.github.tuna_os.Corral
+runtime: org.gnome.Platform
+runtime-version: "50"
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: corral-gnome
+
+finish-args:
+  - --share=ipc
+  # Servers, and the network of the machines.
+  - --share=network
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --socket=pulseaudio
+  - --device=dri
+  - --device=kvm
+  # The app may ask for a USB device. The desktop then asks the person.
+  - --usb=all
+  # Tokens of servers.
+  - --talk-name=org.freedesktop.secrets
+  # Machines are here, and stay in ~/.var/app/io.github.tuna_os.Corral.
+  - --persist=.local/share/corral
+
+cleanup:
+  - /include
+  - /lib/pkgconfig
+  - /share/man
+  - /share/doc
+  - "*.la"
+  - "*.a"
+
+modules:
+  - name: libusb
+    config-opts: [--disable-static, --disable-udev]
+    sources:
+      - type: git
+        url: https://github.com/libusb/libusb.git
+        tag: v1.0.30
+        commit: 87a55632db62c9bdc58cd31d3ccfa673f1bb017f
+
+  - name: libslirp
+    buildsystem: meson
+    sources:
+      - type: git
+        url: https://gitlab.com/qemu-project/libslirp.git
+        tag: v4.9.4
+        commit: d09dc9a70360ee7838acccbd234ab83f3b9b37a5
+
+  - name: libtpms
+    config-opts: [--with-openssl, --with-tpm2, --without-tpm1, --disable-static]
+    sources:
+      - type: git
+        url: https://github.com/stefanberger/libtpms.git
+        tag: v0.10.3
+        commit: e09759c53e2184f5a4865f21aa03ef7036e29bbb
+
+  - name: swtpm
+    config-opts: [--with-openssl, --without-gnutls, --without-seccomp, --without-cuse, --disable-tests, --disable-static]
+    sources:
+      - type: git
+        url: https://github.com/stefanberger/swtpm.git
+        tag: v0.10.2
+        commit: 32b5a0575991a73398de9749d63cafd847008af2
+
+  - name: qemu
+    builddir: true
+    config-opts:
+      - --disable-download
+      - --disable-docs
+      - --disable-werror
+      - --without-default-features
+      - --enable-system
+      - --enable-tools
+      - --enable-install-blobs
+      - --enable-kvm
+      - --enable-tcg
+      - --enable-slirp
+      - --enable-libusb
+      - --enable-pa
+      - --enable-virtfs
+      - --enable-attr
+      - --enable-vnc
+      - --enable-vnc-jpeg
+      - --enable-png
+      - --enable-pixman
+      - --enable-tpm
+      - --enable-vdi
+      - --enable-vhdx
+      - --enable-vmdk
+      - --enable-vpc
+    build-options:
+      arch:
+        x86_64:
+          config-opts: [--target-list=x86_64-softmmu]
+        aarch64:
+          config-opts: [--target-list=aarch64-softmmu]
+    sources:
+      - type: git
+        url: https://gitlab.com/qemu-project/qemu.git
+        tag: v11.1.4
+        commit: d82d183997549b1c62836a19621dad1cb48fbaf5
+        # They are the sources of the firmware, which QEMU also has built.
+        disable-submodules: true
+      # The parts that QEMU's build would download, at the commits that
+      # subprojects/*.wrap name.
+      - type: git
+        url: https://gitlab.com/qemu-project/keycodemapdb.git
+        commit: f5772a62ec52591ff6870b7e8ef32482371f22c6
+        dest: subprojects/keycodemapdb
+      - type: git
+        url: https://gitlab.com/qemu-project/berkeley-softfloat-3.git
+        commit: b64af41c3276f97f0e181920400ee056b9c88037
+        dest: subprojects/berkeley-softfloat-3
+      - type: git
+        url: https://gitlab.com/qemu-project/berkeley-testfloat-3.git
+        commit: e7af9751d9f9fd3b47911f51a5cfd08af256a9ab
+        dest: subprojects/berkeley-testfloat-3
+      - type: shell
+        commands:
+          - cp -r subprojects/packagefiles/berkeley-softfloat-3/. subprojects/berkeley-softfloat-3/
+          - cp -r subprojects/packagefiles/berkeley-testfloat-3/. subprojects/berkeley-testfloat-3/
+
+  - name: corral
+    buildsystem: simple
+    build-options:
+      append-path: /usr/lib/sdk/rust-stable/bin
+      env:
+        CARGO_NET_OFFLINE: "true"
+    build-commands:
+      - install -Dm755 corral /app/bin/corral
+      - cargo build --release --locked --manifest-path desktop/gnome/Cargo.toml --target-dir target
+      - install -Dm755 target/release/corral-gnome /app/bin/corral-gnome
+      - install -Dm644 desktop/gnome/data/$FLATPAK_ID.desktop -t /app/share/applications
+      - install -Dm644 desktop/gnome/data/$FLATPAK_ID.metainfo.xml -t /app/share/metainfo
+      - install -Dm644 desktop/gnome/data/$FLATPAK_ID.svg -t /app/share/icons/hicolor/scalable/apps
+      - install -Dm644 desktop/gnome/data/$FLATPAK_ID-symbolic.svg -t /app/share/icons/hicolor/symbolic/apps
+    sources:
+      - type: dir
+        path: stage

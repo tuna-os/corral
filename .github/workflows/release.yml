@@ -83,3 +83,13 @@ jobs:
             set -- --generate-notes --notes-start-tag "$last"
           fi
           gh release create "$tag" dist/* --verify-tag --title "Corral $tag" "$@"
+
+  # After the binaries, so that a Flatpak that fails does not hold them back.
+  flatpak:
+    needs: binaries
+    uses: $/.github/workflows/flatpak.yml
+    with:
+      release: true
+    permissions:
+      contents: write
+      id-token: write # Sigstore keyless signing

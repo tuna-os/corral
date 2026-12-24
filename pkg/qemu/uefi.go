@@ -24,6 +24,11 @@ func candidateFirmwares(arch types.GuestArch) []firmwarePair {
 	switch arch {
 	case "amd64":
 		list = []firmwarePair{
+			// Inside the Flatpak
+			{
+				code: "/app/share/qemu/edk2-x86_64-code.fd",
+				vars: "/app/share/qemu/edk2-i386-vars.fd",
+			},
 			// Fedora / RHEL / CentOS / Bluefin
 			{
 				code: "/usr/share/qemu/edk2-x86_64-code.fd",
@@ -70,6 +75,11 @@ func candidateFirmwares(arch types.GuestArch) []firmwarePair {
 		}
 	case "arm64":
 		list = []firmwarePair{
+			// Inside the Flatpak
+			{
+				code: "/app/share/qemu/edk2-aarch64-code.fd",
+				vars: "/app/share/qemu/edk2-arm-vars.fd",
+			},
 			// Fedora / RHEL
 			{
 				code: "/usr/share/qemu/edk2-aarch64-code.fd",

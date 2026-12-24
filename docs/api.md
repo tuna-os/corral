@@ -237,6 +237,30 @@ NetworkAttachmentDefinition in the VM's namespace.
 
 ---
 
+## Hardware of local VMs
+
+For a desktop app that starts its own `corral web`. The app sets
+`CORRAL_DESKTOP=1`; every other server answers 404. All of these routes need
+an admin, because they give the computer's folders and USB devices to a guest.
+With `CORRAL_DESKTOP=1` the server also ends when its standard input closes.
+
+| Route | Does |
+|-------|------|
+| `GET /api/local/usb` | The USB devices of this computer: `vendor`, `product`, `name`. |
+| `GET /api/local/vms/{name}/hardware` | Processors, memory, disc, sound, clipboard, shared folders, ports and USB devices, with `running`, `paused`, and `pending` when a change waits for the next start. |
+| `PUT /api/local/vms/{name}/hardware` | Changes them. Send what GET gave. |
+| `POST /api/local/vms/{name}/usb` | Gives a device to the VM, now and at each start: `{"vendor": 1921, "product": 21891, "name": "Stick"}`. |
+| `DELETE /api/local/vms/{name}/usb/{id}` | Takes it back. `id` is vendor and product, 8 hexadecimal digits. |
+| `POST /api/local/vms/{name}/disk` | Enlarges the disk: `{"size": "40G"}`. |
+| `POST /api/local/vms/{name}/power/{action}` | `pause`, `resume`, `shutdown` (asks the guest) or `reset`. |
+| `POST /api/local/vms/{name}/clone` | Copies a VM that is off: `{"newName": "copy"}`. |
+| `GET /api/local/vms/{name}/stats` | Counters of the QEMU process: `cpuMillis`, `memoryBytes`, `readBytes`, `writeBytes`. |
+| `GET /api/local/vms/{name}/screenshot` | The display, as a PNG. |
+| `POST /api/local/vms/{name}/rename` | Gives a VM that is off another name: `{"newName": "desk"}`. |
+| `GET /api/local/vms/{name}/logs` | The ends of the logs: `qemu` and `serial`. |
+
+---
+
 ## Snapshots
 
 ### `GET /api/vms/{ns}/{name}/snapshots`

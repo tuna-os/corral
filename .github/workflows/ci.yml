@@ -930,10 +930,16 @@ jobs:
       - uses: actions/checkout@v7.0.1
         with:
           persist-credentials: false
-      - name: Install the ALSA and font headers
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      # The GNOME client's test starts a real machine with Corral and QEMU.
+      - name: Install the headers and QEMU
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libasound2-dev libfontconfig-dev
+          sudo apt-get install -y --no-install-recommends libasound2-dev libfontconfig-dev \
+            qemu-system-x86 qemu-utils adwaita-icon-theme desktop-file-utils appstream
       # Sources only, saved on main only (#854). A target directory is too big.
       - name: Restore the crate sources
         id: crates
@@ -943,11 +949,25 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-          key: crates-${{ runner.os }}-${{ hashFiles('desktop/Cargo.lock') }}
+          key: crates-${{ runner.os }}-${{ hashFiles('desktop/Cargo.lock', 'desktop/gnome/Cargo.lock') }}
           restore-keys: crates-${{ runner.os }}-
       - run: cargo fmt --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
+      - name: Check the GNOME client
+        working-directory: desktop/gnome
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          desktop-file-validate data/*.desktop
+          appstreamcli validate --no-net data/*.metainfo.xml
+      - name: Test the GNOME client
+        working-directory: desktop/gnome
+        env:
+          CORRAL_BIN: ${{ runner.temp }}/corral
+        run: |
+          (cd ../.. && CGO_ENABLED=0 go build -o "$CORRAL_BIN" .)
+          cargo test --locked
       - name: Save the crate sources
         if: github.ref == 'refs/heads/main' && steps.crates.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6.1.0
@@ -956,7 +976,7 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             ~/.cargo/git/db
-          key: crates-${{ runner.os }}-${{ hashFiles('desktop/Cargo.lock') }}
+          key: crates-${{ runner.os }}-${{ hashFiles('desktop/Cargo.lock', 'desktop/gnome/Cargo.lock') }}
 
   # A required check: when its scope is not touched the job is skipped, which
   # reports success.

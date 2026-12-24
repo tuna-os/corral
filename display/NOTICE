@@ -1,0 +1,9 @@
+corral-display
+Copyright the Corral authors. Licensed under the Apache License 2.0.
+
+These files come from qemu-rdp 0.1.1, by Mihnea Buzatu and Marc-André Lureau,
+under the MIT license in LICENSE-MIT:
+  src/clipboard.rs, src/display.rs, src/display/queue*, src/input.rs,
+  src/sound.rs, src/utils.rs
+https://gitlab.com/marcandre.lureau/qemu-display
+Changed here: the arrow keys and other keys with a prefix, and the wheel.

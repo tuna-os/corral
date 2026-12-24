@@ -1,0 +1,47 @@
+[package]
+name = "corral-display"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0 AND MIT"
+description = "Shows the screen of a QEMU virtual machine over RDP, on a private socket"
+publish = false
+
+[dependencies]
+anyhow = "1"
+bytes = "1"
+async-trait = "0.1"
+futures-util = "0.3"
+ironrdp = { version = "0.19", features = ["connector", "server", "svc", "cliprdr", "displaycontrol", "rdpsnd", "qoiz"] }
+ironrdp-dvc = "0.11"
+ironrdp-egfx = "0.6"
+ironrdp-graphics = "0.12"
+ironrdp-pdu = "0.12"
+ironrdp-server = { version = "0.15", features = ["egfx", "helper"] }
+ironrdp-svc = "0.11"
+openh264 = "0.9"
+opus = "0.4"
+pixman-sys = "0.1"
+qemu-display = "0.3"
+quick-xml = "0.38"
+rcgen = "0.14"
+rustix = { version = "1", features = ["net", "process", "rand"] }
+serde_bytes = "0.11"
+sha1 = "0.11"
+tokio = { version = "1", features = ["full"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+yuv = "0.8"
+# The version of qemu-display, which has the rest of QEMU's D-Bus.
+zbus = { version = "6.2", features = ["p2p", "serde_bytes"] }
+
+[dev-dependencies]
+ironrdp-egfx = { version = "0.6", features = ["openh264-bundled"] }
+
+# The tests encode real pictures.
+[profile.test]
+opt-level = 1
+
+[profile.release]
+lto = "thin"
+strip = true
