@@ -6,14 +6,19 @@ package web
 // and group under a synthetic "local" node in the Server View tree.
 
 import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -168,41 +173,107 @@ func localErrStatus(err error) int {
 	return http.StatusInternalServerError
 }
 
-// downloadToCache fetches url into VMHome/cache once; later creates from the
+// downloadIdleLimit is how long an image server may send nothing before the
+// download is given up. There is no limit on the whole download: an image is
+// gigabytes.
+var downloadIdleLimit = time.Minute
+
+// cacheNameUnsafe is every character a cached image's name does not keep. The
+// path ends up in hypervisor options, where a comma or a space has a meaning.
+var cacheNameUnsafe = regexp.MustCompile(`[^A-Za-z0-9._-]+`)
+
+// cacheName is the file name of rawURL in the image cache. It starts with a
+// digest of the whole URL, because many images share a last path segment
+// (".../fedora/disk.qcow2", ".../debian/disk.qcow2").
+func cacheName(rawURL string) (string, error) {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return "", err
+	}
+	base := path.Base(u.Path)
+	if base == "." || base == ".." || base == "/" {
+		return "", fmt.Errorf("cannot derive a filename from %q", rawURL)
+	}
+	base = cacheNameUnsafe.ReplaceAllString(base, "_")
+	if len(base) > 128 {
+		base = base[len(base)-128:] // the end holds the extension
+	}
+	sum := sha256.Sum256([]byte(rawURL))
+	return hex.EncodeToString(sum[:8]) + "-" + base, nil
+}
+
+// downloadToCache fetches rawURL into VMHome/cache once; later creates from the
 // same image are instant. Streams via a temp file so a torn download never
-// poisons the cache.
-func downloadToCache(url string) (string, error) {
+// poisons the cache. A file cached under its bare name by an older Corral is
+// not used: nothing records which URL it came from.
+func downloadToCache(rawURL string) (string, error) {
 	cacheDir := filepath.Join(qemu.VMHome(), "cache")
 	if err := os.MkdirAll(cacheDir, 0o755); err != nil {
 		return "", err
 	}
-	name := path.Base(url)
-	if name == "" || name == "." || name == "/" {
-		return "", fmt.Errorf("cannot derive a filename from %q", url)
+	name, err := cacheName(rawURL)
+	if err != nil {
+		return "", err
 	}
 	dest := filepath.Join(cacheDir, name)
 	if _, err := os.Stat(dest); err == nil {
 		return dest, nil // cache hit
 	}
-	resp, err := http.Get(url)
-	if err != nil {
-		return "", err
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("downloading %s: HTTP %d", url, resp.StatusCode)
-	}
 	tmp, err := os.CreateTemp(cacheDir, name+".part-*")
 	if err != nil {
 		return "", err
 	}
-	defer os.Remove(tmp.Name())
-	if _, err := io.Copy(tmp, resp.Body); err != nil {
-		tmp.Close()
-		return "", err
+	defer func() { _ = os.Remove(tmp.Name()) }()
+	if err := download(tmp, rawURL); err != nil {
+		_ = tmp.Close()
+		return "", fmt.Errorf("downloading %s: %w", rawURL, err)
 	}
 	if err := tmp.Close(); err != nil {
 		return "", err
 	}
 	return dest, os.Rename(tmp.Name(), dest)
+}
+
+// download copies the body at rawURL to w. It fails when the server sends
+// nothing for downloadIdleLimit, before or during the body.
+func download(w io.Writer, rawURL string) error {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	idle := time.AfterFunc(downloadIdleLimit, cancel)
+	defer idle.Stop()
+	stalled := func(err error) error {
+		if err != nil && ctx.Err() != nil {
+			return fmt.Errorf("the server sent nothing for %s", downloadIdleLimit)
+		}
+		return err
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return stalled(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		return fmt.Errorf("HTTP %d", resp.StatusCode)
+	}
+	_, err = io.Copy(w, &idleReader{r: resp.Body, timer: idle})
+	return stalled(err)
+}
+
+// idleReader restarts timer whenever r delivers data.
+type idleReader struct {
+	r     io.Reader
+	timer *time.Timer
+}
+
+func (i *idleReader) Read(p []byte) (int, error) {
+	n, err := i.r.Read(p)
+	if n > 0 {
+		i.timer.Reset(downloadIdleLimit)
+	}
+	return n, err
 }

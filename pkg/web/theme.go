@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"sync"
 
 	"github.com/tuna-os/corral/pkg/config"
 )
@@ -33,12 +34,21 @@ var themeDefaults = ThemeConfig{
 }
 
 var (
+	themeMu     sync.RWMutex // guards activeTheme
 	activeTheme ThemeConfig
 	cliTheme    ThemeConfig // CLI overrides saved separately so they win over config file
 )
 
 func init() {
 	activeTheme = themeDefaults
+}
+
+// currentTheme is a copy of the active theme: a PUT may replace it while a
+// page is being served.
+func currentTheme() ThemeConfig {
+	themeMu.RLock()
+	defer themeMu.RUnlock()
+	return activeTheme
 }
 
 // SetCLITheme records CLI flag overrides. Called before Serve.
@@ -58,6 +68,8 @@ func SetCLITheme(accent, brandTitle, brandEmoji, brandSubtitle, customCSS string
 // applyCLITheme applies CLI overrides on top of the current theme.
 // Called after loadThemeFromConfig so CLI flags always win.
 func applyCLITheme() {
+	themeMu.Lock()
+	defer themeMu.Unlock()
 	if cliTheme.Accent != "" {
 		activeTheme.Accent = cliTheme.Accent
 		activeTheme.Accent2 = deriveAccent2(cliTheme.Accent)
@@ -80,6 +92,8 @@ func applyCLITheme() {
 // the current theme (which may already include CLI overrides — those win). Only
 // fields that haven't already been set by CLI flags are applied.
 func loadThemeFromConfig(cfg *config.Config) {
+	themeMu.Lock()
+	defer themeMu.Unlock()
 	if cfg.Web.Accent != "" {
 		activeTheme.Accent = cfg.Web.Accent
 		activeTheme.Accent2 = deriveAccent2(cfg.Web.Accent)
@@ -171,17 +185,18 @@ func (t ThemeConfig) themeStyle() string {
 
 // injectTheme rewrites the embedded index.html with the active theme.
 func injectTheme(html string) string {
+	theme := currentTheme()
 	// Inject the theme <style> block before </head>.
-	html = strings.Replace(html, "</head>", activeTheme.themeStyle()+"\n</head>", 1)
+	html = strings.Replace(html, "</head>", theme.themeStyle()+"\n</head>", 1)
 
 	// Branding: replace the hardcoded header content.
 	oldBrand := `<div class="brand">🤠 <strong>Corral</strong> <span>Virtual Environment</span></div>`
 	emojiSpan := ""
-	if activeTheme.BrandEmoji != "" {
-		emojiSpan = activeTheme.BrandEmoji + " "
+	if theme.BrandEmoji != "" {
+		emojiSpan = theme.BrandEmoji + " "
 	}
 	newBrand := fmt.Sprintf(`<div class="brand">%s<strong>%s</strong> <span>%s</span></div>`,
-		emojiSpan, activeTheme.BrandTitle, activeTheme.BrandSubtitle)
+		emojiSpan, theme.BrandTitle, theme.BrandSubtitle)
 	html = strings.Replace(html, oldBrand, newBrand, 1)
 
 	return html
@@ -189,7 +204,7 @@ func injectTheme(html string) string {
 
 // handleGetTheme returns the current theme as JSON.
 func handleGetTheme(w http.ResponseWriter, r *http.Request) {
-	jsonResp(w, http.StatusOK, activeTheme)
+	jsonResp(w, http.StatusOK, currentTheme())
 }
 
 // themeUpdate is the body of PUT /api/theme. A field that is not sent stays as
@@ -206,6 +221,8 @@ type themeUpdate struct {
 
 // applyThemeUpdate modifies activeTheme with the fields that req sets.
 func applyThemeUpdate(req themeUpdate) {
+	themeMu.Lock()
+	defer themeMu.Unlock()
 	if req.Accent != "" {
 		activeTheme.Accent = req.Accent
 		activeTheme.Accent2 = deriveAccent2(req.Accent)
@@ -236,7 +253,7 @@ func handlePutTheme(w http.ResponseWriter, r *http.Request) {
 
 	if demoMode {
 		applyThemeUpdate(req)
-		jsonResp(w, http.StatusOK, activeTheme)
+		jsonResp(w, http.StatusOK, currentTheme())
 		return
 	}
 
@@ -274,5 +291,5 @@ func handlePutTheme(w http.ResponseWriter, r *http.Request) {
 	applyThemeUpdate(req)
 	loadThemeFromConfig(cfg)
 	applyCLITheme()
-	jsonResp(w, http.StatusOK, activeTheme)
+	jsonResp(w, http.StatusOK, currentTheme())
 }

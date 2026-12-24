@@ -175,9 +175,9 @@ func handleVMAction(w http.ResponseWriter, r *http.Request) {
 		case "stop":
 			err = c.Stop(name)
 		case "restart":
-			if err = c.Stop(name); err == nil {
-				err = c.Start(name)
-			}
+			// Not Stop then Start: a shutdown returns before the guest is off,
+			// so the start would fail and leave the guest off.
+			err = c.Restart(name)
 		default:
 			errResp(w, 400, fmt.Errorf("%q is not supported for libvirt domains", action))
 			return

@@ -1,7 +1,10 @@
 package registry
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"sync"
@@ -36,9 +39,9 @@ func NewStoreAt(path string) *Store {
 // on every request. A nil receiver (store never initialized) is reported as
 // unready by the caller before Ping is reached.
 //
-// readAll/writeAll swallow their own I/O errors (see below) so neither one
-// can be used to detect a stale mount or permission problem after startup;
-// Ping exists specifically to catch what they hide.
+// Readers see an unreadable registry as an empty one (see readAll), so a stale
+// mount or permission problem after startup would go unnoticed; Ping exists
+// specifically to catch it.
 func (s *Store) Ping() error {
 	dir := filepath.Dir(s.path)
 	if err := os.MkdirAll(dir, 0755); err != nil {
@@ -66,18 +69,14 @@ func (s *Store) Get(name string) (types.RegistryEntry, bool) {
 func (s *Store) Set(name string, entry types.RegistryEntry) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	reg := s.readAll()
-	reg[name] = entry
-	return s.writeAll(reg)
+	return s.update(func(reg map[string]types.RegistryEntry) { reg[name] = entry })
 }
 
 // Remove deletes a VM's registry entry.
 func (s *Store) Remove(name string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	reg := s.readAll()
-	delete(reg, name)
-	return s.writeAll(reg)
+	return s.update(func(reg map[string]types.RegistryEntry) { delete(reg, name) })
 }
 
 // SetRef stores an entry under its canonical scoped identity. Existing unscoped
@@ -112,12 +111,12 @@ func (s *Store) RemoveRef(ref types.InstanceRef) error {
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	reg := s.readAll()
-	delete(reg, ref.String())
-	if entry, ok := reg[ref.Name]; ok && ownsRef(entry, ref) {
-		delete(reg, ref.Name)
-	}
-	return s.writeAll(reg)
+	return s.update(func(reg map[string]types.RegistryEntry) {
+		delete(reg, ref.String())
+		if entry, ok := reg[ref.Name]; ok && ownsRef(entry, ref) {
+			delete(reg, ref.Name)
+		}
+	})
 }
 
 func ownsRef(entry types.RegistryEntry, ref types.InstanceRef) bool {
@@ -144,16 +143,53 @@ func (s *Store) Names() []string {
 	return names
 }
 
+// readAll is load for readers: a registry that cannot be read has no entries.
 func (s *Store) readAll() map[string]types.RegistryEntry {
-	data, err := os.ReadFile(s.path)
+	reg, err := s.load()
 	if err != nil {
 		return make(map[string]types.RegistryEntry)
 	}
-	var reg map[string]types.RegistryEntry
-	if json.Unmarshal(data, &reg) != nil {
-		return make(map[string]types.RegistryEntry)
-	}
 	return reg
+}
+
+// load reads the registry. A missing or empty file is an empty registry.
+func (s *Store) load() (map[string]types.RegistryEntry, error) {
+	reg := make(map[string]types.RegistryEntry)
+	data, err := os.ReadFile(s.path)
+	if errors.Is(err, os.ErrNotExist) || (err == nil && len(bytes.TrimSpace(data)) == 0) {
+		return reg, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if err := json.Unmarshal(data, &reg); err != nil {
+		return nil, fmt.Errorf("%s is damaged: %w", s.path, err)
+	}
+	if reg == nil { // the file holds "null"
+		reg = make(map[string]types.RegistryEntry)
+	}
+	return reg, nil
+}
+
+// update applies change to the registry on disk, under a lock that other
+// Corral processes take too. It refuses when the current file cannot be read:
+// writing it back would erase every saved password. The caller holds s.mu.
+func (s *Store) update(change func(map[string]types.RegistryEntry)) error {
+	dir := filepath.Dir(s.path)
+	if err := os.MkdirAll(dir, 0755); err != nil {
+		return err
+	}
+	unlock, err := lockDir(dir)
+	if err != nil {
+		return fmt.Errorf("locking the registry: %w", err)
+	}
+	defer unlock()
+	reg, err := s.load()
+	if err != nil {
+		return fmt.Errorf("not changing the registry, because its saved entries cannot be read: %w", err)
+	}
+	change(reg)
+	return s.writeAll(reg)
 }
 
 func (s *Store) writeAll(reg map[string]types.RegistryEntry) error {

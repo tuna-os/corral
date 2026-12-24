@@ -760,9 +760,10 @@ func handleUploadDataVolume(w http.ResponseWriter, r *http.Request) {
 	task := tasks.start(r.Context(), id)
 	done := taskBegin(requestUser(r), "upload image", ns+"/"+name)
 
+	kubeContext := requestKubeContext(r)
 	go func() {
 		defer os.Remove(tmpPath)
-		err := kubevirt.UploadDataVolume(name, ns, tmpPath, size, sc, task)
+		err := kubevirt.UploadDataVolumeTo(kubeContext, name, ns, tmpPath, size, sc, task)
 		task.finish(err)
 		done(err)
 	}()

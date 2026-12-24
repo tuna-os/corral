@@ -30,6 +30,9 @@ func NewTestFixture() *TestFixture {
 	// Always succeed at looking up virtctl
 	runner.AddResponseKV("virtctl", nil, "", nil)
 
+	// No VM exists yet, so a create may go ahead.
+	runner.AddPrefixResponse("kubectl get vm --ignore-not-found", "", nil)
+
 	// Wire into the kubevirt package's apply runner (for CreateVM)
 	kubevirt.SetApplyRunner(runner)
 
@@ -82,6 +85,7 @@ func (f *TestFixture) Close() {
 func (f *TestFixture) Reset() {
 	f.Runner.Reset()
 	f.Runner.AddResponseKV("virtctl", nil, "", nil)
+	f.Runner.AddPrefixResponse("kubectl get vm --ignore-not-found", "", nil)
 	kubevirt.SetApplyRunner(f.Runner)
 	kubevirt.SetDefaultRunner(f.Runner)
 	kubevirt.SetPackageRunner(f.Runner)

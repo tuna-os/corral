@@ -38,6 +38,10 @@ func createBootcInContext(req createRequest, ns, context string) (id string, tas
 		return "", nil, badRequest(fmt.Errorf("sshKey is required for bootc VMs (no key on the server)"))
 	}
 
+	if err := refuseExistingVM(req, ns, context); err != nil {
+		return "", nil, err
+	}
+
 	id = fmt.Sprintf("bootc-%s-%d", req.Name, time.Now().UnixNano())
 	task = tasks.start(req.ctx, id)
 	done := taskBegin(req.user, "bootc build", ns+"/"+req.Name)
@@ -49,13 +53,8 @@ func createBootcInContext(req createRequest, ns, context string) (id string, tas
 			vm := k.GenerateBootcVM(req.Name, ns, build.PVCName, image, sshKey, req.Mem, req.CPU, req.Node)
 			err = k.Apply(vm)
 		}
-		if err == nil && store != nil {
-			ref := types.InstanceRef{Backend: "kubevirt", Context: context, Namespace: ns, Name: req.Name}
-			store.SetRef(ref, types.RegistryEntry{
-				Backend:   "kubevirt",
-				Context:   context,
-				Namespace: ns,
-			})
+		if err == nil {
+			err = saveCreated(req.Name, ns, context, types.RegistryEntry{})
 		}
 		// The build is done once the VM exists — finish the task on that.
 		task.finish(err)

@@ -776,7 +776,7 @@ function networkTable(spec, vm) {
 // devices with detach, and attach from the cluster's permitted devices.
 async function renderGPUs(vm, box) {
   let permitted = [], attached = [];
-  try { permitted = await api('/api/gpus'); } catch { /* none */ }
+  try { permitted = await api(`/api/gpus${vm.context ? `?context=${encodeURIComponent(vm.context)}` : ''}`); } catch { /* none */ }
   try { attached = await api(vmURL(vm, '/gpus')); } catch { /* none */ }
   if (!box.isConnected) return; // another tab or VM opened while this loaded
 

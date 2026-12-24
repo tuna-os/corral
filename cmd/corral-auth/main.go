@@ -8,6 +8,7 @@ import (
 	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httputil"
@@ -243,7 +244,14 @@ func newProxy(u *url.URL) *httputil.ReverseProxy {
 	}}
 }
 
+// forward relays the request of an authenticated caller to corral web. It
+// lifts the server's read limit for this request: an image upload takes as
+// long as it takes.
 func (g *gateway) forward(w http.ResponseWriter, r *http.Request, id forwardedIdentity) {
+	if err := http.NewResponseController(w).SetReadDeadline(time.Time{}); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		http.Error(w, "cannot read the request", http.StatusInternalServerError)
+		return
+	}
 	g.proxy.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), identityKey{}, id)))
 }
 
@@ -514,6 +522,13 @@ func secretFlag(value, name string) string {
 	return os.Getenv(name)
 }
 
+// newServer returns the gateway's HTTP server. ReadTimeout includes the body,
+// so it bounds what a caller who is not signed in can hold open; forward lifts
+// it for the others.
+func newServer(addr string, handler http.Handler) *http.Server {
+	return &http.Server{Addr: addr, Handler: handler, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 90 * time.Second}
+}
+
 func main() {
 	if sdk.HandleMetadata(sdk.Metadata{Name: "auth", Version: "0.2.0", Description: "OIDC, Basic Auth, and passkey gateway", Capabilities: []string{"auth-gateway", "oidc", "basic-auth", "passkeys"}, Permissions: []string{"listen on network", "proxy Corral HTTP traffic", "store signed sessions and passkeys"}, SupportedBackends: []string{"all"}}) {
 		return
@@ -562,7 +577,7 @@ func main() {
 		if g.oauth == nil && g.basic == nil && g.passkeys == nil {
 			return fmt.Errorf("configure at least one of OIDC, --basic-htpasswd, or --passkey-store")
 		}
-		srv := &http.Server{Addr: addr, Handler: g.handler(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 90 * time.Second}
+		srv := newServer(addr, g.handler())
 		fmt.Fprintf(os.Stderr, "corral-auth: %s -> %s\n", addr, upstream)
 		return srv.ListenAndServe()
 	}}
