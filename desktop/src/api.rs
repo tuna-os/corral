@@ -145,6 +145,14 @@ pub fn console_path(kind: &str, vm: &Vm) -> String {
     with_context(&format!("/api/{kind}/{}/{}", escape(ns), escape(&vm.name)), vm)
 }
 
+/// Where a guest with Corral's display takes a file. None when it takes none:
+/// a VM that another Corral relays has to be opened there.
+pub fn guest_file_path(vm: &Vm, file: &str) -> Option<String> {
+    let path = console_path("files", vm);
+    let name = [format!("name={}", escape(file))];
+    (vm.display_files && vm.peer.is_empty()).then(|| join_query(&path, &name))
+}
+
 fn error_from(status: u16, body: &str) -> ApiError {
     let message = serde_json::from_str::<Value>(body)
         .ok()
@@ -340,6 +348,24 @@ mod tests {
         };
         assert_eq!(vm_path(&vm, "/start"), "/api/vms/-/a%2Fb/start?context=c%20d");
         assert_eq!(console_path("vnc", &vm), "/api/vnc/-/a%2Fb?context=c%20d");
+    }
+
+    #[test]
+    fn a_file_goes_only_where_somebody_allowed_it() {
+        let mut vm = Vm {
+            name: "desk".into(),
+            namespace: "vms".into(),
+            ..Vm::default()
+        };
+        assert_eq!(guest_file_path(&vm, "a"), None);
+        vm.display_files = true;
+        let path = guest_file_path(&vm, "a&b.txt").unwrap();
+        assert_eq!(path, "/api/files/vms/desk?name=a%26b.txt");
+        vm.context = "c".into();
+        let path = guest_file_path(&vm, "a").unwrap();
+        assert_eq!(path, "/api/files/vms/desk?context=c&name=a");
+        vm.peer = "east".into();
+        assert_eq!(guest_file_path(&vm, "a"), None);
     }
 
     #[test]

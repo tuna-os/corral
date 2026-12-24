@@ -147,6 +147,22 @@ fn corrals_own_display_asks_nothing() {
 }
 
 #[test]
+fn a_machine_on_a_server_takes_files_if_somebody_allowed_it() {
+    let with = |allowed| {
+        let mut a = app();
+        fill(&mut a);
+        let lab = &mut a.servers[1];
+        lab.vms[0].integrated_display = true;
+        lab.vms[0].display_files = allowed;
+        let at = (lab.id.clone(), lab.vms[0].key());
+        a.select(Some(at));
+        a.takes_files()
+    };
+    assert!(with(true));
+    assert!(!with(false));
+}
+
+#[test]
 fn the_machine_used_last_comes_first() {
     let mut a = app();
     fill(&mut a);

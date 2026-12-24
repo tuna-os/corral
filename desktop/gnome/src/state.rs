@@ -598,32 +598,52 @@ impl Corral {
         self.is_here() && self.details.last.is_some_and(|(_, s)| s.agent)
     }
 
+    /// Files can go into the machine on screen: a local one with an agent, or
+    /// one on a server with Corral's display where somebody allowed it.
+    pub fn takes_files(&self) -> bool {
+        let remote = |vm: &Vm| api::guest_file_path(vm, "").is_some();
+        self.has_agent() || (!self.is_here() && self.vm().is_some_and(remote))
+    }
+
     /// Puts files into the guest, one after the other.
     pub fn send_files(&mut self, files: Vec<std::path::PathBuf>) {
-        let Some(vm) = self.vm().filter(|_| self.has_agent()) else {
-            return self.say("To send files, turn on the clipboard and files in Hardware, and install spice-vdagent in the guest");
+        let Some((at, vm)) = self
+            .selected
+            .clone()
+            .zip(self.vm().filter(|_| self.takes_files()))
+        else {
+            return self.say(match self.is_here() {
+                true => "To send files, turn on the clipboard and files in Hardware, and install spice-vdagent in the guest",
+                false => "This machine takes no files here",
+            });
         };
-        let (path, count) = (local(&vm.name, "/files"), files.len());
-        let place = vm.name.clone();
+        let (count, here, place) = (files.len(), at.0 == HERE, vm.name.clone());
+        let vm = vm.clone();
         self.say(match &files[..] {
             [] => return,
             [one] => format!("Sending {}…", file_name(one)),
             _ => format!("Sending {count} files…"),
         });
         self.job(
-            HERE,
+            &at.0,
             move |c| {
                 for f in &files {
+                    let name = file_name(f);
                     if !f.is_file() {
+                        let instead = match here {
+                            true => "Share a folder in Hardware instead",
+                            false => "Send an archive of it",
+                        };
                         return Err(api::ApiError {
-                            message: format!(
-                                "{} is not a file. Share a folder in Hardware instead",
-                                file_name(f)
-                            ),
+                            message: format!("{name} is not a file. {instead}"),
                             status: 0,
                         });
                     }
-                    c.upload(&format!("{path}?name={}", api::escape(&file_name(f))), f)?;
+                    let to = match here {
+                        true => format!("{}?name={}", local(&vm.name, "/files"), api::escape(&name)),
+                        false => api::guest_file_path(&vm, &name).unwrap_or_default(),
+                    };
+                    c.upload(&to, f)?;
                 }
                 Ok(())
             },

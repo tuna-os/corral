@@ -50,6 +50,8 @@ pub struct Vm {
     pub agent_connected: bool,
     /// Corral serves the screen over RDP, and VNC does not work.
     pub integrated_display: bool,
+    /// That screen also takes files for the guest.
+    pub display_files: bool,
     pub is_template: bool,
     pub bootc: bool,
     #[serde(deserialize_with = "nullable")]
