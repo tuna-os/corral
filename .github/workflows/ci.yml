@@ -939,7 +939,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libasound2-dev libfontconfig-dev \
-            qemu-system-x86 qemu-utils adwaita-icon-theme desktop-file-utils appstream
+            qemu-system-x86 qemu-system-modules-opengl qemu-utils adwaita-icon-theme desktop-file-utils appstream
       # Sources only, saved on main only (#854). A target directory is too big.
       - name: Restore the crate sources
         id: crates
