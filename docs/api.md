@@ -430,7 +430,8 @@ an unknown or unclaimed desktop.
 
 A connect target names the protocol (`rdp`, `vnc`, or `terminal`) and the
 console route to open. `direct` is the guest address that answered the RDP
-probe. `fallbacks` are the other protocols in order, and `skipped` says why a
+probe. `integrated` says that `rdp` is Corral's own display, which asks for no
+sign-in and takes the place of VNC. `fallbacks` are the other protocols in order, and `skipped` says why a
 protocol is missing:
 
 ```json

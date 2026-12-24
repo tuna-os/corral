@@ -67,6 +67,12 @@ maintainer can reopen an issue with the `approved-direction` label.
 - VDI surfaces without an end-to-end test stay Preview: the `corral vdi`
   CLI, ephemeral and container pools, USB redirection and device checks.
 
+### Next: desktops from bootc images
+
+The goal is virtual desktops on KubeVirt that come from a bootc image, with
+Flight Control for their updates and Corral for people, pools and the screen:
+[RFC-0006](docs/rfc/0006-bootc-vdi-flightctl.md).
+
 ### Later: desktop clients
 
 Each client uses the HTTP API of `corral web` ([docs/api.md](docs/api.md))

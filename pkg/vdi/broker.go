@@ -114,6 +114,9 @@ type MemberState struct {
 	// graphics device; Terminal is a VM serial console or a CT shell.
 	VNC      bool `json:"-"`
 	Terminal bool `json:"-"`
+	// Integrated is a VM whose screen Corral serves itself, over RDP. VNC
+	// does not work for it.
+	Integrated bool `json:"-"`
 }
 
 // Cluster is everything the broker needs from Kubernetes. KubeCluster is

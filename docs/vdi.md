@@ -307,10 +307,12 @@ console transports that Corral already has and adds no display protocol.
 The rules are the same everywhere:
 
 1. A CT member offers only its terminal (xterm.js in the browser).
-2. A VM member offers RDP when TCP 3389 answers on the guest. The browser
+2. A VM with Corral's [integrated display](../display/README.md) offers that,
+   as RDP without a sign-in to the display. It has no VNC.
+3. Another VM offers RDP when TCP 3389 answers on the guest. The browser
    runs it with IronRDP through the RDCleanPath proxy
    ([ADR-0002](adr/0002-browser-rdp-via-ironrdp.md)).
-3. If RDP does not answer, the VM offers VNC (noVNC in the browser) when it
+4. If RDP does not answer, the VM offers VNC (noVNC in the browser) when it
    has a graphics device. Its serial console comes last.
 
 The first protocol on the list is the target. The others are the fallbacks,
