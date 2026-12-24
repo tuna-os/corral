@@ -2,6 +2,7 @@ package qemu
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -639,6 +640,31 @@ func TestDelete_WithFakeBinaries(t *testing.T) {
 	// VM directory should be gone
 	if Exists("delvm") {
 		t.Error("VM directory should be deleted")
+	}
+}
+
+// The disk of a VM that systemd could not stop is still in use.
+func TestDelete_KeepsAVMThatDoesNotStop(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	if err := Create(types.CreateOpts{Name: "stuck", Arch: types.ArchAMD64, CPU: 1, Mem: "1G", Disk: "5G"}); err != nil {
+		t.Fatal(err)
+	}
+	previous := systemctlRun
+	t.Cleanup(func() { systemctlRun = previous })
+	systemctlRun = func(args ...string) ([]byte, error) {
+		switch args[0] {
+		case "stop":
+			return []byte("Job timed out"), errors.New("exit status 1")
+		case "is-active":
+			return []byte("active\n"), nil
+		}
+		return nil, nil
+	}
+	if err := Delete("stuck"); err == nil || !strings.Contains(err.Error(), "Job timed out") {
+		t.Errorf("Delete = %v, want the reason it did not stop", err)
+	}
+	if !Exists("stuck") {
+		t.Error("the files of a running VM were deleted")
 	}
 }
 
