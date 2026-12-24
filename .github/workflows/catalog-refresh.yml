@@ -54,6 +54,17 @@ jobs:
         with:
           go-version-file: go.mod
 
+      # Built from the Go module proxy, which checks it against the public
+      # checksum database. It verifies the signature of the bootables.org catalog.
+      - name: Install cosign
+        env:
+          # renovate: datasource=go depName=github.com/sigstore/cosign/v3
+          COSIGN_VERSION: v3.1.6
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin"
+          GOBIN="$RUNNER_TEMP/bin" go install "github.com/sigstore/cosign/v3/cmd/cosign@$COSIGN_VERSION"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+
       - name: Refresh and check generated catalog
         run: |
           python3 scripts/regen-catalog.py
@@ -69,11 +80,14 @@ jobs:
           commit-message: "chore: refresh generated image catalog"
           title: "chore: refresh generated image catalog"
           body: |
-            Refreshes the GHCR and installer ISO catalog from upstream feeds.
-            Upstream OCI digests and ISO timestamps make changes to mutable
-            references reviewable. Existing entries are retained even when stale
-            or absent; removals require separate manual review. Check provenance,
-            aliases, timestamps and any new entries before merging.
+            Refreshes the bootc images from the bootables.org catalog, whose
+            Sigstore signature the job has verified, and the installer ISOs from
+            their own servers. The digests that bootables.org checked and the ISO
+            timestamps make changes to mutable references reviewable.
+
+            Every name stays: one whose listing went away or failed its check
+            moves to the old names and still resolves. Look at new names, at
+            references that changed, and at the listings marked "left out".
 
             The refresh job builds and tests the generated catalog before
             opening this PR, then explicitly dispatches CI on the PR branch

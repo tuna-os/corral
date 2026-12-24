@@ -243,9 +243,10 @@ For a per-user unit to run after you log out, enable linger:
 
 Development tasks run through [`just`](https://github.com/casey/just), and a
 bare `just` lists them. They include `build`, `test`, `vet`, `ci` (the
-pre-push gate), and `regen-catalog`. It checks bootc images on public GHCR
-and candidate installer ISOs. New entries and aliases need an upstream rebuild
-within 60 days. The script keeps stale or unavailable entries for manual review.
+pre-push gate), and `regen-catalog`. That one takes the bootc images from the
+[bootables.org](https://bootables.org) catalog, and checks the installer ISOs.
+It needs `cosign`: without a valid Sigstore signature of that catalog it
+changes nothing. A name that leaves the catalog still works.
 
 Each week, the catalog-refresh workflow opens a PR and dispatches CI. Repository
 Actions settings must allow GitHub Actions to create pull requests. Renovate

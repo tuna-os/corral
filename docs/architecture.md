@@ -40,7 +40,7 @@ pkg/              Library code (importable)
 ├── image/layer/  Spec-free derived-image context composition (accounts, files, scripts, Containerfile/remora rendering)
 ├── image/build/  Derived-image OCI building (base pull, package-manager detection, podman/remora)
 ├── vmtest/       VM test manifest and local QEMU test orchestration
-├── catalog/      curated OS image catalog (containerdisks)
+├── catalog/      OS images (hand-made list) and bootc images (from bootables.org, by scripts/regen-catalog.py)
 ├── config/       ~/.config/corral/config.yaml reader
 ├── cronops/      shared CronJob/RBAC manifest builders for scheduled-op plugins (backup, snapsched, schedule)
 ├── backend/      the parity matrix + conformance tests; see docs/backend-parity.md
