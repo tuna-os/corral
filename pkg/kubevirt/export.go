@@ -22,6 +22,9 @@ func (c *Client) primaryPVC(name string) (string, error) {
 			Template struct {
 				Spec struct {
 					Volumes []struct {
+						DataVolume *struct {
+							Name string `json:"name"`
+						} `json:"dataVolume"`
 						PersistentVolumeClaim *struct {
 							ClaimName string `json:"claimName"`
 						} `json:"persistentVolumeClaim"`
@@ -34,6 +37,10 @@ func (c *Client) primaryPVC(name string) (string, error) {
 		return "", err
 	}
 	for _, v := range vm.Spec.Template.Spec.Volumes {
+		// CDI gives the claim of a DataVolume the DataVolume's name.
+		if v.DataVolume != nil && v.DataVolume.Name != "" {
+			return v.DataVolume.Name, nil
+		}
 		if v.PersistentVolumeClaim != nil && v.PersistentVolumeClaim.ClaimName != "" {
 			return v.PersistentVolumeClaim.ClaimName, nil
 		}
