@@ -17,16 +17,14 @@ func createWindowsInContext(req createRequest, ns, context string) error {
 	if req.ISO == "" {
 		return badRequest(fmt.Errorf("a Windows installer ISO URL is required"))
 	}
-	done := taskBegin(req.user, "create windows", ns+"/"+req.Name)
-	password, err := kubevirt.CreateWindowsVMInContext(req.Name, ns, req.ISO, req.Disk, req.Mem, req.CPU, true, context)
-	if err != nil {
-		done(err)
+	if err := refuseExistingVM(req, ns, context); err != nil {
 		return err
 	}
-	done(nil)
-	if store != nil {
-		ref := types.InstanceRef{Backend: "kubevirt", Context: context, Namespace: ns, Name: req.Name}
-		store.SetRef(ref, types.RegistryEntry{Backend: "kubevirt", Context: context, Namespace: ns, Username: "Administrator", Password: password})
+	done := taskBegin(req.user, "create windows", ns+"/"+req.Name)
+	password, err := kubevirt.CreateWindowsVMInContext(req.Name, ns, req.ISO, req.Disk, req.Mem, req.CPU, true, context)
+	if err == nil {
+		err = saveCreated(req.Name, ns, context, types.RegistryEntry{Username: "Administrator", Password: password})
 	}
-	return nil
+	done(err)
+	return err
 }

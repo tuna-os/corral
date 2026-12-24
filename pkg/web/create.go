@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/tuna-os/corral/pkg/kubevirt"
+	"github.com/tuna-os/corral/pkg/types"
 )
 
 type createRequest struct {
@@ -37,6 +38,40 @@ type createRequest struct {
 	// read from the request body.
 	user string
 	ctx  context.Context
+}
+
+// refuseExistingVM returns an error unless the cluster says that ns has no VM
+// called name. The create strategies apply their manifests, so on a name that
+// is taken they would rewrite someone's VM and its credentials.
+func refuseExistingVM(req createRequest, ns, kubeContext string) error {
+	out, err := kubeRunner(req.ctx, kubeContext).Run("kubectl", "get", "vm",
+		"--ignore-not-found", "-o", "name", "-n", ns, req.Name)
+	if err != nil {
+		return &httpError{status: http.StatusBadGateway, err: fmt.Errorf(
+			"cannot tell whether VM %q already exists, so it was not created: %s (%w)", req.Name, strings.TrimSpace(string(out)), err)}
+	}
+	// kubectl may print warnings too; only a resource name is an answer.
+	for _, line := range strings.Fields(string(out)) {
+		if strings.HasSuffix(line, "/"+req.Name) {
+			return &httpError{status: http.StatusConflict, err: fmt.Errorf("VM %q already exists in namespace %q", req.Name, ns)}
+		}
+	}
+	return nil
+}
+
+// saveCreated records a VM this server has just created. The error says that
+// the VM exists, because the caller cannot get a password that was not saved
+// back any other way.
+func saveCreated(name, ns, kubeContext string, entry types.RegistryEntry) error {
+	if store == nil {
+		return nil
+	}
+	entry.Backend, entry.Context, entry.Namespace = "kubevirt", kubeContext, ns
+	ref := types.InstanceRef{Backend: "kubevirt", Context: kubeContext, Namespace: ns, Name: name}
+	if err := store.SetRef(ref, entry); err != nil {
+		return fmt.Errorf("VM %q was created but its registry data, including any generated password, could not be saved: %w", name, err)
+	}
+	return nil
 }
 
 // handleCreateVM dispatches to the strategy matching the request shape —

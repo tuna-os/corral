@@ -50,6 +50,9 @@ func createGenericInContext(req createRequest, ns, context string) error {
 		sshKey = kubevirt.LoadSSHPublicKey()
 	}
 
+	if err := refuseExistingVM(req, ns, context); err != nil {
+		return err
+	}
 	opts := types.CreateOpts{
 		Name:           req.Name,
 		Namespace:      ns,
@@ -70,14 +73,12 @@ func createGenericInContext(req createRequest, ns, context string) error {
 	done := taskBegin(req.user, "create", ns+"/"+req.Name)
 	k := kubevirt.InContext(context)
 	password, err := k.CreateVM(opts)
-	if err != nil {
-		done(err)
-		return err
+	if err == nil {
+		err = saveCreated(req.Name, ns, context, types.RegistryEntry{Password: password})
 	}
-	done(nil)
-	if store != nil {
-		ref := types.InstanceRef{Backend: "kubevirt", Context: context, Namespace: ns, Name: req.Name}
-		store.SetRef(ref, types.RegistryEntry{Backend: "kubevirt", Context: context, Namespace: ns, Password: password})
+	done(err)
+	if err != nil {
+		return err
 	}
 	// Tailnet-by-default: expose SSH/VNC/RDP on the tailnet via the Tailscale
 	// operator proxy. Best-effort and async — ApplyProxy retries for up to a
