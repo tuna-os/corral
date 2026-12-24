@@ -1,0 +1,56 @@
+name: Flight Control
+
+# Flight Control and KubeVirt in one kind cluster (docs/rfc/0006): two VMs from
+# one bootc disk join a fleet and update.
+
+on:
+  # On push, so a branch can try this before it has a pull request.
+  push:
+    paths:
+      - .github/workflows/flightctl.yml
+      - scripts/flightctl-kind.sh
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: flightctl-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  kind:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    env:
+      KIND_VERSION: v0.30.0
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the tools
+        run: |
+          curl -fsSLo kind "https://kind.sigs.k8s.io/dl/${KIND_VERSION}/kind-linux-amd64"
+          sudo install kind /usr/local/bin/kind
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends podman qemu-utils
+          helm version --short
+          ls -l /dev/kvm || true
+          df -h /
+      - name: Cluster with KubeVirt and Flight Control
+        run: scripts/flightctl-kind.sh up
+      - name: Desktop image
+        run: scripts/flightctl-kind.sh image
+      - name: Two desktops join and update
+        run: scripts/flightctl-kind.sh test
+      - name: Say what the cluster did
+        if: failure()
+        run: |
+          export KUBECONFIG="$HOME/.cache/corral-flightctl-kind/kubeconfig"
+          df -h /
+          free -m
+          kubectl get pods -A -o wide
+          kubectl get vm,vmi -A
+          kubectl get events -A --sort-by=.lastTimestamp | tail -60
+          kubectl -n desks logs -l corral.dev/vdi-pool=desk -c guest-console-log --tail=250 --prefix
+          kubectl -n flightctl logs -l flightctl.service=flightctl-api --tail=80 --prefix

@@ -32,9 +32,8 @@ Flight Control has the following, from its
 [documentation](https://github.com/flightctl/flightctl/tree/main/docs/user)
 as read on 2026-12-24 (release 1.4.2, Apache-2.0):
 
-- An agent in the image. The device asks to join, and a person or an
-  [approval policy](https://github.com/flightctl/flightctl/blob/main/docs/user/using/enrollment-approval-policies.md)
-  lets it in.
+- An agent in the image. The device asks to join, and a person
+  [lets it in](https://github.com/flightctl/flightctl/blob/v1.4.2/docs/user/using/managing-devices.md).
 - [Fleets](https://github.com/flightctl/flightctl/blob/main/docs/user/using/managing-fleets.md):
   devices with a label get the same image, in batches, and a batch must do well
   before the next one starts.
@@ -65,52 +64,52 @@ Control.
 
 ### 2. Nobody approves a hundred desktops by hand
 
-Corral makes one enrollment credential for each pool and an approval policy
-that takes only that credential. The policy sets the labels:
+Flight Control 1.4 wants a yes for each device that asks to join. (Its newer
+documentation has an `EnrollmentApprovalPolicy`, which 1.4.2 does not have.)
+Corral can say that yes itself, and better than a policy can: the request has
+the UUID of the board, and KubeVirt sets that UUID. So Corral knows which VM
+asks:
 
-```yaml
-apiVersion: flightctl.io/v1beta1
-kind: EnrollmentApprovalPolicy
-metadata:
-  name: corral-devpool
-spec:
-  enabled: true
-  certificateName: corral-devpool
-  matchExpression: "true"      # the credential is what counts
-  approvalLimit: 25            # the pool's size, and some for new members
-  deviceLabels:
-    corral.dev/pool: devpool
-```
+1. Corral makes one enrollment credential for each pool, with an end date. It is
+   in a Secret in the pool's namespace, only for its VMs.
+2. A VM starts and its agent asks to join.
+3. Corral looks for a VM of the pool with that UUID which has not joined yet.
+   Only then it approves, and sets the labels `corral.dev/pool` and
+   `corral.dev/updates`. It replaces the labels that the agent asked for, so a
+   VM cannot move itself to another fleet.
 
-The labels come from the policy and not from the VM, so a VM cannot move itself
-to another fleet. The credential is in a Secret in the pool's namespace, only
-for its VMs. A person who is root on a desktop can read it, and could then join
-one more device. The limit and an end date keep that small. Flight Control can
-demand a TPM, but its documentation lists makers of real chips only. Whether it
-can trust KubeVirt's virtual TPM is open.
+A person who is root on a desktop can read the credential and can claim any
+UUID. They gain nothing by it: each UUID joins once, and Corral shows the
+request that it refused.
+
+Flight Control can demand a TPM, but its documentation lists makers of real
+chips only. Whether it can trust KubeVirt's virtual TPM is open.
 
 ### 3. An update must not restart a desktop that someone uses
 
 This is the largest gap. A fleet restarts its devices when their batch comes.
 Flight Control can wait for a time of day, but does not know about people.
 
-Its agent runs hooks. `beforeRebooting` holds the restart until the hook ends,
-and there is a time limit. If the hook fails, the agent goes back to the old
-version. So a hook that only waits for the person is wrong: a long session would
-look like a broken update.
+A hook in the guest looks like the answer and is not. The agent runs
+`beforeUpdating` before it changes anything, but when the hook says no, the
+agent marks that version as failed and does not try it again
+([`IsRetryable`](https://github.com/flightctl/flightctl/blob/v1.4.2/internal/agent/device/errors/errors.go),
+read in 1.4.2). `beforeRebooting` fails into a rollback. Both say "this update
+is broken", not "wait".
 
-Use `beforeUpdating` instead. If it fails, the update does not start, and the
-desktop has not changed. The hook asks the guest: is anyone signed in? Corral
-ships it as a small package for the image, and a rule for the fleet:
+Corral decides from outside instead. The fleet takes only desktops with the
+label `corral.dev/updates=on`, and a device that leaves a fleet keeps what it
+has. Corral knows from its claims who uses which desktop:
 
-- **A free desktop** updates when its batch comes.
-- **A desktop in use** waits. Corral shows "An update is ready" with a button
-  to restart now. When the person leaves, it goes on.
-- **After some days** (an admin decides) it no longer waits.
+- **A free desktop** has the label, and updates when its batch comes.
+- **A desktop in use** loses the label at the claim, so it stays as it is.
+  Corral shows "An update is ready" with a button to restart now. When the
+  person leaves, the label comes back and the desktop catches up.
+- **After some days** (an admin decides) the label comes back anyway.
 
-Two things to find out with a real fleet first: how soon the agent tries again
-after this hook said no, and whether such a desktop holds up its batch or counts
-as failed.
+Nothing in the guest has a say in this, and a waiting desktop does not count as
+failed. One gap stays: a claim in the moment when an update has begun. Corral
+does not give out a desktop that is updating.
 
 ### 4. A desktop that is made new each time
 
@@ -139,8 +138,8 @@ corral vdi pool create office --image registry.example.com/desktop:stable \
   --size 25 --flightctl
 ```
 
-Corral then builds the disk, makes the credential, the policy and the fleet, and
-starts the VMs. After that, the admin changes the image in the fleet, best from
+Corral then builds the disk, makes the credential and the fleet, starts the VMs
+and lets them join. After that, the admin changes the image in the fleet, best from
 Git, as Flight Control intends. Corral does not write to the fleet again.
 
 **Desktops** in the dashboard shows for each one, beside its user: the image, up
@@ -155,13 +154,14 @@ because any browser works today.
 
 ## Steps
 
-1. **Try it by hand.** One image with the agent, two VMs from a disk that never
-   ran, one fleet, one update. Answer the two questions of problem 3, and check
-   that the devices are two. This needs a cluster with a Flight Control service.
+1. **Try it.** `scripts/flightctl-kind.sh` puts Flight Control and KubeVirt in
+   one kind cluster. Two VMs from a disk that never ran must join as two devices,
+   update, hold still while in use, and catch up. The `Flight Control` workflow
+   runs it, and it runs on a Linux machine too.
 2. **Pools from an image.** `pool create --image`, without Flight Control. Built.
    Also good on its own: no golden VM, and each clone has its own identity.
-3. **Join.** The credential, the policy, and the state in the dashboard.
-4. **Updates that wait for people.** The hook and the button.
+3. **Join.** The credential, the approval by UUID, and the state in the dashboard.
+4. **Updates that wait for people.** The label and the button.
 5. **Fresh desktops** from the fleet's image, then home disks.
 6. **The computers on the desks.**
 
