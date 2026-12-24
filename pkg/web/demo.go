@@ -1,6 +1,7 @@
 package web
 
 import (
+	"context"
 	"encoding/binary"
 	"io"
 	"net/http"
@@ -81,6 +82,6 @@ func DemoHandler() (http.Handler, error) {
 	if err != nil {
 		return nil, err
 	}
-	startMetricSampler()
+	startMetricSampler(context.Background()) // as long as the page
 	return mux, nil
 }
