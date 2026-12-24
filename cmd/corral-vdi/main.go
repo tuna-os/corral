@@ -13,6 +13,7 @@ import (
 	"text/tabwriter"
 
 	"github.com/spf13/cobra"
+	"github.com/tuna-os/corral/pkg/backend"
 	"github.com/tuna-os/corral/pkg/config"
 	"github.com/tuna-os/corral/pkg/kubevirt"
 	"github.com/tuna-os/corral/pkg/plugin/sdk"
@@ -36,8 +37,11 @@ func nsOrDefault() string {
 
 func rootCmd() *cobra.Command {
 	root := &cobra.Command{
-		Use:   "vdi",
-		Short: "Desktop pools — VDI desktop pools, manual assignment, and native USB redirection",
+		Use: "vdi",
+		// The runners below read the active context, so it is set once here and
+		// no command can forget it.
+		PersistentPreRunE: func(*cobra.Command, []string) error { return backend.UseContext(contextName) },
+		Short:             "Desktop pools — VDI desktop pools, manual assignment, and native USB redirection",
 		Long: `Desktop pools built from an already-built "golden" VM (made the normal way,
 via corral create / corral bootc / corral-windows). Pool members are clones
 of that VM; assignment is a label on the VM object, not a new CRD — see

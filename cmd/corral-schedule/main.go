@@ -249,8 +249,11 @@ timer's status reflects reality.`,
 	}
 
 	root := &cobra.Command{
-		Use:   "corral-schedule",
-		Short: "Corral plugin — instance autostart/shutdown windows (cron)",
+		Use: "corral-schedule",
+		// The runners below read the active context, so it is set once here and
+		// no command can forget it.
+		PersistentPreRunE: func(*cobra.Command, []string) error { return backend.UseContext(contextName) },
+		Short:             "Corral plugin — instance autostart/shutdown windows (cron)",
 		// A tick that reports an unreachable context is a runtime outcome, not
 		// a usage mistake: printing the flag reference after it buries the one
 		// line that matters. main already prints the error, so cobra must not

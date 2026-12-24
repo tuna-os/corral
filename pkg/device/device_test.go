@@ -1,6 +1,7 @@
 package device
 
 import (
+	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
@@ -485,5 +486,39 @@ func TestDevicesWithAnAddressStayAttachable(t *testing.T) {
 	}
 	if len(devices) != 1 || !devices[0].Attachable {
 		t.Fatalf("a real PCI GPU was not attachable: %+v", devices)
+	}
+}
+
+// A JSON patch cannot append to a list that is not there, and a VM without a
+// device has no list.
+func TestKubeVirt_AttachCreatesTheListForTheFirstDevice(t *testing.T) {
+	const list = "/spec/template/spec/domain/devices/gpus"
+	for _, tc := range []struct{ gpus, path, value string }{
+		{"", list, `[{"deviceName":"amd.com/gpu","name":"gpu2"}]`},
+		{`[{"name":"gpu1","deviceName":"amd.com/gpu"}]`, list + "/-", `{"deviceName":"amd.com/gpu","name":"gpu2"}`},
+	} {
+		fake := withFake(t)
+		fake.AddPrefixResponse("kubectl get vm web", tc.gpus, nil)
+		fake.AddPrefixResponse("kubectl patch vm web", "", nil)
+		ref := types.InstanceRef{Backend: "kubevirt", Namespace: "team", Name: "web"}
+		if err := (KubeVirt{}).Attach(ref, Device{ID: "amd.com/gpu", Attachable: true}, "gpu2"); err != nil {
+			t.Fatal(err)
+		}
+		calls := fake.Calls()
+		args := calls[len(calls)-1].Args
+		var patch []struct {
+			Op, Path string
+			Value    any
+		}
+		if err := json.Unmarshal([]byte(args[len(args)-1]), &patch); err != nil || len(patch) != 1 {
+			t.Fatalf("patch %v: %v", args, err)
+		}
+		value, err := json.Marshal(patch[0].Value)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if patch[0].Op != "add" || patch[0].Path != tc.path || string(value) != tc.value {
+			t.Errorf("with gpus %q: patch = %s", tc.gpus, args[len(args)-1])
+		}
 	}
 }
