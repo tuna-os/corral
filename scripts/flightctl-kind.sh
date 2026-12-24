@@ -134,10 +134,12 @@ age=$(($(date +%s) - $(stat -c %Y /etc/corral-refuse)))
 [ "$age" -gt 120 ]
 SH
   echo '- run: /usr/libexec/corral-refuse' >"$dir/refuse.yaml"
+  # The agent must have the service's version. Their repository has release
+  # candidates too, and a 1.4 service refuses a 1.5 agent.
   cat >"$dir/Containerfile" <<FILE
 FROM $BASE_IMAGE
 RUN dnf -y config-manager --add-repo https://rpm.flightctl.io/flightctl-epel.repo && \\
-    dnf -y install flightctl-agent cloud-init && dnf -y clean all && \\
+    dnf -y install flightctl-agent-$FLIGHTCTL_VERSION flightctl-greenboot-$FLIGHTCTL_VERSION cloud-init && dnf -y clean all && \\
     systemctl enable flightctl-agent.service && \\
     ln -s ../cloud-init.target /usr/lib/systemd/system/default.target.wants
 COPY registry.conf /etc/containers/registries.conf.d/50-corral-test.conf
@@ -265,7 +267,7 @@ test_all() {
   say "Two VMs from one disk"
   desk one
   desk two
-  until_ok 900 "both ask to join" two_requests
+  until_ok 300 "both ask to join" two_requests
   a=$(device_of one) || fail "no request has the UUID of VM one"
   b=$(device_of two) || fail "no request has the UUID of VM two"
   [ "$a" != "$b" ] || fail "both VMs have the same identity"
@@ -282,13 +284,13 @@ test_all() {
   until_ok 60 "two is out of the fleet" owned "$b" ""
   boot=$(boot_of "$b")
   fleet "$reg/desk:v2"
-  until_ok 900 "one runs the new image" runs_image "$a" "$reg/desk:v2"
+  until_ok 480 "one runs the new image" runs_image "$a" "$reg/desk:v2"
   sleep 20
   runs_image "$b" "$reg/desk:v1" >/dev/null || { summary; fail "two changed while in use"; }
   [ "$(boot_of "$b")" = "$boot" ] || fail "two restarted while in use"
   ok "two kept its image and did not restart"
   updates "$b" on
-  until_ok 900 "two runs the new image after the person left" runs_image "$b" "$reg/desk:v2"
+  until_ok 480 "two runs the new image after the person left" runs_image "$b" "$reg/desk:v2"
   [ "$(boot_of "$b")" != "$boot" ] || fail "two did not restart into the new image"
   summary
 

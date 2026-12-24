@@ -43,6 +43,12 @@ as read on 2026-12-24 (release 1.4.2, Apache-2.0):
   [cloud-init](https://github.com/flightctl/flightctl/blob/main/docs/user/using/provisioning-devices.md):
   the image has no credential, and the VM gets it at its first start.
 
+Two things that its tutorial does not stress, found with the kind cluster below:
+the agent in the image must have the service's version (its package repository
+has release candidates too, and a 1.4.2 service refuses the 1.5.0-rc1 agent),
+and a CentOS bootc image does not start cloud-init until the image links
+`cloud-init.target`.
+
 It says nothing about pools, clones, people, or sessions. Those are the gaps
 that this RFC fills.
 
