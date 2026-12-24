@@ -1,0 +1,220 @@
+//! QEMU's own display, for the machines on this computer: D-Bus over a socket
+//! between the two programs, with no bus and no server between them.
+//!
+//! The engine names the machine's QMP socket. The app hands QEMU one end of a
+//! new socket there, and keeps the other: a [`Link`]. It stays for as long as the
+//! machine runs, because the sound comes over it too. A console that opens gets
+//! the picture and the keyboard from it, in place of VNC.
+
+mod input;
+mod links;
+mod picture;
+#[cfg(feature = "sound")]
+mod sound;
+
+pub use links::{Direct, Pointer};
+pub use picture::{Seen, Shape};
+
+use crate::console::Feed;
+use crate::wire::Outgoing;
+use futures_util::{StreamExt, future::Either, future::select};
+use qemu_display::{Console, Display, zbus};
+use std::io::{BufRead, BufReader, IoSlice};
+use std::net::Shutdown;
+use std::os::fd::AsFd;
+use std::os::unix::net::UnixStream;
+use std::path::Path;
+use std::sync::mpsc::RecvTimeoutError;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// QEMU answers in milliseconds. The engine can use the same socket for a
+/// moment, and it takes one program at a time.
+const PATIENCE: Duration = Duration::from_secs(5);
+
+/// The display of one machine that runs.
+#[derive(Clone)]
+pub struct Link(Arc<Inner>);
+
+struct Inner {
+    display: Display<'static>,
+    /// The number of the machine's first screen.
+    screen: u32,
+    /// The console that shows it now.
+    turn: Mutex<()>,
+    #[cfg(feature = "sound")]
+    _audio: Option<qemu_display::Audio>,
+}
+
+/// What a link says about itself.
+pub enum Change {
+    /// The guest takes positions of the pointer, or only its movement.
+    Absolute(bool),
+    /// QEMU ended, or another program took the display.
+    Lost,
+}
+
+impl Link {
+    /// Asks the QEMU behind a QMP socket for its display.
+    pub fn open(qmp: &Path) -> Result<Self, String> {
+        let (ours, theirs) = UnixStream::pair().map_err(|e| e.to_string())?;
+        let stop = ours.try_clone().map_err(|e| e.to_string())?;
+        give(qmp, &theirs)?;
+        drop(theirs);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || tx.send(zbus::block_on(Self::start(ours)).map_err(|e| e.to_string())));
+        let answer = rx.recv_timeout(PATIENCE);
+        if answer.is_err() {
+            // This ends the thread too.
+            let _ = stop.shutdown(Shutdown::Both);
+        }
+        match answer {
+            Ok(link) => link,
+            Err(RecvTimeoutError::Timeout) => Err("QEMU's display does not answer".into()),
+            Err(RecvTimeoutError::Disconnected) => Err("QEMU's display ended".into()),
+        }
+    }
+
+    async fn start(ours: UnixStream) -> qemu_display::Result<Self> {
+        let conn = zbus::connection::Builder::unix_stream(ours).p2p().build().await?;
+        let display = Display::new(&conn, None::<String>).await?;
+        let screen = display.consoles().first().map(|c| c.id);
+        let screen = screen.ok_or(qemu_display::Error::Failed("The machine has no screen".into()))?;
+        #[cfg(feature = "sound")]
+        let audio = match display.audio().await? {
+            Some(mut audio) => {
+                audio.register_out_listener(sound::Player::new()).await?;
+                audio.register_in_listener(sound::Microphone::new()).await?;
+                Some(audio)
+            }
+            None => None,
+        };
+        Ok(Self(Arc::new(Inner {
+            display,
+            screen,
+            turn: Mutex::default(),
+            #[cfg(feature = "sound")]
+            _audio: audio,
+        })))
+    }
+
+    fn console(&self) -> qemu_display::Result<Console> {
+        zbus::block_on(self.0.display.console(self.0.screen))
+    }
+
+    /// Tells `on` what changes, until the link is lost.
+    pub fn watch(&self, on: impl Fn(Change) + Send + 'static) {
+        let conn = self.0.display.inner_proxy().connection().clone();
+        let console = self.console();
+        // Not the link itself: this thread must not keep it open.
+        std::thread::spawn(move || {
+            zbus::block_on(async {
+                if let Ok(console) = console {
+                    let mut changes = console.mouse.receive_is_absolute_changed().await;
+                    let mut closed = std::pin::pin!(conn.closed());
+                    while let Either::Left((Some(change), _)) = select(changes.next(), closed.as_mut()).await
+                    {
+                        if let Ok(absolute) = change.get().await {
+                            on(Change::Absolute(absolute));
+                        }
+                    }
+                }
+                conn.closed().await;
+                on(Change::Lost);
+            });
+        });
+    }
+
+    /// Shows the machine's screen in `feed` and takes what a person does. It
+    /// ends when the result is dropped. `on` runs on other threads.
+    pub fn show(&self, feed: Arc<Feed>, on: impl Fn(Seen) + Send + Sync + 'static) -> Outgoing {
+        let (out, rx) = Outgoing::new();
+        let (link, on) = (self.clone(), Arc::new(on) as picture::Tell);
+        std::thread::spawn(move || {
+            // One at a time: QEMU 8.2 forgets the new listener when the old one goes.
+            let turn = link.0.turn.lock();
+            match link.listen(&feed, &on) {
+                Ok(console) => {
+                    zbus::block_on(input::run(&console, rx, &feed, &*on));
+                    console.unregister_listener();
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+                Err(e) => on(Seen::Failed(format!("QEMU's display failed: {e}"))),
+            }
+            drop(turn);
+        });
+        out
+    }
+
+    /// Asks for the picture, until it comes. QEMU sends all of it at once.
+    fn listen(&self, feed: &Arc<Feed>, on: &picture::Tell) -> qemu_display::Result<Console> {
+        for _ in 0..3 {
+            let console = self.console()?;
+            let painter = picture::Painter::new(feed.clone(), on.clone());
+            zbus::block_on(async {
+                let listener = console.listener(painter.clone()).await?;
+                listener.serve_map(painter).await?.register().await
+            })?;
+            for _ in 0..200 {
+                if feed.rfb().ready() {
+                    return Ok(console);
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            console.unregister_listener();
+        }
+        Err(qemu_display::Error::Failed("it sends no picture".into()))
+    }
+}
+
+/// Gives QEMU one end of a socket for its display.
+fn give(qmp: &Path, end: &UnixStream) -> Result<(), String> {
+    let stream = UnixStream::connect(qmp).map_err(|e| e.to_string())?;
+    let limits = stream
+        .set_read_timeout(Some(PATIENCE))
+        .and_then(|()| stream.set_write_timeout(Some(PATIENCE)));
+    limits.map_err(|e| e.to_string())?;
+    let mut answers = BufReader::new(&stream);
+    let mut call = |command: &str, end: Option<&UnixStream>| {
+        use rustix::net::{SendAncillaryBuffer, SendAncillaryMessage, SendFlags, sendmsg};
+        let fds: Vec<_> = end.iter().map(|e| e.as_fd()).collect();
+        let mut space = [std::mem::MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(1))];
+        let mut extra = SendAncillaryBuffer::new(&mut space);
+        if !fds.is_empty() {
+            extra.push(SendAncillaryMessage::ScmRights(&fds));
+        }
+        let sent = sendmsg(
+            &stream,
+            &[IoSlice::new(command.as_bytes())],
+            &mut extra,
+            SendFlags::NOSIGNAL,
+        );
+        // These are so short that a socket takes them whole.
+        if sent.map_err(|e| e.to_string())? != command.len() {
+            return Err("QEMU does not listen".to_string());
+        }
+        loop {
+            let mut line = String::new();
+            if answers.read_line(&mut line).map_err(|e| e.to_string())? == 0 {
+                return Err("QEMU ended the connection".into());
+            }
+            let answer: serde_json::Value = serde_json::from_str(&line).map_err(|e| e.to_string())?;
+            if let Some(e) = answer.get("error") {
+                return Err(e["desc"].as_str().unwrap_or("QEMU refused").into());
+            }
+            // The greeting and the events come between the answers.
+            if answer.get("return").is_some() {
+                return Ok(());
+            }
+        }
+    };
+    call("{\"execute\":\"qmp_capabilities\"}\n", None)?;
+    call(
+        "{\"execute\":\"getfd\",\"arguments\":{\"fdname\":\"corral-display\"}}\n",
+        Some(end),
+    )?;
+    call(
+        "{\"execute\":\"add_client\",\"arguments\":{\"protocol\":\"@dbus-display\",\"fdname\":\"corral-display\"}}\n",
+        None,
+    )
+}

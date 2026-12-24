@@ -23,15 +23,22 @@ flate2 = "1"
 ironrdp = { version = "0.19", default-features = false, features = ["core", "pdu", "connector", "session", "graphics", "input", "displaycontrol", "dvc", "svc", "cliprdr", "rdpsnd", "rdpdr"] }
 ironrdp-blocking = "0.14"
 ironrdp-egfx = "0.6"
-ironrdp-rdpsnd-native = { version = "0.10", default-features = false, optional = true }
+ironrdp-rdpsnd-native = { version = "0.10", default-features = false, features = ["capture"], optional = true }
 ironrdp-rdpdr-native = "0.10"
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
 sha2 = "0.11"
 x509-cert = { version = "0.3", default-features = false }
+# QEMU's own display for machines on this computer.
+qemu-display = "0.3"
+async-trait = "0.1"
+futures-channel = "0.3"
+futures-util = { version = "0.3", default-features = false }
+rustix = { version = "1", features = ["net"] }
+ironrdp-rdpeai = { version = "0.4", optional = true }
 
 [features]
 default = ["sound"]
-sound = ["dep:ironrdp-rdpsnd-native"]
+sound = ["dep:ironrdp-rdpsnd-native", "dep:ironrdp-rdpeai"]
 
 [profile.dev]
 debug = "line-tables-only"

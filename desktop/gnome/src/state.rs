@@ -3,6 +3,7 @@
 use crate::api::{self, Client, console_path, vm_path};
 use crate::config::{self, Address, Config, Remote};
 use crate::console::{Console, Kind, Status};
+use crate::direct::{Direct, Pointer};
 use crate::engine::Engine;
 use crate::hardware::{Hardware, Logs, Stats, Usb, tag};
 use crate::model::{Contexts, Image, Power, Sample, Snapshot, Vm};
@@ -193,8 +194,11 @@ pub struct Corral {
     pub pictures: HashMap<String, Pixels>,
     drawing: HashSet<String>,
     turns: u64,
-    ids: u64,
+    pub ids: u64,
     pub leaving: bool,
+    /// The displays of the machines here, by name.
+    pub links: HashMap<String, Direct>,
+    pub pointer: Pointer,
 }
 
 pub type Answer<T> = api::Result<T>;
@@ -222,6 +226,8 @@ impl Corral {
             turns: 0,
             ids: 0,
             leaving: false,
+            links: HashMap::new(),
+            pointer: Pointer::default(),
         }
     }
 
@@ -386,6 +392,9 @@ impl Corral {
             && self.server(id).is_some_and(|s| s.error.is_none());
         if gone {
             self.select(None);
+        }
+        if id == HERE {
+            self.keep_links();
         }
         self.keep_console();
     }
@@ -1079,6 +1088,7 @@ impl Corral {
 
     pub fn reconnect(&mut self) {
         self.close_console();
+        self.retry_link();
         self.keep_console();
     }
 
@@ -1088,7 +1098,10 @@ impl Corral {
         }
     }
 
-    fn connect(&mut self) {
+    pub fn connect(&mut self) {
+        if self.show_link() {
+            return;
+        }
         let client = self
             .selected
             .as_ref()
@@ -1266,7 +1279,7 @@ impl Corral {
     }
 }
 
-fn take_frame(c: &mut Console) {
+pub fn take_frame(c: &mut Console) {
     c.feed.queued.store(false, Ordering::Release);
     c.take_frame();
 }

@@ -499,7 +499,7 @@ impl Corral {
                         .on_press(|a: &mut Self, _| a.reconnect()),
                 ),
             Status::Connecting | Status::Open => {
-                return Page::content(&vm.name, Raw(display::surface(c, &cx.style)))
+                return Page::content(&vm.name, Raw(display::surface(self, c, &cx.style)))
                     .header_end(keys(c, self.has_agent()))
                     .header_end(icon(
                         "full-screen",
@@ -955,7 +955,7 @@ impl FullScreen {
             |a, ev| display::full_screen(a, false, ev.tx),
         );
         Self {
-            screen: display::surface(c, &cx.style),
+            screen: display::surface(app, c, &cx.style),
             bar: bar.then(|| {
                 HeaderBar::new(&c.vm.name)
                     .end(leave)
