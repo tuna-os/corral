@@ -172,6 +172,12 @@ func listenURL(bindAddr string, listenerAddr net.Addr) string {
 // URL is the server's base URL, for example http://127.0.0.1:8006.
 func (s *Server) URL() string { return s.url }
 
+// newHTTPServer bounds how long a client may take to send its request headers.
+// There is no limit on the body: an image upload takes as long as it takes.
+func newHTTPServer(handler http.Handler) *http.Server {
+	return &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
+}
+
 // Serve starts the background samplers and serves requests until ctx ends.
 // Then it stops accepting connections and returns nil.
 func (s *Server) Serve(ctx context.Context) error {
@@ -181,7 +187,7 @@ func (s *Server) Serve(ctx context.Context) error {
 		StartMetrics(ctx)
 		fmt.Fprintln(os.Stderr, "Prometheus metrics on /metrics")
 	}
-	srv := &http.Server{Handler: s.handler}
+	srv := newHTTPServer(s.handler)
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)

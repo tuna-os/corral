@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 // A host-power plugin is any executable honouring the contract; a shell
@@ -82,5 +83,25 @@ func TestHostPowerActionDispatchesToPlugin(t *testing.T) {
 		if rec.Code != tc.code {
 			t.Errorf("%s: status %d, want %d (%s)", tc.path, rec.Code, tc.code, rec.Body)
 		}
+	}
+}
+
+// A plugin's child can keep the output pipe open after the plugin is killed.
+func TestHostPowerTimeoutHoldsWithAChildProcess(t *testing.T) {
+	dir := setupHostPowerPlugin(t)
+	script := "#!/bin/sh\nsleep 20 &\nwait\n"
+	if err := os.WriteFile(filepath.Join(dir, "corral-fakepower"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	old := hostPowerTimeout
+	hostPowerTimeout = 100 * time.Millisecond
+	t.Cleanup(func() { hostPowerTimeout = old })
+
+	start := time.Now()
+	if _, err := runHostPower("fakepower", "list"); err == nil {
+		t.Error("the call succeeded, want a timeout")
+	}
+	if took := time.Since(start); took > 10*time.Second {
+		t.Errorf("the call took %s with a limit of %s", took, hostPowerTimeout)
 	}
 }
