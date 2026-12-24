@@ -646,7 +646,10 @@ func TestDelete_WithFakeBinaries(t *testing.T) {
 // The disk of a VM that systemd could not stop is still in use.
 func TestDelete_KeepsAVMThatDoesNotStop(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	if err := Create(types.CreateOpts{Name: "stuck", Arch: types.ArchAMD64, CPU: 1, Mem: "1G", Disk: "5G"}); err != nil {
+	if err := os.MkdirAll(filepath.Join(VMHome(), "stuck"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(VMHome(), "stuck", "metadata.json"), []byte(`{"name":"stuck"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	previous := systemctlRun
