@@ -56,6 +56,7 @@ jobs:
       ui: ${{ steps.scope.outputs.ui }}
       qemu: ${{ steps.scope.outputs.qemu }}
       image: ${{ steps.scope.outputs.image }}
+      desktop: ${{ steps.scope.outputs.desktop }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -105,7 +106,7 @@ jobs:
               out=$($scope --all) ;;
           esac
           if [ "$DRAFT" = true ]; then
-            out=$(sed -E 's/^(e2e|ui|qemu|image)=.*/\1=false/' <<<"$out")
+            out=$(sed -E 's/^(e2e|ui|qemu|image|desktop)=.*/\1=false/' <<<"$out")
           fi
           echo "$out" >> "$GITHUB_OUTPUT"
           cat "$GITHUB_OUTPUT"
@@ -913,6 +914,50 @@ jobs:
   # UI smoke: build corral, serve the dashboard against the built-in --demo
   # fake cluster, and drive it with headless Chromium (scripts/ui-smoke.mjs).
   # No cluster, no KVM. The regression net for the frontend + demo seam.
+  # The Rust desktop client. rustup installs the version that
+  # desktop/rust-toolchain.toml pins, and only from inside that directory.
+  desktop:
+    needs: changes
+    if: needs.changes.outputs.desktop == 'true'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: desktop
+    env:
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the ALSA and font headers
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2-dev libfontconfig-dev
+      # Sources only, saved on main only (#854). A target directory is too big.
+      - name: Restore the crate sources
+        id: crates
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: crates-${{ runner.os }}-${{ hashFiles('desktop/Cargo.lock') }}
+          restore-keys: crates-${{ runner.os }}-
+      - run: cargo fmt --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked
+      - name: Save the crate sources
+        if: github.ref == 'refs/heads/main' && steps.crates.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: crates-${{ runner.os }}-${{ hashFiles('desktop/Cargo.lock') }}
+
   # A required check: when its scope is not touched the job is skipped, which
   # reports success.
   ui-smoke:
