@@ -125,7 +125,9 @@ if [ "${1:-}" = console ]; then
     echo "# journal"
     journal
     echo CORRAL-END
-  } 2>&1 | sed 's/^/corral| /' >/dev/ttyS0
+  } >/run/corral-answers 2>&1
+  # Only now: the login prompt on this console hangs up who had it open before.
+  sed 's/^/corral| /' /run/corral-answers >/dev/ttyS0
   exit
 fi
 
