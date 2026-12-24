@@ -635,6 +635,8 @@ Environment overrides (handy for the in-cluster web deployment):
 |---|---|
 | `CORRAL_NAMESPACE` | default VM namespace (code default: `corral-vms`) |
 | `CORRAL_ADMINS` | comma-separated tailnet logins allowed to mutate; unset = single-user/open (see [Web UI](#web-ui)) |
+| `CORRAL_AUTH_REQUIRED` | `1` refuses anonymous calls to `/api`, `/api2` and `/metrics` |
+| `CORRAL_METRICS_TOKEN` | bearer token that lets a scraper read `/metrics` when a login is required |
 | `CORRAL_REGISTRY_MIRROR` | override/disable (`off`) the bootc builder's pull-through cache host |
 | `CORRAL_BOOTC_BUILD_TIMEOUT` | minutes to wait for a bootc builder VM (default 45) |
 

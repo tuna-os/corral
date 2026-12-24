@@ -1,6 +1,7 @@
 package proxmox
 
 import (
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -132,16 +133,20 @@ func (s *Server) authorized(r *http.Request) bool {
 	}
 	if auth := r.Header.Get("Authorization"); strings.HasPrefix(auth, "PVEAPIToken=") {
 		// The secret is everything after the last '=' (user@realm!id=SECRET).
-		if v := auth[strings.LastIndex(auth, "=")+1:]; v == s.token {
+		if v := auth[strings.LastIndex(auth, "=")+1:]; s.holds(v) {
 			return true
 		}
 	}
 	if c, err := r.Cookie("PVEAuthCookie"); err == nil {
-		if parts := strings.Split(c.Value, ":"); len(parts) == 3 && parts[2] == s.token {
+		if parts := strings.Split(c.Value, ":"); len(parts) == 3 && s.holds(parts[2]) {
 			return true
 		}
 	}
 	return false
+}
+
+func (s *Server) holds(secret string) bool {
+	return subtle.ConstantTimeCompare([]byte(secret), []byte(s.token)) == 1
 }
 
 func (s *Server) requireAuth(h http.HandlerFunc) http.HandlerFunc {
@@ -169,7 +174,7 @@ func (s *Server) Mux() *http.ServeMux {
 		}
 		secret := "corral"
 		if s.token != "" {
-			if r.FormValue("password") != s.token {
+			if !s.holds(r.FormValue("password")) {
 				fail(w, http.StatusUnauthorized, fmt.Errorf("authentication failure"))
 				return
 			}

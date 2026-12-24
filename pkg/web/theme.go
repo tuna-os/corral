@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"encoding/json"
 	"fmt"
+	escape "html"
 	"net/http"
 	"os"
 	"strings"
@@ -179,8 +180,8 @@ func (t ThemeConfig) themeStyle() string {
 		b.WriteString(t.CustomCSS)
 		b.WriteString("\n")
 	}
-	b.WriteString("</style>")
-	return b.String()
+	// Only the closing tag below may end the element. In CSS, \/ is a slash.
+	return strings.ReplaceAll(b.String(), "</", `<\/`) + "</style>"
 }
 
 // injectTheme rewrites the embedded index.html with the active theme.
@@ -193,10 +194,10 @@ func injectTheme(html string) string {
 	oldBrand := `<div class="brand">🤠 <strong>Corral</strong> <span>Virtual Environment</span></div>`
 	emojiSpan := ""
 	if theme.BrandEmoji != "" {
-		emojiSpan = theme.BrandEmoji + " "
+		emojiSpan = escape.EscapeString(theme.BrandEmoji) + " "
 	}
 	newBrand := fmt.Sprintf(`<div class="brand">%s<strong>%s</strong> <span>%s</span></div>`,
-		emojiSpan, theme.BrandTitle, theme.BrandSubtitle)
+		emojiSpan, escape.EscapeString(theme.BrandTitle), escape.EscapeString(theme.BrandSubtitle))
 	html = strings.Replace(html, oldBrand, newBrand, 1)
 
 	return html

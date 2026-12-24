@@ -78,7 +78,7 @@ function renderDataVolumes(main, ns) {
       note: 'Any guest built from it keeps its disk; the image itself is gone.',
     })) return;
     try {
-      await api(`/api/datavolumes/${d.namespace}/${d.name}`, { method: 'DELETE' });
+      await api(`/api/datavolumes/${encodeURIComponent(d.namespace)}/${encodeURIComponent(d.name)}`, { method: 'DELETE' });
       toast('Deleted');
       refresh(true);
     } catch (e) { toast(e.message); }

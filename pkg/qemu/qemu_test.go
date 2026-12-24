@@ -32,7 +32,7 @@ func TestHashDisplay(t *testing.T) {
 }
 
 func TestGenerateUnit(t *testing.T) {
-	unit := generateUnit(generateUnitOpts{
+	unit := testUnit(t, generateUnitOpts{
 		Name:        "testvm",
 		QemuPath:    "/usr/bin/qemu-system-x86_64",
 		Mem:         "4G",
@@ -51,7 +51,7 @@ func TestGenerateUnit(t *testing.T) {
 }
 
 func TestGenerateUnit_WithISO(t *testing.T) {
-	unit := generateUnit(generateUnitOpts{
+	unit := testUnit(t, generateUnitOpts{
 		Name:        "testvm",
 		QemuPath:    "/usr/bin/qemu-system-x86_64",
 		Arch:        types.ArchAMD64,
@@ -73,7 +73,7 @@ func TestGenerateUnit_WithISO(t *testing.T) {
 }
 
 func TestGenerateUnit_WithSSHPort(t *testing.T) {
-	unit := generateUnit(generateUnitOpts{
+	unit := testUnit(t, generateUnitOpts{
 		Name:        "web",
 		QemuPath:    "/usr/bin/qemu-system-x86_64",
 		Mem:         "2G",
@@ -90,7 +90,7 @@ func TestGenerateUnit_WithSSHPort(t *testing.T) {
 }
 
 func TestGenerateUnit_WithoutSSHPort(t *testing.T) {
-	unit := generateUnit(generateUnitOpts{
+	unit := testUnit(t, generateUnitOpts{
 		Name:        "web",
 		QemuPath:    "/usr/bin/qemu-system-x86_64",
 		Mem:         "2G",
@@ -108,7 +108,7 @@ func TestGenerateUnit_WithoutSSHPort(t *testing.T) {
 
 func TestGenerateUnit_MemSuffix(t *testing.T) {
 	// Mem without G/M suffix should get G appended
-	unit := generateUnit(generateUnitOpts{
+	unit := testUnit(t, generateUnitOpts{
 		Name:        "test",
 		QemuPath:    "/usr/bin/qemu-system-x86_64",
 		Mem:         "4096",
@@ -124,7 +124,7 @@ func TestGenerateUnit_MemSuffix(t *testing.T) {
 }
 
 func TestGenerateUnit_MemWithMSuffix(t *testing.T) {
-	unit := generateUnit(generateUnitOpts{
+	unit := testUnit(t, generateUnitOpts{
 		Name:        "test",
 		QemuPath:    "/usr/bin/qemu-system-x86_64",
 		Mem:         "512M",
@@ -140,7 +140,7 @@ func TestGenerateUnit_MemWithMSuffix(t *testing.T) {
 }
 
 func TestGenerateUnit_AllFields(t *testing.T) {
-	unit := generateUnit(generateUnitOpts{
+	unit := testUnit(t, generateUnitOpts{
 		Name:        "fulltest",
 		QemuPath:    "/custom/qemu",
 		Arch:        types.ArchAMD64,
@@ -174,7 +174,7 @@ func TestGenerateUnit_AllFields(t *testing.T) {
 }
 
 func TestGenerateUnit_WithQMPSocket(t *testing.T) {
-	unit := generateUnit(generateUnitOpts{
+	unit := testUnit(t, generateUnitOpts{
 		Name:        "qmptest",
 		QemuPath:    "/usr/bin/qemu-system-x86_64",
 		Mem:         "4G",
@@ -191,7 +191,7 @@ func TestGenerateUnit_WithQMPSocket(t *testing.T) {
 }
 
 func TestGenerateUnit_WithoutQMPSocket(t *testing.T) {
-	unit := generateUnit(generateUnitOpts{
+	unit := testUnit(t, generateUnitOpts{
 		Name:        "noqmp",
 		QemuPath:    "/usr/bin/qemu-system-x86_64",
 		Mem:         "4G",
@@ -812,7 +812,7 @@ func TestSSHArgs_IdentityAndCommand(t *testing.T) {
 }
 
 func TestGenerateUnit_SerialLog(t *testing.T) {
-	unit := generateUnit(generateUnitOpts{
+	unit := testUnit(t, generateUnitOpts{
 		Name:        "testvm",
 		QemuPath:    "/usr/bin/qemu-system-x86_64",
 		Mem:         "4G",
@@ -833,7 +833,7 @@ func TestGenerateUnit_SerialLog(t *testing.T) {
 	}
 
 	// And a VM asked for without one gets no serial arguments at all.
-	plain := generateUnit(generateUnitOpts{Name: "testvm", QemuPath: "q", Mem: "4G", CPU: 1, DiskPath: "/d"})
+	plain := testUnit(t, generateUnitOpts{Name: "testvm", QemuPath: "q", Mem: "4G", CPU: 1, DiskPath: "/d"})
 	if strings.Contains(plain, "-serial") {
 		t.Errorf("no serial log requested should mean no -serial:\n%s", plain)
 	}
@@ -982,5 +982,78 @@ func TestFindUEFIFirmware_Override(t *testing.T) {
 	}
 	if code != codeFd || vars != varsFd {
 		t.Errorf("got (%q, %q), want (%q, %q)", code, vars, codeFd, varsFd)
+	}
+}
+
+func testUnit(t *testing.T, opts generateUnitOpts) string {
+	t.Helper()
+	unit, err := generateUnit(opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return unit
+}
+
+// Paths and sizes come from a request. None may add a directive to the unit,
+// an argument to QEMU, or a specifier or variable for systemd to expand.
+func TestGenerateUnit_KeepsEveryArgumentInItsPlace(t *testing.T) {
+	opts := generateUnitOpts{Name: "vm", QemuPath: "/usr/bin/qemu", Mem: "4G", CPU: 1, DiskPath: "/d",
+		Arch: types.ArchAMD64, Acceleration: "tcg", HasISO: true}
+	opts.ISOPath = `/iso/my "dvd" 100%h $HOME -monitor x.iso`
+	unit := testUnit(t, opts)
+	if want := `-cdrom "/iso/my \"dvd\" 100%%h $$HOME -monitor x.iso" -boot`; !strings.Contains(unit, want) {
+		t.Errorf("unit does not hold %s:\n%s", want, unit)
+	}
+	opts.ISOPath = "/iso/a.iso\nExecStartPre=/bin/touch /tmp/owned"
+	if unit, err := generateUnit(opts); err == nil {
+		t.Errorf("a line break in a path was accepted:\n%s", unit)
+	}
+	opts.ISOPath, opts.Mem = "/iso/a.iso", "4G\nExecStartPre=/bin/true\nX=1G"
+	if _, err := generateUnit(opts); err == nil {
+		t.Error("a line break in the memory size was accepted")
+	}
+	opts.Mem, opts.Arch = "4G", types.ArchARM64
+	opts.ISOPath = "/iso/a.iso,file=/etc/shadow"
+	if !strings.Contains(strings.Join(qemuArgs(opts), " "), "file=/iso/a.iso,,file=/etc/shadow,if=none") {
+		t.Error("a comma in the ISO path added a drive option")
+	}
+}
+
+// Two VMs with one SSH port means that corral ssh reaches whichever runs.
+func TestCreate_GivesEveryVMItsOwnPorts(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	bin := t.TempDir()
+	for _, tool := range []string{"qemu-system-x86_64", "qemu-img"} {
+		if err := os.WriteFile(filepath.Join(bin, tool), []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin)
+	first := "alpha"
+	second := ""
+	for i := 0; second == ""; i++ {
+		if name := fmt.Sprintf("vm%d", i); hashDisplay(name) == hashDisplay(first) {
+			second = name
+		}
+	}
+	opts := types.CreateOpts{Arch: types.ArchAMD64, CPU: 1, Mem: "1G", Disk: "1G", Force: true}
+	ports := func(name string) (int, int) {
+		opts.Name = name
+		if err := Create(opts); err != nil {
+			t.Fatal(err)
+		}
+		meta, err := readMetadata(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return meta.SSHPort, meta.VncPort
+	}
+	ssh1, vnc1 := ports(first)
+	ssh2, vnc2 := ports(second)
+	if ssh1 == ssh2 || vnc1 == vnc2 {
+		t.Errorf("%s and %s share ports %d/%d", first, second, ssh1, vnc1)
+	}
+	if again, _ := ports(second); again != ssh2 {
+		t.Errorf("a new create moved %s from port %d to %d", second, ssh2, again)
 	}
 }

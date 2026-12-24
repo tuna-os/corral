@@ -56,10 +56,13 @@ export const sendJSON = (path, body, method = 'POST') => api(path, {
 });
 
 export const vmKey = (vm) => `${vm.peer || ''}/${vm.context || ''}/${vm.namespace}/${vm.name}`;
-export const vmURL = (vm, suffix = '') => `/api/vms/${vm.namespace}/${vm.name}${suffix}${vm.context ? `?context=${encodeURIComponent(vm.context)}` : ''}`;
+// A name can hold any character on some backends. Unescaped, ../b in one
+// would send the request to another guest.
+const guestPath = (g) => `${encodeURIComponent(g.namespace)}/${encodeURIComponent(g.name)}`;
+export const vmURL = (vm, suffix = '') => `/api/vms/${guestPath(vm)}${suffix}${vm.context ? `?context=${encodeURIComponent(vm.context)}` : ''}`;
 export const findVM = (key) => state.vms.find((v) => vmKey(v) === key);
 export const ctKey = (c) => `${c.namespace}/${c.name}`;
-export const ctURL = (c, suffix = '') => `/api/cts/${c.namespace}/${c.name}${suffix}`;
+export const ctURL = (c, suffix = '') => `/api/cts/${guestPath(c)}${suffix}`;
 export const findCT = (key) => state.cts.find((c) => ctKey(c) === key);
 
 // ── Console WebSockets ────────────────────────────────────────────
@@ -69,10 +72,10 @@ const wsBase = () => `${location.protocol === 'https:' ? 'wss' : 'ws'}://${locat
 
 // The VNC and serial consoles, scoped to the VM's context like vmURL.
 export const wsURL = (kind, vm) => {
-  const base = `${wsBase()}/api/${kind}/${vm.namespace}/${vm.name}`;
+  const base = `${wsBase()}/api/${kind}/${guestPath(vm)}`;
   return base + (vm.context ? `?context=${encodeURIComponent(vm.context)}` : '');
 };
 
 // The RDCleanPath proxy IronRDP connects through (ADR-0002).
-export const rdpURL = (vm) => `${wsBase()}/api/rdp/${vm.namespace}/${vm.name}?rdcleanpath=1`
+export const rdpURL = (vm) => `${wsBase()}/api/rdp/${guestPath(vm)}?rdcleanpath=1`
   + (vm.context ? `&context=${encodeURIComponent(vm.context)}` : '');

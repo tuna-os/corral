@@ -55,8 +55,9 @@ func routes(useDemoConsole bool) (*http.ServeMux, error) {
 	mux.Handle("/api2/json/", proxmox.NewHandler(kubevirt.DefaultNamespace))
 
 	// /metrics sits outside /api because that is where scrapers look. It is
-	// behind the same admin gate as everything else, so a tailnet-gated Corral
-	// has a tailnet-gated metrics endpoint (ADR-0011).
+	// behind the same gate as everything else, so a tailnet-gated Corral has a
+	// tailnet-gated metrics endpoint (ADR-0011). With CORRAL_AUTH_REQUIRED a
+	// scraper sends CORRAL_METRICS_TOKEN.
 	mux.HandleFunc("GET /metrics", handleMetricsExposition)
 
 	// Health and readiness endpoints for orchestrator probes (liveness/readiness).

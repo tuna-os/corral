@@ -268,7 +268,7 @@ async function loadImages() {
       label: `Type ${name} to confirm`,
       note: 'Any guest built from it keeps its disk; the image itself is gone.',
     })) return;
-    try { await api(`/api/datavolumes/${ns}/${name}`, { method: 'DELETE' }); toast('Deleted'); }
+    try { await api(`/api/datavolumes/${encodeURIComponent(ns)}/${encodeURIComponent(name)}`, { method: 'DELETE' }); toast('Deleted'); }
     catch (e) { toast(e.message); }
     setTimeout(loadImages, 500);
   };

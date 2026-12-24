@@ -693,6 +693,10 @@ keeps it unless `deleteSource` is set.
 |---|---|---|
 | `GET` | `/metrics` | Prometheus text exposition. Requires `corral web --metrics` |
 
+With `CORRAL_AUTH_REQUIRED=1` the endpoint needs a login. Set
+`CORRAL_METRICS_TOKEN` and let the scraper send it as `Authorization: Bearer`.
+The token opens `/metrics` only.
+
 Served from a cached snapshot refreshed on a background timer, so a scrape never
 fans out to the backends. Corral publishes `corral_collection_age_seconds` for that
 reason: without it, a frozen collector is indistinguishable from a stable fleet.

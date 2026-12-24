@@ -7,9 +7,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
+	"sync"
 	"time"
+	"unicode"
 
 	"github.com/tuna-os/corral/pkg/shell"
 	"github.com/tuna-os/corral/pkg/types"
@@ -296,8 +299,14 @@ func Create(opts types.CreateOpts) error {
 		hasISO = true
 	}
 
-	// VNC port — use hash of name for stability
-	vncDisplay := hashDisplay(name)
+	// VNC port: from a hash of the name for stability, but never one that
+	// another VM has. SSH would then reach whichever of the two runs.
+	displayMu.Lock()
+	defer displayMu.Unlock()
+	vncDisplay, err := freeDisplay(name)
+	if err != nil {
+		return err
+	}
 	vncPort := 5900 + vncDisplay
 	sshPort := 2200 + vncDisplay // host port forwarded to guest :22
 
@@ -402,7 +411,10 @@ func Create(opts types.CreateOpts) error {
 		VsockArgs:    vsockArgs,
 		TPMArgs:      tpmArgs,
 	}
-	unit := generateUnit(unitOpts)
+	unit, err := generateUnit(unitOpts)
+	if err != nil {
+		return err
+	}
 
 	// Recorded next to the VM's state, so it can be started without a systemd
 	// user session — a CI runner has none (see direct.go).
@@ -889,6 +901,36 @@ func hashDisplay(name string) int {
 	return h
 }
 
+// displayMu covers the time from choosing a display to recording it.
+var displayMu sync.Mutex
+
+// maxDisplays keeps the SSH ports (2200 up) clear of the VNC ports (5900 up).
+const maxDisplays = 1000
+
+// freeDisplay gives the VM its display number: the one it has, else the hash
+// of its name, else the next that no other VM recorded.
+func freeDisplay(name string) (int, error) {
+	if meta, err := readMetadata(name); err == nil && meta.VncPort >= 5900 {
+		return meta.VncPort - 5900, nil
+	}
+	entries, err := os.ReadDir(VMHome())
+	if err != nil {
+		return 0, err
+	}
+	used := map[int]bool{}
+	for _, entry := range entries {
+		if meta, err := readMetadata(entry.Name()); err == nil && entry.Name() != name {
+			used[meta.VncPort-5900] = true
+		}
+	}
+	for i := range maxDisplays {
+		if display := (hashDisplay(name) + i) % maxDisplays; !used[display] {
+			return display, nil
+		}
+	}
+	return 0, fmt.Errorf("no free display number: this host already has %d VMs", maxDisplays)
+}
+
 type generateUnitOpts struct {
 	Name, QemuPath, Mem, DiskPath, ISOPath, TailscaleIP string
 	Arch                                                types.GuestArch
@@ -960,7 +1002,7 @@ func qemuArgs(opts generateUnitOpts) []string {
 	if opts.HasISO && opts.ISOPath != "" {
 		if arch == types.ArchARM64 {
 			args = append(args, "-device", "virtio-scsi-pci,id=scsi0",
-				"-drive", fmt.Sprintf("file=%s,if=none,id=cdrom,media=cdrom,readonly=on", opts.ISOPath),
+				"-drive", fmt.Sprintf("file=%s,if=none,id=cdrom,media=cdrom,readonly=on", strings.ReplaceAll(opts.ISOPath, ",", ",,")),
 				"-device", "scsi-cd,drive=cdrom,bootindex=1", "-boot", "menu=on")
 		} else {
 			args = append(args, "-cdrom", opts.ISOPath, "-boot", "once=d,menu=on")
@@ -1052,7 +1094,17 @@ func accelArgsFor(goos, hostArch string, guestArch types.GuestArch, hasKVM bool,
 	return machineArgs(guestArch, acceleratorFor(goos, hostArch, guestArch, hasKVM), cpu)
 }
 
-func generateUnit(opts generateUnitOpts) string {
+// generateUnit renders the VM's systemd unit. Paths and sizes come from the
+// request, so every argument is quoted, and one that would end the line, and
+// with it start a new directive, is refused.
+func generateUnit(opts generateUnitOpts) (string, error) {
+	args := append([]string{opts.QemuPath}, qemuArgs(opts)...)
+	for i, arg := range args {
+		if strings.ContainsFunc(arg, unicode.IsControl) {
+			return "", fmt.Errorf("%q has a control character, which a VM's settings cannot hold", arg)
+		}
+		args[i] = unitArg(arg)
+	}
 	return fmt.Sprintf(`[Unit]
 Description=TailVM: %s
 After=network-online.target
@@ -1060,14 +1112,25 @@ Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=%s %s
+ExecStart=%s
 Restart=no
 StandardOutput=journal
 StandardError=journal
 
 [Install]
 WantedBy=default.target
-`, opts.Name, opts.QemuPath, strings.Join(qemuArgs(opts), " "))
+`, opts.Name, strings.Join(args, " ")), nil
+}
+
+// plainUnitArg matches what systemd takes literally without quotes.
+var plainUnitArg = regexp.MustCompile(`^[A-Za-z0-9_./:,=+@-]+$`)
+
+// unitArg quotes one argument for ExecStart (systemd.service, "Command lines").
+func unitArg(arg string) string {
+	if plainUnitArg.MatchString(arg) {
+		return arg
+	}
+	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`, `%`, `%%`, `$`, `$$`).Replace(arg) + `"`
 }
 
 // standaloneFormats are the template formats accepted: raw cannot name
