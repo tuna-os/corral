@@ -318,8 +318,8 @@ fn handshake(pipe: Pipe, trusted: Option<&str>) -> Result<(Tls, Vec<u8>), End> {
     }
     let cert = x509_cert::Certificate::from_der(der).map_err(|e| failed(&e))?;
     let key = cert
-        .tbs_certificate
-        .subject_public_key_info
+        .tbs_certificate()
+        .subject_public_key_info()
         .subject_public_key
         .as_bytes()
         .ok_or_else(|| failed(&"its key is damaged"))?
