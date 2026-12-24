@@ -17,6 +17,8 @@ for p in ui-dbus ui-opengl audio-dbus; do
 	rpm -K --nosignature "/rpms/$p.rpm"
 	(cd /tree && rpm2cpio "/rpms/$p.rpm" | cpio -idm)
 done
+# To pin them, before Corral publishes this image (#918).
+sha256sum /rpms/*.rpm
 mkdir -p /out/usr/lib64/qemu-kvm
 cp /tree/usr/lib64/qemu-kvm/*.so /out/usr/lib64/qemu-kvm/
 # ldd also names what the libraries themselves need.
