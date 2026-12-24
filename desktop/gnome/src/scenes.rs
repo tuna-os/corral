@@ -88,6 +88,7 @@ pub fn open(a: &mut Corral, tab: Tab) {
         pending: true,
         disk_used: 13.4e9,
         disk_free: 212e9,
+        ssh_port: 2207,
         running: true,
         ..Hardware::default()
     });

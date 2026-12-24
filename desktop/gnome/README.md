@@ -14,8 +14,11 @@ has the plan for desktop clients.
   Windows 11.
 - **USB devices**: turn on a device on the Hardware page and the machine gets
   it, also while it runs. It gets it again at each start.
-- **Hardware**: processors, memory, disk size, CD/DVD, sound, clipboard, shared
-  folders and forwarded ports.
+- **Hardware**: processors, memory, disk size, CD/DVD, sound, shared folders and
+  forwarded ports.
+- **Clipboard and files**: copy text and pictures both ways, and drop files on
+  the console. The guest needs `spice-vdagent`, or the SPICE guest tools on
+  Windows. The guest gets the clipboard only when you paste.
 - **Console**: in the window or full screen, with every key sent to the guest.
 - **Usage**: graphs of processor, memory and disk.
 - **Snapshots**, copies, new names, pause, reset and shut down.

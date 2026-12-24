@@ -94,6 +94,15 @@ func DiskSpace(name string) (used, free int64, err error) {
 	return info.Size(), free, err
 }
 
+// SSHPort is the port of this computer that leads to the guest's SSH, or 0.
+func SSHPort(name string) int {
+	meta, err := readMetadata(name)
+	if err != nil {
+		return 0
+	}
+	return meta.SSHPort
+}
+
 // Clone makes a new VM with a copy of a stopped VM's disk and settings. The
 // guest inside keeps its host name and its keys.
 func Clone(name, newName string) (err error) {

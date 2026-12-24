@@ -281,6 +281,22 @@ fn a_log_shows_its_newest_lines() {
     assert_eq!(crate::ui::last_lines("", 2), "");
 }
 
+#[test]
+fn a_clipboard_goes_both_ways() {
+    use crate::state::Clip;
+    let red = rune::ClipboardImage::from_rgba(1, 1, &[255, 0, 0, 255]).unwrap();
+    let picture = rune::ClipboardContent::new("").with_image(red);
+    for content in [rune::ClipboardContent::new("Grüße"), picture] {
+        let clip = Clip::of(&content).unwrap();
+        let sent = serde_json::to_string(&clip).unwrap();
+        let back: Clip = serde_json::from_str(&sent).unwrap();
+        assert!(back.content().unwrap() == content, "{sent}");
+    }
+    assert!(Clip::of(&rune::ClipboardContent::new("")).is_none());
+    let broken: Clip = serde_json::from_str(r#"{"png":"AAAA"}"#).unwrap();
+    assert!(broken.content().is_err());
+}
+
 /// The app's own server and a real machine. `CORRAL_BIN` names the server; CI
 /// builds it first.
 #[test]

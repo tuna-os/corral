@@ -8,6 +8,7 @@ use crate::hardware::{Hardware, Logs, Stats, Usb, tag};
 use crate::model::{Contexts, Image, Power, Sample, Snapshot, Vm};
 use crate::{rdp, wire};
 use adw::{Event, Shell};
+use base64::prelude::{BASE64_STANDARD, Engine as _};
 use rune::{AppHandle, Pixels};
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
@@ -561,6 +562,85 @@ impl Corral {
                         Err(e) => app.say(e.message),
                     }
                 }
+            },
+        );
+    }
+
+    /// The machine on screen has an agent that takes files and pictures.
+    pub fn has_agent(&self) -> bool {
+        self.is_here() && self.details.last.is_some_and(|(_, s)| s.agent)
+    }
+
+    /// Puts files into the guest, one after the other.
+    pub fn send_files(&mut self, files: Vec<std::path::PathBuf>) {
+        let Some(vm) = self.vm().filter(|_| self.has_agent()) else {
+            return self.say("To send files, turn on the clipboard and files in Hardware, and install spice-vdagent in the guest");
+        };
+        let (path, count) = (local(&vm.name, "/files"), files.len());
+        let place = vm.name.clone();
+        self.say(match &files[..] {
+            [] => return,
+            [one] => format!("Sending {}…", file_name(one)),
+            _ => format!("Sending {count} files…"),
+        });
+        self.job(
+            HERE,
+            move |c| {
+                for f in &files {
+                    if !f.is_file() {
+                        return Err(api::ApiError {
+                            message: format!(
+                                "{} is not a file. Share a folder in Hardware instead",
+                                file_name(f)
+                            ),
+                            status: 0,
+                        });
+                    }
+                    c.upload(&format!("{path}?name={}", api::escape(&file_name(f))), f)?;
+                }
+                Ok(())
+            },
+            move |app, answer| match answer {
+                Ok(()) if count == 1 => app.say(format!("{place} has the file, normally in Downloads")),
+                Ok(()) => app.say(format!("{place} has the {count} files, normally in Downloads")),
+                Err(e) => app.say(e.message),
+            },
+        );
+    }
+
+    /// Copies what was copied in the guest.
+    pub fn copy_from_guest(&mut self) {
+        let Some(name) = self.vm().map(|v| v.name.clone()) else {
+            return;
+        };
+        let client = self.server(HERE).and_then(|s| s.client.clone());
+        let Some((client, handle)) = client.zip(self.handle.clone()) else {
+            return;
+        };
+        std::thread::spawn(move || {
+            let answer = client
+                .get::<Clip>(&local(&name, "/clipboard"))
+                .and_then(|c| c.content());
+            handle.update(move |s, tx| match answer {
+                Ok(content) => {
+                    tx.copy_rich(content);
+                    s.app.say("Copied");
+                }
+                Err(e) => s.app.say(e.message),
+            });
+        });
+    }
+
+    fn give_to_guest(&mut self, clip: Clip) {
+        let Some(path) = self.vm().map(|v| local(&v.name, "/clipboard")) else {
+            return;
+        };
+        self.job(
+            HERE,
+            move |c| c.call("PUT", &path, serde_json::to_value(&clip).ok()),
+            |app, answer| match answer {
+                Ok(_) => app.say("The guest has it. Paste it there"),
+                Err(e) => app.say(e.message),
             },
         );
     }
@@ -1262,9 +1342,69 @@ fn decode(file: &std::path::Path) -> Answer<(u32, u32, Vec<u8>)> {
     }
 }
 
+fn file_name(path: &std::path::Path) -> String {
+    path.file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .into_owned()
+}
+
+/// A clipboard on its way to or from a guest: a text or a picture.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Clip {
+    #[serde(skip_serializing_if = "String::is_empty")]
+    text: String,
+    /// In base64.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    png: String,
+}
+
+impl Clip {
+    pub fn of(content: &rune::ClipboardContent) -> Option<Self> {
+        let text = content.text().to_string();
+        match content.image() {
+            _ if !text.is_empty() => Some(Self {
+                text,
+                ..Self::default()
+            }),
+            Some(p) => Some(Self {
+                png: BASE64_STANDARD.encode(p.png()),
+                ..Self::default()
+            }),
+            None => None,
+        }
+    }
+
+    /// The picture comes from a guest, so its form is checked.
+    pub fn content(self) -> Answer<rune::ClipboardContent> {
+        if self.png.is_empty() {
+            return Ok(rune::ClipboardContent::new(self.text));
+        }
+        let png = BASE64_STANDARD.decode(self.png).ok();
+        let image = png.and_then(rune::ClipboardImage::from_png);
+        let image = image.ok_or_else(|| api::ApiError {
+            message: "The guest's picture is broken or too large.".into(),
+            status: 0,
+        })?;
+        Ok(rune::ClipboardContent::new("").with_image(image))
+    }
+}
+
 /// Reads the clipboard into the guest.
 pub fn paste(ev: &mut Event<'_>, id: u64) {
     ev.tx.read_clipboard(move |s: &mut Shell<Corral>, content, _| {
+        let picture = s
+            .app
+            .console
+            .as_ref()
+            .is_some_and(|c| c.id == id && c.kind == Kind::Display);
+        if picture && s.app.has_agent() {
+            return match Clip::of(content) {
+                Some(clip) => s.app.give_to_guest(clip),
+                None => s.app.say("The clipboard has no text and no picture"),
+            };
+        }
         let text = content.text().to_string();
         if text.is_empty() {
             return s.app.say("The clipboard has no text");

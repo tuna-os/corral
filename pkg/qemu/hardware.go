@@ -38,7 +38,8 @@ type Hardware struct {
 	BootDisc bool `json:"bootDisc"`
 	// Sound plays the guest's sound on this computer.
 	Sound bool `json:"sound"`
-	// Clipboard shares text through the console. The guest needs spice-vdagent.
+	// Clipboard connects the guest agent, for the clipboard and for files. The
+	// guest needs spice-vdagent, or the SPICE guest tools on Windows.
 	Clipboard bool      `json:"clipboard"`
 	Forwards  []Forward `json:"forwards"`
 	Shares    []Share   `json:"shares"`
@@ -126,7 +127,7 @@ func GetHardware(name string) (hw Hardware, pending bool, err error) {
 	if err != nil {
 		return hw, false, err
 	}
-	return state.Hardware, !slices.Equal(fixedArgs(composeArgs(state.Base.Args, state.Hardware)), fixedArgs(now.Args)), nil
+	return state.Hardware, !slices.Equal(fixedArgs(composeArgs(filepath.Join(VMHome(), name), state.Base.Args, state.Hardware)), fixedArgs(now.Args)), nil
 }
 
 // fixedArgs is a command without the parts that QEMU changes while it runs.
@@ -306,7 +307,7 @@ func applyHardware(name string) error {
 			hw.ISO = ""
 		}
 	}
-	args := composeArgs(state.Base.Args, hw)
+	args := composeArgs(vmDir, state.Base.Args, hw)
 	unit, err := renderUnit(name, state.Base.Binary, args)
 	if err != nil {
 		return err
@@ -371,8 +372,8 @@ func discOf(args []string) string {
 }
 
 // composeArgs is the base command with the settings put into it. The result
-// for the same input is always the same.
-func composeArgs(base []string, hw Hardware) []string {
+// for the same input is always the same. dir is the folder of the VM.
+func composeArgs(dir string, base []string, hw Hardware) []string {
 	var args []string
 	arm, xhci := false, false
 	for i := 0; i < len(base); i++ {
@@ -416,9 +417,7 @@ func composeArgs(base []string, hw Hardware) []string {
 		}
 	}
 	if hw.Clipboard {
-		args = append(args, "-device", "virtio-serial-pci,id=agent0",
-			"-chardev", "qemu-vdagent,id=vdagent0,name=vdagent,clipboard=on,mouse=off",
-			"-device", "virtserialport,bus=agent0.0,chardev=vdagent0,name=com.redhat.spice.0")
+		args = append(args, agentArgs(dir)...)
 	}
 	for i, s := range hw.Shares {
 		value := fmt.Sprintf("local,id=share%d,path=%s,mount_tag=%s,security_model=mapped-xattr", i, strings.ReplaceAll(s.Path, ",", ",,"), s.Tag)

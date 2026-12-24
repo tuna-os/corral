@@ -459,6 +459,7 @@ dependencies = [
 name = "corral-gnome"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "flate2",
  "ironrdp",
  "ironrdp-blocking",

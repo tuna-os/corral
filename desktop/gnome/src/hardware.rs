@@ -34,6 +34,9 @@ pub struct Hardware {
     pub disk_used: f64,
     #[serde(skip_serializing)]
     pub disk_free: f64,
+    /// Leads to the guest's SSH. Zero if there is none.
+    #[serde(skip_serializing)]
+    pub ssh_port: u16,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
@@ -86,6 +89,8 @@ pub struct Stats {
     pub memory_bytes: i64,
     pub read_bytes: i64,
     pub write_bytes: i64,
+    /// The agent inside the guest answers.
+    pub agent: bool,
 }
 
 /// A size such as `4G`, `512M` or `4Gi`, in GiB.

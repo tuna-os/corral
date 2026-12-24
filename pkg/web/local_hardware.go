@@ -39,6 +39,7 @@ func desktopOnly(h http.HandlerFunc) http.HandlerFunc {
 }
 
 func registerLocalHardware(mux *http.ServeMux) {
+	registerLocalAgent(mux)
 	mux.HandleFunc("GET /api/local/usb", desktopOnly(handleUSBDevices))
 	mux.HandleFunc("GET /api/local/vms/{name}/hardware", desktopOnly(handleGetHardware))
 	mux.HandleFunc("PUT /api/local/vms/{name}/hardware", desktopOnly(handleSetHardware))
@@ -89,6 +90,8 @@ type localHardware struct {
 	// Bytes. Zero if unknown.
 	DiskUsed int64 `json:"diskUsed"`
 	DiskFree int64 `json:"diskFree"`
+	// SSHPort on this computer leads to port 22 of the guest.
+	SSHPort int `json:"sshPort"`
 }
 
 func handleGetHardware(w http.ResponseWriter, r *http.Request) {
@@ -105,7 +108,7 @@ func handleGetHardware(w http.ResponseWriter, r *http.Request) {
 		slog.Debug("disk space", "vm", name, "error", err)
 	}
 	jsonResp(w, http.StatusOK, localHardware{Hardware: hw, Running: running, Paused: running && qemu.Paused(name),
-		Pending: pending, DiskUsed: used, DiskFree: free})
+		Pending: pending, DiskUsed: used, DiskFree: free, SSHPort: qemu.SSHPort(name)})
 }
 
 func handleSetHardware(w http.ResponseWriter, r *http.Request) {
@@ -211,13 +214,20 @@ func handleLocalLogs(w http.ResponseWriter, r *http.Request) {
 	jsonResp(w, http.StatusOK, logs)
 }
 
+type localStats struct {
+	qemu.Stats
+	// Agent says that the guest's agent answers. The clipboard and files work.
+	Agent bool `json:"agent"`
+}
+
 func handleLocalStats(w http.ResponseWriter, r *http.Request) {
 	stats, err := qemu.GetStats(r.PathValue("name"))
 	if err != nil {
 		hardwareErr(w, err)
 		return
 	}
-	jsonResp(w, http.StatusOK, stats)
+	agent, err := qemu.Agent(r.PathValue("name"))
+	jsonResp(w, http.StatusOK, localStats{Stats: stats, Agent: err == nil && agent.Ready()})
 }
 
 func handleLocalRename(w http.ResponseWriter, r *http.Request) {

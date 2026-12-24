@@ -43,6 +43,11 @@ pub fn surface(c: &Console, style: &Style) -> El {
     } else {
         terminal(area, c)
     };
+    let area = if c.kind == Kind::Display && c.status == Status::Open {
+        area.on_drop_files(|s: &mut S, files, _| s.app.send_files(files.to_vec()))
+    } else {
+        area
+    };
     if c.focused && c.status == Status::Open {
         let frame = el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
         return area.child(frame.border(2.0, style.accent_bg).inert());
