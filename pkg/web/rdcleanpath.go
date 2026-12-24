@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"time"
 
 	"golang.org/x/net/websocket"
@@ -74,8 +75,12 @@ type rdCleanPathErrorDetail struct {
 func rdCleanPathBridge(ws *websocket.Conn) {
 	ws.PayloadType = websocket.BinaryFrame
 	fail := func(e rdCleanPathErrorDetail, x224 []byte) {
-		if pdu, err := asn1.Marshal(rdCleanPathError{Version: rdCleanPathVersion, Error: e, X224: x224}); err == nil {
-			_, _ = ws.Write(pdu)
+		pdu, err := asn1.Marshal(rdCleanPathError{Version: rdCleanPathVersion, Error: e, X224: x224})
+		if err == nil {
+			_, err = ws.Write(pdu)
+		}
+		if err != nil {
+			slog.WarnContext(ws.Request().Context(), "tell the browser why RDP failed", "code", e.Code, "error", err)
 		}
 	}
 
