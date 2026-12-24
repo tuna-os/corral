@@ -414,12 +414,12 @@ export async function cloneVM(vm) {
 }
 
 async function loadGuestInfo(vm) {
+  const el = $('#guest-info'); // before the wait: later it can be another VM's
   let info;
   try { info = await api(vmURL(vm, '/guestinfo')); }
   catch { return; /* agent dropped */ }
   const os = info.os || {};
   const fss = Array.isArray(info.filesystems) ? info.filesystems : (info.filesystems?.items || []);
-  const el = $('#guest-info');
   if (!el) return;
   el.innerHTML = `<h2 class="section">Guest agent</h2>
     <dl class="props">
@@ -436,19 +436,19 @@ const gib = (b) => (Number(b || 0) / 1073741824).toFixed(1);
 // Probe the VM for an open RDP port (Windows native, or Linux via
 // gnome-remote-desktop/xrdp) and surface how to connect.
 async function checkRDP(vm) {
+  const el = $('#vm-rdp'); // before the wait: later it can be another VM's
   let r;
   try { r = await api(vmURL(vm, '/rdp')); } catch { r = { open: false }; }
-  const el = $('#vm-rdp');
-  if (!el) return; // user navigated away
+  if (!el) return;
   el.innerHTML = r.open
     ? `available — open the RDP tab, or run <code>virtctl port-forward vm/${esc(vm.name)} 3389:3389 -n ${esc(vm.namespace)}</code> and point an RDP client at localhost:3389`
     : '—';
 }
 
 async function loadMetrics(vm) {
+  const el = $('#vm-usage'); // before the wait: later it can be another VM's
   try {
     const m = await api(vmURL(vm, '/metrics'));
-    const el = $('#vm-usage');
     if (el) el.textContent = (m.cpu || m.mem) ? `${m.cpu || '?'} CPU · ${m.mem || '?'} mem` : 'no metrics yet';
   } catch { /* metrics-server may be absent */ }
 }
@@ -464,8 +464,7 @@ function loadUsageCharts(vm) {
 
 // Autostart/shutdown windows (schedule plugin): two cron boundaries that flip
 // the VM on/off. Built into the web server (pkg/cronops) — no plugin needed.
-async function renderPowerSchedule(vm) {
-  const box = $('#powersched-box');
+async function renderPowerSchedule(vm, box = $('#powersched-box')) {
   if (!box) return;
   let s = {};
   try { s = await api(vmURL(vm, '/powerschedule')); } catch { /* form */ }
@@ -480,18 +479,18 @@ async function renderPowerSchedule(vm) {
       ${has ? '<button class="btn sm danger" id="pwr-clear">Clear</button>' : ''}
     </div>
     <p class="muted">5-field cron in the cluster's timezone. e.g. start <code>0 9 * * 1-5</code>, stop <code>0 18 * * 1-5</code> = weekdays 9–6. Leave a field blank to skip that boundary.</p>`;
-  $('#pwr-save').onclick = async () => {
+  box.querySelector('#pwr-save').onclick = async () => {
     try {
-      await sendJSON(vmURL(vm, '/powerschedule'), { start: $('#pwr-start').value.trim(), stop: $('#pwr-stop').value.trim() });
+      await sendJSON(vmURL(vm, '/powerschedule'), { start: box.querySelector('#pwr-start').value.trim(), stop: box.querySelector('#pwr-stop').value.trim() });
       toast('Schedule saved');
     } catch (e) { toast(e.message); }
-    renderPowerSchedule(vm);
+    renderPowerSchedule(vm, box);
   };
-  const clr = $('#pwr-clear');
+  const clr = box.querySelector('#pwr-clear');
   if (clr) clr.onclick = async () => {
     try { await api(vmURL(vm, '/powerschedule'), { method: 'DELETE' }); toast('Schedule cleared'); }
     catch (e) { toast(e.message); }
-    renderPowerSchedule(vm);
+    renderPowerSchedule(vm, box);
   };
 }
 
@@ -515,6 +514,7 @@ async function renderHardware(vm, body) {
   let j;
   try { j = await api(vmURL(vm)); }
   catch (e) { body.innerHTML = `<p class="console-msg">${esc(e.message)}</p>`; return; }
+  if (!body.isConnected) return; // another tab or VM opened while this loaded
 
   const spec = j.spec?.template?.spec ?? {};
   const cpu = spec.domain?.cpu ?? {};
@@ -577,21 +577,21 @@ async function renderHardware(vm, body) {
         : '<span class="muted">(any node)</span>'}</dd>
     </dl>`;
 
-  renderGPUs(vm);
+  renderGPUs(vm, body.querySelector('#hw-gpus'));
 
-  $('#hw-apply').onclick = async () => {
-    const newCpu = parseInt($('#hw-cpu').value, 10);
-    const newMem = $('#hw-mem').value.trim();
+  body.querySelector('#hw-apply').onclick = async () => {
+    const newCpu = parseInt(body.querySelector('#hw-cpu').value, 10);
+    const newMem = body.querySelector('#hw-mem').value.trim();
     const payload = {};
     if (newCpu && newCpu !== vcpus) payload.cpu = newCpu;
     if (newMem && newMem !== mem) payload.mem = newMem;
     if (!payload.cpu && !payload.mem) { toast('No changes'); return; }
-    $('#hw-apply').disabled = true;
+    body.querySelector('#hw-apply').disabled = true;
     try { await post(vm, '/scale', payload); toast('Applied'); }
     catch (e) { toast(e.message); }
     setTimeout(refresh, 800);
   };
-  $('#hw-adddisk').onclick = async () => {
+  body.querySelector('#hw-adddisk').onclick = async () => {
     const answer = await ask({
       title: `Add a disk to ${vm.name}`,
       fields: [{ name: 'size', label: 'Size', value: '10Gi', check: sizeProblem }],
@@ -625,7 +625,7 @@ async function renderHardware(vm, body) {
       setTimeout(() => renderHardware(vm, body), 800);
     };
   });
-  const addNic = $('#hw-addnic');
+  const addNic = body.querySelector('#hw-addnic');
   if (addNic) addNic.onclick = async () => {
     const answer = await ask({
       title: `Add a network card to ${vm.name}`,
@@ -650,14 +650,14 @@ async function renderOptions(vm, body) {
   let j;
   try { j = await api(vmURL(vm)); }
   catch (e) { body.innerHTML = `<p class="console-msg">${esc(e.message)}</p>`; return; }
+  if (!body.isConnected) return; // another tab or VM opened while this loaded
 
   const spec = j.spec ?? {};
   const tspec = spec.template?.spec ?? {};
   const domain = tspec.domain ?? {};
   const runStrategy = spec.runStrategy || (spec.running ? 'Always' : 'Manual');
   const isBootc = !!domain.firmware?.kernelBoot;
-  const firmware = domain.firmware?.bootloader?.efi ? 'uefi'
-    : domain.firmware?.bootloader?.bios ? 'bios' : '';
+  const firmware = domain.firmware?.bootloader?.efi ? 'uefi' : 'bios'; // BIOS is also what a spec that names neither gets
   const machineType = domain.machine?.type || '';
 
   const disks = domain.devices?.disks ?? [];
@@ -677,6 +677,7 @@ async function renderOptions(vm, body) {
         <select id="opt-runstrategy">
           <option value="Always" ${runStrategy === 'Always' ? 'selected' : ''}>Always — auto-starts, stays running</option>
           <option value="Manual" ${runStrategy === 'Manual' ? 'selected' : ''}>Manual — start/stop is up to you</option>
+          ${['Always', 'Manual'].includes(runStrategy) ? '' : `<option value="${esc(runStrategy)}" selected>${esc(runStrategy)} — as it is now</option>`}
         </select>
       </label>
       <button class="btn primary" id="opt-apply-runstrategy">Apply</button>
@@ -688,7 +689,7 @@ async function renderOptions(vm, body) {
       : `<div class="hw-edit">
           <label>Firmware
             <select id="opt-firmware">
-              <option value="bios" ${firmware === 'bios' || firmware === '' ? 'selected' : ''}>BIOS</option>
+              <option value="bios" ${firmware === 'bios' ? 'selected' : ''}>BIOS</option>
               <option value="uefi" ${firmware === 'uefi' ? 'selected' : ''}>UEFI (OVMF)</option>
             </select>
           </label>
@@ -717,18 +718,18 @@ async function renderOptions(vm, body) {
       Add it via cloud-init (<code>packages: [qemu-guest-agent]</code>,
       <code>runcmd: [systemctl enable --now qemu-guest-agent]</code>) or bake it into a bootc image.</p>`}`;
 
-  $('#opt-apply-runstrategy').onclick = async () => {
-    const v = $('#opt-runstrategy').value;
+  body.querySelector('#opt-apply-runstrategy').onclick = async () => {
+    const v = body.querySelector('#opt-runstrategy').value;
     if (v === runStrategy) { toast('No changes'); return; }
     try { await post(vm, '/options', { runStrategy: v }); toast('Applied'); }
     catch (e) { toast(e.message); }
     setTimeout(() => renderOptions(vm, body), 800);
   };
 
-  const applyFirmware = $('#opt-apply-firmware');
+  const applyFirmware = body.querySelector('#opt-apply-firmware');
   if (applyFirmware) applyFirmware.onclick = async () => {
-    const newFirmware = $('#opt-firmware').value;
-    const newMachine = $('#opt-machine').value.trim();
+    const newFirmware = body.querySelector('#opt-firmware').value;
+    const newMachine = body.querySelector('#opt-machine').value.trim();
     const payload = {};
     if (newFirmware !== firmware) payload.firmware = newFirmware;
     if (newMachine !== machineType) payload.machineType = newMachine;
@@ -738,7 +739,7 @@ async function renderOptions(vm, body) {
     setTimeout(() => renderOptions(vm, body), 800);
   };
 
-  const applyBootOrder = $('#opt-apply-bootorder');
+  const applyBootOrder = body.querySelector('#opt-apply-bootorder');
   if (applyBootOrder) applyBootOrder.onclick = async () => {
     const bootOrder = {};
     body.querySelectorAll('.opt-bootorder').forEach((inp) => {
@@ -773,12 +774,11 @@ function networkTable(spec, vm) {
 
 // GPU/PCI passthrough section of the Hardware tab (gpu plugin): list attached
 // devices with detach, and attach from the cluster's permitted devices.
-async function renderGPUs(vm) {
-  const box = $('#hw-gpus');
-  if (!box) return;
+async function renderGPUs(vm, box) {
   let permitted = [], attached = [];
   try { permitted = await api('/api/gpus'); } catch { /* none */ }
   try { attached = await api(vmURL(vm, '/gpus')); } catch { /* none */ }
+  if (!box.isConnected) return; // another tab or VM opened while this loaded
 
   const rows = attached.length
     ? `<table><thead><tr><th>Name</th><th>Device</th><th></th></tr></thead><tbody>
@@ -798,13 +798,13 @@ async function renderGPUs(vm) {
        <code>corral gpu enable --vendor &lt;vid:did&gt; --resource &lt;vendor/name&gt;</code>.</p>`;
   box.innerHTML = rows + picker;
 
-  const attach = $('#gpu-attach');
+  const attach = box.querySelector('#gpu-attach');
   if (attach) attach.onclick = async () => {
     try {
-      await post(vm, '/gpus', { device: $('#gpu-dev').value });
+      await post(vm, '/gpus', { device: box.querySelector('#gpu-dev').value });
       toast('GPU attached (next boot)');
     } catch (e) { toast(e.message); }
-    renderGPUs(vm);
+    renderGPUs(vm, box);
   };
   box.querySelectorAll('[data-rmgpu]').forEach((b) => {
     b.onclick = async () => {
@@ -812,7 +812,7 @@ async function renderGPUs(vm) {
         await api(vmURL(vm, `/gpus/${b.dataset.rmgpu}`), { method: 'DELETE' });
         toast('GPU detached');
       } catch (e) { toast(e.message); }
-      renderGPUs(vm);
+      renderGPUs(vm, box);
     };
   });
 }
@@ -845,19 +845,20 @@ async function renderSnapshots(vm, body) {
     <table><thead><tr><th>Name</th><th>Ready</th><th>Consistency</th><th>Created</th><th></th></tr></thead>
     <tbody id="snap-rows"><tr><td colspan="5" class="muted">loading…</td></tr></tbody></table>`;
 
-  $('#snap-new').onclick = async () => {
+  body.querySelector('#snap-new').onclick = async () => {
     try { await post(vm, '/snapshots', {}); toast('Snapshot started'); }
     catch (e) { toast(e.message); }
     setTimeout(() => renderSnapshots(vm, body), 800);
   };
 
-  if (hasSnapsched) renderSnapSchedule(vm);
+  if (hasSnapsched) renderSnapSchedule(vm, body.querySelector('#snapsched-box'));
 
+  const rows = body.querySelector('#snap-rows');
   let snaps = [];
   try { snaps = await api(vmURL(vm, '/snapshots')); }
-  catch (e) { $('#snap-rows').innerHTML = `<tr><td colspan="5">${esc(e.message)}</td></tr>`; return; }
+  catch (e) { rows.innerHTML = `<tr><td colspan="5">${esc(e.message)}</td></tr>`; return; }
 
-  $('#snap-rows').innerHTML = snaps.length
+  rows.innerHTML = snaps.length
     ? snaps.map((s) => `<tr>
         <td>${esc(s.name)}</td>
         <td>${s.ready ? '✓' : '…'}</td>
@@ -894,12 +895,11 @@ async function renderSnapshots(vm, body) {
 }
 
 // Scheduled snapshots (snapsched plugin) — list/add/remove the CronJob.
-async function renderSnapSchedule(vm) {
-  const box = $('#snapsched-box');
-  if (!box) return;
+async function renderSnapSchedule(vm, box) {
   let sched = {};
   try { sched = await api(vmURL(vm, '/snapschedule')); }
   catch { /* show the add form */ }
+  if (!box.isConnected) return; // another tab or VM opened while this loaded
 
   if (sched && sched.schedule) {
     box.innerHTML = `
@@ -910,10 +910,10 @@ async function renderSnapSchedule(vm) {
       </dl>
       <button class="btn sm danger" id="snapsched-rm">Remove schedule</button>
       <span class="muted">Existing snapshots are kept.</span>`;
-    $('#snapsched-rm').onclick = async () => {
+    box.querySelector('#snapsched-rm').onclick = async () => {
       try { await api(vmURL(vm, '/snapschedule'), { method: 'DELETE' }); toast('Schedule removed'); }
       catch (e) { toast(e.message); }
-      renderSnapSchedule(vm);
+      renderSnapSchedule(vm, box);
     };
     return;
   }
@@ -934,14 +934,14 @@ async function renderSnapSchedule(vm) {
       <button class="btn primary" id="snapsched-add">Schedule</button>
     </div>
     <p class="muted">A CronJob snapshots the VM each tick and prunes beyond “keep”.</p>`;
-  $('#snapsched-add').onclick = async () => {
-    const every = $('#snapsched-every').value;
-    const keep = parseInt($('#snapsched-keep').value, 10) || 12;
+  box.querySelector('#snapsched-add').onclick = async () => {
+    const every = box.querySelector('#snapsched-every').value;
+    const keep = parseInt(box.querySelector('#snapsched-keep').value, 10) || 12;
     try {
       await sendJSON(vmURL(vm, '/snapschedule'), { every, keep });
       toast('Schedule created');
     } catch (e) { toast(e.message); }
-    renderSnapSchedule(vm);
+    renderSnapSchedule(vm, box);
   };
 }
 registerScreen('vm', renderVM);
