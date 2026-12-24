@@ -73,7 +73,7 @@ Create a VM.
 | `image` | string | source | catalog entry name (see `/api/images`) |
 | `import` | string | source | qcow2/raw URL (CDI import) |
 | `iso` | string | source | ISO URL (CDI import) |
-| `bootc` | string | source | bootc image URI (needs bootc plugin) |
+| `bootc` | string | source | bootc image URI or bootc catalog name (needs bootc plugin) |
 | `pvc` | string | source | existing PVC name |
 | `sshKey` | string | bootc only | SSH public key baked into the disk |
 | `node` | string | no | schedule on a specific node |
@@ -366,6 +366,36 @@ The built-in catalog of OS images — curated, ready-to-boot containerdisks.
 ```
 
 The response then adds the user-defined custom sources, each with the flag `"custom": true`.
+
+`GET /api/images?type=bootc` gives the bootc catalog instead: the base images of
+Fedora and CentOS, then the images of [bootables.org](https://bootables.org).
+A field that says nothing is left out, such as `desktop` for a server image.
+
+```json
+[
+  {
+    "name": "projectbluefin-dakota-nvidia",
+    "description": "Bluefin (NVIDIA) — …",
+    "image": "ghcr.io/projectbluefin/dakota-nvidia:stable",
+    "source": "github.com/projectbluefin/dakota",
+    "publisher": "Project Bluefin",
+    "logo": "gnome",
+    "desktop": "GNOME",
+    "base": "GNOME OS",
+    "architectures": ["amd64"],
+    "page": "https://bootables.org/image.html?id=dakota-nvidia",
+    "signer": {"issuer": "https://token.actions.githubusercontent.com", "identity": "^https://github\\.com/…$"},
+    "experimental": true,
+    "madeFor": "NVIDIA GPUs"
+  }
+]
+```
+
+- `madeFor`: hardware that a VM does not have. `stale` (`true`): no build for months.
+- `signer` has `issuer` and `identity` (a regular expression), or `key` (a URL)
+  and `keySha256`. It is information only: Corral does not check the signature
+  of an image.
+- Images that suit a VM less come last.
 
 ### `GET /api/sources`
 

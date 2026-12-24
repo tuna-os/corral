@@ -467,6 +467,33 @@ stdout:
 `elapsed_seconds` of a condition is the time at which it became true. A
 condition that Corral did not check has no `observed` value.
 
+### Choose a bootc image
+
+```bash
+corral images --type bootc         # every bootc image
+corral images --desktop gnome      # those with GNOME; "none" for no desktop
+corral images search "arch linux"  # by name, base, publisher or description
+corral bootc create dev --image bluefin
+```
+
+The list has the base images of Fedora and CentOS, and the images of
+[bootables.org](https://bootables.org) that passed the check of that catalog.
+It is part of each Corral release, thus it works without a network. The web UI
+has the same list, with a search and a choice of desktop, in **Create VM**.
+
+The names of tuna-os images start with `tuna-`, and those of Universal Blue have
+no prefix. All others start with the owner of their source repository.
+
+- Images that are `experimental` come after the others.
+- Images made for NVIDIA GPUs or handhelds, for arm64 only, or with no recent
+  build come last.
+- Names of older Corral versions still work. `corral images --old-names` lists
+  them with the image that each stands for.
+
+An image is made and signed by its own publisher. Corral does not check that
+signature when it pulls the image. `corral images --type bootc --json` gives the
+signer, so that you can check it with `cosign verify`.
+
 ### Clone a VM and use templates (KubeVirt)
 
 ```bash
