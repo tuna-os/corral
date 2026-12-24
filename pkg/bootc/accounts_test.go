@@ -108,8 +108,8 @@ func TestInstalledRootRunnerTargetsDeployment(t *testing.T) {
 		`chroot "$R" "$SH" /tmp/corral-provision.sh`,
 		// validated against the image's policy, not the builder kernel's,
 		// through the wrapper that tolerates only unmapped contexts
-		`corral_setfiles -c "$POLICY" "$FC" /etc /var`,
-		`corral_setfiles "$FC" /etc /var`,
+		`corral_setfiles setfiles -c "$POLICY" "$FC" /etc /var`,
+		`corral_setfiles setfiles "$FC" /etc /var`,
 	} {
 		if !strings.Contains(InstalledRootRunner, want) {
 			t.Errorf("runner missing %q", want)

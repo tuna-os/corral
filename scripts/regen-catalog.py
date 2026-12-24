@@ -66,7 +66,6 @@ LOGOS = {"gnome": "gnome", "kde": "kde", "xfce": "xfce", "sway": "sway", "hyprla
 # Candidate installer ISOs (name, URL, description, source, logo).
 ISO_CANDIDATES = [
     ("bluefin-iso", "https://download.projectbluefin.io/bluefin-stable-x86_64.iso", "Bluefin — GNOME bootc desktop (installer ISO)", "projectbluefin.io", "gnome"),
-    ("bluefin-gts-iso", "https://download.projectbluefin.io/bluefin-gts-x86_64.iso", "Bluefin GTS — GNOME desktop (installer ISO)", "projectbluefin.io", "gnome"),
     ("aurora-iso", "https://dl.getaurora.dev/aurora-stable-x86_64.iso", "Aurora — KDE Plasma bootc desktop (installer ISO)", "getaurora.dev", "kde"),
     ("aurora-nvidia-open-iso", "https://dl.getaurora.dev/aurora-nvidia-open-stable-x86_64.iso", "Aurora — KDE, NVIDIA open driver (installer ISO)", "getaurora.dev", "kde"),
     ("bazzite-iso", "https://download.bazzite.gg/bazzite-stable-amd64.iso", "Bazzite — gaming desktop (installer ISO)", "bazzite.gg", "steam"),
@@ -379,7 +378,7 @@ def existing_catalog():
 def iso_last_modified(url):
     result = sh("curl", "--silent", "--show-error", "--fail", "--location", "--proto", "=https", "--proto-redir", "=https", "--max-time", "30", "--head", url)
     if result.returncode:
-        raise RefreshError(f"ISO request failed: {url}")
+        raise RefreshError(f"ISO request failed: {url}: {result.stderr.strip()[-200:]}")
     # Only the final response's headers count after redirects.
     blocks = re.split(r'\r?\n\r?\n', result.stdout.strip())
     lines = blocks[-1].splitlines()
@@ -401,13 +400,19 @@ def iso_last_modified(url):
 
 
 def fetch_isos(existing):
-    rows = dict(existing)
+    rows, failed = dict(existing), []
     for name, url, desc, src, logo in ISO_CANDIDATES:
-        modified = iso_last_modified(url)
+        try:
+            modified = iso_last_modified(url)
+        except RefreshError as exc:
+            failed.append(str(exc))
+            continue
         if modified >= CUTOFF:
             if name in rows and rows[name][2] != url:
                 raise RefreshError(f"ISO catalog name collision: {name}")
             rows[name] = (name, desc, url, src, logo, modified.isoformat())
+    if failed:  # all of them, so that one run shows what to fix
+        raise RefreshError("; ".join(failed))
     return rows
 
 

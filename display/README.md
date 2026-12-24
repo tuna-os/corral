@@ -95,13 +95,64 @@ Corral reaches that through a second `kubectl exec`.
 | | State |
 |---|---|
 | Picture, keyboard, mouse | Tested by hand with QEMU and FreeRDP, the dashboard and the apps |
-| Copies for scrolling, H.264 for what moves | The apps take the copies, but no H.264 yet: they get exact pictures. H.264 is tested with IronRDP's client. Not yet with an H.264 build of FreeRDP, nor with Windows |
+| Copies for scrolling | Tested with the apps |
+| H.264 for what moves | See [H.264](#h264). Tested with the client of the apps and QEMU. Not yet with an H.264 build of FreeRDP, nor with Windows |
 | In a cluster | Tested by `.github/workflows/kubevirt-display.yml` |
 | Text and picture clipboard, files | Tested with QEMU and `spice-vdagent` 0.22: FreeRDP, the dashboard, `corral display send`. Text also with our apps, which take no pictures yet. Not tested with a Windows guest |
 | Sound | Tested with QEMU 8.2 and 11.1: FreeRDP and the client of our apps. The dashboard plays none |
 | All of that in a cluster | `e2e/agent.sh` in the same workflow. Not run in a cluster yet |
 | VNC of the same VM | Off: QEMU shows the VM in one place |
 | Live migration | Not tested |
+
+## H.264
+
+An area that keeps moving, such as a film, can go as H.264. It is sent again
+exactly when it rests. This needs a server that encodes and a client that
+decodes. If one of them cannot, every picture is exact, and nothing else
+changes.
+
+**The server** encodes with Cisco's [OpenH264](https://github.com/cisco/openh264)
+2.7.0. The build compiles it from its source, which has the BSD license in
+[`NOTICE`](NOTICE), and links it into `corral-display`. The image does not have
+the file that Cisco publishes. H.264 is covered by patents. Cisco says that it
+pays for them for the files that it publishes itself. A build from source, such
+as this one, is not one of those files.
+
+To build without H.264:
+
+```sh
+cargo build --release --locked --no-default-features     # in display/
+docker build --build-arg BUILD_FLAGS=--no-default-features -t REGISTRY/corral-display:exact -f display/Containerfile display
+```
+
+**Both apps** have no codec inside. On Linux they use FFmpeg's libavcodec if
+the computer has one that can decode H.264, version 4 to 8. If a picture does
+not decode, the app connects again without H.264. On macOS and Windows the
+apps get exact pictures.
+
+| Where the app runs | What gives it H.264 |
+|---|---|
+| Ubuntu 24.04 | `libavcodec60`, with FFmpeg's own decoder. Tested |
+| Other distributions | Their libavcodec. Fedora's uses Cisco's OpenH264, which is a package of its own. Not tested |
+| Flatpak | The runtime's extension `org.freedesktop.Platform.codecs-extra`. Not tested |
+
+`e2e/film.sh` starts QEMU with a guest that shows a film, and compares what
+the client shows with the exact picture. `e2e/film.sh exact` does the same with
+a server that has no H.264. One run on a busy machine with 4 cores and no KVM, 500
+pictures of 1280x720 with bent lines:
+
+| | Pictures that arrived | Data |
+|---|---|---|
+| Exact pictures only | 48 in 13.6 s | 13.4 MiB |
+| H.264 | 287 in 13.9 s | 5.3 MiB |
+
+A picture took 7 ms to decode in the middle case. The last H.264 picture was
+1.0 of 255 away from the exact one on average, and 35 at most. The colours are
+BT.709 with the full range, as the specification of RDP's graphics says.
+
+The decoder reads what the server sends, and it runs inside the app. The app
+limits a picture to 8192x4320 pixels and 32 MiB. A mistake in FFmpeg itself is
+a risk that these limits do not remove, so keep FFmpeg up to date.
 
 The D-Bus and RDP parts come from
 [`qemu-display`](https://gitlab.com/marcandre.lureau/qemu-display). See

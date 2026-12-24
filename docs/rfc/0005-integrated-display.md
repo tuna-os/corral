@@ -141,8 +141,7 @@ to screen.
 **Decision:** exact tiles for the desktop, and H.264 only for the part that
 moves. Neither is good at the other's work. QSM Direct came to the same
 answer. RDP can carry both in one session (its graphics pipeline), and
-Windows and FreeRDP speak it. IronRDP has it too, but our own clients do not
-turn it on yet. So **RDP stays, but not with the codec that `qemu-rdp` uses
+Windows and FreeRDP speak it. IronRDP has it too. So **RDP stays, but not with the codec that `qemu-rdp` uses
 today.** What RDP does not have is a transport that is made for games; there we
 use Sunshine or Kyber.
 
@@ -169,9 +168,25 @@ use IronRDP's own client. FreeRDP was tested only without H.264, because the
 package here is built without it. Windows was not tested.
 
 OpenH264 is fast enough when it is set up for a screen, so we need no GPL
-encoder. The patents on H.264 stay open: Cisco pays for them only for the files
-that Cisco itself publishes, not for what we build from the source. A
-maintainer must decide this before we ship an image with an encoder.
+encoder.
+
+**Decision (2026-12-24):** the published image of the display contains an H.264
+encoder: Cisco's OpenH264, built from its source, under the BSD licence. H.264 is
+covered by patents. Cisco says that it pays for them for the files that it
+publishes itself, and a build from source is not one of those files.
+`--no-default-features` builds the display without H.264, and then every picture
+is exact.
+
+The apps contain no codec. On Linux they decode with FFmpeg's libavcodec if the
+computer has one that can, and they tell the server so only after a test picture
+decodes. Without it, on macOS and on Windows, they get exact pictures. If a
+picture does not decode, the app connects again without H.264.
+
+A film also becomes video when exact pictures arrive slowly. The limit between
+two changes is 120 ms and twice the time that the last picture took to the
+viewer, 500 ms at most. On a busy machine with 4 cores and no KVM, 1280×720 of
+moving bent lines gave 202 pictures in 7.6 s with H.264 and 44 with exact
+pictures, with a third of the data. Decoding took 3 ms in the middle case.
 
 ## Linux apps in their own windows
 
@@ -324,4 +339,3 @@ has an `<audio>` element. The hook writes it.
 - KubeVirt's image has QEMU without its D-Bus modules, although CentOS builds
   them (`qemu-kvm-ui-dbus`). The prototype adds them. We should ask KubeVirt to
   include the package.
-- May we ship an H.264 encoder that we build? See [the stream](#the-stream-what-is-fast).

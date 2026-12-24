@@ -7,7 +7,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends cmake libclang-
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY src src
-RUN cargo build --release --locked
+# BUILD_FLAGS=--no-default-features leaves H.264 out. See README.md.
+ARG BUILD_FLAGS=""
+RUN cargo build --release --locked $BUILD_FLAGS
 
 FROM docker.io/library/debian:bookworm-slim
 RUN apt-get update \

@@ -3,7 +3,8 @@
 //!
 //! A client that agreed to the pipeline must not get bitmaps any more, so
 //! everything goes one way: copies and exact pictures as RDP 6 Planar, and
-//! what moves as H.264.
+//! what moves as H.264. A build without the feature `h264` has no encoder, and
+//! then the pictures are all exact.
 
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
@@ -24,19 +25,12 @@ use ironrdp_server::{
     ServerEventSender,
 };
 use ironrdp_svc::ChannelFlags;
-use openh264::encoder::{
-    BitRate, Complexity, Encoder, EncoderConfig, FrameRate, RateControlMode, UsageType,
-};
-use openh264::formats::YUVSlices;
-use openh264::{OpenH264API, Timestamp};
 use tokio::sync::mpsc::{self, OwnedPermit, UnboundedSender};
 use tokio::sync::{Notify, watch};
 use tracing::{debug, warn};
-use yuv::{
-    YuvChromaSubsampling, YuvConversionMode, YuvPlanarImageMut, YuvRange, YuvStandardMatrix,
-};
 
-use crate::screen::{Area, Screen};
+use crate::screen::{Area, Plan, Screen};
+use video::Video;
 
 /// A plan can be two frames: the exact part and the video.
 const FRAMES_ON_THE_WAY: u32 = 4;
@@ -52,6 +46,8 @@ pub struct Graphics {
     sender: Arc<Mutex<Option<UnboundedSender<ServerEvent>>>>,
     /// The client is ready, or can take another frame.
     wake: Arc<Notify>,
+    /// When the client last said that it shows a frame.
+    shown: Arc<Mutex<Option<Instant>>>,
     /// What tests see instead of a connection.
     #[cfg(test)]
     seen: Arc<Mutex<Vec<ironrdp_dvc::DvcMessage>>>,
@@ -65,7 +61,7 @@ impl ServerEventSender for Graphics {
 
 impl GfxServerFactory for Graphics {
     fn build_gfx_handler(&self, _: GfxContext) -> Box<dyn GraphicsPipelineHandler> {
-        Box::new(Handler(self.wake.clone()))
+        Box::new(self.handler())
     }
 
     fn build_server_with_handle(&self, _: GfxContext) -> Option<(GfxDvcBridge, GfxServerHandle)> {
@@ -74,18 +70,22 @@ impl GfxServerFactory for Graphics {
     }
 }
 
-struct Handler(Arc<Notify>);
+struct Handler {
+    wake: Arc<Notify>,
+    shown: Arc<Mutex<Option<Instant>>>,
+}
 
 impl GraphicsPipelineHandler for Handler {
     fn capabilities_advertise(&mut self, _: &CapabilitiesAdvertisePdu) {}
 
     fn on_ready(&mut self, negotiated: &CapabilitySet) {
         debug!(?negotiated, "graphics pipeline");
-        self.0.notify_one();
+        self.wake.notify_one();
     }
 
     fn on_frame_ack(&mut self, _: u32, _: u32, _: u32) {
-        self.0.notify_one();
+        *lock(&self.shown) = Some(Instant::now());
+        self.wake.notify_one();
     }
 
     fn on_qoe_metrics(&mut self, _: QoeMetrics) {}
@@ -128,6 +128,7 @@ impl Pipeline {
             surface: None,
             video: None,
             start: Instant::now(),
+            last: None,
         };
         tokio::spawn(worker.run(queue, gone));
         Self {
@@ -167,8 +168,15 @@ impl Pipeline {
 }
 
 impl Graphics {
+    fn handler(&self) -> Handler {
+        Handler {
+            wake: self.wake.clone(),
+            shown: self.shown.clone(),
+        }
+    }
+
     fn server(&self) -> GfxServerHandle {
-        let handler = Box::new(Handler(self.wake.clone()));
+        let handler = Box::new(self.handler());
         Arc::new(Mutex::new(GraphicsPipelineServer::with_compression(
             handler,
             CompressionMode::Auto,
@@ -211,6 +219,8 @@ struct Worker {
     surface: Option<u16>,
     video: Option<Video>,
     start: Instant,
+    /// When the last pictures were taken.
+    last: Option<Instant>,
 }
 
 impl Worker {
@@ -263,6 +273,7 @@ impl Worker {
 
     fn send(&mut self, now: Instant) -> Result<()> {
         let handle = self.handle.clone();
+        let began = Instant::now();
         let (surface, h264) = {
             let mut server = lock(&handle);
             if !server.is_ready() {
@@ -278,9 +289,20 @@ impl Worker {
                     return Ok(());
                 }
             }
-            (surface, server.supports_avc420())
+            // From the last pictures until the client had them on its screen.
+            self.screen.busy = self.last.map_or(Duration::ZERO, |last| {
+                let shown = match *lock(&self.graphics.shown) {
+                    Some(t) if server.frames_in_flight() == 0 => t,
+                    _ => began,
+                };
+                shown.saturating_duration_since(last)
+            });
+            (surface, video::BUILT && server.supports_avc420())
         };
         let plan = self.screen.plan(now, h264);
+        if plan != Plan::default() {
+            self.last = Some(began);
+        }
         let time = self.start.elapsed().as_millis() as u32;
 
         // The slow part, without the lock: the connection needs it for input.
@@ -369,55 +391,92 @@ fn planar(screen: &Screen, area: Area) -> Result<Vec<u8>> {
     Ok(out)
 }
 
-struct Video {
-    encoder: Encoder,
-    yuv: YuvPlanarImageMut<'static, u8>,
-}
+#[cfg(feature = "h264")]
+mod video {
+    use crate::screen::Screen;
+    use anyhow::Result;
+    use openh264::encoder::{
+        BitRate, Complexity, Encoder, EncoderConfig, FrameRate, RateControlMode, UsageType,
+    };
+    use openh264::formats::YUVSlices;
+    use openh264::{OpenH264API, Timestamp};
+    use yuv::{
+        YuvChromaSubsampling, YuvConversionMode, YuvPlanarImageMut, YuvRange, YuvStandardMatrix,
+    };
 
-impl Video {
-    fn new(screen: &Screen) -> Result<Self> {
-        let (w, h) = (screen.stride as u32, screen.lines as u32);
-        // 0.1 bit for a pixel: 12 Mbit/s for 1080p at 60 pictures a second.
-        let bits = (w * h * 6).max(1_000_000);
-        let config = EncoderConfig::new()
-            .usage_type(UsageType::ScreenContentRealTime)
-            .complexity(Complexity::Low)
-            .rate_control_mode(RateControlMode::Bitrate)
-            .bitrate(BitRate::from_bps(bits))
-            .max_frame_rate(FrameRate::from_hz(60.0))
-            .skip_frames(false)
-            .scene_change_detect(false)
-            .background_detection(false)
-            .adaptive_quantization(false)
-            .num_threads(1);
-        Ok(Self {
-            encoder: Encoder::with_api_config(OpenH264API::from_source(), config)?,
-            yuv: YuvPlanarImageMut::alloc(w, h, YuvChromaSubsampling::Yuv420),
-        })
+    pub const BUILT: bool = true;
+
+    pub struct Video {
+        encoder: Encoder,
+        yuv: YuvPlanarImageMut<'static, u8>,
     }
 
-    fn encode(&mut self, screen: &Screen, time: u32) -> Result<Vec<u8>> {
-        // MS-RDPEGFX 3.3.8.3.1: BT.709 with the full range.
-        yuv::bgra_to_yuv420(
-            &mut self.yuv,
-            screen.pixels(),
-            screen.stride as u32 * 4,
-            YuvRange::Full,
-            YuvStandardMatrix::Bt709,
-            YuvConversionMode::Balanced,
-        )?;
-        let (y, u, v) = (&self.yuv.y_plane, &self.yuv.u_plane, &self.yuv.v_plane);
-        let source = YUVSlices::new(
-            (y.borrow(), u.borrow(), v.borrow()),
-            (screen.stride, screen.lines),
-            (
-                self.yuv.y_stride as usize,
-                self.yuv.u_stride as usize,
-                self.yuv.v_stride as usize,
-            ),
-        );
-        let time = Timestamp::from_millis(time.into());
-        Ok(self.encoder.encode_at(&source, time)?.to_vec())
+    impl Video {
+        pub fn new(screen: &Screen) -> Result<Self> {
+            let (w, h) = (screen.stride as u32, screen.lines as u32);
+            // 0.1 bit for a pixel: 12 Mbit/s for 1080p at 60 pictures a second.
+            let bits = (w * h * 6).max(1_000_000);
+            let config = EncoderConfig::new()
+                .usage_type(UsageType::ScreenContentRealTime)
+                .complexity(Complexity::Low)
+                .rate_control_mode(RateControlMode::Bitrate)
+                .bitrate(BitRate::from_bps(bits))
+                .max_frame_rate(FrameRate::from_hz(60.0))
+                .skip_frames(false)
+                .scene_change_detect(false)
+                .background_detection(false)
+                .adaptive_quantization(false)
+                .num_threads(1);
+            Ok(Self {
+                encoder: Encoder::with_api_config(OpenH264API::from_source(), config)?,
+                yuv: YuvPlanarImageMut::alloc(w, h, YuvChromaSubsampling::Yuv420),
+            })
+        }
+
+        pub fn encode(&mut self, screen: &Screen, time: u32) -> Result<Vec<u8>> {
+            // MS-RDPEGFX 3.3.8.3.1: BT.709 with the full range.
+            yuv::bgra_to_yuv420(
+                &mut self.yuv,
+                screen.pixels(),
+                screen.stride as u32 * 4,
+                YuvRange::Full,
+                YuvStandardMatrix::Bt709,
+                YuvConversionMode::Balanced,
+            )?;
+            let (y, u, v) = (&self.yuv.y_plane, &self.yuv.u_plane, &self.yuv.v_plane);
+            let source = YUVSlices::new(
+                (y.borrow(), u.borrow(), v.borrow()),
+                (screen.stride, screen.lines),
+                (
+                    self.yuv.y_stride as usize,
+                    self.yuv.u_stride as usize,
+                    self.yuv.v_stride as usize,
+                ),
+            );
+            let time = Timestamp::from_millis(time.into());
+            Ok(self.encoder.encode_at(&source, time)?.to_vec())
+        }
+    }
+}
+
+/// A build without H.264. The screen never plans a video then.
+#[cfg(not(feature = "h264"))]
+mod video {
+    use crate::screen::Screen;
+    use anyhow::{Result, bail};
+
+    pub const BUILT: bool = false;
+
+    pub struct Video;
+
+    impl Video {
+        pub fn new(_: &Screen) -> Result<Self> {
+            bail!("this build has no H.264")
+        }
+
+        pub fn encode(&mut self, _: &Screen, _: u32) -> Result<Vec<u8>> {
+            bail!("this build has no H.264")
+        }
     }
 }
 
@@ -456,6 +515,7 @@ mod tests {
                     surface: None,
                     video: None,
                     start: Instant::now(),
+                    last: None,
                 },
                 client: GraphicsPipelineClient::new(Box::new(Quiet), decoder),
                 output: vec![0; W * H * 4],
@@ -578,6 +638,7 @@ mod tests {
         assert!(p.worker.video.is_none(), "scrolling became video");
     }
 
+    #[cfg(feature = "h264")]
     #[test]
     fn a_film_is_video_and_the_last_picture_is_exact() {
         let mut p = Pair::new(true);
@@ -593,6 +654,19 @@ mod tests {
         assert!(p.error() > 0.0 && bytes * 5 < exact, "{bytes} of {exact}");
         p.wait(300);
         assert_eq!(p.error(), 0.0);
+    }
+
+    /// With a client that could show H.264.
+    #[cfg(not(feature = "h264"))]
+    #[test]
+    fn a_build_without_h264_shows_a_film_exactly() {
+        let mut p = Pair::new(true);
+        p.show(&picture(0, None));
+        for i in 0..12 {
+            p.show(&picture(0, Some(i)));
+            assert_eq!(p.error(), 0.0);
+        }
+        assert!(p.worker.video.is_none());
     }
 
     #[test]

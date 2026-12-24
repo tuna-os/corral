@@ -459,6 +459,7 @@ dependencies = [
 name = "corral-desktop"
 version = "0.0.1"
 dependencies = [
+ "corral-h264",
  "flate2",
  "ironrdp",
  "ironrdp-blocking",
@@ -475,6 +476,14 @@ dependencies = [
  "ureq",
  "vt100",
  "x509-cert",
+]
+
+[[package]]
+name = "corral-h264"
+version = "0.1.0"
+dependencies = [
+ "ironrdp-egfx",
+ "libloading",
 ]
 
 [[package]]

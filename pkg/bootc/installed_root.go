@@ -93,9 +93,9 @@ chroot "$R" /bin/sh -c '` + setfilesTolerant + `
       if [ -f "$f" ]; then POLICY=$f; fi
     done
     if [ -n "$POLICY" ]; then
-      corral_setfiles -c "$POLICY" "$FC" /etc /var
+      corral_setfiles setfiles -c "$POLICY" "$FC" /etc /var
     else
-      corral_setfiles "$FC" /etc /var
+      corral_setfiles setfiles "$FC" /etc /var
     fi
   fi
 '

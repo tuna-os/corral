@@ -111,6 +111,7 @@ CI runs the commands above when a file in this folder changes.
 | `api.rs`, `wire.rs` | HTTP requests and WebSockets. They run on other threads. |
 | `vnc.rs`, `term.rs` | Decoders for the display and the terminal |
 | `rdp.rs` | Remote Desktop: sign-in, certificate check, picture and input |
+| `h264/` | Finds FFmpeg on this computer and decodes video with it. The only `unsafe` code of the apps. |
 | `layouts.rs` | The keyboards that a Remote Desktop guest can have |
 | `input.rs`, `keys.rs` | What each key becomes, and who gets it |
 | `console.rs`, `touch.rs` | One open console, and what fingers on it mean |
@@ -140,6 +141,10 @@ the guest, so the server never sees the password.
 - **Sound**: on unless a person turns it off for that guest.
 - **Keyboard**: choose the one that the guest has. If it is not in the list,
   *send characters* works in most programs, but not in all.
+
+For a VM with Corral's own display, the client also shows H.264 if this
+computer has FFmpeg's libavcodec. It has no codec of its own. See
+[H.264](../display/README.md#h264).
 
 Sound needs the ALSA headers to build on Linux (`sudo apt install
 libasound2-dev`). To build without it: `cargo build --no-default-features`.

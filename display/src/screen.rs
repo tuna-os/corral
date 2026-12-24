@@ -12,6 +12,8 @@ const CELL: usize = 64;
 /// A cell moves when it changed this many times, each time soon after the last.
 const MOVES: u8 = 6;
 const SOON: Duration = Duration::from_millis(120);
+/// On a slow way the next change can take longer, but not longer than this.
+const LATE: Duration = Duration::from_millis(500);
 /// Fewer moving cells than this are cheaper to send exactly: a cursor, a
 /// spinner, a small icon.
 const VIDEO_CELLS: usize = 12;
@@ -56,11 +58,15 @@ pub struct Screen {
     pub height: usize,
     /// Pixels in a row. Video needs multiples of 16.
     pub stride: usize,
+    #[cfg_attr(not(feature = "h264"), allow(dead_code))]
     pub lines: usize,
     now: Vec<u8>,
     shown: Vec<u8>,
     cols: usize,
     cells: Vec<Cell>,
+    /// How long the last pictures took to the viewer. A film that a slow way
+    /// shows three times a second is still a film, and needs video most.
+    pub busy: Duration,
 }
 
 impl Screen {
@@ -76,6 +82,7 @@ impl Screen {
             shown: vec![0; stride * lines * 4],
             cols,
             cells: vec![Cell::default(); cols * height.div_ceil(CELL)],
+            busy: Duration::ZERO,
         };
         s.forget();
         s
@@ -90,6 +97,7 @@ impl Screen {
         });
     }
 
+    #[cfg(any(test, feature = "h264"))]
     pub fn pixels(&self) -> &[u8] {
         &self.now
     }
@@ -188,7 +196,9 @@ impl Screen {
         }
         for &i in &changed {
             let c = &mut self.cells[i];
-            let soon = c.changed.is_some_and(|t| time.duration_since(t) <= SOON);
+            let soon = c
+                .changed
+                .is_some_and(|t| time.duration_since(t) <= (SOON + self.busy * 2).min(LATE));
             c.moves = match (soon, plan.copy) {
                 (false, _) => 1,
                 // Scrolling uncovers the same cells each time. That is no film.
@@ -516,6 +526,28 @@ mod tests {
         assert_eq!(t.send(None, 100), Plan::default());
         assert_eq!(t.send(None, 200).exact, [film]);
         assert!(t.exact() && t.screen.next_refresh().is_none());
+    }
+
+    #[test]
+    fn a_film_is_video_also_when_each_picture_takes_long() {
+        let film = Area {
+            x: 128,
+            y: 128,
+            w: 448,
+            h: 320,
+        };
+        // Five pictures a second: the way is slow, or the film is.
+        for (busy, want) in [(150, true), (0, false)] {
+            let mut t = Test::new();
+            t.send(None, 0);
+            t.screen.busy = Duration::from_millis(busy);
+            let mut video = false;
+            for i in 0..20u8 {
+                let plan = t.send(Some((film, &vec![i; film.w * film.h * 4])), 200);
+                video |= !plan.video.is_empty();
+            }
+            assert_eq!(video, want);
+        }
     }
 
     #[test]

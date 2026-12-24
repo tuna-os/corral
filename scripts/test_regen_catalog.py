@@ -287,6 +287,13 @@ class CatalogRefreshTests(unittest.TestCase):
         with patch.object(catalog, "sh", return_value=Response(headers)):
             self.assertEqual(catalog.iso_last_modified("https://example.com/image.iso").day, 2)
 
+    def test_all_failed_isos_are_named(self):
+        with patch.object(catalog, "iso_last_modified", side_effect=lambda url: (_ for _ in ()).throw(catalog.RefreshError(url))):
+            with self.assertRaises(catalog.RefreshError) as refused:
+                catalog.fetch_isos({})
+        for candidate in catalog.ISO_CANDIDATES:
+            self.assertIn(candidate[1], str(refused.exception))
+
     def test_stale_isos_preserve_existing(self):
         old = {"old": ("old", "description", "https://example.com/old.iso", "source", "logo", "")}
         with patch.object(catalog, "iso_last_modified", return_value=self.date - datetime.timedelta(days=90)):
