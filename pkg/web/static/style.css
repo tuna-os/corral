@@ -574,6 +574,11 @@ iron-remote-desktop { display: block; width: 100%; height: 100%; }
   max-height: 46vh; overflow-y: auto;
   margin-bottom: 12px;
 }
+.wiz-find { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin-bottom: 10px; }
+.wiz-find input { flex: 1 1 200px; min-width: 0; margin: 0; }
+.wiz-find select { flex: 0 1 auto; width: auto; margin: 0; }
+.wiz-find #wiz-count { font-size: .78rem; }
+.wiz-pills { display: flex; flex-wrap: wrap; gap: 4px; }
 .wiz-card {
   position: relative;
   border: 1px solid var(--border); border-radius: var(--radius);
@@ -597,9 +602,10 @@ iron-remote-desktop { display: block; width: 100%; height: 100%; }
 }
 .wiz-sizes { grid-template-columns: repeat(3, 1fr); max-height: none; }
 .wiz-selected {
-  display: flex; gap: 10px; align-items: center;
+  display: flex; flex-wrap: wrap; gap: 10px; align-items: center;
   padding: 8px 0 12px;
 }
+.wiz-selected a { color: inherit; }
 .wiz-chip.active { border-color: var(--accent, #4a9eda); }
 
 /* Dashboard widget grid + live charts (#348, pkg/web/static/dashboard.js).

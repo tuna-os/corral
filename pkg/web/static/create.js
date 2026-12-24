@@ -76,13 +76,18 @@ const WIZ_SIZES = {
 let wizImages = [];   // catalog entries + bootc entries (kind: 'bootc')
 let wizSelected = null;
 let wizFilter = 'all';
+let wizSearch = '';
+// '' for any desktop, NO_DESKTOP, or a desktop's name. Only the bootc catalog
+// says which desktop an image has, so any other choice shows only that catalog.
+let wizDesktop = '';
+const NO_DESKTOP = '-';
 
 // A distro logo from simple-icons, falling back to a letter badge.
 // (The badge swap is wired up post-render — see wizBindLogoFallbacks.)
 function wizLogo(entry) {
   const letter = esc((entry.name || '?')[0].toUpperCase());
   if (!entry.logo) return `<span class="wiz-badge">${letter}</span>`;
-  return `<img class="wiz-logo" data-letter="${letter}" src="https://cdn.simpleicons.org/${esc(entry.logo)}" alt="">`;
+  return `<img class="wiz-logo" data-letter="${letter}" loading="lazy" src="https://cdn.simpleicons.org/${esc(entry.logo)}" alt="">`;
 }
 
 function wizBindLogoFallbacks(root) {
@@ -106,22 +111,72 @@ async function wizardLoad() {
     try { bimgs = await api('/api/images?type=bootc'); } catch { /* none */ }
     wizImages = wizImages.concat(bimgs.map((b) => ({ ...b, variant: 'bootc', kind: 'bootc' })));
   }
+  wizardFillDesktops();
   wizardRenderCards();
+}
+
+function wizardFillDesktops() {
+  const bootc = wizImages.filter((i) => i.kind === 'bootc');
+  const names = [...new Set(bootc.map((i) => i.desktop).filter(Boolean))]
+    .sort((a, b) => a.localeCompare(b));
+  const option = (value, label) => `<option value="${esc(value)}"${value === wizDesktop ? ' selected' : ''}>${esc(label)}</option>`;
+  if (wizDesktop && wizDesktop !== NO_DESKTOP && !names.includes(wizDesktop)) wizDesktop = '';
+  $('#wiz-desktop').innerHTML = option('', 'Any desktop') + names.map((n) => option(n, n)).join('')
+    + option(NO_DESKTOP, 'No desktop');
+}
+
+// wizardMatches says whether the wizard shows an entry: its kind, every word
+// of the search in the text of its card, and its desktop.
+function wizardMatches(i) {
+  if (wizFilter !== 'all' && i.variant !== wizFilter) return false;
+  if (wizDesktop && wizardDesktopShown() && (i.kind !== 'bootc' || (i.desktop || NO_DESKTOP) !== wizDesktop)) return false;
+  const text = [i.name, i.description, i.source, i.publisher, i.desktop, i.base, ...wizNotes(i)].join(' ').toLowerCase();
+  return wizSearch.toLowerCase().split(/\s+/).every((word) => text.includes(word));
+}
+
+// The desktop choice says nothing about servers, appliances or ISOs.
+function wizardDesktopShown() {
+  return wizImages.some((i) => i.kind === 'bootc') && (wizFilter === 'all' || wizFilter === 'bootc');
+}
+
+// What to know before picking a bootc image.
+function wizNotes(i) {
+  const arches = i.architectures || [];
+  return [
+    i.experimental && 'experimental',
+    i.madeFor && `for ${i.madeFor}`,
+    arches.length === 1 && arches[0] !== 'amd64' && `${arches[0]} only`,
+    i.stale && 'no recent build',
+  ].filter(Boolean);
+}
+
+function wizPills(i) {
+  if (i.custom) return '<span class="pill">custom</span>';
+  if (i.kind !== 'bootc') return i.iso ? '<span class="pill">installer</span>' : '';
+  return `<span class="wiz-pills"><span class="pill mid">bootc</span>${
+    [i.desktop, i.base].filter(Boolean).map((t) => `<span class="pill">${esc(t)}</span>`).join('')}${
+    wizNotes(i).map((t) => `<span class="pill bad">${esc(t)}</span>`).join('')}</span>`;
+}
+
+// Where to read more about a bootc image. The dashboard links there and loads
+// nothing from it.
+function wizMore(i) {
+  if (!i.page?.startsWith('https://bootables.org/')) return '';
+  return `<a href="${esc(i.page)}" target="_blank" rel="noopener noreferrer">More on bootables.org</a>`;
 }
 
 function wizardRenderCards() {
   const grid = $('#wiz-cards');
-  const shown = wizImages.filter((i) =>
-    wizFilter === 'all' || i.variant === wizFilter);
+  const shown = wizImages.filter(wizardMatches);
+  $('#wiz-desktop').hidden = !wizardDesktopShown();
+  $('#wiz-count').textContent = shown.length === wizImages.length ? `${shown.length} images` : `${shown.length} of ${wizImages.length} images`;
   const cards = shown.map((i, n) => `
     <div class="wiz-card" data-wiz="${n}">
       ${i.custom ? `<button class="chip-x wiz-rmsrc" data-rmsrc="${esc(i.name)}" title="Remove custom source">×</button>` : ''}
       ${wizLogo(i)}
       <strong>${esc(i.name)}</strong>
       <span class="muted">${esc(i.description || '')}</span>
-      ${i.custom ? '<span class="pill">custom</span>'
-        : i.variant === 'bootc' ? '<span class="pill mid">bootc</span>'
-        : i.iso ? '<span class="pill">installer</span>' : ''}
+      ${wizPills(i)}
     </div>`).join('');
   // An always-present "add your own" card.
   const addCard = `<div class="wiz-card wiz-add" id="wiz-add-src">
@@ -136,7 +191,8 @@ function wizardRenderCards() {
       if (e.target.closest('.wiz-rmsrc')) return; // handled below
       wizSelected = shown[parseInt(card.dataset.wiz, 10)];
       $('#wiz-selected').innerHTML = `${wizLogo(wizSelected)} <strong>${esc(wizSelected.name)}</strong>
-        <span class="muted">${esc(wizSelected.description || '')}</span>`;
+        <span class="muted">${esc(wizSelected.description || '')}</span>
+        ${wizSelected.kind === 'bootc' ? `${wizPills(wizSelected)} <code>${esc(wizSelected.image)}</code> ${wizMore(wizSelected)}` : ''}`;
       wizBindLogoFallbacks($('#wiz-selected'));
       $('#wiz-step-1').hidden = true;
       $('#wiz-step-2').hidden = false;
@@ -227,6 +283,8 @@ $('#wiz-filters').querySelectorAll('.wiz-chip').forEach((chip) => {
     wizardRenderCards();
   };
 });
+$('#wiz-search').oninput = (e) => { wizSearch = e.target.value.trim(); wizardRenderCards(); };
+$('#wiz-desktop').onchange = (e) => { wizDesktop = e.target.value; wizardRenderCards(); };
 $('#wiz-sizes').querySelectorAll('.wiz-size').forEach((sz) => {
   sz.onclick = () => $('#wiz-sizes').querySelectorAll('.wiz-size')
     .forEach((c) => c.classList.toggle('selected', c === sz));
@@ -295,7 +353,7 @@ async function loadCatalog(want = '') {
     let bimgs;
     try { bimgs = await api('/api/images?type=bootc'); } catch { bimgs = []; }
     const dl = $('#bootc-catalog');
-    if (dl) dl.innerHTML = bimgs.map((b) => `<option value="${esc(b.image)}">${esc(b.name)} — ${esc(b.description)}</option>`).join('');
+    if (dl) dl.innerHTML = bimgs.map((b) => `<option value="${esc(b.image)}">${esc([b.name, b.description, ...wizNotes(b)].join(' — '))}</option>`).join('');
   }
 }
 

@@ -266,6 +266,10 @@ await page.waitForTimeout(800);
 await page.click('#btn-create');
 await page.waitForTimeout(1000);
 check(await page.locator('.wiz-card').count() > 4, 'create wizard shows catalog');
+await page.fill('#wiz-search', 'debian cloud');
+check(await page.locator('#wiz-cards [data-wiz]').count() < 10 && /\d+ of \d+ images/.test(await page.textContent('#wiz-count')),
+  'create wizard: the search narrows the catalog and the count says so');
+await page.fill('#wiz-search', '');
 await page.keyboard.press('Escape');
 
 // Theme: API returns defaults, CSS custom properties injected, branding visible.

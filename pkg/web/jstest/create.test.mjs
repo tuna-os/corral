@@ -7,6 +7,7 @@ import assert from 'node:assert/strict';
 import { afterEach, beforeEach, describe, mock, test } from 'node:test';
 
 import { openCreateDialog, watchBuild } from '../static/create.js';
+import { state } from '../static/state.js';
 import { $ } from '../static/ui/dom.js';
 
 beforeEach(() => { requests.length = 0; });
@@ -74,5 +75,73 @@ describe('watchBuild', () => {
     await (await poll('2')).answer({ status: 'error', log: 'new log', error: 'boom' });
     assert.match($('#build-title').textContent, /failed/);
     assert.equal($('#build-log').textContent, 'new log\nboom');
+  });
+});
+
+describe('the wizard and the bootc catalog', () => {
+  const names = () => $('#wiz-cards').querySelectorAll('[data-wiz]').map((c) => c.querySelector('strong').textContent);
+  const search = (value) => $('#wiz-search').oninput({ target: { value } });
+  const desktop = (value) => $('#wiz-desktop').onchange({ target: { value } });
+  const chip = (filter) => $(`#wiz-filters [data-filter=${filter}]`).onclick();
+  const bootc = [
+    { name: 'bluefin', description: 'Bluefin', image: 'ghcr.io/ublue-os/bluefin:stable', publisher: 'Universal Blue', desktop: 'GNOME', base: 'Fedora', architectures: ['amd64'], page: 'https://bootables.org/image.html?id=bluefin' },
+    { name: 'fedora-bootc', description: 'Base', image: 'quay.io/fedora/fedora-bootc:42' },
+    { name: 'tuna-ohio', description: 'Ohio', image: 'ghcr.io/tuna-os/ohio:stable', desktop: 'Tuna Desktop', base: 'GNOME OS', architectures: ['amd64'], experimental: true, page: 'javascript:alert(1)' },
+    { name: 'bazzite-deck', description: 'Deck <img src=x>', image: 'ghcr.io/ublue-os/bazzite-deck:stable', desktop: 'Steam Game Mode', base: 'Fedora', architectures: ['arm64'], madeFor: 'handhelds', stale: true },
+  ];
+  const open = async () => {
+    state.caps.bootc = true;
+    openCreateDialog();
+    for (const _ of [1, 2]) { // the form and the wizard each load the catalog
+      await request('/api/images').answer([{ name: 'debian', description: 'Debian cloud', variant: 'server' }]);
+      await request('/api/images?type=bootc').answer(bootc);
+    }
+    await settle();
+  };
+  afterEach(() => {
+    search(''); desktop(''); chip('all');
+    state.caps.bootc = false;
+    $('#create-dialog').close();
+  });
+
+  test('shows every image in catalog order, with what helps to choose', async () => {
+    await open();
+    assert.deepEqual(names(), ['debian', 'bluefin', 'fedora-bootc', 'tuna-ohio', 'bazzite-deck']);
+    assert.equal($('#wiz-count').textContent, '5 images');
+    const card = (n) => $('#wiz-cards').querySelectorAll('[data-wiz]')[n];
+    assert.match(card(1).textContent, /GNOME[\s\S]*Fedora/);
+    assert.match(card(3).textContent, /experimental/);
+    assert.match(card(4).textContent, /for handhelds[\s\S]*arm64 only[\s\S]*no recent build/);
+    assert.match(card(4).textContent, /Deck <img src=x>/, 'text from the catalog is never markup');
+  });
+
+  test('search and desktop narrow the list, and the count says so', async () => {
+    await open();
+    search('fedora');
+    assert.deepEqual(names(), ['bluefin', 'fedora-bootc', 'bazzite-deck']);
+    search('universal gnome');
+    assert.deepEqual(names(), ['bluefin']);
+    assert.equal($('#wiz-count').textContent, '1 of 5 images');
+    search('');
+    desktop('Tuna Desktop');
+    assert.deepEqual(names(), ['tuna-ohio']);
+    desktop('-');
+    assert.deepEqual(names(), ['fedora-bootc']);
+    // It says nothing about servers, so there it is neither shown nor used.
+    chip('server');
+    assert.equal($('#wiz-desktop').hidden, true);
+    assert.deepEqual(names(), ['debian']);
+  });
+
+  test('a chosen image links to its page on bootables.org and nowhere else', async () => {
+    await open();
+    const pick = (n) => $('#wiz-cards').querySelectorAll('[data-wiz]')[n].onclick({ target: { closest: () => null } });
+    pick(1);
+    const link = $('#wiz-selected').querySelector('a');
+    assert.equal(link.getAttribute('href'), 'https://bootables.org/image.html?id=bluefin');
+    assert.equal(link.getAttribute('rel'), 'noopener noreferrer');
+    assert.match($('#wiz-selected').textContent, /ghcr\.io\/ublue-os\/bluefin:stable/);
+    pick(3);
+    assert.equal($('#wiz-selected').querySelector('a'), null);
   });
 });
