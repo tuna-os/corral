@@ -157,6 +157,7 @@ func routes(useDemoConsole bool) (*http.ServeMux, error) {
 	mux.Handle("GET /api/vnc/{ns}/{name}", requireConsole(vdiConsoleGate(consoleWebSocket(trackConsole(vncHandler)))))
 	mux.Handle("GET /api/tty/{ns}/{name}", requireConsole(vdiConsoleGate(consoleWebSocket(trackConsole(ttyBridge)))))
 	mux.Handle("GET /api/rdp/{ns}/{name}", requireConsole(vdiConsoleGate(consoleWebSocket(trackConsole(rdpBridge)))))
+	mux.Handle("POST /api/files/{ns}/{name}", requireConsole(vdiConsoleGate(noLocal(handleGuestFile))))
 
 	return mux, nil
 }

@@ -9,6 +9,8 @@ import (
 	"log/slog"
 	"net"
 	"os"
+	"path/filepath"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -17,7 +19,11 @@ import (
 	"github.com/tuna-os/corral/pkg/types"
 )
 
-var displayImage string
+var (
+	displayImage     string
+	displayClipboard bool
+	displayFiles     bool
+)
 
 var displayCmd = &cobra.Command{
 	Use:   "display",
@@ -42,12 +48,12 @@ func displayVM(name string) (types.VM, kubevirt.Kube, error) {
 	return vm, kubevirt.InContext(vm.Context), nil
 }
 
-func setDisplay(cmd *cobra.Command, name, image string) error {
+func setDisplay(name, image string, allow ...string) error {
 	vm, kube, err := displayVM(name)
 	if err != nil {
 		return err
 	}
-	if err := kube.SetDisplay(vm.Namespace, vm.Name, image); err != nil {
+	if err := kube.SetDisplay(vm.Namespace, vm.Name, image, allow...); err != nil {
 		return err
 	}
 	state := "on"
@@ -62,15 +68,29 @@ func setDisplay(cmd *cobra.Command, name, image string) error {
 }
 
 var displayOnCmd = &cobra.Command{
-	Use:     "on <name> --image <image>",
-	Short:   "Add the integrated display to a VM",
-	Example: "  corral display on desk --image registry.example/corral-display:dev",
-	Args:    cobra.ExactArgs(1),
+	Use:   "on <name> --image <image>",
+	Short: "Add the integrated display to a VM",
+	Long: `Add the integrated display to a VM. It gives the picture, sound, keyboard and
+mouse to everyone who may open the VM's console. The clipboard and files reach
+further into the guest, so each has its own switch and is off without it. They
+need the guest agent: spice-vdagent on Linux, the SPICE guest tools on Windows.
+
+Running the command again replaces the image and the switches.`,
+	Example: `  corral display on desk --image registry.example/corral-display:dev
+  corral display on desk --image registry.example/corral-display:dev --clipboard --files`,
+	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if displayImage == "" {
 			return errors.New("--image is missing: Corral does not publish this image yet, see display/README.md")
 		}
-		return setDisplay(cmd, args[0], displayImage)
+		var allow []string
+		if displayClipboard {
+			allow = append(allow, kubevirt.AllowClipboard)
+		}
+		if displayFiles {
+			allow = append(allow, kubevirt.AllowFiles)
+		}
+		return setDisplay(args[0], displayImage, allow...)
 	},
 }
 
@@ -78,7 +98,7 @@ var displayOffCmd = &cobra.Command{
 	Use:   "off <name>",
 	Short: "Take the integrated display out of a VM",
 	Args:  cobra.ExactArgs(1),
-	RunE:  func(cmd *cobra.Command, args []string) error { return setDisplay(cmd, args[0], "") },
+	RunE:  func(_ *cobra.Command, args []string) error { return setDisplay(args[0], "") },
 }
 
 var displayStatusCmd = &cobra.Command{
@@ -94,15 +114,57 @@ var displayStatusCmd = &cobra.Command{
 		if jsonOutput {
 			return json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{
 				"vm": vm.Name, "namespace": vm.Namespace, "display": ok, "pod": d.Pod, "container": d.Container,
+				"clipboard": d.Allowed(kubevirt.AllowClipboard), "files": d.Allowed(kubevirt.AllowFiles),
 			})
 		}
 		if !ok {
 			_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s does not run with the integrated display.\n", vm.Name)
 			return err
 		}
-		_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s runs with the integrated display (%s in pod %s).\n", vm.Name, d.Container, d.Pod)
+		allowed := "Clipboard and files are off."
+		if d.Allows != "" {
+			allowed = "Allowed: " + strings.ReplaceAll(d.Allows, ",", ", ") + "."
+		}
+		_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s runs with the integrated display (%s in pod %s). %s\n", vm.Name, d.Container, d.Pod, allowed)
 		return err
 	},
+}
+
+var displaySendCmd = &cobra.Command{
+	Use:   "send <name> <file>...",
+	Short: "Put files into the guest, normally into its Downloads folder",
+	Args:  cobra.MinimumNArgs(2),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		vm, kube, err := displayVM(args[0])
+		if err != nil {
+			return err
+		}
+		ctx, stop := signalContext(cmd.Context())
+		defer stop()
+		for _, path := range args[1:] {
+			if err := sendFile(ctx, kube, vm, path); err != nil {
+				return fmt.Errorf("%s: %w", path, err)
+			}
+			fmt.Fprintf(os.Stderr, "%s has %s.\n", vm.Name, filepath.Base(path))
+		}
+		return nil
+	},
+}
+
+func sendFile(ctx context.Context, kube kubevirt.Kube, vm types.VM, path string) error {
+	f, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer logging.Close(f)
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return errors.New("only a normal file can go into the guest")
+	}
+	return kube.SendFile(ctx, vm.Namespace, vm.Name, filepath.Base(path), info.Size(), f)
 }
 
 var displayAddr string
@@ -181,6 +243,8 @@ func forward(ctx context.Context, l net.Listener, dial func() (net.Conn, error))
 func init() {
 	displayListenCmd.Flags().StringVar(&displayAddr, "addr", "127.0.0.1:3390", "Address on this computer")
 	displayOnCmd.Flags().StringVar(&displayImage, "image", "", "Image of the display container")
-	displayCmd.AddCommand(displayOnCmd, displayOffCmd, displayStatusCmd, displayListenCmd)
+	displayOnCmd.Flags().BoolVar(&displayClipboard, "clipboard", false, "Share the clipboard with the guest: text and pictures")
+	displayOnCmd.Flags().BoolVar(&displayFiles, "files", false, "Let who may open the console put files into the guest")
+	displayCmd.AddCommand(displayOnCmd, displayOffCmd, displayStatusCmd, displayListenCmd, displaySendCmd)
 	rootCmd.AddCommand(displayCmd)
 }

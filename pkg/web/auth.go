@@ -274,13 +274,18 @@ func callerOrAnonymous(r *http.Request) string {
 
 // selfServiceMutation reports a mutation that a non-admin may send because
 // its handler authorizes against the owner of the resource instead of the
-// admin allowlist. Only the VDI broker routes qualify (#227): each resolves
+// admin allowlist. The VDI broker routes qualify (#227): each resolves
 // the caller through vdiRoute, which refuses anonymous callers, and the
 // broker checks that the caller holds the desktop. The path must be clean
 // so that a dot-segment cannot smuggle another route past the gate.
+//
+// /api/files/ sends a file into a guest and qualifies too. Its route has the
+// checks of the consoles (requireConsole, vdiConsoleGate), so who may type in
+// a guest may also send, if the VM allows files.
 func selfServiceMutation(r *http.Request) bool {
 	p := r.URL.Path
-	return r.Method == http.MethodPost && strings.HasPrefix(p, "/api/vdi/") && path.Clean(p) == p
+	return r.Method == http.MethodPost && path.Clean(p) == p &&
+		(strings.HasPrefix(p, "/api/vdi/") || strings.HasPrefix(p, "/api/files/"))
 }
 
 func errReadOnly(who string) error {

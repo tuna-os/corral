@@ -2,6 +2,7 @@ package kubevirt
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,10 +11,13 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"slices"
 	"strings"
 	"sync/atomic"
+	"time"
 
 	"github.com/tuna-os/corral/pkg/logging"
+	"github.com/tuna-os/corral/pkg/vdagent"
 )
 
 // The integrated display of docs/rfc/0005: a container beside the VM takes
@@ -25,15 +29,51 @@ const (
 	// displayAnnotation holds the name of the display's container. KubeVirt
 	// copies it from the VM to the pod.
 	displayAnnotation = "corral.dev/display"
-	hooksAnnotation   = "hooks.kubevirt.io/hookSidecars"
-	displaySocket     = "/var/run/kubevirt-hooks/display/rdp.sock"
+	// displayAllowsAnnotation lists what a viewer may do besides seeing and
+	// typing: AllowClipboard and AllowFiles.
+	displayAllowsAnnotation = "corral.dev/display-allows"
+	hooksAnnotation         = "hooks.kubevirt.io/hookSidecars"
+	displaySocket           = "/var/run/kubevirt-hooks/display/rdp.sock"
+	filesSocket             = "/var/run/kubevirt-hooks/display/files.sock"
+)
+
+// What SetDisplay can allow. Nothing of it is on by itself: more than one
+// person can have the right to open a VM's console.
+const (
+	AllowClipboard = "clipboard"
+	AllowFiles     = "files"
+)
+
+// MaxGuestFile is the largest file that Corral sends into a guest.
+const MaxGuestFile = 4 << 30
+
+// agentPatience is how long SendFile waits for the guest agent to answer.
+var agentPatience = 15 * time.Second
+
+var (
+	// ErrNoDisplay means that a VM runs without the integrated display.
+	ErrNoDisplay = errors.New("the VM does not run with Corral's integrated display")
+	// ErrFilesOff means that nobody allowed files for the VM.
+	ErrFilesOff = errors.New("this VM does not take files: turn it on with `corral display on --files`")
+	// ErrFileTooLarge means that a file is larger than MaxGuestFile.
+	ErrFileTooLarge = fmt.Errorf("the file is larger than %d GiB", MaxGuestFile>>30)
 )
 
 // displayTemplate reads the running pods of a VM and their display container.
-const displayTemplate = `jsonpath={range .items[*]}{.metadata.name}{" "}{.metadata.annotations.corral\.dev/display}{"\n"}{end}`
+const displayTemplate = `jsonpath={range .items[*]}{.metadata.name}{" "}{.metadata.annotations.corral\.dev/display}{" "}{.metadata.annotations.corral\.dev/display-allows}{"\n"}{end}`
 
 // Display is where the integrated display of a running VM is.
-type Display struct{ Pod, Container string }
+type Display struct {
+	Pod, Container string
+	// Allows is the list of displayAllowsAnnotation.
+	Allows string
+}
+
+// Allowed says whether the display lets a viewer do something, such as
+// AllowFiles.
+func (d Display) Allowed(what string) bool { return allows(d.Allows, what) }
+
+func allows(list, what string) bool { return slices.Contains(strings.Split(list, ","), what) }
 
 // FindDisplay returns the integrated display of a running VM. ok is false
 // when the VM is off or started without one.
@@ -50,9 +90,17 @@ func (k Kube) FindDisplay(namespace, name string) (d Display, ok bool) {
 	for _, line := range strings.Split(string(out), "\n") {
 		// Two pods run while a VM migrates. The later line is not certain to
 		// be the newer one, and both show the same screen.
-		if f := strings.Fields(line); len(f) == 2 {
-			return Display{Pod: f[0], Container: f[1]}, true
+		// Without a display there is one word, or two spaces between the
+		// first and the list.
+		f := strings.Split(strings.TrimSpace(line), " ")
+		if len(f) < 2 || f[1] == "" {
+			continue
 		}
+		d = Display{Pod: f[0], Container: f[1]}
+		if len(f) > 2 {
+			d.Allows = f[2]
+		}
+		return d, true
 	}
 	return d, false
 }
@@ -62,8 +110,9 @@ func (k Kube) FindDisplay(namespace, name string) (d Display, ok bool) {
 type hookSidecar = map[string]json.RawMessage
 
 // SetDisplay adds the integrated display to a VM, or takes it out when image
-// is empty. It changes at the next start of the VM.
-func (k Kube) SetDisplay(namespace, name, image string) error {
+// is empty. allow says what a viewer may do besides seeing and typing. It
+// changes at the next start of the VM.
+func (k Kube) SetDisplay(namespace, name, image string, allow ...string) error {
 	out, err := k.runPkg("kubectl", "get", "vm", name, "-n", namespace, "-o", "json")
 	if err != nil {
 		return fmt.Errorf("reading VM %s/%s: %w", namespace, name, err)
@@ -84,12 +133,12 @@ func (k Kube) SetDisplay(namespace, name, image string) error {
 		return fmt.Errorf("reading VM %s/%s: %w", namespace, name, err)
 	}
 	annotations := vm.Spec.Template.Metadata.Annotations
-	sidecars, err := withDisplay(annotations[hooksAnnotation], annotations[displayAnnotation], image)
+	sidecars, err := withDisplay(annotations[hooksAnnotation], annotations[displayAnnotation], image, allow...)
 	if err != nil {
 		return err
 	}
 	// null removes a key in a merge patch.
-	patch := map[string]any{hooksAnnotation: nil, displayAnnotation: nil}
+	patch := map[string]any{hooksAnnotation: nil, displayAnnotation: nil, displayAllowsAnnotation: nil}
 	if len(sidecars) > 0 {
 		list, err := json.Marshal(sidecars)
 		if err != nil {
@@ -99,6 +148,9 @@ func (k Kube) SetDisplay(namespace, name, image string) error {
 	}
 	if image != "" {
 		patch[displayAnnotation] = sidecarName(len(sidecars) - 1)
+		if len(allow) > 0 {
+			patch[displayAllowsAnnotation] = strings.Join(allow, ",")
+		}
 	}
 	body, err := json.Marshal(map[string]any{
 		// The list is written whole, so somebody else's change must not be lost.
@@ -119,7 +171,7 @@ func sidecarName(index int) string { return fmt.Sprintf("hook-sidecar-%d", index
 
 // withDisplay returns the hook sidecars of a VM without the display that
 // Corral added before, and with a new one at the end when image is set.
-func withDisplay(list, container, image string) ([]hookSidecar, error) {
+func withDisplay(list, container, image string, allow ...string) ([]hookSidecar, error) {
 	var sidecars, kept []hookSidecar
 	if list != "" {
 		if err := json.Unmarshal([]byte(list), &sidecars); err != nil {
@@ -138,13 +190,61 @@ func withDisplay(list, container, image string) ([]hookSidecar, error) {
 	if err != nil {
 		return nil, err
 	}
-	return append(kept, hookSidecar{"image": quoted, "imagePullPolicy": json.RawMessage(`"IfNotPresent"`)}), nil
+	ours := hookSidecar{"image": quoted, "imagePullPolicy": json.RawMessage(`"IfNotPresent"`)}
+	if len(allow) > 0 {
+		// The container itself refuses the rest, whoever reaches it.
+		args, err := json.Marshal([]string{"--allow=" + strings.Join(allow, ",")})
+		if err != nil {
+			return nil, err
+		}
+		ours["args"] = args
+	}
+	return append(kept, ours), nil
 }
 
 // dialDisplay joins the RDP socket in the display's container.
 func (d RealConsoleDialer) dialDisplay(namespace string, display Display) (net.Conn, error) {
+	return d.dialSocket(namespace, display, displaySocket)
+}
+
+func (d RealConsoleDialer) dialSocket(namespace string, display Display, socket string) (net.Conn, error) {
 	return dialCommand(consoleCommand(d.Context, "kubectl", "exec", "-i", "-n", namespace, display.Pod,
-		"-c", display.Container, "--", "corral-display", "connect", "--socket", displaySocket))
+		"-c", display.Container, "--", "corral-display", "connect", "--socket", socket))
+}
+
+// SendFile puts a file into the guest of a VM with the integrated display. The
+// display holds the port of the guest agent, and passes on only what is about
+// files. The agent saves it in the Downloads folder of who is signed in.
+func (k Kube) SendFile(ctx context.Context, namespace, name, file string, size int64, from io.Reader) error {
+	if size > MaxGuestFile {
+		return ErrFileTooLarge
+	}
+	display, ok := k.FindDisplay(namespace, name)
+	if !ok {
+		return ErrNoDisplay
+	}
+	if !display.Allowed(AllowFiles) {
+		return ErrFilesOff
+	}
+	conn, err := RealConsoleDialer{Context: k.context}.dialSocket(namespace, display, filesSocket)
+	if err != nil {
+		return err
+	}
+	agent := vdagent.New(conn)
+	defer agent.Close()
+	// Starting the command in the container takes a moment too.
+	first, cancel := context.WithTimeout(ctx, agentPatience)
+	defer cancel()
+	if err = agent.Wait(first); err == nil {
+		err = agent.SendFile(ctx, file, size, from)
+	}
+	if c, ok := conn.(*commandConn); ok && err != nil && !agent.Alive() {
+		// Without the right to use exec, kubectl says so here.
+		if why := c.why.Load(); why != nil {
+			return errors.Join(err, errors.New(*why))
+		}
+	}
+	return err
 }
 
 // commandConn is a connection to the standard input and output of a program.

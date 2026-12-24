@@ -143,6 +143,9 @@ func (a *Agent) Ready() bool {
 	}
 }
 
+// Wait returns when an agent has answered, or says that none does.
+func (a *Agent) Wait(ctx context.Context) error { return a.wait(ctx) }
+
 func (a *Agent) wait(ctx context.Context) error {
 	select {
 	case <-a.ready:
