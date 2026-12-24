@@ -584,6 +584,14 @@ func TestStart_WithFakeBinaries(t *testing.T) {
 	opts := types.CreateOpts{Name: "startvm", Arch: types.ArchAMD64, CPU: 1, Mem: "1G", Disk: "5G"}
 	_ = Create(opts)
 
+	// Where a real QEMU is installed this starts one, and it outlives the test.
+	t.Cleanup(func() {
+		if pid, alive := directPID("startvm"); alive {
+			if process, err := os.FindProcess(pid); err == nil {
+				_ = process.Kill()
+			}
+		}
+	})
 	err := Start("startvm")
 	// Start may fail for various reasons with fake systemctl, but shouldn't panic
 	if err != nil {

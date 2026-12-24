@@ -567,3 +567,53 @@ func TestStartDirect_LoopbackCreateDoesNotExposeTailnet(t *testing.T) {
 		}
 	}
 }
+
+// A QEMU that has just started has no QMP socket yet. Stop waits for it, and
+// does not report a VM it cannot identify.
+func TestStopDirect_WaitsForANewQMPSocket(t *testing.T) {
+	binary, err := exec.LookPath(qemuSystemBinary(""))
+	if err != nil {
+		testenv.Skip(t, "qemu", err.Error())
+	}
+	dir := directVM(t, "slowsock")
+	socket := filepath.Join(dir, "qmp.sock")
+	args := []string{"-name", "slowsock", "-machine", "none", "-S", "-display", "none",
+		"-qmp", "unix:" + socket + ",server=on,wait=off"}
+	if err := writeLaunchCommand(dir, binary, args); err != nil {
+		t.Fatal(err)
+	}
+	if err := Start("slowsock"); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if pid, alive := directPID("slowsock"); alive {
+			if process, err := os.FindProcess(pid); err == nil {
+				_ = process.Kill()
+			}
+		}
+	})
+	// Take the socket away for a moment, as on a loaded host.
+	for i := 0; i < 100; i++ {
+		if _, err := os.Stat(socket); err == nil {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if err := os.Rename(socket, socket+".later"); err != nil {
+		t.Fatal(err)
+	}
+	renamed := make(chan error, 1)
+	go func() {
+		time.Sleep(300 * time.Millisecond)
+		renamed <- os.Rename(socket+".later", socket)
+	}()
+	if err := Stop("slowsock"); err != nil {
+		t.Errorf("Stop: %v", err)
+	}
+	if err := <-renamed; err != nil {
+		t.Fatal(err)
+	}
+	if _, alive := directPID("slowsock"); alive {
+		t.Error("the process should be gone after Stop")
+	}
+}

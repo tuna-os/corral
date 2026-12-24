@@ -249,6 +249,9 @@ func abandonedQMPEndpoint(name, socket string, dialErr error) bool {
 	return false
 }
 
+// qmpStartupWait is how long a stop waits for a new QEMU's QMP socket.
+var qmpStartupWait = 5 * time.Second
+
 // stopDirect quits through this VM's QMP capability, never through a PID
 // recovered from disk: that PID may already belong to an unrelated process.
 // A recorded PID that runs a different command, or whose recorded QMP socket
@@ -266,6 +269,15 @@ func stopDirect(name string) error {
 	}
 	socket := filepath.Join(VMHome(), name, "qmp.sock")
 	conn, reader, err := qmpDial(socket)
+	// A QEMU that was started a moment ago has not made its socket yet. Give
+	// one that /proc shows to be this VM's the time to do so.
+	for deadline := time.Now().Add(qmpStartupWait); err != nil && time.Now().Before(deadline); {
+		if matches, _ := recordedCommandRuns(name, pid); !matches || !abandonedQMPEndpoint(name, socket, err) {
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+		conn, reader, err = qmpDial(socket)
+	}
 	if err != nil {
 		// When /proc confirmed the recorded command, a missing endpoint is
 		// a QEMU that cannot be asked to quit, not a stale PID.
