@@ -33,6 +33,9 @@ type Hardware struct {
 	Memory string `json:"memory"`
 	// ISO is the file in the CD drive, or empty.
 	ISO string `json:"iso"`
+	// BootDisc starts from the disc and not from the disk: a rescue system, or
+	// a new installation over an old one.
+	BootDisc bool `json:"bootDisc"`
 	// Sound plays the guest's sound on this computer.
 	Sound bool `json:"sound"`
 	// Clipboard shares text through the console. The guest needs spice-vdagent.
@@ -401,7 +404,7 @@ func composeArgs(base []string, hw Hardware) []string {
 		args = append(args, flag, value)
 	}
 	if hw.ISO != "" {
-		args = append(args, discArgs(arm, hw.ISO)...)
+		args = append(args, discArgs(arm, hw.BootDisc, hw.ISO)...)
 	}
 	if !xhci {
 		args = append(args, usbControllerArgs()...)
@@ -439,11 +442,16 @@ func usbControllerArgs() []string {
 	return []string{"-device", "qemu-xhci,id=usb,p2=8,p3=8", "-device", "usb-tablet,bus=usb.0"}
 }
 
-func discArgs(arm bool, iso string) []string {
+func discArgs(arm, first bool, iso string) []string {
 	if arm {
 		return []string{"-device", "virtio-scsi-pci,id=scsi0",
 			"-drive", fmt.Sprintf("file=%s,if=none,id=cdrom,media=cdrom,readonly=on", strings.ReplaceAll(iso, ",", ",,")),
 			"-device", "scsi-cd,drive=cdrom,bootindex=1", "-boot", "menu=on"}
+	}
+	if first {
+		// UEFI looks at the number of a device and not at -boot.
+		return []string{"-drive", fmt.Sprintf("file=%s,if=none,id=cdrom,media=cdrom,readonly=on", strings.ReplaceAll(iso, ",", ",,")),
+			"-device", "ide-cd,drive=cdrom,bootindex=0", "-boot", "menu=on"}
 	}
 	// The disk first: an empty one falls through to the disc, and a VM that was
 	// installed does not boot its installer again.

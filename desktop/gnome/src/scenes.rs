@@ -86,6 +86,8 @@ pub fn open(a: &mut Corral, tab: Tab) {
         }],
         usb: vec![stick],
         pending: true,
+        disk_used: 13.4e9,
+        disk_free: 212e9,
         running: true,
         ..Hardware::default()
     });

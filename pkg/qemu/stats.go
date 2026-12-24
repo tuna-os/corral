@@ -79,6 +79,21 @@ func processUse(pid int) (cpuMillis, memory int64) {
 	return (number(11) + number(12)) * 1000 / clockTick, number(21) * int64(os.Getpagesize())
 }
 
+// DiskSpace is what a VM's folder takes on this computer, and what is free
+// there. A disk starts small and grows as the guest writes.
+func DiskSpace(name string) (used, free int64, err error) {
+	if err := CheckVMName(name); err != nil {
+		return 0, 0, err
+	}
+	dir := filepath.Join(VMHome(), name)
+	info, err := os.Stat(filepath.Join(dir, "disk.qcow2"))
+	if err != nil {
+		return 0, 0, err
+	}
+	free, err = freeSpace(dir)
+	return info.Size(), free, err
+}
+
 // Clone makes a new VM with a copy of a stopped VM's disk and settings. The
 // guest inside keeps its host name and its keys.
 func Clone(name, newName string) (err error) {

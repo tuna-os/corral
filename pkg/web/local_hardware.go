@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -49,6 +50,7 @@ func registerLocalHardware(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/local/vms/{name}/logs", desktopOnly(handleLocalLogs))
 	mux.HandleFunc("GET /api/local/vms/{name}/stats", desktopOnly(handleLocalStats))
 	mux.HandleFunc("POST /api/local/vms/{name}/clone", desktopOnly(handleLocalClone))
+	mux.HandleFunc("POST /api/local/vms/{name}/rename", desktopOnly(handleLocalRename))
 }
 
 func hardwareErr(w http.ResponseWriter, err error) {
@@ -84,6 +86,9 @@ type localHardware struct {
 	Paused  bool `json:"paused"`
 	// Pending says that some settings wait for the next start.
 	Pending bool `json:"pending"`
+	// Bytes. Zero if unknown.
+	DiskUsed int64 `json:"diskUsed"`
+	DiskFree int64 `json:"diskFree"`
 }
 
 func handleGetHardware(w http.ResponseWriter, r *http.Request) {
@@ -94,7 +99,13 @@ func handleGetHardware(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	running := qemu.IsRunning(name)
-	jsonResp(w, http.StatusOK, localHardware{Hardware: hw, Running: running, Paused: running && qemu.Paused(name), Pending: pending})
+	used, free, err := qemu.DiskSpace(name)
+	if err != nil {
+		// The settings matter more than this.
+		slog.Debug("disk space", "vm", name, "error", err)
+	}
+	jsonResp(w, http.StatusOK, localHardware{Hardware: hw, Running: running, Paused: running && qemu.Paused(name),
+		Pending: pending, DiskUsed: used, DiskFree: free})
 }
 
 func handleSetHardware(w http.ResponseWriter, r *http.Request) {
@@ -207,6 +218,17 @@ func handleLocalStats(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	jsonResp(w, http.StatusOK, stats)
+}
+
+func handleLocalRename(w http.ResponseWriter, r *http.Request) {
+	var b struct {
+		NewName string `json:"newName"`
+	}
+	if err := decodeSmall(r, &b); err != nil {
+		hardwareErr(w, err)
+		return
+	}
+	localTask(w, r, "rename", func(name string) error { return qemu.Rename(name, b.NewName) })
 }
 
 func handleLocalClone(w http.ResponseWriter, r *http.Request) {

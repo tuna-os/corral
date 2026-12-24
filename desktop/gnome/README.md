@@ -18,7 +18,7 @@ has the plan for desktop clients.
   folders and forwarded ports.
 - **Console**: in the window or full screen, with every key sent to the guest.
 - **Usage**: graphs of processor, memory and disk.
-- **Snapshots**, copies, pause, reset and shut down.
+- **Snapshots**, copies, new names, pause, reset and shut down.
 - **Logs** of the hypervisor and of the guest's serial port, and screenshots.
 - **Servers**: add any `corral web` server. Its machines are in the same list,
   with their console (VNC, terminal or RDP), power and snapshots.

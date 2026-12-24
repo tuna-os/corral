@@ -9,11 +9,12 @@ fn nullable<'de, D: Deserializer<'de>, T: Default + Deserialize<'de>>(d: D) -> R
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]
-#[serde(default)]
+#[serde(default, rename_all = "camelCase")]
 pub struct Hardware {
     pub cpu: u32,
     pub memory: String,
     pub iso: String,
+    pub boot_disc: bool,
     pub sound: bool,
     pub clipboard: bool,
     #[serde(deserialize_with = "nullable")]
@@ -28,6 +29,11 @@ pub struct Hardware {
     pub paused: bool,
     #[serde(skip_serializing)]
     pub running: bool,
+    /// Bytes on this computer. Zero if unknown.
+    #[serde(skip_serializing)]
+    pub disk_used: f64,
+    #[serde(skip_serializing)]
+    pub disk_free: f64,
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq)]

@@ -298,7 +298,7 @@ fn the_engine_runs_a_machine() {
     let disc = std::env::temp_dir().join(format!("{name}.iso"));
     std::fs::write(&disc, vec![0u8; 1 << 20]).unwrap();
     let mut n = new();
-    (n.name, n.cpu, n.memory, n.disk, n.uefi) = (name.clone(), 1, 0.25, 1.0, false);
+    (n.name, n.cpu, n.memory, n.disk, n.uefi) = (format!("{name}-first"), 1, 0.25, 1.0, false);
     n.source = Source::File(disc.to_string_lossy().into_owned());
     client
         .call_slow("POST", "/api/vms", Some(n.body().unwrap()))
@@ -310,13 +310,23 @@ fn the_engine_runs_a_machine() {
             .into_iter()
             .find(|v| v.name == name)
     };
-    let made = find().unwrap();
+    // It starts under another name, and gets the right one while it is off.
+    let first = format!("{name}-first");
     let post = |path: String| client.call_slow("POST", &path, None);
+    client
+        .call_slow(
+            "POST",
+            &crate::state::local(&first, "/rename"),
+            Some(serde_json::json!({"newName": name})),
+        )
+        .unwrap();
+    let made = find().unwrap();
     let result = (|| {
         post(api::vm_path(&made, "/start"))?;
         let path = crate::state::local(&name, "/hardware");
         let mut h: Hardware = client.get(&path)?;
-        (h.cpu, h.iso) = (2, String::new());
+        assert!(h.disk_used > 0.0 && h.disk_free > 0.0, "{h:?}");
+        (h.cpu, h.iso, h.boot_disc) = (2, String::new(), true);
         client.call_slow("PUT", &path, serde_json::to_value(&h).ok())?;
         post(crate::state::local(&name, "/power/pause"))?;
         let h: Hardware = client.get(&path)?;
@@ -328,7 +338,7 @@ fn the_engine_runs_a_machine() {
     let _ = client.call_slow("DELETE", &api::vm_path(&made, ""), None);
     let _ = std::fs::remove_file(&disc);
     let (h, stats, console) = result.unwrap();
-    assert!(h.paused && h.pending && h.running, "{h:?}");
+    assert!(h.paused && h.pending && h.running && h.boot_disc, "{h:?}");
     assert!(stats.memory_bytes > 0, "{stats:?}");
     console.unwrap();
     assert!(find().is_none());

@@ -406,6 +406,12 @@ impl Corral {
         }
         if here {
             let name = vm.name.clone();
+            if !vm.running {
+                let name = vm.name.clone();
+                menu = menu.item("Rename…", move |a: &mut Self, _| {
+                    a.ask = Some(Ask::Rename(name.clone(), name.clone()));
+                });
+            }
             menu = menu.item("Clone…", move |a: &mut Self, _| {
                 a.ask = Some(Ask::Clone(name.clone(), format!("{name}-copy")));
             });
@@ -567,6 +573,12 @@ impl Corral {
             .map_or(64, |n| n.get())
             .max(h.cpu as usize);
         let disk = gib(&vm.disk);
+        let space = if h.disk_used > 0.0 {
+            let (used, free) = (bytes(h.disk_used), bytes(h.disk_free));
+            format!("Takes {used} on this computer, where {free} are free")
+        } else {
+            String::new()
+        };
         PreferencesGroup::new()
             .title("Machine")
             .row(
@@ -582,10 +594,13 @@ impl Corral {
                     .on_change(|a: &mut Self, v, _| a.change(|h| h.memory = memory(v))),
             )
             .row(
-                ActionRow::new("disk", "Disk").value(&vm.disk).button(
-                    Button::new("grow", "Enlarge…")
-                        .on_press(move |a: &mut Self, _| a.ask = Some(Ask::Grow(disk + 10.0))),
-                ),
+                ActionRow::new("disk", "Disk")
+                    .subtitle(space)
+                    .value(&vm.disk)
+                    .button(
+                        Button::new("grow", "Enlarge…")
+                            .on_press(move |a: &mut Self, _| a.ask = Some(Ask::Grow(disk + 10.0))),
+                    ),
             )
     }
 
@@ -744,7 +759,16 @@ fn disc_group(h: &Hardware) -> PreferencesGroup<Corral> {
             a.change(|h| h.iso.clear())
         }));
     }
-    PreferencesGroup::new().title("Disc").row(disc)
+    let group = PreferencesGroup::new().title("Disc").row(disc);
+    if name.is_empty() {
+        return group;
+    }
+    group.row(
+        SwitchRow::new("boot-disc", "Start from the Disc")
+            .subtitle("To repair a system or to install another. Turn it off afterwards")
+            .active(h.boot_disc)
+            .on_toggle(|a: &mut Corral, on, _| a.change(|h| h.boot_disc = on)),
+    )
 }
 
 fn sharing_group(h: &Hardware) -> PreferencesGroup<Corral> {

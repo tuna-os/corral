@@ -99,6 +99,7 @@ pub enum Ask {
     /// Power off without asking the guest.
     ForceOff(String),
     Clone(String, String),
+    Rename(String, String),
     Snapshot(String),
     Restore(String),
     DeleteSnapshot(String),
@@ -560,6 +561,33 @@ impl Corral {
                         Err(e) => app.say(e.message),
                     }
                 }
+            },
+        );
+    }
+
+    /// Gives the machine on screen another name, and stays on it.
+    pub fn rename(&mut self, new: String) {
+        let Some(vm) = self.vm() else { return };
+        let (old, path) = (vm.key(), local(&vm.name, "/rename"));
+        let body = json!({"newName": new});
+        self.job(
+            HERE,
+            move |c| c.call_slow("POST", &path, Some(body)).map(|_| ()),
+            move |app, answer| {
+                if let Err(e) = answer {
+                    return app.say(e.message);
+                }
+                if let Some(s) = app.server_mut(HERE)
+                    && let Some(vm) = s.vms.iter_mut().find(|v| v.key() == old)
+                {
+                    vm.name = new;
+                    let key = vm.key();
+                    if app.selected == Some((HERE.into(), old)) {
+                        app.selected = Some((HERE.into(), key));
+                    }
+                }
+                app.refresh(HERE);
+                app.load_details();
             },
         );
     }

@@ -142,6 +142,17 @@ impl Corral {
                     }
                 },
             ))),
+            Ask::Rename(of, new) => window.dialog(Some(name(
+                &format!("Rename {of}"),
+                "Rename",
+                new,
+                |ask, text| {
+                    if let Ask::Rename(_, new) = ask {
+                        *new = text;
+                    }
+                },
+                |a, new| a.rename(new.to_string()),
+            ))),
             Ask::Snapshot(new) => window.dialog(Some(name(
                 "New Snapshot",
                 "Take",
