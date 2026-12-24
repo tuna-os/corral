@@ -86,6 +86,10 @@ impl Corral {
                 a.ask = Some(Ask::Server(NewServer::default()))
             })
             .section()
+            .check_item("Last Used First", self.config.recent_first, |a: &mut Self, _| {
+                a.recent_first(!a.config.recent_first)
+            })
+            .section()
             .item("Keyboard Shortcuts", |a: &mut Self, _| {
                 a.ask = Some(Ask::Shortcuts)
             })

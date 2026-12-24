@@ -147,6 +147,27 @@ fn corrals_own_display_asks_nothing() {
 }
 
 #[test]
+fn the_machine_used_last_comes_first() {
+    let mut a = app();
+    fill(&mut a);
+    a.sort();
+    let names = |a: &Corral| {
+        let vms = &a.server(HERE).unwrap().vms;
+        vms.iter().map(|v| v.name.clone()).collect::<Vec<_>>()
+    };
+    let by_name = names(&a);
+    assert!(by_name.is_sorted(), "{by_name:?}");
+    let last = a.server(HERE).unwrap().vms.last().unwrap().key();
+    a.select(Some((HERE.into(), last)));
+    a.recent_first(true);
+    assert_eq!(names(&a), by_name, "nothing moves while it is on screen");
+    a.select(None);
+    assert_eq!(names(&a)[0], *by_name.last().unwrap());
+    a.recent_first(false);
+    assert_eq!(names(&a), by_name);
+}
+
+#[test]
 fn delete_asks_first() {
     let mut t = tester(|a| open(a, Tab::Console));
     t.act(|a, _| a.ask = Some(Ask::Delete("fedora".into())));

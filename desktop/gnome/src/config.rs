@@ -12,6 +12,10 @@ pub struct Config {
     pub servers: Vec<Address>,
     /// By machine: the last account, and the certificate that a person accepted.
     pub remote: BTreeMap<String, Remote>,
+    /// The machine that was on screen last comes first.
+    pub recent_first: bool,
+    /// By machine: when it was last on screen, in seconds since 1970.
+    pub used: BTreeMap<String, u64>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]

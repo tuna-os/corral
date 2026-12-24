@@ -376,14 +376,11 @@ impl Corral {
                 Ok(vms) => {
                     s.vms = vms;
                     s.error = None;
-                    if id != HERE {
-                        // A server can show this computer too, but not as its own.
-                        s.vms.sort_by(|a, b| a.name.cmp(&b.name));
-                    }
                 }
                 Err(e) => s.error = Some(e.message),
             }
         }
+        self.sort();
         let gone = self.selected.as_ref().is_some_and(|(s, _)| s == id)
             && self.vm().is_none()
             && self.server(id).is_some_and(|s| s.error.is_none());
@@ -391,6 +388,27 @@ impl Corral {
             self.select(None);
         }
         self.keep_console();
+    }
+
+    /// Puts the machines of each server in the order that the person chose.
+    pub fn sort(&mut self) {
+        let Config {
+            recent_first, used, ..
+        } = &self.config;
+        for s in &mut self.servers {
+            let place = |v: &Vm| {
+                let last = used.get(&used_key(&s.id, &v.key())).copied().unwrap_or(0);
+                let last = if *recent_first { last } else { 0 };
+                (std::cmp::Reverse(last), v.name.to_lowercase(), v.key())
+            };
+            s.vms.sort_by_cached_key(place);
+        }
+    }
+
+    pub fn recent_first(&mut self, on: bool) {
+        self.config.recent_first = on;
+        self.save_config();
+        self.sort();
     }
 
     /// Runs every two seconds.
@@ -424,6 +442,15 @@ impl Corral {
             return;
         }
         self.close_console();
+        // Noted when a person leaves, so the list does not move under the pointer.
+        if let Some((s, key)) = &self.selected {
+            let now = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_secs());
+            self.config.used.insert(used_key(s, key), now);
+            self.save_config();
+            if self.config.recent_first {
+                self.sort();
+            }
+        }
         self.selected = machine;
         self.kind = None;
         self.full_screen = false;
@@ -1353,6 +1380,10 @@ fn decode(file: &std::path::Path) -> Answer<(u32, u32, Vec<u8>)> {
         }
         other => Err(bad(format!("The picture has an unknown form: {other:?}."))),
     }
+}
+
+fn used_key(server: &str, machine: &str) -> String {
+    format!("{server}|{machine}")
 }
 
 fn file_name(path: &std::path::Path) -> String {
