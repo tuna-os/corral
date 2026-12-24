@@ -374,37 +374,60 @@ export function disconnectConsoles() {
 
 // ── RDP console (IronRDP via RDCleanPath) ────────────────────────
 
-export async function connectRDP(vm, body) {
+export async function connectRDP(vm, body, { username = '' } = {}) {
   if (!vm.running) {
     stoppedNotice(body, { status: vm.status, start: () => vmAction(vm, 'start') });
     return;
   }
   body.innerHTML = stage('rdp', vm, '<button class="btn sm" id="rdp-ctrlaltdel">Send Ctrl+Alt+Del</button>', { keys: false });
   const { screen } = bindStage('rdp', () => rdp, { cad: () => rdp?.ctrlAltDel() });
-  $('#rdp-ctrlaltdel').onclick = () => rdp?.ctrlAltDel();
+  $('#rdp-ctrlaltdel').onclick = () => { rdp?.ctrlAltDel(); rdp?.focus(); };
+  const mine = generation;
+  const gone = () => mine !== generation || !screen.isConnected;
   const again = (text) => {
     screen.innerHTML = `<div class="console-msg"><p>${esc(text)}</p>
       <button class="btn sm" id="rdp-retry">Sign in…</button></div>`;
-    $('#rdp-retry').onclick = () => { rdp?.close(); rdp = null; connectRDP(vm, body); };
+    $('#rdp-retry').onclick = () => { rdp?.close(); rdp = null; connectRDP(vm, body, { username }); };
   };
 
   screen.innerHTML = '<p class="console-msg">Waiting for you to sign in…</p>';
   const answer = await ask({
     title: `Sign in to ${vm.name}`,
-    note: 'Corral does not store the password.',
+    note: 'Leave both empty to sign in on the guest\'s own screen, if it allows that. Corral does not store the password.',
     fields: [
-      { name: 'username', label: 'User name', autocomplete: 'username' },
-      { name: 'password', label: 'Password', type: 'password', autocomplete: 'current-password', optional: true },
+      { name: 'username', label: 'User name', value: username, autocomplete: 'username', optional: true,
+        hint: 'For a domain account, type DOMAIN\\user.',
+        check: (v, all) => (!all.password ? 'Type the password too, or leave both empty.' : '') },
+      { name: 'password', label: 'Password', type: 'password', autocomplete: 'current-password', optional: true,
+        check: (v, all) => (!all.username ? 'Type the user name too, or leave both empty.' : '') },
     ],
     action: 'Connect',
   });
-  if (!screen.isConnected) return;
+  if (gone()) return;
   if (!answer) { again('Not connected.'); return; }
-  screen.innerHTML = '';
+  username = answer.username;
+  screen.innerHTML = '<p class="console-msg">Connecting…</p>';
   try {
-    rdp = openRDP(screen, vm, {
-      ...answer,
-      onFail: (e) => again(`The connection failed: ${e.message || String(e)}`),
+    const slash = username.indexOf('\\');
+    const session = await openRDP(screen, vm, {
+      username: username.slice(slash + 1),
+      domain: slash > 0 ? username.slice(0, slash) : '',
+      password: answer.password,
+      onEnd: (reason) => {
+        if (gone()) return;
+        connected = false;
+        rdp = null;
+        const now = findVM(vmKey(vm)) || vm;
+        if (!now.running) { connectRDP(now, body); return; } // it has stopped
+        again(`The session has ended${reason ? `: ${reason}` : '.'}`);
+      },
     });
-  } catch (e) { again(`The connection failed: ${e.message || String(e)}`); }
+    if (gone()) { session.close(); return; } // the operator went elsewhere
+    rdp = session;
+    connected = true;
+    screen.setAttribute('aria-label', `${vm.name} RDP session`);
+    session.focus();
+  } catch (e) {
+    if (!gone()) again(`The connection failed: ${e.message || String(e)}`);
+  }
 }

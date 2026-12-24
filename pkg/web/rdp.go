@@ -1,7 +1,7 @@
 package web
 
 import (
-	"io"
+	"errors"
 	"net"
 	"net/http"
 	"time"
@@ -13,8 +13,7 @@ import (
 // RDP support. Windows VMs run RDP natively; modern Linux desktops expose it
 // too (gnome-remote-desktop, xrdp/FreeRDP). Corral detects an open 3389 on
 // the VM's pod IP and offers an RDP path for any VM that answers — see
-// docs/adr/0002-browser-rdp-via-ironrdp.md for where this is headed
-// (in-browser IronRDP client over this bridge).
+// docs/adr/0002-browser-rdp-via-ironrdp.md.
 
 // rdpDial is the probe dialer — a seam so tests can point it at a local
 // listener instead of a pod IP.
@@ -39,39 +38,40 @@ func handleRDPCheck(w http.ResponseWriter, r *http.Request) {
 }
 
 // rdpBridge proxies a binary websocket to the VM's RDP console. Two modes:
-//   - Raw RDP (default): bridges the TCP stream directly — works with any
-//     websocket-capable RDP client or local wsproxy.
-//   - RDCleanPath (?rdcleanpath=1): TLS-terminates at the proxy, sends the
-//     server cert chain to the browser, then relays the decrypted stream.
-//     This is what the IronRDP web component expects for in-browser RDP.
+//   - Raw RDP (default): bridges the TCP stream directly. The desktop client
+//     and any websocket-capable RDP client use this.
+//   - RDCleanPath (?rdcleanpath=1): Corral does the TLS handshake with the
+//     guest and relays the stream inside it. The dashboard's IronRDP client
+//     uses this, because a browser cannot do that handshake itself.
 func rdpBridge(ws *websocket.Conn) {
+	defer func() { _ = ws.Close() }()
 	if ws.Request().URL.Query().Get("rdcleanpath") == "1" {
 		rdCleanPathBridge(ws)
 		return
 	}
-
-	defer ws.Close()
-	ns, name := ws.Request().PathValue("ns"), ws.Request().PathValue("name")
-	if ns == "" || name == "" {
-		return
-	}
-	if bridgePeerConsole(ws, "rdp") {
-		return
-	}
-
-	dialer := consoleDialer
-	if context := ws.Request().URL.Query().Get("context"); context != "" {
-		dialer = kubevirt.RealConsoleDialer{Context: context}
-	}
-	conn, err := dialer.Dial(ns, name, kubevirt.RDP)
+	conn, err := dialRDP(ws)
 	if err != nil {
 		return
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
+	copyWebsocket(ws, conn)
+}
 
-	ws.PayloadType = websocket.BinaryFrame
-	done := make(chan struct{}, 2)
-	go func() { io.Copy(conn, ws); done <- struct{}{} }()
-	go func() { io.Copy(ws, conn); done <- struct{}{} }()
-	<-done
+// dialRDP opens the RDP port of the VM that the request names: on a peer
+// Corral, in the cluster of ?context=, or in the default cluster.
+func dialRDP(ws *websocket.Conn) (net.Conn, error) {
+	ns, name := ws.Request().PathValue("ns"), ws.Request().PathValue("name")
+	if ns == "" || name == "" {
+		return nil, errors.New("no VM named")
+	}
+	if conn, isPeer := dialPeerConsole(ws, "rdp"); isPeer {
+		if conn == nil {
+			return nil, errors.New("the peer did not answer")
+		}
+		return conn, nil
+	}
+	if context := rURLContext(ws.Request()); context != "" {
+		return kubevirt.RealConsoleDialer{Context: context}.Dial(ns, name, kubevirt.RDP)
+	}
+	return consoleDialer.Dial(ns, name, kubevirt.RDP)
 }

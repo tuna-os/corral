@@ -191,9 +191,10 @@ describe('console WebSocket URLs', () => {
     assert.equal(wsURL('vnc', vm), 'wss://corral.example.ts.net/api/vnc/corral-vms/web-prod');
   });
 
-  test('the RDP proxy asks for RDCleanPath and carries no context', () => {
+  test('the RDP proxy asks for RDCleanPath and carries the context', () => {
     globalThis.location = { protocol: 'https:', host: 'corral.example.ts.net' };
-    assert.equal(rdpURL({ ...vm, context: 'lab' }), 'wss://corral.example.ts.net/api/rdp/corral-vms/web-prod?rdcleanpath=1');
+    assert.equal(rdpURL(vm), 'wss://corral.example.ts.net/api/rdp/corral-vms/web-prod?rdcleanpath=1');
+    assert.equal(rdpURL({ ...vm, context: 'lab' }), 'wss://corral.example.ts.net/api/rdp/corral-vms/web-prod?rdcleanpath=1&context=lab');
   });
 });
 

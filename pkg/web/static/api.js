@@ -74,4 +74,5 @@ export const wsURL = (kind, vm) => {
 };
 
 // The RDCleanPath proxy IronRDP connects through (ADR-0002).
-export const rdpURL = (vm) => `${wsBase()}/api/rdp/${vm.namespace}/${vm.name}?rdcleanpath=1`;
+export const rdpURL = (vm) => `${wsBase()}/api/rdp/${vm.namespace}/${vm.name}?rdcleanpath=1`
+  + (vm.context ? `&context=${encodeURIComponent(vm.context)}` : '');

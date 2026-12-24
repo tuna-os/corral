@@ -441,7 +441,7 @@ async function checkRDP(vm) {
   const el = $('#vm-rdp');
   if (!el) return; // user navigated away
   el.innerHTML = r.open
-    ? `available — <code>virtctl port-forward vm/${esc(vm.name)} 3389:3389 -n ${esc(vm.namespace)}</code> then point your RDP client at localhost:3389`
+    ? `available — open the RDP tab, or run <code>virtctl port-forward vm/${esc(vm.name)} 3389:3389 -n ${esc(vm.namespace)}</code> and point an RDP client at localhost:3389`
     : '—';
 }
 

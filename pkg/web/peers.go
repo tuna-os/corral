@@ -101,13 +101,25 @@ func fetchPeerVMs(ctx context.Context) []types.VM {
 	return all
 }
 
-// bridgePeerConsole uses the least-indirect route: advertised guest IP first
-// for protocols with a real TCP port, then the remote Corral websocket.
+// bridgePeerConsole relays a console of a VM on a peer Corral. It returns false
+// if the VM is not on a peer.
 func bridgePeerConsole(ws *websocket.Conn, kind string) bool {
+	conn, isPeer := dialPeerConsole(ws, kind)
+	if conn != nil {
+		defer func() { _ = conn.Close() }()
+		copyWebsocket(ws, conn)
+	}
+	return isPeer
+}
+
+// dialPeerConsole uses the least-indirect route: advertised guest IP first
+// for protocols with a real TCP port, then the remote Corral websocket. The
+// connection is nil if the VM is not on a peer, or if neither route answers.
+func dialPeerConsole(ws *websocket.Conn, kind string) (conn net.Conn, isPeer bool) {
 	ns, name := ws.Request().PathValue("ns"), ws.Request().PathValue("name")
 	peer, remoteNS, ok := parsePeerNamespace(ns)
 	if !ok {
-		return false
+		return nil, false
 	}
 	if value, found := peerInventory.Load(ns + "/" + name); found {
 		vm := value.(types.VM)
@@ -123,15 +135,13 @@ func bridgePeerConsole(ws *websocket.Conn, kind string) bool {
 		}
 		if address != "" {
 			if conn, err := net.DialTimeout("tcp", address, 1500*time.Millisecond); err == nil {
-				defer conn.Close()
-				copyWebsocket(ws, conn)
-				return true
+				return conn, true
 			}
 		}
 	}
 	u, err := url.Parse(peer.URL)
 	if err != nil {
-		return true
+		return nil, true
 	}
 	if u.Scheme == "https" {
 		u.Scheme = "wss"
@@ -141,18 +151,17 @@ func bridgePeerConsole(ws *websocket.Conn, kind string) bool {
 	u.Path = fmt.Sprintf("/api/%s/%s/%s", kind, url.PathEscape(remoteNS), url.PathEscape(name))
 	cfg, err := websocket.NewConfig(u.String(), peer.URL)
 	if err != nil {
-		return true
+		return nil, true
 	}
 	if peer.Token != "" {
 		cfg.Header.Set("Authorization", "Bearer "+peer.Token)
 	}
 	upstream, err := websocket.DialConfig(cfg)
 	if err != nil {
-		return true
+		return nil, true
 	}
-	defer upstream.Close()
-	copyWebsocketPair(ws, upstream)
-	return true
+	upstream.PayloadType = websocket.BinaryFrame
+	return upstream, true
 }
 
 func copyWebsocket(ws *websocket.Conn, conn io.ReadWriteCloser) {
@@ -160,14 +169,6 @@ func copyWebsocket(ws *websocket.Conn, conn io.ReadWriteCloser) {
 	done := make(chan struct{}, 2)
 	go func() { io.Copy(conn, ws); done <- struct{}{} }()
 	go func() { io.Copy(ws, conn); done <- struct{}{} }()
-	<-done
-}
-func copyWebsocketPair(a, b *websocket.Conn) {
-	a.PayloadType = websocket.BinaryFrame
-	b.PayloadType = websocket.BinaryFrame
-	done := make(chan struct{}, 2)
-	go func() { io.Copy(b, a); done <- struct{}{} }()
-	go func() { io.Copy(a, b); done <- struct{}{} }()
 	<-done
 }
 
