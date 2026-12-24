@@ -9,8 +9,8 @@ description = "Experimental desktop client for Corral, drawn with Rune."
 # Rune is not released. Every Rune crate must name the same URL and revision,
 # or Cargo builds two copies of it. See desktop/README.md for how to move it.
 [dependencies]
-rune = { git = "https://github.com/anomalyco/rune", rev = "6e57ad774e94b3409cd24ba138678b43e7e9ff5a" }
-rune-kit = { git = "https://github.com/anomalyco/rune", rev = "6e57ad774e94b3409cd24ba138678b43e7e9ff5a", default-features = false, features = ["studio"] }
+rune = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75" }
+rune-kit = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75", default-features = false, features = ["studio"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tungstenite = { version = "0.30", features = ["rustls-tls-native-roots"] }
@@ -23,8 +23,8 @@ ironrdp-blocking = "0.14"
 # Plays a guest's sound. On Linux it needs the ALSA headers to build.
 ironrdp-rdpsnd-native = { version = "0.10", default-features = false, optional = true }
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
-sha2 = "0.10"
-x509-cert = { version = "0.2", default-features = false }
+sha2 = "0.11"
+x509-cert = { version = "0.3", default-features = false }
 
 [profile.dev]
 debug = "line-tables-only"
