@@ -315,6 +315,8 @@ export async function connectVNC(vm, body) {
     session.on('disconnect', () => {
       if (session !== vnc) return; // closed by us
       connected = false;
+      vnc = null;
+      session.close(); // it still holds listeners on the window
       const now = findVM(vmKey(vm)) || vm;
       if (!now.running) { connectVNC(now, body); return; } // it has stopped
       screen.dataset.connected = 'false';

@@ -57,6 +57,7 @@ export function runConsolePage({ body, screen, status, open, schedule = setTimeo
     session.on('disconnect', () => {
       if (ended) return;
       ended = true;
+      session.close(); // it still holds listeners on the window
       retry('Console disconnected.');
     });
   }
