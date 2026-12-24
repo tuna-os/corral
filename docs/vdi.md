@@ -71,6 +71,10 @@ active Lease.
 - The golden VM's clone needs whatever the source needs — same
   StorageClass availability, same node placement constraints. `corral
   doctor` catches most of this before you find out the hard way.
+- Or no golden VM: `corral vdi pool create devpool --image bluefin --size 3`
+  builds one from a bootc image, with the name `devpool-golden`, and clones it
+  before it ever runs. Each member then has its own machine ID and SSH host
+  keys. Clones of a VM that has run share them. You need the bootc plugin.
 - **KubeVirt's clone feature** needs a `VolumeSnapshotClass` for
   persistent-disk VMs (the same requirement `corral clone`/snapshot
   already has — `corral doctor` flags a missing one).

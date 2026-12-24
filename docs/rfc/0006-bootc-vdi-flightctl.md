@@ -1,6 +1,6 @@
 # RFC-0006: Virtual desktops from bootc images, with Flight Control
 
-**Status:** Proposed. Nothing here is built, except where it says so.
+**Status:** Proposed. Step 2 is built, and not yet tested on a cluster. The rest is not built.
 **Date:** 2026-12-24
 **Builds on:** [RFC-0001](0001-vdi-plugin.md) (desktop pools),
 [RFC-0005](0005-integrated-display.md) (the display)
@@ -158,8 +158,8 @@ because any browser works today.
 1. **Try it by hand.** One image with the agent, two VMs from a disk that never
    ran, one fleet, one update. Answer the two questions of problem 3, and check
    that the devices are two. This needs a cluster with a Flight Control service.
-2. **Pools from an image.** `pool create --image`, without Flight Control. Also
-   good on its own: no golden VM, and each clone has its own identity.
+2. **Pools from an image.** `pool create --image`, without Flight Control. Built.
+   Also good on its own: no golden VM, and each clone has its own identity.
 3. **Join.** The credential, the policy, and the state in the dashboard.
 4. **Updates that wait for people.** The hook and the button.
 5. **Fresh desktops** from the fleet's image, then home disks.
