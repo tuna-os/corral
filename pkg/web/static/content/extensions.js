@@ -3,6 +3,7 @@
 import { registerScreen } from '../ui/screens.js';
 import { api, sendJSON } from '../api.js';
 import { icon } from '../icons.js';
+import { state } from '../state.js';
 import { confirmAction } from '../ui/ask.js';
 import { $, esc, toast } from '../ui/dom.js';
 import { openSection, pluginContributions } from './pluginui.js';
@@ -33,6 +34,9 @@ function contributionsHTML() {
         <span class="muted">widget · corral-${esc(p.name)} · Datacenter → Add widget</span></li>`).join('')}`).join('')}
     </ul></section>`;
 }
+
+// The pane is shared, so a finished request draws only if this page is still open.
+const open = () => state.selected.type === 'extensions';
 
 export async function renderExtensions(main) {
   main.innerHTML = `<div class="page-head"><h1>${icon('extension')} Extensions</h1></div>
@@ -108,7 +112,7 @@ export async function renderExtensions(main) {
       const source = b.dataset.source ? `?source=${encodeURIComponent(b.dataset.source)}` : '';
       try { await sendJSON(`/api/plugins/${b.dataset.extAdd}/install${source}`, { acceptPermissions: !!permissions }); toast('Installed'); }
       catch (e) { toast(e.message); }
-      renderExtensions(main);
+      if (open()) renderExtensions(main);
     };
   });
   main.querySelectorAll('[data-ext-rm]').forEach((b) => {
@@ -116,7 +120,7 @@ export async function renderExtensions(main) {
       if (!await confirmAction({ title: `Remove ${b.dataset.extRm}?`, note: 'What it adds to Corral goes with it.', action: 'Remove', danger: true })) return;
       try { await api(`/api/plugins/${b.dataset.extRm}`, { method: 'DELETE' }); toast('Removed'); }
       catch (e) { toast(e.message); }
-      renderExtensions(main);
+      if (open()) renderExtensions(main);
     };
   });
 }
