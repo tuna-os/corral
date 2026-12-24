@@ -462,8 +462,11 @@ func main() {
 	}
 
 	root := &cobra.Command{
-		Use:   "corral-gpu",
-		Short: "Corral plugin — discover and attach PCI/vGPU passthrough devices",
+		Use: "corral-gpu",
+		// The runners below read the active context, so it is set once here and
+		// no command can forget it.
+		PersistentPreRunE: func(*cobra.Command, []string) error { return backend.UseContext(contextName) },
+		Short:             "Corral plugin — discover and attach PCI/vGPU passthrough devices",
 	}
 	root.PersistentFlags().StringVarP(&namespace, "namespace", "n", kubevirt.DefaultNamespace, "Namespace (KubeVirt only)")
 	root.PersistentFlags().StringVar(&contextName, "context", "", "Corral context to act on (default: the selected context)")

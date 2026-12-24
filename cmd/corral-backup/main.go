@@ -59,8 +59,11 @@ func main() {
 
 func rootCmd() *cobra.Command {
 	root := &cobra.Command{
-		Use:   "backup",
-		Short: "Back up and restore VM disks to S3/R2 (via rclone)",
+		Use: "backup",
+		// The runners below read the active context, so it is set once here and
+		// no command can forget it.
+		PersistentPreRunE: func(*cobra.Command, []string) error { return backend.UseContext(flagContext) },
+		Short:             "Back up and restore VM disks to S3/R2 (via rclone)",
 		Long: "Back up KubeVirt VM disks to any rclone remote and restore them.\n\n" +
 			"rclone must already be configured with your remote (e.g. an R2/S3\n" +
 			"bucket): see `rclone config`. The remote is referenced as\n" +

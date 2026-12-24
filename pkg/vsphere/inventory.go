@@ -92,7 +92,9 @@ func (c *Client) vm(described mo.VirtualMachine) *object.VirtualMachine {
 // List converts the estate's virtual machines into Corral VMs. Templates are
 // inventory too — they are flagged, not hidden, the way PVE templates are.
 func (c *Client) List() ([]types.VM, error) {
-	ctx := context.Background()
+	// Without a limit, one wedged vCenter holds up the list of every backend.
+	ctx, cancel := context.WithTimeout(context.Background(), DefaultTimeout)
+	defer cancel()
 	vms, err := c.describeAll(ctx)
 	if err != nil {
 		return nil, err
@@ -192,4 +194,21 @@ func memMB(vm mo.VirtualMachine) string {
 		return ""
 	}
 	return fmt.Sprintf("%d MB", vm.Config.Hardware.MemoryMB)
+}
+
+// Disks names the VM's virtual disks, as vSphere labels them.
+func (c *Client) Disks(ctx context.Context, name string) ([]string, error) {
+	described, err := c.describe(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	devices, err := c.vm(described).Device(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("vsphere: disks of %q: %w", name, err)
+	}
+	var disks []string
+	for _, disk := range devices.SelectByType((*govmtypes.VirtualDisk)(nil)) {
+		disks = append(disks, devices.Name(disk))
+	}
+	return disks, nil
 }

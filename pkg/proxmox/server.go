@@ -65,51 +65,53 @@ func fail(w http.ResponseWriter, code int, err error) {
 }
 
 // vmIDMap queries the corral.io/proxmox-vmid label on all VMs and returns
-// a name→vmid lookup map.  Delegates to VMIDLabelQuery.
+// a namespace/name→vmid lookup map.  Delegates to VMIDLabelQuery.
 func (s *Server) vmIDMap() map[string]int {
 	return (&VMIDLabelQuery{runner: s.runner}).Map()
 }
 
 // vmIDFor returns the Proxmox vmid for a VM: label-derived if available,
-// crc32-hashed name otherwise.
-func (s *Server) vmIDFor(idMap map[string]int, name string) int {
-	if id, ok := idMap[name]; ok {
+// otherwise a crc32 hash. The hash is of the name alone in this server's own
+// namespace, so the ids clients already hold stay valid there, and of
+// namespace/name everywhere else: the same name in two namespaces is two VMs.
+func (s *Server) vmIDFor(idMap map[string]int, vm types.VM) int {
+	if id, ok := idMap[vm.Namespace+"/"+vm.Name]; ok {
 		return id
 	}
-	return VmidFor(name)
+	if vm.Namespace == "" || vm.Namespace == s.ns {
+		return VmidFor(vm.Name)
+	}
+	return VmidFor(vm.Namespace + "/" + vm.Name)
 }
 
 // ── VMID mapping ──────────────────────────────────────────────────
 
 // vmidFor derives a stable Proxmox-style numeric ID from the VM name.
 // Proxmox VMIDs live in [100, 999999999]; crc32 keeps them deterministic with
-// findVM resolves a Proxmox vmid back to a corral VM.
-// First checks for the corral.io/proxmox-vmid label (set by create),
-// then falls back to crc32-hashed name matching for pre-existing VMs.
+// findVM resolves a Proxmox vmid back to a corral VM, by the same rule the
+// listings use. A vmid that two VMs answer to is refused: the caller may be
+// about to delete one of them.
 func (s *Server) findVM(vmid int) (*types.VM, error) {
-	// Fast path: label-based lookup via VMIDLabelQuery.
-	if name, ns, ok := (&VMIDLabelQuery{runner: s.runner}).Lookup(vmid); ok {
-		vms, listErr := s.client("").ListVMs()
-		if listErr == nil {
-			for i := range vms {
-				if vms[i].Name == name && vms[i].Namespace == ns {
-					return &vms[i], nil
-				}
-			}
-		}
-	}
-
-	// Fallback: crc32-hashed name lookup (pre-existing VMs without labels)
 	vms, err := s.client("").ListVMs()
 	if err != nil {
 		return nil, err
 	}
+	idMap := s.vmIDMap()
+	var found *types.VM
 	for i := range vms {
-		if VmidFor(vms[i].Name) == vmid {
-			return &vms[i], nil
+		if s.vmIDFor(idMap, vms[i]) != vmid {
+			continue
 		}
+		if found != nil {
+			return nil, fmt.Errorf("vmid %d is ambiguous: %s/%s and %s/%s both have it; label one of them with another corral.io/proxmox-vmid",
+				vmid, found.Namespace, found.Name, vms[i].Namespace, vms[i].Name)
+		}
+		found = &vms[i]
 	}
-	return nil, fmt.Errorf("VM %d does not exist", vmid)
+	if found == nil {
+		return nil, fmt.Errorf("VM %d does not exist", vmid)
+	}
+	return found, nil
 }
 
 // ── auth ──────────────────────────────────────────────────────────
@@ -208,7 +210,7 @@ func (s *Server) Mux() *http.ServeMux {
 			return
 		}
 		idMap := s.vmIDMap()
-		data(w, PoolsFromNamespaces(vms, func(name string) int { return s.vmIDFor(idMap, name) }))
+		data(w, PoolsFromNamespaces(vms, func(vm types.VM) int { return s.vmIDFor(idMap, vm) }))
 	}))
 
 	// ── Access control (K8s RBAC → Proxmox mapping) ────────────
@@ -329,7 +331,7 @@ func (s *Server) handleListQemu(w http.ResponseWriter, r *http.Request) {
 	for i := range vms {
 		// Stopped VMs have no node; show them everywhere rather than nowhere.
 		if n := s.vmNode(&vms[i]); n == "" || n == node {
-			out = append(out, s.vmEntryWithID(&vms[i], s.vmIDFor(idMap, vms[i].Name)))
+			out = append(out, s.vmEntryWithID(&vms[i], s.vmIDFor(idMap, vms[i])))
 		}
 	}
 	data(w, out)
@@ -347,7 +349,7 @@ func (s *Server) handleClusterResources(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		for i := range vms {
-			e := s.vmEntryWithID(&vms[i], s.vmIDFor(idMap, vms[i].Name))
+			e := s.vmEntryWithID(&vms[i], s.vmIDFor(idMap, vms[i]))
 			e["type"] = "qemu"
 			e["id"] = fmt.Sprintf("qemu/%d", e["vmid"])
 			out = append(out, e)
@@ -456,6 +458,20 @@ func (s *Server) handleCreateQemu(w http.ResponseWriter, r *http.Request) {
 		Namespace: s.ns,
 		CPU:       cores,
 		Mem:       fmt.Sprintf("%dM", memMB),
+	}
+	// CreateVM applies its manifests, so without this check it would rewrite a
+	// VM that is already there.
+	vms, err := s.client("").ListVMs()
+	if err != nil {
+		fail(w, 500, err)
+		return
+	}
+	idMap := s.vmIDMap()
+	for _, vm := range vms {
+		if s.vmIDFor(idMap, vm) == vmid || (vm.Namespace == s.ns && vm.Name == name) {
+			fail(w, 409, fmt.Errorf("unable to create VM %d (%s): %s/%s already exists", vmid, name, vm.Namespace, vm.Name))
+			return
+		}
 	}
 	if err := kubevirt.CreateVM(opts); err != nil {
 		fail(w, 500, err)

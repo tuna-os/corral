@@ -577,11 +577,13 @@ func extractVMADisk(archive, dest string) error {
 			"install pve-qemu-kvm or extract the archive manually with: vma extract <archive> <dir>")
 	}
 
-	extractDir, err := os.MkdirTemp(filepath.Dir(dest), "corral-vma-")
+	workDir, err := os.MkdirTemp(filepath.Dir(dest), "corral-vma-")
 	if err != nil {
 		return fmt.Errorf("creating temp dir for vma extraction: %w", err)
 	}
-	defer os.RemoveAll(extractDir)
+	defer func() { _ = os.RemoveAll(workDir) }()
+	// vma creates its target directory and refuses one that exists.
+	extractDir := filepath.Join(workDir, "backup")
 
 	// Decompress zst first if needed (vma can read .zst but the tool may not be
 	// built with zstd support everywhere).
@@ -600,27 +602,65 @@ func extractVMADisk(archive, dest string) error {
 		return fmt.Errorf("vma extract: %s", commandError(out, err))
 	}
 
-	// Find the first disk image in the extracted directory.
-	// VMA extracts files with names like "drive-scsi0.img" or "drive-virtio0.img".
-	entries, err := os.ReadDir(extractDir)
+	name, err := bootDiskOf(extractDir)
 	if err != nil {
-		return fmt.Errorf("reading extracted backup: %w", err)
+		return err
 	}
-	for _, entry := range entries {
-		name := entry.Name()
-		if strings.HasPrefix(name, "drive-") && (strings.HasSuffix(name, ".img") || strings.HasSuffix(name, ".raw")) {
-			src := filepath.Join(extractDir, name)
-			if err := os.Rename(src, dest); err != nil {
-				// Cross-filesystem rename; fall back to copy.
-				if err := copyFile(src, dest); err != nil {
-					return fmt.Errorf("moving extracted disk %s: %w", name, err)
-				}
-				os.Remove(src)
-			}
-			return nil
+	src := filepath.Join(extractDir, name)
+	if err := os.Rename(src, dest); err != nil {
+		// Cross-filesystem rename; fall back to copy. workDir goes at the end.
+		if err := copyFile(src, dest); err != nil {
+			return fmt.Errorf("moving extracted disk %s: %w", name, err)
 		}
 	}
-	return fmt.Errorf("no disk image found in the backup archive (expected drive-*.img)")
+	return nil
+}
+
+// vmaDiskName matches the disk images vma writes: disk-drive-scsi0.raw, or
+// drive-scsi0.img. The group is the disk's slot. An efidisk or tpmstate image
+// holds firmware state, not the guest's data, and does not match.
+var vmaDiskName = regexp.MustCompile(`^(?:disk-)?drive-((?:scsi|virtio|sata|ide)[0-9]+)\.(?:raw|img)$`)
+
+// bootDiskOf names the image of the guest's boot disk in an extracted backup:
+// the first disk in the boot order of the guest's configuration, which vma
+// extracts next to the images, or else the first disk there is.
+func bootDiskOf(dir string) (string, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return "", fmt.Errorf("reading extracted backup: %w", err)
+	}
+	images := map[string]string{}
+	first := ""
+	for _, entry := range entries {
+		if match := vmaDiskName.FindStringSubmatch(entry.Name()); match != nil {
+			images[match[1]] = entry.Name()
+			if first == "" {
+				first = entry.Name()
+			}
+		}
+	}
+	if first == "" {
+		return "", fmt.Errorf("no disk image found in the backup archive (expected drive-*.img or disk-drive-*.raw)")
+	}
+	conf, err := os.ReadFile(filepath.Join(dir, "qemu-server.conf"))
+	if err != nil {
+		return first, nil // an archive without a configuration has no boot order
+	}
+	for _, line := range strings.Split(string(conf), "\n") {
+		if strings.HasPrefix(line, "[") {
+			break // the sections below are snapshots
+		}
+		order, ok := strings.CutPrefix(line, "boot: order=")
+		if !ok {
+			continue
+		}
+		for _, slot := range strings.Split(strings.TrimSpace(order), ";") {
+			if image, ok := images[slot]; ok {
+				return image, nil
+			}
+		}
+	}
+	return first, nil
 }
 
 // TEST SEAM (no behavior change): lets tests simulate a host without the vma

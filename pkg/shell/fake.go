@@ -3,8 +3,10 @@
 package shell
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,7 +19,8 @@ import (
 
 // Runner executes external commands and returns their output.
 type Runner interface {
-	// Run executes name with args and returns combined stdout+stderr.
+	// Run executes name with args and returns its stdout. When the command
+	// fails, the output also holds what it wrote to stderr.
 	Run(name string, args ...string) ([]byte, error)
 
 	// RunStdin is like Run but pipes stdin to the command.
@@ -38,7 +41,7 @@ type Real struct {
 func (r Real) Run(name string, args ...string) ([]byte, error) {
 	args = selectedKubeContext(name, args)
 	start := time.Now()
-	out, err := exec.Command(name, args...).CombinedOutput()
+	out, err := capture(exec.Command(name, args...))
 	logCommand(r.ctx, name, args, 0, start, out, err)
 	return out, err
 }
@@ -48,9 +51,38 @@ func (r Real) RunStdin(stdin string, name string, args ...string) ([]byte, error
 	start := time.Now()
 	cmd := exec.Command(name, args...)
 	cmd.Stdin = strings.NewReader(stdin)
-	out, err := cmd.CombinedOutput()
+	out, err := capture(cmd)
 	logCommand(r.ctx, name, args, len(stdin), start, out, err)
 	return out, err
+}
+
+// capture runs cmd. It returns what the command printed on stdout, and when
+// the command fails also what it printed on stderr, in the order it came. A
+// command that works can still warn on stderr: kubectl does when one API
+// group of the cluster is down. Mixed into the output, that warning makes the
+// JSON of a good listing unreadable, and the caller reports an empty cluster.
+func capture(cmd *exec.Cmd) ([]byte, error) {
+	var stdout bytes.Buffer
+	var all lockedBuffer
+	cmd.Stdout = io.MultiWriter(&stdout, &all)
+	cmd.Stderr = &all
+	if err := cmd.Run(); err != nil {
+		return all.buf.Bytes(), err
+	}
+	return stdout.Bytes(), nil
+}
+
+// lockedBuffer takes writes from the two goroutines that copy a command's
+// stdout and stderr.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
 }
 
 func (r Real) bind(ctx context.Context) Runner { return Real{ctx: ctx} }
@@ -493,7 +525,7 @@ func (k *kubectlTimeoutRunner) hardRun(stdin, name string, args []string) ([]byt
 		cmd.Stdin = strings.NewReader(stdin)
 	}
 	start := time.Now()
-	out, err := cmd.CombinedOutput()
+	out, err := capture(cmd)
 	if ctx.Err() != nil {
 		err = fmt.Errorf("kubectl killed after %s: context deadline exceeded", deadline)
 	}

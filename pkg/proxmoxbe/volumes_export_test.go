@@ -16,15 +16,22 @@ import (
 func TestAddDiskDefaultsSlotAndStripsGigabytes(t *testing.T) {
 	f := newFakePVE(t)
 	f.on("PUT /nodes/pve1/qemu/100/config", nil)
+	f.on("GET /nodes/pve1/qemu/100/config", map[string]any{
+		"scsi0": "local:vm-100-disk-0,size=20G", "scsi1": "local:vm-100-disk-1,size=5G", "scsihw": "virtio-scsi-pci"})
 
-	// No slot: the first free SCSI slot is the only sane default, and "10G"
-	// is gigabytes — PVE wants the bare number.
-	if err := f.client().AddDisk("web-prod", "local", "", "10G"); err != nil {
-		t.Fatalf("AddDisk: %v", err)
+	// No slot: the first free SCSI slot is the only sane default (PVE detaches
+	// the disk of a used one), and PVE wants the bare number of gigabytes.
+	for _, size := range []string{"10G", "10Gi", "10240M"} {
+		if err := f.client().AddDisk("web-prod", "local", "", size); err != nil {
+			t.Fatalf("AddDisk(%s): %v", size, err)
+		}
+		call := f.lastCall("PUT", "/nodes/pve1/qemu/100/config")
+		if got := call.Form.Encode(); got != "scsi2=local%3A10" {
+			t.Errorf("AddDisk(%s) sent %q, want scsi2=local:10", size, got)
+		}
 	}
-	call := f.lastCall("PUT", "/nodes/pve1/qemu/100/config")
-	if got := call.Form.Get("scsi1"); got != "local:10" {
-		t.Errorf("scsi1 = %q, want local:10", got)
+	if err := f.client().AddDisk("web-prod", "local", "", "lots"); err == nil {
+		t.Error("a size that is not one was accepted")
 	}
 }
 

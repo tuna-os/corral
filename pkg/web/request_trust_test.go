@@ -313,3 +313,21 @@ func TestAdminGate_RefusesCrossSiteExport(t *testing.T) {
 		}
 	}
 }
+
+// A shutdown returns before the guest is off. A start right after it fails
+// with "already active", and then the guest goes off and stays off.
+func TestLibvirtRestart_DoesNotShutTheGuestDown(t *testing.T) {
+	fx := trustFixture(t)
+	const virsh = "virsh -c qemu+ssh://lab.internal/system "
+	fx.Runner.AddResponse(virsh+"shutdown testvm", "Domain 'testvm' is being shutdown", nil)
+	fx.Runner.AddResponse(virsh+"start testvm", "error: Domain is already active", errSimulated)
+	fx.Runner.AddResponse(virsh+"reboot testvm", "Domain 'testvm' is being rebooted", nil)
+	resp := mustPost(t, fx.Server.URL+"/api/vms/libvirt/testvm/restart", "")
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("status %d, want 200", resp.StatusCode)
+	}
+	if argvMentions(fx, "shutdown") {
+		t.Error("the restart shut the guest down")
+	}
+}

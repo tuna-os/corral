@@ -193,7 +193,7 @@ func (q *RBACQuery) Subjects() (users []RBACUser, groups []RBACGroup) {
 }
 
 // VMIDLabelQuery queries the corral.io/proxmox-vmid label on VMs and
-// returns a name→vmid lookup map.  VMs without the label are excluded.
+// returns a namespace/name→vmid lookup map.  VMs without the label are excluded.
 type VMIDLabelQuery struct {
 	runner shell.Runner
 }
@@ -207,8 +207,9 @@ func (q *VMIDLabelQuery) Map() map[string]int {
 	var res struct {
 		Items []struct {
 			Metadata struct {
-				Name   string            `json:"name"`
-				Labels map[string]string `json:"labels"`
+				Name      string            `json:"name"`
+				Namespace string            `json:"namespace"`
+				Labels    map[string]string `json:"labels"`
 			} `json:"metadata"`
 		} `json:"items"`
 	}
@@ -219,31 +220,9 @@ func (q *VMIDLabelQuery) Map() map[string]int {
 	for _, it := range res.Items {
 		if v := it.Metadata.Labels["corral.io/proxmox-vmid"]; v != "" {
 			if id, err := strconv.Atoi(v); err == nil {
-				m[it.Metadata.Name] = id
+				m[it.Metadata.Namespace+"/"+it.Metadata.Name] = id
 			}
 		}
 	}
 	return m
-}
-
-// Lookup finds a VM by its corral.io/proxmox-vmid label.
-// Returns the VM name and namespace if found.
-func (q *VMIDLabelQuery) Lookup(vmid int) (name, namespace string, found bool) {
-	out, err := q.runner.Run("kubectl", "get", "vms", "-A", "-l",
-		fmt.Sprintf("corral.io/proxmox-vmid=%d", vmid), "-o", "json")
-	if err != nil {
-		return "", "", false
-	}
-	var res struct {
-		Items []struct {
-			Metadata struct {
-				Name      string `json:"name"`
-				Namespace string `json:"namespace"`
-			} `json:"metadata"`
-		} `json:"items"`
-	}
-	if json.Unmarshal(out, &res) != nil || len(res.Items) == 0 {
-		return "", "", false
-	}
-	return res.Items[0].Metadata.Name, res.Items[0].Metadata.Namespace, true
 }

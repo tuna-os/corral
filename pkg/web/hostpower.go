@@ -84,6 +84,8 @@ func runHostPower(name string, args ...string) ([]byte, error) {
 	defer cancel()
 	cmd := exec.CommandContext(ctx, bin, append([]string{"host-power"}, args...)...)
 	cmd.Env = append(cmd.Environ(), "CORRAL_PLUGIN="+name)
+	// Do not wait on a pipe a killed plugin's children may still hold open.
+	cmd.WaitDelay = time.Second
 	out, err := cmd.Output()
 	if err != nil {
 		msg := err.Error()

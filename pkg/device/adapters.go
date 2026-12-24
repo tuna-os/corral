@@ -467,13 +467,21 @@ func (KubeVirt) Consequences(dev Device) []Consequence {
 	return []Consequence{RequiresRestart, BlocksMigration, GuestGetsDMA}
 }
 
-func (KubeVirt) Attach(ref types.InstanceRef, dev Device, name string) error {
+func (k KubeVirt) Attach(ref types.InstanceRef, dev Device, name string) error {
 	if err := checkSafe(dev); err != nil {
 		return err
 	}
-	patch := fmt.Sprintf(
-		`[{"op":"add","path":"/spec/template/spec/domain/devices/gpus/-","value":{"name":%q,"deviceName":%q}}]`,
-		name, dev.ID)
+	attached, err := k.Attached(ref)
+	if err != nil {
+		return err
+	}
+	// A JSON patch can only append to a list that is there. The VM's first
+	// device has to bring the list with it.
+	path, value := "/spec/template/spec/domain/devices/gpus/-", `{"name":%q,"deviceName":%q}`
+	if len(attached) == 0 {
+		path, value = "/spec/template/spec/domain/devices/gpus", `[{"name":%q,"deviceName":%q}]`
+	}
+	patch := fmt.Sprintf(`[{"op":"add","path":%q,"value":`+value+`}]`, path, name, dev.ID)
 	out, err := runner.Run("kubectl", "patch", "vm", ref.Name, "-n", ref.Namespace,
 		"--type=json", "-p", patch)
 	if err != nil {

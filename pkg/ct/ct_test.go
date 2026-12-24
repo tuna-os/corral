@@ -367,10 +367,17 @@ func TestScale_UpdatesSpecAnnotation(t *testing.T) {
 	if patchCall == nil {
 		t.Fatal("expected a kubectl patch pvc call")
 	}
-	if !containsArg(patchCall.Args, `"cpu":2`) {
+	// An annotation is a string: the API server refuses an object there.
+	var patch []struct {
+		Value string `json:"value"`
+	}
+	if err := json.Unmarshal([]byte(patchCall.Args[len(patchCall.Args)-1]), &patch); err != nil || len(patch) != 1 {
+		t.Fatalf("the new annotation is not a string: %v in %v", err, patchCall.Args)
+	}
+	if !strings.Contains(patch[0].Value, `"cpu":2`) {
 		t.Errorf("PVC patch should contain cpu:2, got args: %v", patchCall.Args)
 	}
-	if !containsArg(patchCall.Args, `"mem":"1Gi"`) {
+	if !strings.Contains(patch[0].Value, `"mem":"1Gi"`) {
 		t.Errorf("PVC patch should contain mem:1Gi, got args: %v", patchCall.Args)
 	}
 }
@@ -462,15 +469,6 @@ func TestScale_ZeroIsNoop(t *testing.T) {
 func containsStr(s, substr string) bool {
 	for i := 0; i <= len(s)-len(substr); i++ {
 		if s[i:i+len(substr)] == substr {
-			return true
-		}
-	}
-	return false
-}
-
-func containsArg(args []string, substr string) bool {
-	for _, a := range args {
-		if containsStr(a, substr) {
 			return true
 		}
 	}

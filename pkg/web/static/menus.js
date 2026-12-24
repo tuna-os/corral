@@ -448,7 +448,7 @@ export function dataVolumeMenuItems(dv, opts = {}) {
       icon: 'plus',
       label: 'Create VM from this disk…',
       mutate: true,
-      action: () => { openCreateDialog({ pvcSource: dv.name }); },
+      action: () => { openCreateDialog({ pvcSource: dv.name, pvcNamespace: dv.namespace }); },
     });
   }
 

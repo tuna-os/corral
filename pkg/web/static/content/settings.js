@@ -8,6 +8,7 @@
 import { registerScreen } from '../ui/screens.js';
 import { api, sendJSON } from '../api.js';
 import { icon } from '../icons.js';
+import { state } from '../state.js';
 import { RELEASE } from '../console/chords.js';
 import { touchMode } from '../console/keybar.js';
 import { setSingleKeys, openShortcuts, singleKeys } from '../palette.js';
@@ -31,6 +32,7 @@ import { $, esc, toast } from '../ui/dom.js';
 // config.yaml via PUT /api/theme.
 
 let themePreview = null; // <style> element for live preview
+let watch = null; // which section is in view, for the page on screen now
 
 const mac = /mac/i.test(navigator.platform);
 const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
@@ -49,9 +51,12 @@ const prefChoice = (name, label, options, current = pref(name)) => choice(label,
 const PREF_ROWS = ['motion', 'textSize', 'scale', 'touchMode', 'keyBar'];
 
 export async function renderSettings(main) {
+  // The pane is shared, so a reply draws only if this page is still open.
+  const open = () => state.selected.type === 'settings';
   let theme;
   try { theme = await api('/api/theme'); }
-  catch (e) { main.innerHTML = `<p class="console-msg">${esc(e.message)}</p>`; return; }
+  catch (e) { if (open()) main.innerHTML = `<p class="console-msg">${esc(e.message)}</p>`; return; }
+  if (!open()) return;
 
   const presets = [
     ['#f0883e', 'Orange'],
@@ -98,9 +103,9 @@ export async function renderSettings(main) {
       ${row('Start again', '<button class="btn sm danger" id="set-forget">Forget everything…</button>', 'Puts this browser back to how Corral ships.')}`],
     ['server', 'Server branding', `
       <p class="muted set-lede">For everyone who uses this server. Nothing changes for them until you save.</p>
-      ${row('Title', `<input id="set-brand-title" aria-label="Title" value="${esc(theme.brand_title)}" placeholder="Corral">`)}
-      ${row('Emoji', `<input id="set-brand-emoji" aria-label="Emoji" value="${esc(theme.brand_emoji)}" placeholder="🤠" maxlength="4" style="width:80px">`)}
-      ${row('Subtitle', `<input id="set-brand-subtitle" aria-label="Subtitle" value="${esc(theme.brand_subtitle)}" placeholder="Virtual Environment">`)}
+      ${row('Title', `<input id="set-brand-title" aria-label="Title" value="${esc(theme.brand_title)}" placeholder="Corral">`, 'Leave empty for the usual title.')}
+      ${row('Emoji', `<input id="set-brand-emoji" aria-label="Emoji" value="${esc(theme.brand_emoji)}" placeholder="🤠" maxlength="4" style="width:80px">`, 'Leave empty for the usual emoji.')}
+      ${row('Subtitle', `<input id="set-brand-subtitle" aria-label="Subtitle" value="${esc(theme.brand_subtitle)}" placeholder="Virtual Environment">`, 'Leave empty for the usual subtitle.')}
       <div class="set-row set-tall"><div class="set-what"><span class="set-name">Custom CSS</span><span class="muted">Added to every page. The accent colour above is saved with it.</span></div>
         <textarea id="set-css" rows="8" aria-label="Custom CSS" spellcheck="false" placeholder="/* Custom CSS injected into every page */">${esc(theme.custom_css)}</textarea></div>
       <div class="dialog-actions set-actions">
@@ -133,7 +138,8 @@ export async function renderSettings(main) {
   });
   navTo('look');
   const seen = new Map();
-  const watch = new IntersectionObserver((entries) => {
+  watch?.disconnect();
+  watch = new IntersectionObserver((entries) => {
     for (const e of entries) seen.set(e.target.id.slice(4), e.isIntersecting);
     const first = sections.find(([id]) => seen.get(id));
     if (first) navTo(first[0]);

@@ -30,6 +30,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/tuna-os/corral/pkg/backend"
 	"github.com/tuna-os/corral/pkg/config"
 	"github.com/tuna-os/corral/pkg/kubevirt"
 	"github.com/tuna-os/corral/pkg/plugin/sdk"
@@ -273,8 +274,11 @@ func main() {
 	}
 
 	root := &cobra.Command{
-		Use:   "corral-windows",
-		Short: "Corral plugin — first-class Windows VMs on KubeVirt",
+		Use: "corral-windows",
+		// The runners below read the active context, so it is set once here and
+		// no command can forget it.
+		PersistentPreRunE: func(*cobra.Command, []string) error { return backend.UseContext(contextName) },
+		Short:             "Corral plugin — first-class Windows VMs on KubeVirt",
 	}
 	root.PersistentFlags().StringVarP(&namespace, "namespace", "n", kubevirt.DefaultNamespace, "Namespace (KubeVirt only)")
 	root.PersistentFlags().StringVar(&contextName, "context", "", "Corral context to create in (default: the selected context)")

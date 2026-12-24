@@ -3,6 +3,7 @@ package web
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -64,6 +65,52 @@ func TestTheme_GetAndPut_StandardMode(t *testing.T) {
 	}
 	if cfg.Web.Accent != "#10b981" || cfg.Web.BrandTitle != "CustomBrand" || cfg.Web.BrandSubtitle != "Staging" {
 		t.Errorf("config.yaml not updated properly: %+v", cfg.Web)
+	}
+}
+
+// The Settings page sends every field, so an empty one is a cleared one. A
+// client that leaves a field out keeps it.
+func TestTheme_Put_EmptyClearsAndMissingKeeps(t *testing.T) {
+	for _, demo := range []bool{false, true} {
+		t.Run(fmt.Sprintf("demo=%v", demo), func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("XDG_CONFIG_HOME", "")
+			prevDemo, prevTheme, prevCLI := demoMode, activeTheme, cliTheme
+			demoMode, activeTheme, cliTheme = demo, themeDefaults, ThemeConfig{}
+			t.Cleanup(func() { demoMode, activeTheme, cliTheme = prevDemo, prevTheme, prevCLI })
+
+			put := func(body string) ThemeConfig {
+				t.Helper()
+				rec := httptest.NewRecorder()
+				handlePutTheme(rec, httptest.NewRequest(http.MethodPut, "/api/theme", strings.NewReader(body)))
+				if rec.Code != http.StatusOK {
+					t.Fatalf("PUT /api/theme: got %d: %s", rec.Code, rec.Body)
+				}
+				var got ThemeConfig
+				if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+					t.Fatalf("decode theme: %v", err)
+				}
+				return got
+			}
+
+			put(`{"accent":"#10b981","brand_title":"Lab","brand_emoji":"X","brand_subtitle":"Staging","custom_css":"a{}"}`)
+			got := put(`{"accent":"","brand_emoji":"","brand_subtitle":"","custom_css":""}`)
+			want := themeDefaults
+			want.Accent, want.Accent2, want.BrandTitle = "#10b981", deriveAccent2("#10b981"), "Lab"
+			if got != want {
+				t.Errorf("after clearing:\n got %+v\nwant %+v", got, want)
+			}
+			if demo {
+				return
+			}
+			cfg, err := config.Load("")
+			if err != nil {
+				t.Fatalf("config.Load: %v", err)
+			}
+			if w := cfg.Web; w.BrandTitle != "Lab" || w.BrandEmoji != "" || w.BrandSubtitle != "" || w.CustomCSS != "" {
+				t.Errorf("config.yaml after clearing: %+v", w)
+			}
+		})
 	}
 }
 
@@ -129,20 +176,20 @@ func TestTheme_DefaultAccentKeepsItsDesignedCompanion(t *testing.T) {
 	t.Cleanup(func() { activeTheme = saved })
 
 	activeTheme = themeDefaults
-	applyThemeUpdate(ThemeConfig{Accent: "#22c55e"})
+	applyThemeUpdate(themeUpdate{Accent: "#22c55e"})
 	if activeTheme.Accent2 == themeDefaults.Accent2 {
 		t.Fatalf("a different accent kept the default accent_2 %s; it should derive one", activeTheme.Accent2)
 	}
 
 	// Back to the default, and accent_2 has to come back with it.
-	applyThemeUpdate(ThemeConfig{Accent: themeDefaults.Accent})
+	applyThemeUpdate(themeUpdate{Accent: themeDefaults.Accent})
 	if activeTheme.Accent2 != themeDefaults.Accent2 {
 		t.Fatalf("returning to the default accent left accent_2 at %s, want %s",
 			activeTheme.Accent2, themeDefaults.Accent2)
 	}
 
 	// The same colour in capitals is the same colour.
-	applyThemeUpdate(ThemeConfig{Accent: strings.ToUpper(themeDefaults.Accent)})
+	applyThemeUpdate(themeUpdate{Accent: strings.ToUpper(themeDefaults.Accent)})
 	if activeTheme.Accent2 != themeDefaults.Accent2 {
 		t.Fatalf("the default accent in capitals gave accent_2 %s, want %s",
 			activeTheme.Accent2, themeDefaults.Accent2)
@@ -155,7 +202,7 @@ func TestTheme_ExplicitAccent2Wins(t *testing.T) {
 	t.Cleanup(func() { activeTheme = saved })
 
 	activeTheme = themeDefaults
-	applyThemeUpdate(ThemeConfig{Accent: themeDefaults.Accent, Accent2: "#123456"})
+	applyThemeUpdate(themeUpdate{Accent: themeDefaults.Accent, Accent2: "#123456"})
 	if activeTheme.Accent2 != "#123456" {
 		t.Fatalf("an explicit accent_2 was overridden: got %s", activeTheme.Accent2)
 	}
@@ -169,4 +216,24 @@ func TestTheme_DeriveAccent2(t *testing.T) {
 	if got := deriveAccent2(themeDefaults.Accent); got != themeDefaults.Accent2 {
 		t.Errorf("deriveAccent2 for the default accent = %s, want %s", got, themeDefaults.Accent2)
 	}
+}
+
+// Run with -race: pages are served while an admin changes the theme.
+func TestTheme_ReadsAndWritesDoNotRace(t *testing.T) {
+	saved := currentTheme()
+	t.Cleanup(func() { activeTheme = saved })
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 100 {
+			applyThemeUpdate(themeUpdate{Accent: "#123456"})
+			loadThemeFromConfig(&config.Config{})
+			applyCLITheme()
+		}
+	}()
+	for range 100 {
+		injectTheme("<head></head>")
+		handleGetTheme(httptest.NewRecorder(), nil)
+	}
+	<-done
 }

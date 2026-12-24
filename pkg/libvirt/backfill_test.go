@@ -65,9 +65,17 @@ func TestBackfill_Lifecycle(t *testing.T) {
 	}
 
 	// Delete is destroy-then-undefine: both must be attempted, and an
-	// undefine failure must surface.
+	// undefine failure must surface. Only the disks go: the ISO in the CD
+	// drive can belong to other domains.
+	blocks := " Type   Device   Target   Source\n" +
+		"---------------------------------------\n" +
+		" file   disk     vda      /pool/web.qcow2\n" +
+		" file   cdrom    sda      /iso/fedora 41.iso\n" +
+		" block  disk     vdb      /dev/vg/web data\n"
+	fake.AddResponseKV("virsh", []string{"-c", backfillURI, "domblklist", "web", "--details"}, blocks, nil)
+	fake.AddResponseKV("virsh", []string{"-c", backfillURI, "domblklist", "stuck", "--details"}, "", nil)
 	fake.AddResponseKV("virsh", []string{"-c", backfillURI, "destroy", "web"}, "", nil)
-	fake.AddResponseKV("virsh", []string{"-c", backfillURI, "undefine", "web", "--remove-all-storage", "--nvram"}, "", nil)
+	fake.AddResponseKV("virsh", []string{"-c", backfillURI, "undefine", "web", "--nvram", "--storage", "vda,vdb"}, "", nil)
 	if err := c.Delete("web"); err != nil {
 		t.Errorf("Delete: %v", err)
 	}
@@ -75,14 +83,39 @@ func TestBackfill_Lifecycle(t *testing.T) {
 	for _, call := range fake.Calls() {
 		names[strings.Join(call.Args, " ")] = true
 	}
-	if !names["-c "+backfillURI+" destroy web"] || !names["-c "+backfillURI+" undefine web --remove-all-storage --nvram"] {
+	if !names["-c "+backfillURI+" destroy web"] || !names["-c "+backfillURI+" undefine web --nvram --storage vda,vdb"] {
 		t.Errorf("Delete must destroy then undefine: %v", names)
 	}
 	fake.AddResponseKV("virsh", []string{"-c", backfillURI, "destroy", "stuck"}, "", nil)
-	fake.AddResponseKV("virsh", []string{"-c", backfillURI, "undefine", "stuck", "--remove-all-storage", "--nvram"},
+	fake.AddResponseKV("virsh", []string{"-c", backfillURI, "undefine", "stuck", "--nvram"},
 		"error: storage in use", errNotFound)
 	if err := c.Delete("stuck"); err == nil {
 		t.Error("Delete should propagate undefine failures")
+	}
+
+	// A domain whose disks cannot be read stays as it is, power included.
+	fake.AddResponseKV("virsh", []string{"-c", backfillURI, "domblklist", "unread", "--details"}, "", errNotFound)
+	if err := c.Delete("unread"); err == nil {
+		t.Error("Delete must stop when it cannot tell disks from CD drives")
+	}
+	for _, call := range fake.Calls() {
+		if strings.Contains(strings.Join(call.Args, " "), "destroy unread") {
+			t.Error("Delete powered off a domain it could not read")
+		}
+	}
+}
+
+// A domain name can hold spaces, and virsh prints one name per line.
+func TestList_KeepsNamesWithSpaces(t *testing.T) {
+	fake := withFake(t)
+	fake.AddResponseKV("virsh", []string{"-c", backfillURI, "list", "--all", "--name"}, "Windows 11\nweb\n\n", nil)
+	fake.AddPrefixResponse("virsh -c "+backfillURI+" dom", "", nil)
+	vms, err := NewClient(backfillURI).List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(vms) != 2 || vms[0].Name != "Windows 11" || vms[1].Name != "web" {
+		t.Fatalf("List = %+v", vms)
 	}
 }
 

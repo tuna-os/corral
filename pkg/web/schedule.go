@@ -2,6 +2,7 @@ package web
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -80,22 +81,37 @@ func handleSetPowerSchedule(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	// Clear a boundary the user blanked out.
+	var err error
 	if b.Start == "" {
-		_, _ = requestRunner(r).Run("kubectl", "delete", "cronjob", startJobName(name), "-n", ns, "--ignore-not-found")
+		err = deleteCronJob(r, ns, startJobName(name))
+	} else if b.Stop == "" {
+		err = deleteCronJob(r, ns, stopJobName(name))
 	}
-	if b.Stop == "" {
-		_, _ = requestRunner(r).Run("kubectl", "delete", "cronjob", stopJobName(name), "-n", ns, "--ignore-not-found")
+	done(err)
+	if err != nil {
+		errResp(w, http.StatusInternalServerError, err)
+		return
 	}
-	done(nil)
 	jsonResp(w, http.StatusOK, map[string]string{"start": b.Start, "stop": b.Stop})
+}
+
+// deleteCronJob removes one schedule in the cluster r names. A job that does
+// not exist is not an error.
+func deleteCronJob(r *http.Request, ns, job string) error {
+	out, err := requestRunner(r).Run("kubectl", "delete", "cronjob", job, "-n", ns, "--ignore-not-found")
+	if err != nil {
+		return fmt.Errorf("removing schedule %s: %s (%w)", job, strings.TrimSpace(string(out)), err)
+	}
+	return nil
 }
 
 // DELETE /api/vms/{ns}/{name}/powerschedule — removes both boundaries.
 func handleDeletePowerSchedule(w http.ResponseWriter, r *http.Request) {
 	ns, name := r.PathValue("ns"), r.PathValue("name")
 	done := taskBegin(requestUser(r), "remove power schedule", ns+"/"+name)
-	_, _ = requestRunner(r).Run("kubectl", "delete", "cronjob", startJobName(name), "-n", ns, "--ignore-not-found")
-	_, err := requestRunner(r).Run("kubectl", "delete", "cronjob", stopJobName(name), "-n", ns, "--ignore-not-found")
+	err := errors.Join(
+		deleteCronJob(r, ns, startJobName(name)),
+		deleteCronJob(r, ns, stopJobName(name)))
 	done(err)
 	if err != nil {
 		errResp(w, http.StatusInternalServerError, err)

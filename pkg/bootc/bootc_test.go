@@ -329,7 +329,7 @@ func TestParseSize(t *testing.T) {
 		"1T":    1 << 40,
 		"20GiB": 20 << 30,
 	} {
-		got, err := parseSize(input)
+		got, err := types.ParseSize(input)
 		if err != nil {
 			t.Errorf("parseSize(%q): %v", input, err)
 			continue
@@ -339,7 +339,7 @@ func TestParseSize(t *testing.T) {
 		}
 	}
 	for _, bad := range []string{"", "twenty", "-5G", "0G"} {
-		if _, err := parseSize(bad); err == nil {
+		if _, err := types.ParseSize(bad); err == nil {
 			t.Errorf("parseSize(%q) accepted nonsense", bad)
 		}
 	}

@@ -40,8 +40,9 @@ Proxmox addresses VMs by numeric vmid; KubeVirt by name. Two-way resolution:
 - VMs **created through this API** get a `corral.io/proxmox-vmid=<vmid>`
   label, so the vmid in the request round-trips exactly.
 - **Pre-existing VMs** get a deterministic fallback id:
-  `100 + crc32(name) % 899999900` (`VmidFor`). No state to store;
-  collisions are theoretically possible but irrelevant at homelab scale.
+  `100 + crc32(name) % 899999900` (`VmidFor`). Outside the server's own
+  namespace, the hash is of `namespace/name`. No state to store. If two VMs
+  get the same id, a request for that id is refused.
 
 ### Tasks (UPIDs)
 
@@ -123,8 +124,9 @@ Remaining, roughly by value:
    code path).
 5. **Snapshot endpoints missing.** Corral supports VM snapshots; Proxmox
    tools use `GET/POST …/qemu/{vmid}/snapshot`. Another cheap win.
-6. **`findVM` lists all VMs up to twice per request** (label lookup, then
-   crc32 fallback). Fine at homelab scale; an index/cache would help at
+6. **`findVM` lists all VMs on each request**, and their vmid labels. Fine at homelab scale; an index/cache would help at
    hundreds of VMs.
-7. **Nothing handles vmid collisions** for unlabeled VMs (crc32 truncation).
-   In the worst case, two VMs answer to the same vmid; first match wins.
+7. **A vmid collision makes both VMs unreachable through this API.** An
+   unlabeled VM gets a crc32 hash of its name, or of `namespace/name` outside
+   the server's own namespace. Two VMs with the same vmid are refused, not
+   guessed. Give one of them another `corral.io/proxmox-vmid` label.

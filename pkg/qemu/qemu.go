@@ -2,6 +2,7 @@ package qemu
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -531,15 +532,25 @@ func Delete(name string) error {
 		return err
 	}
 	svc := "corral-" + name
-	systemctlRun("stop", svc)
+	stopOut, stopErr := systemctlRun("stop", svc)
+	// Stop fails for a unit that systemd does not know, which is fine here.
+	if state, _ := systemctlRun("is-active", svc); stopErr != nil && strings.TrimSpace(string(state)) == "active" {
+		return fmt.Errorf("VM %s is still running, so it was not deleted: %w: %s", name, stopErr, strings.TrimSpace(string(stopOut)))
+	}
+	if err := StopSwtpm(name); err != nil {
+		return fmt.Errorf("stopping the TPM of %s: %w", name, err)
+	}
 	systemctlRun("disable", svc)
 
 	unitPath := filepath.Join(systemdUserDir(), svc+".service")
-	os.Remove(unitPath)
+	unitErr := os.Remove(unitPath)
+	if errors.Is(unitErr, os.ErrNotExist) {
+		unitErr = nil
+	}
 	systemctlRun("daemon-reload")
-
-	vmDir := filepath.Join(VMHome(), name)
-	os.RemoveAll(vmDir)
+	if err := errors.Join(unitErr, os.RemoveAll(filepath.Join(VMHome(), name))); err != nil {
+		return fmt.Errorf("deleting VM %s: %w", name, err)
+	}
 
 	fmt.Fprintf(os.Stderr, "VM %q deleted.\n", name)
 	return nil

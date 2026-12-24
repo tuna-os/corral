@@ -3,6 +3,7 @@ package bootc
 import (
 	"archive/tar"
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -537,7 +538,7 @@ func lastLine(s string) string {
 // allocate creates a sparse file of the requested size. Sparse so a 20G disk
 // costs only what is written — bootc populates a few gigabytes at most.
 func allocate(path, size string) error {
-	bytes, err := parseSize(size)
+	bytes, err := types.ParseSize(size)
 	if err != nil {
 		return err
 	}
@@ -553,30 +554,6 @@ func allocate(path, size string) error {
 	return nil
 }
 
-// parseSize accepts the sizes the rest of Corral uses: 20G, 20Gi, 20480M.
-func parseSize(s string) (int64, error) {
-	value := strings.TrimSpace(s)
-	if value == "" {
-		return 0, fmt.Errorf("empty size")
-	}
-	var multiplier int64 = 1
-	upper := strings.ToUpper(value)
-	switch {
-	case strings.HasSuffix(upper, "GIB"), strings.HasSuffix(upper, "GI"), strings.HasSuffix(upper, "G"):
-		multiplier = 1 << 30
-	case strings.HasSuffix(upper, "MIB"), strings.HasSuffix(upper, "MI"), strings.HasSuffix(upper, "M"):
-		multiplier = 1 << 20
-	case strings.HasSuffix(upper, "TIB"), strings.HasSuffix(upper, "TI"), strings.HasSuffix(upper, "T"):
-		multiplier = 1 << 40
-	}
-	digits := strings.TrimRight(upper, "GIMBT")
-	var n int64
-	if _, err := fmt.Sscanf(digits, "%d", &n); err != nil || n <= 0 {
-		return 0, fmt.Errorf("%q is not a size like 20G", s)
-	}
-	return n * multiplier, nil
-}
-
 // ── local QEMU target ─────────────────────────────────────────────
 //
 // The disk is converted to qcow2 and placed where pkg/qemu expects a VM's
@@ -589,7 +566,7 @@ func (QEMUTarget) Requires() []string {
 	return []string{"qemu-system-x86_64 and qemu-img", "/dev/kvm for acceptable speed"}
 }
 
-func (QEMUTarget) Import(ref types.InstanceRef, disk string, opts CreateOpts) error {
+func (QEMUTarget) Import(ref types.InstanceRef, disk string, opts CreateOpts) (err error) {
 	if ref.Context != "" {
 		return unsupported("the local qemu backend", "it has no contexts", "drop --context for local VMs")
 	}
@@ -597,9 +574,22 @@ func (QEMUTarget) Import(ref types.InstanceRef, disk string, opts CreateOpts) er
 		return fmt.Errorf("built disk %s is missing: %w", disk, err)
 	}
 	vmDir := filepath.Join(vmHome(), ref.Name)
+	// The Force below would let this replace another VM's disk without a word.
+	// A caller that means to replace a VM deletes it first.
+	if _, err := os.Lstat(vmDir); err == nil {
+		return fmt.Errorf("a local VM named %q already exists; delete it first or use another name", ref.Name)
+	} else if !os.IsNotExist(err) {
+		return err
+	}
 	if err := os.MkdirAll(vmDir, 0o755); err != nil {
 		return err
 	}
+	defer func() {
+		// Half a VM would keep the name taken, and the next try would fail.
+		if err != nil {
+			err = errors.Join(err, os.RemoveAll(vmDir))
+		}
+	}()
 	// qcow2 rather than the raw bootc output: sparse on disk, snapshot-capable
 	// (pkg/snapshot's local adapter needs qcow2), and what pkg/qemu expects.
 	target := filepath.Join(vmDir, "disk.qcow2")
@@ -615,9 +605,8 @@ func (QEMUTarget) Import(ref types.InstanceRef, disk string, opts CreateOpts) er
 		// And Create must not refuse the directory this function just made.
 		// Exists() is true the moment the disk is written into it, so without
 		// Force every import fails with "VM already exists" — a VM that only
-		// exists because we are in the middle of creating it. Whether an older
-		// VM of the same name may be replaced is the caller's decision, taken
-		// before the build; by here the disk is built and the name is claimed.
+		// exists because we are in the middle of creating it. An older VM of
+		// the same name was refused above.
 		Force: true,
 		// Bootc disks always carry a UEFI bootloader (systemd-boot or
 		// grub-efi via bootupd) — a BIOS VM hangs at SeaBIOS instead of
@@ -737,7 +726,7 @@ func localLibvirtURI(uri string) bool {
 	return false
 }
 
-func (l LibvirtTarget) Import(ref types.InstanceRef, disk string, opts CreateOpts) error {
+func (l LibvirtTarget) Import(ref types.InstanceRef, disk string, opts CreateOpts) (err error) {
 	if _, err := os.Stat(disk); err != nil {
 		return fmt.Errorf("built disk %s is missing: %w", disk, err)
 	}
@@ -748,7 +737,15 @@ func (l LibvirtTarget) Import(ref types.InstanceRef, disk string, opts CreateOpt
 			return err
 		}
 	}
-	target := filepath.Join(diskDir, ref.Name+".qcow2")
+	target, err := claimDiskPath(diskDir, ref.Name)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, os.Remove(target))
+		}
+	}()
 	if err := convertToQcow2(disk, target); err != nil {
 		return err
 	}
@@ -766,4 +763,26 @@ func (l LibvirtTarget) Import(ref types.InstanceRef, disk string, opts CreateOpt
 		return fmt.Errorf("virsh define: %s", commandError(out, err))
 	}
 	return nil
+}
+
+// claimDiskPath creates an empty file for a new domain's disk: name.qcow2, or
+// name-2.qcow2 and so on when that is taken. The file that has the name may be
+// the disk of a domain on another connection, such as the session daemon's.
+func claimDiskPath(dir, name string) (string, error) {
+	for n := 1; n < 100; n++ {
+		candidate := name + ".qcow2"
+		if n > 1 {
+			candidate = fmt.Sprintf("%s-%d.qcow2", name, n)
+		}
+		path := filepath.Join(dir, candidate)
+		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644)
+		if os.IsExist(err) {
+			continue
+		}
+		if err != nil {
+			return "", err
+		}
+		return path, f.Close()
+	}
+	return "", fmt.Errorf("%s already holds 99 disks for %q", dir, name)
 }

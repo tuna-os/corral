@@ -165,3 +165,16 @@ func TestBootcRebuild_HTTPRejectsNonDefaultBeforeExternalEffects(t *testing.T) {
 		t.Fatalf("failed default rebuild changed existing credentials: %+v", after)
 	}
 }
+
+// The build ends in `kubectl apply` of the VM, minutes later. On a name that
+// is taken it must not start.
+func TestCreateBootc_RefusesAnExistingVM(t *testing.T) {
+	fx := NewTestFixture()
+	defer fx.Close()
+	fx.Runner.AddResponse("kubectl --context=prod get vm --ignore-not-found -o name -n team web", "virtualmachine.kubevirt.io/web\n", nil)
+	req := createRequest{Name: "web", Bootc: "quay.io/centos-bootc/centos-bootc:stream9", SSHKey: "ssh-ed25519 AAAAtest"}
+	_, task, err := createBootcInContext(req, "team", "prod")
+	if task != nil || err == nil || statusFor(err) != http.StatusConflict {
+		t.Fatalf("task %v, error %v, want a 409 and no build", task, err)
+	}
+}

@@ -76,10 +76,24 @@ func (ss *ServerState) SetRunner(runner shell.Runner) {
 // TODO: Once all handlers accept ServerState via context, this global can be removed.
 var defaultRunner shell.Runner = shell.DefaultKubectl
 
-// requestRunner is defaultRunner bound to r, so the commands a handler runs
-// log the request ID.
+// requestRunner is defaultRunner bound to r: the commands a handler runs log
+// the request ID, and kubectl acts on the cluster the request names, as the
+// clients of kubeClient and requestKube do.
 func requestRunner(r *http.Request) shell.Runner {
-	return shell.Bind(r.Context(), defaultRunner)
+	return kubeRunner(r.Context(), requestKubeContext(r))
+}
+
+// kubeRunner is defaultRunner bound to ctx (which may be nil) and to one
+// kubeconfig context. Demo mode has a single cluster and no contexts.
+func kubeRunner(ctx context.Context, kubeContext string) shell.Runner {
+	runner := defaultRunner
+	if ctx != nil {
+		runner = shell.Bind(ctx, runner)
+	}
+	if demoMode {
+		return runner
+	}
+	return shell.WithKubeContext(runner, kubeContext)
 }
 
 //go:embed static
@@ -158,6 +172,12 @@ func listenURL(bindAddr string, listenerAddr net.Addr) string {
 // URL is the server's base URL, for example http://127.0.0.1:8006.
 func (s *Server) URL() string { return s.url }
 
+// newHTTPServer bounds how long a client may take to send its request headers.
+// There is no limit on the body: an image upload takes as long as it takes.
+func newHTTPServer(handler http.Handler) *http.Server {
+	return &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
+}
+
 // Serve starts the background samplers and serves requests until ctx ends.
 // Then it stops accepting connections and returns nil.
 func (s *Server) Serve(ctx context.Context) error {
@@ -167,7 +187,7 @@ func (s *Server) Serve(ctx context.Context) error {
 		StartMetrics(ctx)
 		fmt.Fprintln(os.Stderr, "Prometheus metrics on /metrics")
 	}
-	srv := &http.Server{Handler: s.handler}
+	srv := newHTTPServer(s.handler)
 	stopped := make(chan struct{})
 	go func() {
 		defer close(stopped)

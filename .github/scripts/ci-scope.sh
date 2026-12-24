@@ -8,7 +8,8 @@
 #
 # A change to this script or to ci.yml selects every scope.
 #
-#   code   test + lint: anything that is not prose or repository metadata.
+#   code   test + lint: anything that is not prose, repository metadata or the
+#          desktop client, which no Go code or test reads.
 #          docs/backend-parity.md is code: pkg/backend's tests read it.
 #   e2e    e2e-kind: Go that the `corral web` under test can run, the served UI,
 #          the e2e specs and the deploy manifests. It drops tests, the TUI, the
@@ -18,9 +19,10 @@
 #   qemu   native-qemu-lifecycle (macOS, arm64 and amd64 runners): the QEMU
 #          backend and the CLI paths it drives.
 #   image  web-image-smoke: the container image and the binary it ships.
+#   desktop  the Rust client in desktop/, except its README.
 set -euo pipefail
 
-scopes=(code e2e ui qemu image)
+scopes=(code e2e ui qemu image desktop)
 declare -A hit=()
 
 select_all() { local s; for s in "${scopes[@]}"; do hit[$s]=1; done; }
@@ -37,7 +39,7 @@ else
         # workflows have their own triggers; web-demo.yml is read by cmd/ci_scope_deps_test.go.
         case "$f" in
             docs/backend-parity.md) hit[code]=1 ;;
-            docs/* | *.md | *.mdx | LICENSE | .github/CODEOWNERS | .github/ISSUE_TEMPLATE/* | \
+            docs/* | desktop/* | *.md | *.mdx | LICENSE | .github/CODEOWNERS | .github/ISSUE_TEMPLATE/* | \
                 .github/actionlint.yaml | .github/zizmor.yml | .github/workflows/actions.lock) ;;
             .github/workflows/ci.yml | .github/workflows/web-demo.yml) hit[code]=1 ;;
             .github/workflows/*) ;;
@@ -59,6 +61,10 @@ else
         esac
         case "$f" in
             Containerfile | scripts/smoke-web-image.sh | go.mod | go.sum | deploy/* | pkg/web/* | cmd/web*.go | main.go) hit[image]=1 ;;
+        esac
+        case "$f" in
+            desktop/*.md) ;;
+            desktop/*) hit[desktop]=1 ;;
         esac
     done
 fi

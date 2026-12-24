@@ -111,8 +111,7 @@ func handleSetSnapSchedule(w http.ResponseWriter, r *http.Request) {
 func handleDeleteSnapSchedule(w http.ResponseWriter, r *http.Request) {
 	ns, name := r.PathValue("ns"), r.PathValue("name")
 	done := taskBegin(requestUser(r), "remove snapshot schedule", ns+"/"+name)
-	_, err := requestRunner(r).Run("kubectl", "delete", "cronjob", snapCronName(name),
-		"-n", ns, "--ignore-not-found")
+	err := deleteCronJob(r, ns, snapCronName(name))
 	done(err)
 	if err != nil {
 		errResp(w, http.StatusInternalServerError, err)

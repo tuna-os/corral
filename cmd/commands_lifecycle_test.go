@@ -94,7 +94,7 @@ func lifecycleCases() []lifecycleCase {
 			entry:   types.RegistryEntry{Backend: "libvirt", Context: "qemu+ssh://hv/system"},
 			start:   "virsh -c qemu+ssh://hv/system start web",
 			stop:    "virsh -c qemu+ssh://hv/system shutdown web",
-			delete:  "virsh -c qemu+ssh://hv/system undefine web --remove-all-storage --nvram",
+			delete:  "virsh -c qemu+ssh://hv/system undefine web --nvram --storage vda",
 			info:    "virsh -c qemu+ssh://hv/system dominfo web",
 		},
 	}
@@ -105,7 +105,9 @@ func scratchFor(t *testing.T, tc lifecycleCase) *shell.Fake {
 	if tc.backend == "kubevirt" {
 		return kubevirtVMScratch(t, "web", tc.entry)
 	}
-	return remoteVMScratch(t, "web", tc.entry)
+	fake := remoteVMScratch(t, "web", tc.entry)
+	fake.AddPrefixResponse("virsh -c qemu+ssh://hv/system domblklist web", " file disk vda /pool/web.qcow2\n file cdrom sda /iso/a.iso\n", nil)
+	return fake
 }
 
 func ranCommandLine(fake *shell.Fake, want string) bool {

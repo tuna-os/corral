@@ -2,6 +2,7 @@ package qemu
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -584,6 +585,14 @@ func TestStart_WithFakeBinaries(t *testing.T) {
 	opts := types.CreateOpts{Name: "startvm", Arch: types.ArchAMD64, CPU: 1, Mem: "1G", Disk: "5G"}
 	_ = Create(opts)
 
+	// Where a real QEMU is installed this starts one, and it outlives the test.
+	t.Cleanup(func() {
+		if pid, alive := directPID("startvm"); alive {
+			if process, err := os.FindProcess(pid); err == nil {
+				_ = process.Kill()
+			}
+		}
+	})
 	err := Start("startvm")
 	// Start may fail for various reasons with fake systemctl, but shouldn't panic
 	if err != nil {
@@ -631,6 +640,34 @@ func TestDelete_WithFakeBinaries(t *testing.T) {
 	// VM directory should be gone
 	if Exists("delvm") {
 		t.Error("VM directory should be deleted")
+	}
+}
+
+// The disk of a VM that systemd could not stop is still in use.
+func TestDelete_KeepsAVMThatDoesNotStop(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	if err := os.MkdirAll(filepath.Join(VMHome(), "stuck"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(VMHome(), "stuck", "metadata.json"), []byte(`{"name":"stuck"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	previous := systemctlRun
+	t.Cleanup(func() { systemctlRun = previous })
+	systemctlRun = func(args ...string) ([]byte, error) {
+		switch args[0] {
+		case "stop":
+			return []byte("Job timed out"), errors.New("exit status 1")
+		case "is-active":
+			return []byte("active\n"), nil
+		}
+		return nil, nil
+	}
+	if err := Delete("stuck"); err == nil || !strings.Contains(err.Error(), "Job timed out") {
+		t.Errorf("Delete = %v, want the reason it did not stop", err)
+	}
+	if !Exists("stuck") {
+		t.Error("the files of a running VM were deleted")
 	}
 }
 

@@ -82,7 +82,7 @@ backend mechanics work end to end.
 Highest demand, heaviest API. An HTTP client in the `proxmoxbe` shape.
 
 - **Interface:** [govmomi](https://github.com/vmware/govmomi) (Apache-2.0,
-  actively maintained) against `https://<vc>/sdk/vim25`. The `govc` CLI
+  actively maintained) against `https://<vc>/sdk`. The `govc` CLI
   exists but the SDK is the supported programmatic interface. The same
   logic picked PVE's REST API over `pvesh`.
 - **Auth/context:** vCenter endpoint + username + password/session ticket,

@@ -154,7 +154,8 @@ func TestPoolsFromNamespaces(t *testing.T) {
 		{Name: "orphan", Namespace: ""}, // no namespace — excluded, not its own pool
 		{Name: "ci-runner", Namespace: "ci"},
 	}
-	vmidFor := func(name string) int {
+	vmidFor := func(vm types.VM) int {
+		name := vm.Name
 		switch name {
 		case "web":
 			return 101
@@ -380,3 +381,82 @@ func TestVmidFor_StableAndInRange(t *testing.T) {
 // MemBytes coverage lives in translate_test.go's TestMemBytes — a superset
 // of what was here (whitespace, fractional GiB, no-unit default, invalid
 // input, in addition to the same suffix cases).
+
+// The same name in two namespaces is two VMs. Each needs its own vmid, or a
+// delete meant for one takes the other.
+func TestSameNameInTwoNamespaces(t *testing.T) {
+	ts, fake := newTestServer(t)
+	twin := `{"metadata": {"name": "web", "namespace": "staging"}, "spec": {"runStrategy": "Halted"}},`
+	fake.AddResponseKV("kubectl", []string{"get", "vms", "-A", "-o", "json"},
+		strings.Replace(vmsJSON, `"items": [`, `"items": [`+twin, 1), nil)
+	fake.AddPrefixResponse("kubectl get vmis", `{"items":[]}`, nil)
+	fake.AddPrefixResponse("kubectl get nodes", nodesJSON, nil)
+	fake.AddPrefixResponse("kubectl", "", nil)
+
+	do := func(method, path string, body io.Reader) int {
+		t.Helper()
+		req, err := http.NewRequest(method, ts.URL+"/api2/json/nodes/bihar/qemu"+path, body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+	if code := do("DELETE", "/"+strconv.Itoa(VmidFor("staging/web")), nil); code != 200 {
+		t.Fatalf("delete = %d", code)
+	}
+	staging := false
+	for _, call := range fake.Calls() {
+		line := strings.Join(call.Args, " ")
+		if strings.HasPrefix(line, "delete vm web -n ") {
+			if !strings.HasPrefix(line, "delete vm web -n staging") {
+				t.Errorf("deleted the wrong VM: %s", line)
+			}
+			staging = true
+		}
+	}
+	if !staging {
+		t.Error("the VM in staging was not deleted")
+	}
+
+	// Create applies manifests, so a name or a vmid that is taken is refused.
+	for _, form := range []url.Values{
+		{"vmid": {"4242"}, "name": {"web"}},
+		{"vmid": {strconv.Itoa(VmidFor("db"))}, "name": {"new"}},
+	} {
+		if code := do("POST", "", strings.NewReader(form.Encode())); code != 409 {
+			t.Errorf("create %v = %d, want 409", form, code)
+		}
+	}
+}
+
+func TestAmbiguousVMIDIsRefused(t *testing.T) {
+	ts, fake := newTestServer(t)
+	fake.AddResponseKV("kubectl", []string{"get", "vms", "-A", "-l", "corral.io/proxmox-vmid", "-o", "json"},
+		`{"items":[
+		 {"metadata":{"name":"web","namespace":"tailvm","labels":{"corral.io/proxmox-vmid":"500"}}},
+		 {"metadata":{"name":"db","namespace":"tailvm","labels":{"corral.io/proxmox-vmid":"500"}}}]}`, nil)
+	scriptCluster(fake)
+	req, err := http.NewRequest("DELETE", ts.URL+"/api2/json/nodes/bihar/qemu/500", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode == 200 {
+		t.Error("a vmid that two VMs have was accepted")
+	}
+	for _, call := range fake.Calls() {
+		if len(call.Args) > 0 && call.Args[0] == "delete" {
+			t.Errorf("something was deleted: %v", call.Args)
+		}
+	}
+}

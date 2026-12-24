@@ -69,6 +69,19 @@ type Client struct {
 // 20s precedent in pkg/proxmoxbe.
 const Timeout = 20 * time.Second
 
+// slowTimeout bounds the calls that work on the guest itself. XenAPI answers
+// them when the work is done, not when it is accepted, so a guest that takes
+// a minute to shut down takes a minute to answer.
+const slowTimeout = 30 * time.Minute
+
+// slowMethods are the calls that slowTimeout is for.
+var slowMethods = map[string]bool{
+	"VM.start": true, "VM.clean_shutdown": true, "VM.hard_shutdown": true,
+	"VM.clean_reboot": true, "VM.hard_reboot": true,
+	"VM.suspend": true, "VM.resume": true, "VM.pool_migrate": true,
+	"VM.clone": true, "VM.snapshot": true, "VM.revert": true, "VDI.destroy": true,
+}
+
 // apiVersion is the XenAPI version string sent with
 // session.login_with_password.
 const apiVersion = "1.0"
@@ -259,7 +272,13 @@ func (c *Client) rpc(method string, params ...any) (any, error) {
 	}
 	req.Header.Set("Content-Type", "text/xml")
 
-	resp, err := c.http.Do(req)
+	client := c.http
+	if slowMethods[method] && client.Timeout > 0 {
+		slow := *client
+		slow.Timeout *= slowTimeout / Timeout
+		client = &slow
+	}
+	resp, err := client.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("xen: %s: %w", method, err)
 	}

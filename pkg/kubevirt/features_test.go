@@ -311,6 +311,17 @@ func TestClient_PrimaryPVC(t *testing.T) {
 	}
 }
 
+// A VM made from a DataVolume template has a disk too. It was backed up as
+// though it had none.
+func TestClient_PrimaryPVC_DataVolume(t *testing.T) {
+	c, r := newFeaturesFake(t)
+	r.AddResponseKV("kubectl", []string{"get", "vm", "web", "-n", "tailvm", "-o", "json"},
+		`{"spec":{"template":{"spec":{"volumes":[{"cloudInitNoCloud":{}},{"dataVolume":{"name":"web-root"}}]}}}}`, nil)
+	if pvc, err := c.primaryPVC("web"); err != nil || pvc != "web-root" {
+		t.Fatalf("primaryPVC: got (%q, %v), want web-root", pvc, err)
+	}
+}
+
 func TestClient_PrimaryPVC_Ephemeral(t *testing.T) {
 	c, r := newFeaturesFake(t)
 	r.AddResponseKV("kubectl", []string{"get", "vm", "web", "-n", "tailvm", "-o", "json"},

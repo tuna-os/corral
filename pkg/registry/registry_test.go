@@ -2,8 +2,10 @@ package registry
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/tuna-os/corral/pkg/types"
@@ -145,13 +147,59 @@ func TestReadAll_CorruptJSON(t *testing.T) {
 		t.Error("expected empty registry when JSON is corrupt")
 	}
 
-	s.Set("vm", types.RegistryEntry{Backend: "qemu"})
-	got, ok := s.Get("vm")
-	if !ok {
-		t.Fatal("Set after corrupt JSON should work")
+	// A write would erase every password that may still be recoverable.
+	ref := types.InstanceRef{Backend: "qemu", Namespace: "local", Name: "vm"}
+	for name, write := range map[string]func() error{
+		"Set":       func() error { return s.Set("vm", types.RegistryEntry{Backend: "qemu"}) },
+		"SetRef":    func() error { return s.SetRef(ref, types.RegistryEntry{}) },
+		"Remove":    func() error { return s.Remove("vm") },
+		"RemoveRef": func() error { return s.RemoveRef(ref) },
+	} {
+		if err := write(); err == nil {
+			t.Errorf("%s on a damaged registry succeeded", name)
+		}
 	}
-	if got.Backend != "qemu" {
-		t.Errorf("Backend = %q, expected qemu", got.Backend)
+	if data, err := os.ReadFile(path); err != nil || string(data) != "not json{{{---" {
+		t.Errorf("the damaged registry was overwritten: %q, %v", data, err)
+	}
+}
+
+// Neither of these holds an entry that a write could lose.
+func TestSet_EmptyRegistryFile(t *testing.T) {
+	for _, content := range []string{"", "\n", "null", "{}"} {
+		path := filepath.Join(t.TempDir(), "registry.json")
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		s := NewStoreAt(path)
+		if err := s.Set("vm", types.RegistryEntry{Backend: "qemu"}); err != nil {
+			t.Errorf("Set on %q: %v", content, err)
+		}
+		if _, ok := s.Get("vm"); !ok {
+			t.Errorf("Set on %q saved nothing", content)
+		}
+	}
+}
+
+// Two stores on one file stand in for two corral processes: they share no
+// mutex, so only the file lock keeps one from undoing the other's write.
+func TestSet_SeparateProcessesKeepEachOthersEntries(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "registry.json")
+	const each = 25
+	var wg sync.WaitGroup
+	for writer := range 4 {
+		s := NewStoreAt(path)
+		wg.Go(func() {
+			for i := range each {
+				if err := s.Set(fmt.Sprintf("vm-%d-%d", writer, i), types.RegistryEntry{Backend: "qemu"}); err != nil {
+					t.Error(err)
+				}
+			}
+		})
+	}
+	wg.Wait()
+	if got := len(NewStoreAt(path).All()); got != 4*each {
+		t.Errorf("%d entries survived, want %d", got, 4*each)
 	}
 }
 
