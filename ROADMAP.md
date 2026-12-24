@@ -76,6 +76,7 @@ and follows the [client gestures](docs/client-gestures.md).
 |------|-------|------------|
 | Experimental cross-platform client on Rune ([`desktop/`](desktop/README.md)) | #884 | — |
 | Client for GNOME, with local VMs and a Flatpak ([`desktop/gnome/`](desktop/gnome/README.md)) | #884 | — |
+| Fast display with clipboard, files, printers and games ([RFC-0005](docs/rfc/0005-integrated-display.md)) | #884 | Review of the RFC |
 | Native client for macOS | #884 | Decisions in #884 |
 | Native client for Windows | #884 | Decisions in #884 |
 
