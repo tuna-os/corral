@@ -17,8 +17,8 @@ import (
 
 // VmidFor derives a stable Proxmox-style numeric ID from the VM name.
 // Proxmox VMIDs live in [100, 999999999]; crc32 keeps them deterministic
-// with no state to store. Collisions are theoretically possible but
-// irrelevant at homelab scale.
+// with no state to store. Two VMs can get the same ID; Server.findVM refuses
+// one that is ambiguous.
 func VmidFor(name string) int {
 	return 100 + int(crc32.ChecksumIEEE([]byte(name))%899999900)
 }
@@ -136,13 +136,13 @@ func NodeResourceEntry(n NodeInfo) map[string]any {
 // web-UI folder-view work: the namespace is the stable axis KubeVirt VMs live
 // on, unlike node, which changes under live migration). vmidFor resolves each
 // VM's Proxmox vmid the same way vmEntry/vmEntryWithID do.
-func PoolsFromNamespaces(vms []types.VM, vmidFor func(name string) int) []map[string]any {
+func PoolsFromNamespaces(vms []types.VM, vmidFor func(types.VM) int) []map[string]any {
 	byNS := map[string][]int{}
 	for _, vm := range vms {
 		if vm.Namespace == "" {
 			continue
 		}
-		byNS[vm.Namespace] = append(byNS[vm.Namespace], vmidFor(vm.Name))
+		byNS[vm.Namespace] = append(byNS[vm.Namespace], vmidFor(vm))
 	}
 	names := make([]string, 0, len(byNS))
 	for ns := range byNS {
