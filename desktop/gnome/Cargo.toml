@@ -12,6 +12,7 @@ description = "Virtual machines on this computer and on Corral servers, for GNOM
 adw = { package = "rune-adwaita", git = "https://github.com/hanthor/rune-adwaita", rev = "03e3e545d1ed407688fe081822634f956308bd66", default-features = false }
 rune = { git = "https://github.com/anomalyco/rune", rev = "6e57ad774e94b3409cd24ba138678b43e7e9ff5a" }
 png = "0.18"
+base64 = "0.23"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # What the shared modules of ../src need.
@@ -21,6 +22,7 @@ vt100 = "0.18"
 flate2 = "1"
 ironrdp = { version = "0.19", default-features = false, features = ["core", "pdu", "connector", "session", "graphics", "input", "displaycontrol", "dvc", "svc", "cliprdr", "rdpsnd", "rdpdr"] }
 ironrdp-blocking = "0.14"
+ironrdp-egfx = "0.6"
 ironrdp-rdpsnd-native = { version = "0.10", default-features = false, optional = true }
 ironrdp-rdpdr-native = "0.10"
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }

@@ -160,6 +160,21 @@ func TestResolveConnect_IsPure(t *testing.T) {
 	}
 }
 
+func TestResolveConnect_IntegratedDisplayTakesThePlaceOfVNC(t *testing.T) {
+	c := vdi.MemberClaim{Member: desk1}
+	probe := func(vdi.MemberClaim) (string, error) {
+		t.Error("the guest's own RDP was asked")
+		return "", errors.New("no")
+	}
+	got, err := vdi.ResolveConnect(c, vdi.MemberState{Running: true, VNC: true, Terminal: true, Integrated: true}, probe)
+	if err != nil || got.Protocol != vdi.ProtocolRDP || !got.Integrated || got.Direct != "" {
+		t.Fatalf("target = %+v, %v", got, err)
+	}
+	if len(got.Fallbacks) != 1 || got.Fallbacks[0].Protocol != vdi.ProtocolTerminal {
+		t.Errorf("fallbacks = %+v: VNC does not work for this VM", got.Fallbacks)
+	}
+}
+
 func TestProbeRDP(t *testing.T) {
 	fake := shell.NewFake()
 	vdi.SetRunner(fake)

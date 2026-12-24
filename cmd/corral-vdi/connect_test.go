@@ -59,6 +59,7 @@ func TestPlanConnect_NativeClients(t *testing.T) {
 	}{
 		{vdi.ConnectTarget{ConnectOption: vdi.ConnectOption{Protocol: vdi.ProtocolRDP, Direct: "10.0.0.5:3389"}}, desk, "xfreerdp /v:10.0.0.5:3389", "xfreerdp"},
 		{vdi.ConnectTarget{ConnectOption: vdi.ConnectOption{Protocol: vdi.ProtocolVNC}, Skipped: []string{"rdp: closed"}}, desk, "virtctl vnc desk-1 -n vdi", "virtctl"},
+		{vdi.ConnectTarget{ConnectOption: vdi.ConnectOption{Protocol: vdi.ProtocolRDP, Integrated: true}}, desk, "corral display listen desk-1", "corral"},
 		{vdi.ConnectTarget{ConnectOption: vdi.ConnectOption{Protocol: vdi.ProtocolTerminal}}, desk, "virtctl console desk-1 -n vdi", "virtctl"},
 		{vdi.ConnectTarget{ConnectOption: vdi.ConnectOption{Protocol: vdi.ProtocolTerminal}}, ct, "kubectl exec -it lab-1 -n vdi", ""},
 	}

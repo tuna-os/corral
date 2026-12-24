@@ -131,6 +131,43 @@ fn remote_desktop_asks_before_it_connects() {
 }
 
 #[test]
+fn corrals_own_display_asks_nothing() {
+    let t = tester(|a| {
+        fill(a);
+        let lab = &mut a.servers[1];
+        lab.vms[0].integrated_display = true;
+        let at = (lab.id.clone(), lab.vms[0].key());
+        a.select(Some(at));
+        a.keep_console();
+    });
+    let c = t.app().console.as_ref().unwrap();
+    assert_eq!(c.kind, Kind::Display);
+    assert!(c.login.is_some(), "it is ready to connect");
+    assert!(!t.has("sign-in"));
+}
+
+#[test]
+fn the_machine_used_last_comes_first() {
+    let mut a = app();
+    fill(&mut a);
+    a.sort();
+    let names = |a: &Corral| {
+        let vms = &a.server(HERE).unwrap().vms;
+        vms.iter().map(|v| v.name.clone()).collect::<Vec<_>>()
+    };
+    let by_name = names(&a);
+    assert!(by_name.is_sorted(), "{by_name:?}");
+    let last = a.server(HERE).unwrap().vms.last().unwrap().key();
+    a.select(Some((HERE.into(), last)));
+    a.recent_first(true);
+    assert_eq!(names(&a), by_name, "nothing moves while it is on screen");
+    a.select(None);
+    assert_eq!(names(&a)[0], *by_name.last().unwrap());
+    a.recent_first(false);
+    assert_eq!(names(&a), by_name);
+}
+
+#[test]
 fn delete_asks_first() {
     let mut t = tester(|a| open(a, Tab::Console));
     t.act(|a, _| a.ask = Some(Ask::Delete("fedora".into())));
@@ -279,6 +316,22 @@ fn a_log_shows_its_newest_lines() {
     assert_eq!(crate::ui::last_lines("a\nb\nc", 2), "b\nc");
     assert_eq!(crate::ui::last_lines("a\nb", 2), "a\nb");
     assert_eq!(crate::ui::last_lines("", 2), "");
+}
+
+#[test]
+fn a_clipboard_goes_both_ways() {
+    use crate::state::Clip;
+    let red = rune::ClipboardImage::from_rgba(1, 1, &[255, 0, 0, 255]).unwrap();
+    let picture = rune::ClipboardContent::new("").with_image(red);
+    for content in [rune::ClipboardContent::new("Grüße"), picture] {
+        let clip = Clip::of(&content).unwrap();
+        let sent = serde_json::to_string(&clip).unwrap();
+        let back: Clip = serde_json::from_str(&sent).unwrap();
+        assert!(back.content().unwrap() == content, "{sent}");
+    }
+    assert!(Clip::of(&rune::ClipboardContent::new("")).is_none());
+    let broken: Clip = serde_json::from_str(r#"{"png":"AAAA"}"#).unwrap();
+    assert!(broken.content().is_err());
 }
 
 /// The app's own server and a real machine. `CORRAL_BIN` names the server; CI

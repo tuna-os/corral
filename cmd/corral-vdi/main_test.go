@@ -237,13 +237,53 @@ func TestUsbRedirCmd_UnsupportedContext(t *testing.T) {
 	}
 }
 
-func TestPoolCreateCmd_RequiresFrom(t *testing.T) {
-	c := poolCreateCmd()
-	if c.Flags().Lookup("from").DefValue != "" {
-		t.Errorf("expected --from to default empty")
+func TestPoolCreateCmd_NeedsOneTemplate(t *testing.T) {
+	for _, args := range [][]string{{"p"}, {"p", "--from", "a", "--image", "b"}} {
+		c := poolCreateCmd()
+		c.SetArgs(args)
+		c.SilenceUsage, c.SilenceErrors = true, true
+		if err := c.Execute(); err == nil || !strings.Contains(err.Error(), "from image") {
+			t.Errorf("%v: %v", args, err)
+		}
 	}
-	if err := c.MarkFlagRequired("from"); err != nil {
-		t.Fatalf("--from should be markable required: %v", err)
+}
+
+func TestPoolCreateCmd_ImageIsBuiltAndNeverStarted(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	fake := shell.NewFake()
+	fake.AddResponseKV("kubectl", []string{"apply", "-f", "-"}, "applied", nil)
+	fake.AddResponseKV("kubectl", []string{"get", "vm", "desk-1", "-n", "corral-vms", "-o", "name"}, "vm/desk-1", nil)
+	fake.AddPrefixResponse("kubectl label vm desk-1", "", nil)
+	fake.AddPrefixResponse("kubectl annotate vm desk-1", "", nil)
+	vdi.SetRunner(fake)
+	oldRun := corralRun
+	namespace = "corral-vms"
+	t.Cleanup(func() { vdi.SetRunner(shell.Real{}); corralRun = oldRun; namespace = "" })
+
+	var ran []string
+	corralRun = func(args ...string) error {
+		ran = append(ran, strings.Join(args, " "))
+		fake.AddResponseKV("kubectl", []string{"get", "vm", "desk-golden", "-n", "corral-vms", "-o", "name"}, "vm/desk-golden", nil)
+		return nil
+	}
+	create := func(args ...string) error {
+		c := poolCreateCmd()
+		c.SetArgs(append([]string{"desk", "--image", "bluefin"}, args...))
+		c.SilenceUsage, c.SilenceErrors = true, true
+		return c.Execute()
+	}
+	if err := create("--size", "0"); err == nil || len(ran) > 0 {
+		t.Fatalf("a pool of no size was built: %v, %v", err, ran)
+	}
+	if err := create("--storage-class", "fast"); err != nil {
+		t.Fatal(err)
+	}
+	want := "bootc create desk-golden --image bluefin -n corral-vms --disk 80Gi --mem 4G --cpu 2 --storage-class fast"
+	if len(ran) != 1 || ran[0] != want {
+		t.Errorf("ran %q, want only %q: a start would give all members one identity", ran, want)
+	}
+	if err := create(); err == nil || !strings.Contains(err.Error(), "exists already") || len(ran) != 1 {
+		t.Errorf("an old template was replaced or reused: %v, %v", err, ran)
 	}
 }
 

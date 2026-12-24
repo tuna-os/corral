@@ -71,13 +71,31 @@ func poolCreateCmd() *cobra.Command {
 	var from string
 	var size int
 	var ephemeral bool
+	var golden goldenImage
 	c := &cobra.Command{
 		Use:   "create <name>",
-		Short: "Create a pool by cloning an existing VM <size> times",
-		Args:  cobra.ExactArgs(1),
+		Short: "Create a pool from an existing VM or a bootc image",
+		Long: `Create a pool of <size> clones.
+
+--from clones a VM that you made. Clones of a VM that has run share its machine
+ID and its SSH host keys.
+
+--image builds a VM named <name>-golden from a bootc image and clones that. It
+never runs, so each member gets its own identity. Keep it: --ephemeral makes
+members again from it. This needs the bootc plugin.`,
+		Args: cobra.ExactArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
 			name := args[0]
 			ns := nsOrDefault()
+			if size < 1 {
+				return fmt.Errorf("--size must be >= 1") // before a build that takes minutes
+			}
+			if golden.image != "" {
+				var err error
+				if from, err = golden.build(name, ns); err != nil {
+					return err
+				}
+			}
 			fmt.Fprintf(os.Stderr, "cloning %q → %d pool members in ns/%s...\n", from, size, ns)
 			p, err := vdi.CreatePool(vdi.CreateOpts{Name: name, Namespace: ns, From: from, Size: size, Ephemeral: ephemeral})
 			if err != nil {
@@ -100,10 +118,17 @@ func poolCreateCmd() *cobra.Command {
 			return nil
 		},
 	}
-	c.Flags().StringVar(&from, "from", "", "Existing VM to clone as the pool template (required)")
+	c.Flags().StringVar(&from, "from", "", "Existing VM to clone as the pool template")
+	c.Flags().StringVar(&golden.image, "image", "", "Bootc image to build the pool template from: a catalog name or an OCI ref")
+	c.Flags().StringVar(&golden.disk, "disk", "80Gi", "With --image: disk size")
+	c.Flags().StringVar(&golden.mem, "mem", "4G", "With --image: memory")
+	c.Flags().IntVar(&golden.cpu, "cpu", 2, "With --image: vCPUs")
+	c.Flags().StringVar(&golden.storageClass, "storage-class", "", "With --image: StorageClass for the disk (default: cluster preference)")
+	c.Flags().StringVar(&golden.sshKey, "ssh-key", "", "With --image: SSH public key (default: ~/.ssh/*.pub)")
 	c.Flags().IntVar(&size, "size", 1, "Number of pool members")
-	c.Flags().BoolVar(&ephemeral, "ephemeral", false, "Recreate each member from --from when its claim ends (default: keep the member's disks)")
-	c.MarkFlagRequired("from")
+	c.Flags().BoolVar(&ephemeral, "ephemeral", false, "Recreate each member from its template when its claim ends (default: keep the member's disks)")
+	c.MarkFlagsOneRequired("from", "image")
+	c.MarkFlagsMutuallyExclusive("from", "image")
 	return c
 }
 

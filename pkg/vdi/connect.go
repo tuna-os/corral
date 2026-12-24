@@ -52,6 +52,9 @@ type ConnectOption struct {
 	// Direct is the guest address a native client can dial, when the
 	// probe reached one (RDP only).
 	Direct string `json:"direct,omitempty"`
+	// Integrated is Corral's own display. It asks for no sign-in, and a
+	// native client reaches it through `corral display listen`.
+	Integrated bool `json:"integrated,omitempty"`
 }
 
 // ConnectTarget is the result of Connect: the chosen option, its
@@ -71,22 +74,34 @@ func consolePath(kind string, ref MemberRef, query string) string {
 	return p
 }
 
+// screenOptions are the ways to the screen of a VM, and why others are not.
+func screenOptions(c MemberClaim, state MemberState, probe RDPProbe) (options []ConnectOption, skipped []string) {
+	rdp := ConnectOption{Protocol: ProtocolRDP, Path: consolePath("rdp", c.Member, "rdcleanpath=1")}
+	if state.Integrated {
+		rdp.Integrated = true
+		return []ConnectOption{rdp}, []string{"vnc: Corral's integrated display takes its place"}
+	}
+	if addr, err := probe(c); err != nil {
+		skipped = append(skipped, "rdp: "+err.Error())
+	} else {
+		rdp.Direct = addr
+		options = append(options, rdp)
+	}
+	if state.VNC {
+		options = append(options, ConnectOption{Protocol: ProtocolVNC, Path: consolePath("vnc", c.Member, "")})
+	} else {
+		skipped = append(skipped, "vnc: the VM has no graphics device")
+	}
+	return options, skipped
+}
+
 // ResolveConnect applies the protocol rules to a running member.
 func ResolveConnect(c MemberClaim, state MemberState, probe RDPProbe) (ConnectTarget, error) {
 	var options []ConnectOption
 	var skipped []string
 	if c.Member.Kind == PoolKindVM {
-		switch addr, err := probe(c); {
-		case err != nil:
-			skipped = append(skipped, "rdp: "+err.Error())
-		default:
-			options = append(options, ConnectOption{Protocol: ProtocolRDP, Path: consolePath("rdp", c.Member, "rdcleanpath=1"), Direct: addr})
-		}
-		if state.VNC {
-			options = append(options, ConnectOption{Protocol: ProtocolVNC, Path: consolePath("vnc", c.Member, "")})
-		} else {
-			skipped = append(skipped, "vnc: the VM has no graphics device")
-		}
+		screen, why := screenOptions(c, state, probe)
+		options, skipped = append(options, screen...), append(skipped, why...)
 	}
 	if state.Terminal {
 		options = append(options, ConnectOption{Protocol: ProtocolTerminal, Path: consolePath("tty", c.Member, "")})

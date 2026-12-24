@@ -49,7 +49,7 @@ var x86Base = []string{"-name", "vm", "-m", "4G", "-cpu", "max", "-smp", "2", "-
 func TestComposeArgs_PutsTheSettingsIntoTheCommand(t *testing.T) {
 	stubAudio(t, "pipewire")
 	stubSandbox(t, false)
-	got := strings.Join(composeArgs(x86Base, Hardware{
+	got := strings.Join(composeArgs("/vm,s/vm", x86Base, Hardware{
 		CPU: 6, Memory: "2048M", ISO: "/new,disc.iso", Sound: true, Clipboard: true,
 		Forwards: []Forward{{"udp", 5353, 53}},
 		Shares:   []Share{{Path: "/srv/a,b", Tag: "music", ReadOnly: true}},
@@ -58,7 +58,7 @@ func TestComposeArgs_PutsTheSettingsIntoTheCommand(t *testing.T) {
 	for _, want := range []string{
 		"-m 2048M", "-smp 6", "hostfwd=tcp:127.0.0.1:2207-:22,hostfwd=udp:127.0.0.1:5353-:53",
 		"-cdrom /new,disc.iso -boot order=cd,menu=on", "qemu-xhci,id=usb", "usb-tablet,bus=usb.0",
-		"-audiodev pipewire,id=sound0", "qemu-vdagent,id=vdagent0", "path=/srv/a,,b,mount_tag=music,security_model=mapped-xattr,readonly=on",
+		"-audiodev pipewire,id=sound0", "socket,id=vdagent0,path=/vm,,s/vm/vda.sock,server=on,wait=off", "path=/srv/a,,b,mount_tag=music,security_model=mapped-xattr,readonly=on",
 		"usb-host,id=usb-046d-c52b,bus=usb.0,vendorid=0x046d,productid=0xc52b", "-qmp unix:/q,server,nowait",
 	} {
 		if !strings.Contains(got, want) {
@@ -81,7 +81,7 @@ func TestComposeArgs_IsStable(t *testing.T) {
 			t.Errorf("%s: disc = %q", arch, got)
 		}
 		hw := Hardware{CPU: 4, Memory: "3G", ISO: discOf(base), Sound: true, USB: []USBID{{Vendor: 1, Product: 2}}}
-		once := composeArgs(base, hw)
+		once := composeArgs("/vm", base, hw)
 		if n := strings.Count(strings.Join(once, " "), "qemu-xhci"); n != 1 {
 			t.Errorf("%s: %d USB controllers", arch, n)
 		}
@@ -91,7 +91,7 @@ func TestComposeArgs_IsStable(t *testing.T) {
 		if strings.Contains(strings.Join(once, " "), "usb-host") {
 			t.Errorf("%s: a sandboxed QEMU cannot open the device by its number", arch)
 		}
-		if !slices.Equal(once, composeArgs(base, hw)) {
+		if !slices.Equal(once, composeArgs("/vm", base, hw)) {
 			t.Errorf("%s: two results for the same settings", arch)
 		}
 	}

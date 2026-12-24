@@ -225,8 +225,12 @@ func (kubeBrokerCluster) MemberState(c MemberClaim) (MemberState, error) {
 	}
 	// KubeVirt attaches both devices unless the VM opts out.
 	devices := v.Spec.Template.Spec.Domain.Devices
+	running, integrated := phase == "Running", false
+	if running {
+		_, integrated = kubevirt.InContext("").FindDisplay(c.Member.Namespace, c.Member.Name)
+	}
 	return MemberState{
-		Phase: phase, Running: phase == "Running",
+		Phase: phase, Running: running, Integrated: integrated,
 		VNC: devices.Graphics == nil || *devices.Graphics, Terminal: devices.Serial == nil || *devices.Serial,
 	}, nil
 }

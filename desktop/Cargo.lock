@@ -462,6 +462,7 @@ dependencies = [
  "flate2",
  "ironrdp",
  "ironrdp-blocking",
+ "ironrdp-egfx",
  "ironrdp-rdpdr-native",
  "ironrdp-rdpsnd-native",
  "rune",

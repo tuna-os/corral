@@ -86,6 +86,10 @@ impl Corral {
                 a.ask = Some(Ask::Server(NewServer::default()))
             })
             .section()
+            .check_item("Last Used First", self.config.recent_first, |a: &mut Self, _| {
+                a.recent_first(!a.config.recent_first)
+            })
+            .section()
             .item("Keyboard Shortcuts", |a: &mut Self, _| {
                 a.ask = Some(Ask::Shortcuts)
             })
@@ -393,6 +397,13 @@ impl Corral {
                     });
                 });
             }
+            if self.has_agent() {
+                menu = menu.item("Send Files…", |_: &mut Self, ev| {
+                    ev.open_file("Send a File to the Guest", &[], |a: &mut Self, file, _| {
+                        a.send_files(vec![file.to_path_buf()]);
+                    });
+                });
+            }
             menu = menu.item("Restart", |a: &mut Self, _| a.power("restart"));
             if here {
                 menu = menu.item("Reset", |a: &mut Self, _| a.power("reset"));
@@ -489,7 +500,7 @@ impl Corral {
                 ),
             Status::Connecting | Status::Open => {
                 return Page::content(&vm.name, Raw(display::surface(c, &cx.style)))
-                    .header_end(keys(c))
+                    .header_end(keys(c, self.has_agent()))
                     .header_end(icon(
                         "full-screen",
                         "view-fullscreen-symbolic",
@@ -781,8 +792,8 @@ fn sharing_group(h: &Hardware) -> PreferencesGroup<Corral> {
                 .on_toggle(|a: &mut Corral, on, _| a.change(|h| h.sound = on)),
         )
         .row(
-            SwitchRow::new("clipboard", "Clipboard")
-                .subtitle("Share text. A Linux guest needs spice-vdagent")
+            SwitchRow::new("clipboard", "Clipboard and Files")
+                .subtitle("Text, pictures and files that you drop. A Linux guest needs spice-vdagent, Windows the SPICE guest tools")
                 .active(h.clipboard)
                 .on_toggle(|a: &mut Corral, on, _| a.change(|h| h.clipboard = on)),
         );
@@ -829,6 +840,20 @@ fn sharing_group(h: &Hardware) -> PreferencesGroup<Corral> {
 }
 
 fn port_group(h: &Hardware) -> PreferencesGroup<Corral> {
+    let ssh = (h.ssh_port > 0).then(|| {
+        let command = format!("ssh -p {} USER@localhost", h.ssh_port);
+        ActionRow::new("ssh", "SSH")
+            .subtitle(format!("{command}. The guest needs an SSH server"))
+            .button(icon(
+                "copy-ssh",
+                "edit-copy-symbolic",
+                "Copy Command",
+                move |a, ev| {
+                    ev.tx.copy(command.clone());
+                    a.say("The command was copied. Put your user name of the guest in it");
+                },
+            ))
+    });
     let rows = h.forwards.iter().map(|f| {
         let gone = f.clone();
         ActionRow::new(
@@ -853,6 +878,7 @@ fn port_group(h: &Hardware) -> PreferencesGroup<Corral> {
         .description(
             "Reach a service in the guest from this computer. No other computer can use these ports.",
         )
+        .rows(ssh)
         .rows(rows)
         .row(
             ButtonRow::new("add-port", "Forward a Port…")
@@ -861,7 +887,7 @@ fn port_group(h: &Hardware) -> PreferencesGroup<Corral> {
 }
 
 /// Keys that this computer would take for itself.
-fn keys(c: &Console) -> MenuButton<Corral> {
+fn keys(c: &Console, agent: bool) -> MenuButton<Corral> {
     let id = c.id;
     let mut menu = Menu::new()
         .item("Paste", move |_: &mut Corral, ev| paste(ev, id))
@@ -892,7 +918,11 @@ fn keys(c: &Console) -> MenuButton<Corral> {
                 a.on_console(id, |c| c.ask_for_size())
             });
         }
-        if let Some(text) = c.guest_text.clone() {
+        if agent && c.kind == Kind::Display {
+            menu = menu.item("Copy the Guest's Clipboard", |a: &mut Corral, _| {
+                a.copy_from_guest()
+            });
+        } else if let Some(text) = c.guest_text.clone() {
             menu = menu.item("Copy the Guest's Clipboard", move |a: &mut Corral, ev| {
                 ev.tx.copy(text.clone());
                 a.say("Copied");
@@ -926,7 +956,11 @@ impl FullScreen {
         );
         Self {
             screen: display::surface(c, &cx.style),
-            bar: bar.then(|| HeaderBar::new(&c.vm.name).end(leave).end(keys(c))),
+            bar: bar.then(|| {
+                HeaderBar::new(&c.vm.name)
+                    .end(leave)
+                    .end(keys(c, app.has_agent()))
+            }),
         }
     }
 }

@@ -146,6 +146,9 @@ func planConnect(t vdi.ConnectTarget, ref vdi.MemberRef, broker string) connectP
 		link := strings.TrimRight(broker, "/") + "/#sel=desktops:" + ref.ID()
 		fmt.Fprintf(&b, "connect: %s in the browser: %s\n", t.Protocol, link)
 		p.argv = []string{browserOpener(), link}
+	case t.Integrated:
+		p.argv = []string{"corral", "display", "listen", ref.Name}
+		fmt.Fprintf(&b, "connect: %s, then any RDP client to 127.0.0.1:3390\n", strings.Join(p.argv, " "))
 	case t.Protocol == vdi.ProtocolRDP:
 		fmt.Fprintf(&b, "connect: RDP to %s (any RDP client, e.g. xfreerdp /v:%s)\n", t.Direct, t.Direct)
 		p.argv = []string{"xfreerdp", "/v:" + t.Direct}

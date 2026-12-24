@@ -25,6 +25,12 @@ impl Kind {
         self != Kind::Terminal
     }
 
+    /// The screen comes over RDP from Corral itself. Nobody signs in there:
+    /// the rights on the server decide.
+    pub fn integrated(self, vm: &Vm) -> bool {
+        self == Kind::Display && vm.integrated_display
+    }
+
     /// Its name in the server's addresses.
     pub fn path(self) -> &'static str {
         match self {
