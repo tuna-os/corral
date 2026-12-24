@@ -53,6 +53,10 @@ computers have on. Machines run slowly without it.
 - The first time that a machine gets a USB device, GNOME asks for permission.
   This needs Flatpak 1.16 and a desktop with the USB portal.
 
+- Video from a server's integrated display uses the H.264 decoder of the
+  runtime, if there is one. The app has none inside, and gets exact pictures
+  without it. See [H.264](../../display/README.md#h264).
+
 ### Outside a Flatpak
 
 USB devices need write access to `/dev/bus/usb`, which is usually for root

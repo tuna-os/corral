@@ -18,7 +18,7 @@ ironrdp-graphics = "0.12"
 ironrdp-pdu = "0.12"
 ironrdp-server = { version = "0.15", features = ["egfx", "helper"] }
 ironrdp-svc = "0.11"
-openh264 = "0.9"
+openh264 = { version = "0.9", optional = true }
 opus = "0.4"
 pixman-sys = "0.1"
 qemu-display = "0.3"
@@ -31,10 +31,16 @@ tokio = { version = "1", features = ["full"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
-yuv = "0.8"
+yuv = { version = "0.8", optional = true }
 # The version of qemu-display, which has the rest of QEMU's D-Bus.
 zbus = { version = "6.2", features = ["p2p", "serde_bytes"] }
 ironrdp-cliprdr-format = "0.3.1"
+
+[features]
+default = ["h264"]
+# H.264 for what moves, with OpenH264 built from its source. See "H.264" in
+# README.md. Without it everything goes as exact pictures.
+h264 = ["dep:openh264", "dep:yuv"]
 
 [dev-dependencies]
 ironrdp-egfx = { version = "0.6", features = ["openh264-bundled"] }

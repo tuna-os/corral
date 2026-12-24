@@ -939,7 +939,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libasound2-dev libfontconfig-dev \
-            qemu-system-x86 qemu-system-modules-opengl qemu-utils adwaita-icon-theme desktop-file-utils appstream
+            qemu-system-x86 qemu-system-modules-opengl qemu-utils adwaita-icon-theme desktop-file-utils appstream \
+            ffmpeg # its libavcodec decodes H.264 in the tests
       # Sources only, saved on main only (#854). A target directory is too big.
       - name: Restore the crate sources
         id: crates
@@ -951,7 +952,8 @@ jobs:
             ~/.cargo/git/db
           key: crates-${{ runner.os }}-${{ hashFiles('desktop/Cargo.lock', 'desktop/gnome/Cargo.lock') }}
           restore-keys: crates-${{ runner.os }}-
-      - run: cargo fmt --check
+      # h264/ is a part of both apps, which `cargo fmt` does not look at.
+      - run: cargo fmt --check && rustfmt --check --edition 2024 h264/src/lib.rs
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked
       - name: Check the GNOME client

@@ -10,6 +10,7 @@
 use crate::layouts::{Layout, Stroke};
 use crate::vnc::{Act, Screen, acts};
 use crate::wire::{self, Outgoing, Socket};
+use corral_h264::H264Decoder;
 use ironrdp::cliprdr::backend::CliprdrBackend;
 use ironrdp::cliprdr::pdu::{
     ClipboardFormat, ClipboardFormatId, ClipboardGeneralCapabilityFlags, FileContentsRequest,
@@ -85,6 +86,7 @@ impl Login {
     }
 }
 
+#[derive(Clone)]
 pub struct Target {
     pub url: String,
     pub token: Option<String>,
@@ -133,13 +135,36 @@ pub fn connect(target: Target, on: impl FnMut(Event) -> Result<(), String> + Sen
     let (out, rx) = Outgoing::new();
     std::thread::spawn(move || {
         let mut on = on;
-        let end = match run(target, &rx, &mut on) {
-            Ok(never) => never,
-            Err(end) => end,
-        };
+        // A guest's own server never sends H.264: see `settings`.
+        let h264 = target.integrated.then(corral_h264::decoder).flatten();
+        let end = run(target, h264, Orders { rx, first: None }, &mut on);
         let _ = on(Event::Ended(end));
     });
     out
+}
+
+/// What the console wants: keys, the pointer and more.
+struct Orders {
+    rx: Receiver<Vec<u8>>,
+    /// Came while a connection was made.
+    first: Option<Vec<u8>>,
+}
+
+impl Orders {
+    fn next(&mut self) -> Result<Vec<u8>, TryRecvError> {
+        self.first.take().map_or_else(|| self.rx.try_recv(), Ok)
+    }
+
+    /// The console is closed, and nobody waits for the picture.
+    fn closed(&mut self) -> bool {
+        if self.first.is_none() {
+            match self.rx.try_recv() {
+                Ok(b) => self.first = Some(b),
+                Err(e) => return e == TryRecvError::Disconnected,
+            }
+        }
+        false
+    }
 }
 
 // ── The way to the guest ────────────────────────────────────────
@@ -459,13 +484,18 @@ impl GraphicsPipelineHandler for Quiet {}
 
 /// The library's side of the connection, with a channel for each thing that a
 /// person allowed.
-fn connector(target: &Target, clip: Clip) -> Result<ClientConnector, End> {
+fn connector(
+    target: &Target,
+    clip: Clip,
+    h264: Option<Box<dyn H264Decoder>>,
+) -> Result<ClientConnector, End> {
     let address = std::net::SocketAddr::from(([127, 0, 0, 1], 0));
     let mut dynamic =
         DrdynvcClient::new().with_dynamic_channel(DisplayControlClient::new(|_| Ok(Vec::new())));
     if target.integrated {
-        // The library puts the picture together. It says that it has no H.264.
-        dynamic = dynamic.with_dynamic_channel(GraphicsPipelineClient::new(Box::new(Quiet), None));
+        // The library puts the picture together. It tells the server that this
+        // client takes H.264 only if there is a decoder.
+        dynamic = dynamic.with_dynamic_channel(GraphicsPipelineClient::new(Box::new(Quiet), h264));
     }
     let mut client = ClientConnector::new(settings(&target.login, target.size, target.integrated), address)
         .with_static_channel(dynamic);
@@ -486,8 +516,9 @@ fn connector(target: &Target, clip: Clip) -> Result<ClientConnector, End> {
 
 fn sign_in(
     target: &Target,
-    rx: &Receiver<Vec<u8>>,
+    orders: &mut Orders,
     clip: Clip,
+    h264: Option<Box<dyn H264Decoder>>,
 ) -> Result<(ConnectionResult, Framed<Tls>), End> {
     let pipe = Pipe {
         ws: wire::open(&target.url, target.token.as_deref())?,
@@ -495,7 +526,7 @@ fn sign_in(
         at: 0,
         until: Some(Instant::now() + PATIENCE),
     };
-    let mut client = connector(target, clip)?;
+    let mut client = connector(target, clip, h264)?;
     let mut plain = Framed::new(pipe);
     let ready = ironrdp_blocking::connect_begin(&mut plain, &mut client).map_err(|e| match e.kind() {
         ConnectorErrorKind::Negotiation(_) => explain(e),
@@ -510,7 +541,7 @@ fn sign_in(
     }
     let (mut tls, key) = handshake(pipe, target.trusted.as_deref(), target.integrated)?;
     // Someone closed the console in the meantime, so the password stays here.
-    if matches!(rx.try_recv(), Err(TryRecvError::Disconnected)) {
+    if orders.closed() {
         return Err(End::Closed("Closed.".into()));
     }
     tls.wait_until(Some(Instant::now() + PATIENCE));
@@ -546,13 +577,52 @@ struct Session<'a> {
     offer: Option<String>,
 }
 
+/// What a second connection needs from the first.
+struct Rest {
+    size: (u16, u16),
+    offer: Option<String>,
+}
+
+/// Shows the guest until the end. If a picture does not decode, it connects
+/// again without H.264, and the server then sends exact pictures only. The
+/// console keeps the last picture in the meantime.
 fn run(
     target: Target,
-    rx: &Receiver<Vec<u8>>,
+    h264: Option<Box<dyn H264Decoder>>,
+    mut orders: Orders,
     on: &mut impl FnMut(Event) -> Result<(), String>,
-) -> Result<End, End> {
+) -> End {
+    let again = h264.is_some().then(|| target.clone());
+    match session(target, h264, &mut orders, None, on) {
+        Err(end) => end,
+        Ok(rest) => {
+            let Some(target) = again else {
+                return End::Closed("The picture of the guest is damaged.".into());
+            };
+            let target = Target {
+                size: rest.size,
+                ..target
+            };
+            match session(target, None, &mut orders, Some(rest), on) {
+                Err(end) => end,
+                Ok(_) => End::Closed("The picture of the guest is damaged.".into()),
+            }
+        }
+    }
+}
+
+/// One connection. It ends with [`Rest`] if it needs another one without H.264.
+fn session(
+    target: Target,
+    h264: Option<Box<dyn H264Decoder>>,
+    orders: &mut Orders,
+    rest: Option<Rest>,
+    on: &mut impl FnMut(Event) -> Result<(), String>,
+) -> Result<Rest, End> {
+    let video = h264.is_some();
+    let mut size = target.size;
     let (tell, clip) = std::sync::mpsc::channel();
-    let (done, mut framed) = sign_in(&target, rx, Clip(tell))?;
+    let (done, mut framed) = sign_in(&target, orders, Clip(tell), h264)?;
     let mut keys = Keys {
         // A guest's firmware takes keys, not letters. QEMU reads letters from
         // VNC as this keyboard too.
@@ -564,7 +634,9 @@ fn run(
     let tls = framed.get_inner_mut().0;
     tls.wait_until(None);
     tls.signing_in = false;
-    on(Event::Open)?;
+    if rest.is_none() {
+        on(Event::Open)?;
+    }
     let again = done.activation_factory;
     let mut s = Session {
         image: picture(done.desktop_size),
@@ -582,19 +654,19 @@ fn run(
         framed,
         on,
         clip,
-        offer: None,
+        offer: rest.and_then(|r| r.offer),
     };
     // Lock keys on this computer do not count in the guest.
     s.input(&[ironrdp::input::synchronize_event(false, true, false, false)])?;
     let mut can_resize = false;
     loop {
         loop {
-            match rx.try_recv() {
+            match orders.next() {
                 Ok(bytes) => {
                     let mut events = Vec::new();
                     for act in acts(&bytes) {
                         match act {
-                            Act::Size { w, h } => s.resize(w, h)?,
+                            Act::Size { w, h } => size = s.resize(w, h)?,
                             Act::Clipboard(text) => s.offer(text)?,
                             act => events.extend(keys.act(act)),
                         }
@@ -628,6 +700,10 @@ fn run(
             let all = [0, 0, s.image.width().into(), s.image.height().into()];
             (s.on)(Event::Picture(&s.image, &[all]))?;
         }
+        if video && s.damaged() {
+            let _ = s.input(&keys.db.release_all());
+            return Ok(Rest { size, offer: s.offer });
+        }
         s.clipboard()?;
         if !can_resize && s.stage.display_control_ready() == Some(true) {
             can_resize = true;
@@ -649,12 +725,19 @@ impl Session<'_> {
         self.take(out).map(drop)
     }
 
-    fn resize(&mut self, w: u16, h: u16) -> Result<(), End> {
+    /// A part of the picture did not decode, so the console shows something old.
+    fn damaged(&self) -> bool {
+        self.stage
+            .get_dvc::<GraphicsPipelineClient>()
+            .is_some_and(|g| g.processor().dropped_updates() > 0)
+    }
+
+    fn resize(&mut self, w: u16, h: u16) -> Result<(u16, u16), End> {
         let (w, h) = MonitorLayoutEntry::adjust_display_size(w.into(), h.into());
         if let Some(m) = self.stage.encode_resize(w, h, None, None) {
             self.framed.write_all(&m.map_err(lost)?).map_err(lost)?;
         }
-        Ok(())
+        Ok((w as u16, h as u16))
     }
 
     /// Tells the guest that this computer has text for it. The guest fetches
@@ -688,7 +771,12 @@ impl Session<'_> {
             match c {
                 // The first list is part of the start. It says that there is nothing.
                 Clipped::Start => self.cliprdr(|c| c.initiate_copy(&[]))?,
-                Clipped::Ready => (self.on)(Event::CanPaste)?,
+                Clipped::Ready => {
+                    if let Some(t) = self.offer.take() {
+                        self.offer(t)?;
+                    }
+                    (self.on)(Event::CanPaste)?;
+                }
                 Clipped::New => self.cliprdr(|c| c.initiate_paste(ClipboardFormatId::CF_UNICODETEXT))?,
                 Clipped::Text(t) => (self.on)(Event::Text(t))?,
                 Clipped::Asked(format) => {
@@ -1279,6 +1367,10 @@ impl Keys {
 }
 
 #[cfg(test)]
+#[path = "rdp_video_tests.rs"]
+mod video_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::vnc;
@@ -1462,7 +1554,7 @@ mod tests {
             integrated: false,
             size: (800, 600),
         };
-        let mut client = connector(&target, Clip(std::sync::mpsc::channel().0)).unwrap();
+        let mut client = connector(&target, Clip(std::sync::mpsc::channel().0), None).unwrap();
         assert_eq!(
             client.static_channels.len(),
             3 + usize::from(cfg!(feature = "sound"))
