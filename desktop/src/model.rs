@@ -290,6 +290,16 @@ pub struct DataVolume {
     pub source: String,
 }
 
+impl DataVolume {
+    /// `namespace/name`. Volumes in two namespaces can share a name.
+    pub fn path(&self) -> String {
+        if self.namespace.is_empty() {
+            return self.name.clone();
+        }
+        format!("{}/{}", self.namespace, self.name)
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct TaskEntry {

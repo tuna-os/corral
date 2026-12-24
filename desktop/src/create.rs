@@ -71,13 +71,48 @@ fn create_body(v: &Values, qemu: bool, images: &[Image]) -> Result<Value, String
         "url" => put("import", get("url")),
         "iso" | "windows" => put("iso", get("iso")),
         "bootc" => put("bootc", get("bootc")),
-        "pvc" => put("pvc", get("pvc")),
+        // A guest can only use a volume in its own namespace.
+        "pvc" => match get("pvc").and_then(|p| p.split_once('/')) {
+            Some((ns, name)) => {
+                put("namespace", Some(ns));
+                put("pvc", Some(name));
+            }
+            None => put("pvc", get("pvc")),
+        },
         _ => {}
     }
     if source == "windows" {
         b.insert("windows".into(), json!(true));
     }
     Ok(Value::Object(b))
+}
+
+/// The policies to choose from. The guest can have another one, such as Halted
+/// from a power schedule. That one stays chosen, so that saving keeps it.
+fn run_policies(now: &str) -> Vec<(String, String)> {
+    let mut list = vec![
+        (
+            "Always".to_string(),
+            "Always: start it again if it stops".to_string(),
+        ),
+        ("Manual".into(), "Only when a person starts it".into()),
+    ];
+    if !list.iter().any(|p| p.0 == now) {
+        list.push((now.into(), format!("{now}: as it is now")));
+    }
+    list
+}
+
+/// Only what differs from the guest, whose firmware is `was`.
+fn firmware_body(v: &Values, was: &str) -> Map<String, Value> {
+    let mut b = Map::new();
+    if v["firmware"] != was {
+        b.insert("firmware".into(), json!(v["firmware"]));
+    }
+    if !v["machine"].is_empty() {
+        b.insert("machineType".into(), json!(v["machine"]));
+    }
+    b
 }
 
 /// The name of something that the cluster offers. A server can send plain names
@@ -110,7 +145,7 @@ impl State {
     }
 
     /// Opens the dialog for a new guest with its source filled in: `image` or
-    /// `pvc`, and which one.
+    /// `pvc`, and which one. A volume is `namespace/name`.
     pub fn ask_create_from(&mut self, source: &'static str, item: &str) {
         if !self.may_change() {
             return;
@@ -187,13 +222,13 @@ impl State {
             .volumes
             .iter()
             .filter(|v| v.phase == "Succeeded")
-            .map(|v| v.name.clone())
+            .map(DataVolume::path)
             .collect();
         // A disk that the list does not have can still be typed in.
         let disk = if disks.is_empty()
             || (!item.is_empty() && source == "pvc" && !disks.iter().any(|d| d == item))
         {
-            Field::text("pvc", "Volume name", if source == "pvc" { item } else { "" })
+            Field::text("pvc", "Volume", if source == "pvc" { item } else { "" }).hint("namespace/name")
         } else {
             Field::choice(
                 "pvc",
@@ -435,6 +470,7 @@ impl State {
             return;
         }
         let name = vm.name.clone();
+        let was = now.clone();
         let form = match what {
             "run" => Form::new(format!("When {name} runs"), "Save", move |s, v| {
                 let body = json!({"runStrategy": v["run"]});
@@ -442,21 +478,18 @@ impl State {
                 Ok(())
             })
             .text("Changing this can start the guest.")
-            .field(Field::choice(
-                "run",
-                "Policy",
-                [
-                    ("Always", "Always: start it again if it stops"),
-                    ("Manual", "Only when a person starts it"),
-                ],
-                &now,
-            )),
+            .field(Field::choice("run", "Policy", run_policies(&now), &now)),
             "firmware" => Form::new(format!("Firmware of {name}"), "Save", move |s, v| {
-                let mut body = json!({"firmware": v["firmware"]});
-                if !v["machine"].is_empty() {
-                    body["machineType"] = json!(v["machine"]);
+                let body = firmware_body(v, &was);
+                if body.is_empty() {
+                    return Err("Nothing has changed.".into());
                 }
-                s.submit("Firmware", "POST", vm_path(&vm, "/options"), Some(body));
+                s.submit(
+                    "Firmware",
+                    "POST",
+                    vm_path(&vm, "/options"),
+                    Some(Value::Object(body)),
+                );
                 Ok(())
             })
             .text("A guest that was installed with one firmware usually does not start with the other.")
@@ -778,6 +811,54 @@ mod tests {
         assert_eq!(b["import"], "http://x/u.img");
         assert!(b.get("sshKey").is_none() && b.get("image").is_none());
         assert!(body("c").is_err());
+    }
+
+    #[test]
+    fn a_guest_goes_where_its_volume_is() {
+        let body = |pvc| {
+            let v = values(&[("source", "pvc"), ("pvc", pvc), ("namespace", "vms")]);
+            let b = create_body(&v, false, &[]).unwrap();
+            (b["namespace"].clone(), b["pvc"].clone())
+        };
+        assert_eq!(body("images/debian"), (json!("images"), json!("debian")));
+        assert_eq!(body("debian"), (json!("vms"), json!("debian")));
+    }
+
+    #[test]
+    fn a_volume_is_offered_with_its_namespace() {
+        let mut s = crate::guests::tests::state();
+        s.lists.volumes = ["vms", "images"]
+            .map(|ns| DataVolume {
+                name: "debian".into(),
+                namespace: ns.into(),
+                phase: "Succeeded".into(),
+                ..DataVolume::default()
+            })
+            .into();
+        s.show_create_vm("pvc", "images/debian");
+        let form = s.form.as_ref().unwrap();
+        let pvc = form.fields.iter().find(|f| f.key == "pvc").unwrap();
+        assert_eq!(pvc.value(), "images/debian");
+    }
+
+    #[test]
+    fn a_run_policy_that_is_not_offered_is_kept() {
+        let chosen = |now: &str| Field::choice("run", "Policy", run_policies(now), now).value();
+        for now in ["Always", "Manual", "Halted", "RerunOnFailure", "Once"] {
+            assert_eq!(chosen(now), now);
+        }
+        assert_eq!(run_policies("Manual").len(), 2);
+    }
+
+    #[test]
+    fn a_new_machine_type_leaves_the_firmware_alone() {
+        let body = |firmware, machine| {
+            let v = values(&[("firmware", firmware), ("machine", machine)]);
+            Value::Object(firmware_body(&v, "bios"))
+        };
+        assert_eq!(body("bios", "q35"), json!({"machineType": "q35"}));
+        assert_eq!(body("uefi", ""), json!({"firmware": "uefi"}));
+        assert_eq!(body("bios", ""), json!({}));
     }
 
     #[test]
