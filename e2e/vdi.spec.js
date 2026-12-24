@@ -12,6 +12,8 @@ const NS = process.env.CORRAL_NS || 'corral-vms';
 const IMAGE = process.env.E2E_CONTAINERDISK || 'quay.io/kubevirt/cirros-container-disk-demo:latest';
 const POOL = 'e2ebrowser';
 const MEMBERS = [`${POOL}-1`, `${POOL}-2`];
+// A pool that nobody uses here: the page says what it gives each person.
+const GIFTS = 'e2egifts';
 const ANA = 'ana@e2e';
 const BEN = 'ben@e2e';
 
@@ -37,6 +39,7 @@ async function desktops(page) {
 
 const clean = () => {
   kubectl(['delete', 'vm', '-n', NS, '-l', `corral.dev/vdi-pool=${POOL}`, '--ignore-not-found', '--timeout=170s']);
+  kubectl(['delete', 'vm', `${GIFTS}-1`, '-n', NS, '--ignore-not-found', '--timeout=60s']);
   kubectl(['delete', 'lease', '-n', NS, '--ignore-not-found', ...MEMBERS.map((m) => `corral-vdi-${m}`)]);
 };
 
@@ -45,10 +48,18 @@ test.beforeAll(async ({ browser }, info) => {
   kubectl(['apply', '-f', '-'], JSON.stringify({
     apiVersion: 'v1',
     kind: 'List',
-    items: MEMBERS.map((name) => ({
+    items: [
+      ...MEMBERS.map((name) => ({ name, namespace: NS, labels: { 'corral.dev/vdi-pool': POOL } })),
+      {
+        name: `${GIFTS}-1`,
+        namespace: NS,
+        labels: { 'corral.dev/vdi-pool': GIFTS, 'corral.dev/vdi-mode': 'ephemeral' },
+        annotations: { 'corral.dev/vdi-home': '{"size":"1Gi"}', 'corral.dev/vdi-accounts': 'true' },
+      },
+    ].map((metadata) => ({
       apiVersion: 'kubevirt.io/v1',
       kind: 'VirtualMachine',
-      metadata: { name, namespace: NS, labels: { 'corral.dev/vdi-pool': POOL } },
+      metadata,
       spec: {
         runStrategy: 'Halted',
         template: {
@@ -78,6 +89,15 @@ test.afterAll(async () => {
   for (const page of Object.values(pages)) await page.context().close();
   web?.stop();
   clean();
+});
+
+// The guest here has no part that makes an account, so this is about the page
+// only. A test of the sign-in needs a GNOME image built with --session-disk.
+test('the page says what a pool gives each person', async () => {
+  await desktops(pages[ANA]);
+  const row = pages[ANA].locator('#vdi-pools tbody tr', { hasText: GIFTS });
+  await expect(row).toContainText('1Gi home disk · own account, signed in without a password');
+  await expect(poolRow(pages[ANA])).not.toContainText('own account');
 });
 
 test('each person gets a desktop of their own, and the pool is then empty', async () => {

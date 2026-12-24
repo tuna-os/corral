@@ -56,6 +56,7 @@ func newVDIBroker() (*vdi.Broker, error) {
 	}
 	return vdi.NewBroker(vdiCluster, vdi.BrokerConfig{
 		Namespaces: namespaces, Audit: auditVDI, DisconnectGrace: grace, MaxSession: maxSession,
+		EveryoneAdmin: len(adminLogins()) == 0,
 	}), nil
 }
 
@@ -177,7 +178,8 @@ func vdiStatus(err error) int {
 		return http.StatusNotFound
 	case errors.Is(err, vdi.ErrPoolExhausted), errors.Is(err, vdi.ErrPersistentCTPool),
 		errors.Is(err, vdi.ErrNotRunning), errors.Is(err, vdi.ErrClaimExpired), errors.Is(err, vdi.ErrUnreachable),
-		errors.Is(err, vdi.ErrNoUpdate):
+		errors.Is(err, vdi.ErrNoUpdate), errors.Is(err, vdi.ErrHomeBusy), errors.Is(err, vdi.ErrAccountsNeedAdmins),
+		errors.Is(err, vdi.ErrAccountsPersistent):
 		return http.StatusConflict
 	}
 	return http.StatusInternalServerError

@@ -251,6 +251,7 @@ func TestPoolCreateCmd_NeedsOneTemplate(t *testing.T) {
 func TestPoolCreateCmd_ImageIsBuiltAndNeverStarted(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	fake := shell.NewFake()
+	fake.AddResponseKV("kubectl", []string{"get", "vm", "-n", "corral-vms", "-o", "name"}, "virtualmachine.kubevirt.io/other", nil)
 	fake.AddResponseKV("kubectl", []string{"apply", "-f", "-"}, "applied", nil)
 	fake.AddResponseKV("kubectl", []string{"get", "vm", "desk-1", "-n", "corral-vms", "-o", "name"}, "vm/desk-1", nil)
 	fake.AddPrefixResponse("kubectl label vm desk-1", "", nil)
@@ -264,6 +265,7 @@ func TestPoolCreateCmd_ImageIsBuiltAndNeverStarted(t *testing.T) {
 	corralRun = func(args ...string) error {
 		ran = append(ran, strings.Join(args, " "))
 		fake.AddResponseKV("kubectl", []string{"get", "vm", "desk-golden", "-n", "corral-vms", "-o", "name"}, "vm/desk-golden", nil)
+		fake.AddResponseKV("kubectl", []string{"get", "vm", "-n", "corral-vms", "-o", "name"}, "virtualmachine.kubevirt.io/desk-golden", nil)
 		return nil
 	}
 	create := func(args ...string) error {

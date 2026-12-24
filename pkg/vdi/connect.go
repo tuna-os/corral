@@ -140,6 +140,9 @@ func (b *Broker) Connect(a Actor, ref MemberRef, probe RDPProbe) (ConnectTarget,
 // AuthorizeConsole decides whether the actor may open a console on
 // namespace/member. A member that a user claimed is open only to that user
 // and to admins. Any other VM or CT is left to the existing gates.
+//
+// Nobody gets the console of a desktop that signs its person in on a server
+// where everybody is an admin.
 func (b *Broker) AuthorizeConsole(a Actor, namespace, member string) error {
 	if !b.serves(namespace) {
 		return nil
@@ -152,6 +155,9 @@ func (b *Broker) AuthorizeConsole(a Actor, namespace, member string) error {
 		}
 		if !found || c.Holder == "" || c.Holder == CTReconcilerHolder {
 			continue
+		}
+		if b.everyoneAdmin && c.Accounts != "" {
+			return ErrAccountsNeedAdmins
 		}
 		if a.Admin || (a.Identity != "" && a.Identity == c.Holder) {
 			return nil

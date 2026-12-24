@@ -66,7 +66,8 @@ func claimOf(namespace string, l lease) MemberClaim {
 	c.RenewedAt, _ = time.Parse(time.RFC3339Nano, l.Spec.RenewTime)
 	c.Session.ConnectedAt, _ = time.Parse(time.RFC3339Nano, l.Metadata.Annotations[annoConnectedAt])
 	c.Session.DisconnectedAt, _ = time.Parse(time.RFC3339Nano, l.Metadata.Annotations[annoDisconnectedAt])
-	c.Golden = l.Metadata.Annotations[annoGolden]
+	c.Golden, c.Home = l.Metadata.Annotations[annoGolden], l.Metadata.Annotations[annoHome]
+	c.Accounts = l.Metadata.Annotations[annoAccounts]
 	c.Update = UpdateMarks{Ready: l.Metadata.Annotations[annoUpdateReady], Now: l.Metadata.Annotations[annoUpdateNow]}
 	return c
 }
@@ -90,7 +91,7 @@ func claimLease(c MemberClaim) lease {
 	if !c.Session.DisconnectedAt.IsZero() {
 		marks[annoDisconnectedAt] = c.Session.DisconnectedAt.UTC().Format(time.RFC3339Nano)
 	}
-	for key, value := range map[string]string{annoGolden: c.Golden, annoUpdateReady: c.Update.Ready, annoUpdateNow: c.Update.Now} {
+	for key, value := range map[string]string{annoGolden: c.Golden, annoHome: c.Home, annoAccounts: c.Accounts, annoUpdateReady: c.Update.Ready, annoUpdateNow: c.Update.Now} {
 		if value != "" {
 			marks[key] = value
 		}
@@ -133,6 +134,12 @@ func (kubeBrokerCluster) Pools(namespace string) ([]PoolStatus, error) {
 		if v.Metadata.Labels[labelMode] == PoolModeEphemeral {
 			p.Mode = PoolModeEphemeral
 		}
+		if p.Home == "" {
+			if s, err := parseHome(v.Metadata.Annotations[annoHome]); err == nil {
+				p.Home = s.Size
+			}
+		}
+		p.Accounts = p.Accounts || v.Metadata.Annotations[annoAccounts] == accountsOn
 		p.Members++
 		switch {
 		case live[v.Metadata.Name]:
@@ -264,7 +271,7 @@ func (kubeBrokerCluster) StartMember(c MemberClaim) error {
 	if c.Member.Kind == PoolKindCT {
 		return ctc.StartMember(c.Member.Namespace, c.Member.Name)
 	}
-	return kubevirt.NewClient(c.Member.Namespace).StartVM(c.Member.Name)
+	return startClaimed(c)
 }
 
 func (kubeBrokerCluster) UpdateClaim(c MemberClaim) (bool, error) {
