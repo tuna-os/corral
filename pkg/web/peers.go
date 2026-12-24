@@ -106,7 +106,7 @@ func fetchPeerVMs(ctx context.Context) []types.VM {
 func bridgePeerConsole(ws *websocket.Conn, kind string) bool {
 	conn, isPeer := dialPeerConsole(ws, kind)
 	if conn != nil {
-		defer conn.Close()
+		defer func() { _ = conn.Close() }()
 		copyWebsocket(ws, conn)
 	}
 	return isPeer
