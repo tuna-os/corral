@@ -1,6 +1,6 @@
 # RFC-0005: A display that is better than SPICE
 
-**Status:** Proposed. A prototype for KubeVirt is in [`display/`](../../display/README.md). The rest is not built, except where it says so.
+**Status:** In work. Built: the picture, input and sound of local VMs in the GNOME app, and for KubeVirt the picture, input, sound, clipboard, files and USB devices. The part for KubeVirt is in [`display/`](../../display/README.md). The rest is not built, except where it says so.
 **Date:** 2026-12-24
 **Tracks:** [#884](https://github.com/tuna-os/corral/issues/884)
 
@@ -37,7 +37,8 @@ Do not bring back the SPICE server. Take the three parts that are good today:
   it has few developers and is not where to build.
 - [`qemu-display`](https://gitlab.com/marcandre.lureau/qemu-display) is a Rust
   library for the D-Bus display, with the MIT licence and active development.
-  Its `qemu-rdp` server has text clipboard, sound, resizing and USB code.
+  Its `qemu-rdp` server has text clipboard, sound, resizing and USB code. Its
+  clipboard is QEMU's own, which carries text only, so ours uses the guest agent.
 - **D-Bus is faster than VNC, also without a GPU.** From a key press to the
   first change of the picture, 60 presses each, on the same VM (QEMU 11.1.4,
   virtio-gpu, UEFI shell, no KVM):
@@ -49,6 +50,19 @@ Do not bring back the SPICE server. Take the three parts that are good today:
 
   The time of the guest is in both. VNC looks for changes with a timer of
   30 ms; D-Bus sends a change when the guest makes it.
+
+  In the GNOME app, from a key press to its copy of the screen, with a Linux text
+  console of 1280×800 and 90 presses in each run (no KVM, app built with
+  `opt-level=2`, computer busy with other work):
+
+  | QEMU | | Median | 90 % are under |
+  |---|---|---|---|
+  | 11.1.4, 3 runs | D-Bus | 12.6–15.8 ms | 18.5–22.8 ms |
+  | | VNC | 24.0–30.3 ms | 37.9–44.1 ms |
+  | 8.2.2, 2 runs | D-Bus | 20.3 ms | 29.6–33.6 ms |
+  | | VNC | 27.7–29.5 ms | 43.1–43.3 ms |
+
+  An app that is built without optimisation was slower with D-Bus than with VNC.
 
 ## Who works on this already
 
@@ -200,21 +214,25 @@ VM's name.
 
 | Feature | On this computer | On KubeVirt | Part that does it |
 |---|---|---|---|
-| Picture | Shared memory, or the GPU's own buffer | RDP | D-Bus `Listener` |
-| Keyboard, mouse, touch | Yes | Yes | D-Bus |
-| Sound and microphone | Yes | Sound | D-Bus `Audio` |
-| Clipboard: text and images | Yes | Yes | Guest agent |
-| Drop files on the window | Yes | Yes | Guest agent, file transfer |
+| Picture | Built: shared memory. Not built: the GPU's own buffer | Built: RDP | D-Bus `Listener` |
+| Keyboard, mouse, touch | Built, without touch | Built, without touch | D-Bus |
+| Sound and microphone | Built. The microphone is off until you turn it on for a VM | Sound is built. The apps and FreeRDP play it, the dashboard does not | D-Bus `Audio` |
+| Clipboard: text and images | Built | Built, off by default for each VM. Our apps copy text only | Guest agent |
+| Drop files on the window | Built | Built, off by default for each VM, up to 4 GiB | Guest agent, file transfer |
 | Copy files out of the guest | Shared folder | Shared folder | See below |
 | Shared folder | Built (9p) | WebDAV | `spice-webdavd`, port `org.spice-space.webdav.0` |
-| Window size and more monitors | Yes | Yes | D-Bus `SetUIInfo`, guest agent |
-| USB devices | Built (USB portal) | KubeVirt's `usbredir` | `clientPassthrough` |
+| Window size and more monitors | Window size is built | Not built | D-Bus `SetUIInfo`, guest agent |
+| USB devices | Built (USB portal) | Built: `corral usb` and the GNOME app, tested with emulated devices only | `clientPassthrough`, and our own usbredir client |
 | Printer | Yes | Yes | IPP, see below |
 | Smartcard, security key | As a USB device | As a USB device | — |
 | 3D graphics | virtio-gpu | A GPU for the VM | QEMU, KubeVirt |
 
 - QEMU has its own part for the clipboard, and it carries text only. For images
   and files Corral must hold the agent's port itself. Only one of them can.
+  On KubeVirt the container beside the VM holds it. It does the clipboard, and
+  passes messages about files to Corral over a second `kubectl exec`.
+- USB on KubeVirt does not need the integrated display. `corral web` passes it on
+  only with `CORRAL_USB=1`.
 - The guest agent takes files in. It does not give files out. Dragging out of
   the window needs our own small agent, so it is not in the first phases.
 - **Printer.** The SPICE manual has no printing. We can offer the printers of
@@ -273,18 +291,29 @@ The roles of `corral web` decide who may open it. File, USB and printer access
 are separate switches, off for servers that other people share. This needs a
 review by a maintainer before it is on by default.
 
+What is built: the clipboard and files have a switch each for every VM, and both
+are off by default. The container enforces them, and Corral checks files again.
+Who may open the console may send files. USB is one switch for the server, off by
+default, for who may open the console.
+
+libvirt refuses a VM with a sound card and a D-Bus display unless the definition
+has an `<audio>` element. The hook writes it.
+
 ## Phases
 
 1. **Local picture, input and sound** over D-Bus in the
    [GNOME client](../../desktop/gnome/README.md). VNC stays for older QEMU.
    *Done when* a key press is on the screen faster than with VNC, and sound
-   needs no PulseAudio socket in QEMU.
+   needs no PulseAudio socket in QEMU. **Built**, and VNC stays on beside it. Not
+   tested with KVM or in the Flatpak.
 2. **Guest agent**: images on the clipboard, dropped files, window size. In
    Rust, for local VMs first. *Done when* a file dropped on the window is in
    the guest's Downloads folder, on Linux and on Windows.
 3. **3D graphics**: virtio-gpu with Venus, and the GPU's buffer straight to the
    window. *Done when* `vkcube` runs at the rate of the monitor.
 4. **KubeVirt**: the `corral-display` plugin with RDP, clipboard and files.
+   **Built** as a hook sidecar. Open: a Windows guest, live migration, pictures on
+   the clipboard of our apps, sound in the dashboard, a real USB device.
 5. **Printers and folders**, for both.
 6. **Games over the network**: Sunshine set up by Corral.
 
