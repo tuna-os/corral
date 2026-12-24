@@ -846,14 +846,21 @@ fn disc_group(h: &Hardware) -> PreferencesGroup<Corral> {
 }
 
 fn sharing_group(h: &Hardware) -> PreferencesGroup<Corral> {
-    let group = PreferencesGroup::new()
-        .title("Sharing")
-        .row(
-            SwitchRow::new("sound", "Sound")
-                .subtitle("Play the guest's sound on this computer")
-                .active(h.sound)
-                .on_toggle(|a: &mut Corral, on, _| a.change(|h| h.sound = on)),
-        )
+    let mut group = PreferencesGroup::new().title("Sharing").row(
+        SwitchRow::new("sound", "Sound")
+            .subtitle("Play the guest's sound on this computer")
+            .active(h.sound)
+            .on_toggle(|a: &mut Corral, on, _| a.change(|h| h.sound = on)),
+    );
+    if h.sound {
+        group = group.row(
+            SwitchRow::new("microphone", "Microphone")
+                .subtitle("Let the guest record whenever it wants to")
+                .active(h.microphone)
+                .on_toggle(|a: &mut Corral, on, _| a.change(|h| h.microphone = on)),
+        );
+    }
+    let group = group
         .row(
             SwitchRow::new("clipboard", "Clipboard and Files")
                 .subtitle("Text, pictures and files that you drop. A Linux guest needs spice-vdagent, Windows the SPICE guest tools")

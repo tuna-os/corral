@@ -83,7 +83,9 @@ func (o outlets) display(was string, sound bool) string {
 	}
 }
 
-func (o outlets) soundArgs() []string {
+// soundArgs is the sound card of a VM. Without the microphone the card has no
+// input at all, so nothing in the guest can turn it on.
+func (o outlets) soundArgs(microphone bool) []string {
 	if o.audio == "" {
 		return nil
 	}
@@ -92,7 +94,11 @@ func (o outlets) soundArgs() []string {
 		// What guests use, so nothing has to be converted.
 		dev += ",out.frequency=48000,in.frequency=48000"
 	}
-	return []string{"-audiodev", dev, "-device", "ich9-intel-hda", "-device", "hda-duplex,audiodev=" + soundID}
+	card := "hda-output"
+	if microphone {
+		card = "hda-duplex"
+	}
+	return []string{"-audiodev", dev, "-device", "ich9-intel-hda", "-device", card + ",audiodev=" + soundID}
 }
 
 // withDisplay is a command that nobody changed, with the display of today.

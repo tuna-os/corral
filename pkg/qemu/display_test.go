@@ -22,7 +22,7 @@ func TestOutlets(t *testing.T) {
 		app, sound bool
 		want, no   []string
 	}{
-		"the app": {all, true, true, []string{"-display dbus,p2p=yes,audiodev=sound0", "-audiodev dbus,id=sound0,", "hda-duplex,audiodev=sound0"}, []string{"pipewire"}},
+		"the app": {all, true, true, []string{"-display dbus,p2p=yes,audiodev=sound0", "-audiodev dbus,id=sound0,", "hda-output,audiodev=sound0"}, []string{"pipewire"}},
 		// Nobody but the app would play the sound.
 		"the command":   {all, false, true, []string{"-display dbus,p2p=yes -", "-audiodev pipewire,id=sound0"}, []string{"-audiodev dbus"}},
 		"no sound":      {all, true, false, []string{"-display dbus,p2p=yes -"}, []string{"-audiodev"}},
@@ -69,6 +69,18 @@ func TestApplyHardware_GivesAnUnchangedVMTheDirectDisplay(t *testing.T) {
 		}
 		if cmd, err := readLaunchCommand("vm"); err != nil || cmd.Args[1] != want {
 			t.Errorf("%s became %v, %v", was, cmd.Args, err)
+		}
+	}
+}
+
+func TestTheGuestHasAMicrophoneOnlyWhenSomebodySaysSo(t *testing.T) {
+	for _, driver := range []string{"dbus", "pa", "pipewire"} {
+		o := outlets{direct: true, audio: driver}
+		if args := strings.Join(o.soundArgs(false), " "); !strings.Contains(args, "-device hda-output,") || strings.Contains(args, "duplex") {
+			t.Errorf("%s: a card with an input without being asked: %s", driver, args)
+		}
+		if args := strings.Join(o.soundArgs(true), " "); !strings.Contains(args, "-device hda-duplex,") {
+			t.Errorf("%s: no microphone: %s", driver, args)
 		}
 	}
 }

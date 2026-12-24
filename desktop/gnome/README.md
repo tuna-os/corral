@@ -68,8 +68,9 @@ shares the memory of the picture; QEMU 8.2 sends a copy.
   follows it.
 - Some guests have no tablet and need a mouse that moves. Click the console and
   the guest has the mouse. Left Ctrl and left Alt give it back.
-- A machine that the app starts sends its sound to the app, and records from
-  your microphone through the app. **It is silent while the app is closed.** A
+- A machine that the app starts sends its sound to the app. It can record from
+  your microphone only if you turn that on for the machine: without it, the
+  guest's sound card has no input. **It is silent while the app is closed.** A
   machine that the `corral` command starts uses PipeWire or PulseAudio.
 - QEMU has one place for such an app. A second one takes it from the first.
 

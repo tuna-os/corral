@@ -38,6 +38,8 @@ type Hardware struct {
 	BootDisc bool `json:"bootDisc"`
 	// Sound plays the guest's sound on this computer.
 	Sound bool `json:"sound"`
+	// Microphone lets the guest record on this computer. It needs Sound.
+	Microphone bool `json:"microphone"`
 	// Clipboard connects the guest agent, for the clipboard and for files. The
 	// guest needs spice-vdagent, or the SPICE guest tools on Windows.
 	Clipboard bool      `json:"clipboard"`
@@ -437,7 +439,7 @@ func composeArgs(dir string, cmd launchCommand, hw Hardware) []string {
 		args = append(args, usbControllerArgs()...)
 	}
 	if hw.Sound {
-		args = append(args, out.soundArgs()...)
+		args = append(args, out.soundArgs(hw.Microphone)...)
 	}
 	if hw.Clipboard {
 		args = append(args, agentArgs(dir)...)

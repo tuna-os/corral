@@ -16,6 +16,7 @@ pub struct Hardware {
     pub iso: String,
     pub boot_disc: bool,
     pub sound: bool,
+    pub microphone: bool,
     pub clipboard: bool,
     #[serde(deserialize_with = "nullable")]
     pub forwards: Vec<Forward>,
