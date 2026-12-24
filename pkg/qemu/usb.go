@@ -206,13 +206,22 @@ func usbDevicesOf(m monitor) ([]string, error) {
 // usbReadable explains why this account may not open a device. QEMU itself
 // says nothing: it waits for a device that it can open.
 func usbReadable(id USBID) error {
-	devices, err := USBDevices()
+	f, err := openUSBNode(id)
 	if err != nil {
 		return err
 	}
+	return f.Close()
+}
+
+// openUSBNode opens the file of a device that is plugged in.
+func openUSBNode(id USBID) (*os.File, error) {
+	devices, err := USBDevices()
+	if err != nil {
+		return nil, err
+	}
 	i := slices.IndexFunc(devices, func(d USBDevice) bool { return d.String() == id.String() })
 	if i < 0 {
-		return errors.New("the USB device is not plugged in")
+		return nil, errors.New("the USB device is not plugged in")
 	}
 	number := func(file string) int {
 		data, _ := os.ReadFile(filepath.Join(usbSysfs, devices[i].Port, file))
@@ -222,13 +231,30 @@ func usbReadable(id USBID) error {
 	node := filepath.Join(usbNodes, fmt.Sprintf("%03d", number("busnum")), fmt.Sprintf("%03d", number("devnum")))
 	f, err := os.OpenFile(node, os.O_RDWR, 0)
 	if errors.Is(err, os.ErrPermission) {
-		return fmt.Errorf("your account may not use this USB device. Allow it with a udev rule, for example: "+
+		return nil, fmt.Errorf("your account may not use this USB device. Allow it with a udev rule, for example: "+
 			`SUBSYSTEM=="usb", ATTR{idVendor}=="%04x", ATTR{idProduct}=="%04x", TAG+="uaccess"`, id.Vendor, id.Product)
 	}
-	if err != nil {
-		return err
+	return f, err
+}
+
+// OpenUSB opens a USB device of this computer for use outside of QEMU: in a
+// Flatpak through the desktop, which asks the person. Close the file, and
+// then call release.
+func OpenUSB(id USBID) (file *os.File, release func(), err error) {
+	if err := usbFree("", id); err != nil {
+		return nil, nil, err
 	}
-	return f.Close()
+	if sandboxed() {
+		fd, err := portalUSB(id)
+		if err != nil {
+			return nil, nil, err
+		}
+		return os.NewFile(uintptr(fd), "usb "+id.String()), func() { releaseUSB(id) }, nil
+	}
+	if file, err = openUSBNode(id); err != nil {
+		return nil, nil, err
+	}
+	return file, func() {}, nil
 }
 
 // usbNodes holds the device files. Tests change it.

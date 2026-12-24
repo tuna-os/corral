@@ -118,6 +118,7 @@ func routes(useDemoConsole bool) (*http.ServeMux, error) {
 	mux.HandleFunc("POST /api/vms/{ns}/{name}/{action}", handleVMAction)
 	mux.HandleFunc("DELETE /api/vms/{ns}/{name}", handleDeleteVM)
 	registerLocalHardware(mux)
+	registerUSB(mux)
 
 	// Cluster-only operations. More specific patterns win over {action} above.
 	mux.HandleFunc("POST /api/vms/{ns}/{name}/migrate", noLocal(handleMigrate))

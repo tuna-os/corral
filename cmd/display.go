@@ -159,7 +159,7 @@ func forward(ctx context.Context, l net.Listener, dial func() (net.Conn, error))
 			defer logging.Close(client)
 			vm, err := dial()
 			if err != nil {
-				fmt.Fprintln(os.Stderr, "The display does not answer:", err)
+				fmt.Fprintln(os.Stderr, "The VM does not answer:", err)
 				return
 			}
 			end := context.AfterFunc(ctx, func() { logging.Close(client) })
