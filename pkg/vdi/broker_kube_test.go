@@ -66,13 +66,15 @@ func TestKubeCluster_GetClaimChecksTheKind(t *testing.T) {
 
 func TestKubeCluster_PoolsCountsVMAndCTPools(t *testing.T) {
 	fake := withFake(t)
+	fake.AddPrefixResponse("kubectl get lease -n vdi -l corral.dev/vdi-reserved -o jsonpath=", "vmdesk-4\n", nil)
 	f := newFakeCT(t)
 	applyAndReconcile(t, deskSpec(2))
 	f.putLease("desk-1", "carol", time.Hour)
 	fake.AddResponseKV("kubectl", []string{"get", "vm", "-n", "vdi", "-o", "json", "-l", labelPool}, `{"items":[
 		{"metadata":{"name":"vmdesk-1","labels":{"corral.dev/vdi-pool":"vmdesk"}}},
 		{"metadata":{"name":"vmdesk-2","labels":{"corral.dev/vdi-pool":"vmdesk"}}},
-		{"metadata":{"name":"vmdesk-3","labels":{"corral.dev/vdi-pool":"vmdesk","corral.dev/vdi-assigned-to":"legacy"}}}
+		{"metadata":{"name":"vmdesk-3","labels":{"corral.dev/vdi-pool":"vmdesk","corral.dev/vdi-assigned-to":"legacy"}}},
+		{"metadata":{"name":"vmdesk-4","labels":{"corral.dev/vdi-pool":"vmdesk"}}}
 	]}`, nil)
 	fake.AddResponseKV("kubectl", []string{"get", "lease", "-n", "vdi", "-l", labelVDIMember, "-o", "json"}, `{"items":[
 		{"metadata":{"labels":{"corral.dev/vdi-pool":"vmdesk","corral.dev/vdi-member":"vmdesk-1"}},
@@ -91,7 +93,8 @@ func TestKubeCluster_PoolsCountsVMAndCTPools(t *testing.T) {
 		t.Errorf("CT pool = %+v", ct)
 	}
 	// vmdesk-3 carries a legacy label-only assignment: neither claimed nor free.
-	if vm.ID != "vm/vdi/vmdesk" || vm.Mode != PoolModePersistent || vm.Members != 3 || vm.Claimed != 1 || vm.Free != 1 {
+	// Another program updates vmdesk-4, so nobody can claim it.
+	if vm.ID != "vm/vdi/vmdesk" || vm.Mode != PoolModePersistent || vm.Members != 4 || vm.Claimed != 1 || vm.Free != 1 || vm.Reserved != 1 {
 		t.Errorf("VM pool = %+v", vm)
 	}
 }
@@ -488,6 +491,22 @@ func TestKubeCluster_ClaimRoundTripKeepsTheEphemeralMark(t *testing.T) {
 	}
 }
 
+// The broker writes the whole Lease when it renews a claim. What the update
+// program and the holder said must stay on it.
+func TestKubeCluster_ClaimRoundTripKeepsTheUpdateMarks(t *testing.T) {
+	var l lease
+	l.Metadata.Labels = map[string]string{labelPool: "devpool", labelVDIMember: "devpool-1"}
+	l.Metadata.Annotations = map[string]string{annoUpdateReady: "v2", annoUpdateNow: "v1"}
+	c := claimOf("corral-vms", l)
+	if c.Update.Accepted() {
+		t.Error("a yes to v1 counts for v2")
+	}
+	got := claimLease(c).Metadata.Annotations
+	if got[annoUpdateReady] != "v2" || got[annoUpdateNow] != "v1" {
+		t.Fatalf("after round trip: %v", got)
+	}
+}
+
 func TestRelease_MissingPersistentMemberJustEndsTheClaim(t *testing.T) {
 	fake := withFake(t)
 	fake.AddResponse("kubectl "+leaseGetArgs, `{"metadata":{"name":"corral-vdi-devpool-1","resourceVersion":"7","labels":{"corral.dev/vdi-pool":"devpool"}},`+
@@ -502,6 +521,7 @@ func TestRelease_MissingPersistentMemberJustEndsTheClaim(t *testing.T) {
 
 func TestKubeCluster_PoolsReportsEphemeralVMPools(t *testing.T) {
 	fake := withFake(t)
+	fake.AddPrefixResponse("kubectl get lease -n vdi -l corral.dev/vdi-reserved -o jsonpath=", "", nil)
 	newFakeCT(t)
 	fake.AddResponseKV("kubectl", []string{"get", "vm", "-n", "vdi", "-o", "json", "-l", labelPool}, `{"items":[`+ephemeralVMJSON("devpool-1")+`]}`, nil)
 	fake.AddResponseKV("kubectl", []string{"get", "lease", "-n", "vdi", "-l", labelVDIMember, "-o", "json"}, `{"items":[]}`, nil)

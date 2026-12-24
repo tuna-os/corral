@@ -44,6 +44,7 @@ func v060Cluster(t *testing.T) func() []string {
 	fake.AddResponseKV("kubectl", []string{"get", "vm", "-n", upgradeNS, "-o", "json", "-l", labelPool}, vms, nil)
 	fake.AddResponseKV("kubectl", []string{"get", "vm", "-n", upgradeNS, "-o", "json", "-l", labelPool + "=devpool"}, vms, nil)
 	fake.AddResponseKV("kubectl", []string{"get", "lease", "-n", upgradeNS, "-l", labelVDIMember, "-o", "json"}, `{"items":[]}`, nil)
+	fake.AddPrefixResponse("kubectl get lease -n "+upgradeNS+" -l corral.dev/vdi-reserved -o jsonpath=", "", nil)
 	for i, m := range []string{"devpool-1", "devpool-2", "devpool-3"} {
 		fake.AddResponseKV("kubectl", []string{"get", "vm", m, "-n", upgradeNS, "--ignore-not-found", "-o", "json"}, string(list.Items[i]), nil)
 		fake.AddResponseKV("kubectl", []string{"get", "lease", leaseName(m), "-n", upgradeNS, "-o", "json"}, "", errors.New(`leases.coordination.k8s.io "`+leaseName(m)+`" not found`))

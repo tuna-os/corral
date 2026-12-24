@@ -19,7 +19,7 @@ const CORRAL_URL = process.env.CORRAL_URL || 'http://localhost:8006';
 const NS = process.env.CORRAL_NS || 'corral-vms';
 
 // Small, fast-importing disk images for CDI flows.
-const CIRROS_QCOW = 'https://download.cirros-cloud.net/0.6.2/cirros-0.6.2-x86_64-disk.img';
+const CIRROS_QCOW = 'https://github.com/cirros-dev/cirros/releases/download/0.6.2/cirros-0.6.2-x86_64-disk.img';
 const ALPINE_ISO = 'https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/x86_64/alpine-standard-3.21.0-x86_64.iso';
 // Boot image for lifecycle tests. CI (KubeVirt software emulation) overrides
 // this with the tiny cirros demo containerdisk; real clusters get fedora.

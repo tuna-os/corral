@@ -510,6 +510,17 @@ export function desktopMenuItems(d, opts = {}) {
     });
   }
 
+  if (d.updateReady && !d.updateAccepted) {
+    items.push({
+      icon: 'restart',
+      label: 'Restart and update…',
+      mutate: true,
+      action: () => {
+        if (typeof opts.onUpdate === 'function') opts.onUpdate(d.id);
+      },
+    });
+  }
+
   items.push({
     icon: 'stop',
     label: 'Release desktop',

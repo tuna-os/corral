@@ -136,6 +136,7 @@ func registerVDIRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/vdi/desktops", vdiRoute(handleVDIDesktops))
 	mux.HandleFunc("GET /api/vdi/desktops/{kind}/{ns}/{member}", vdiRoute(handleVDIDesktop))
 	mux.HandleFunc("POST /api/vdi/desktops/{kind}/{ns}/{member}/start", vdiRoute(handleVDIStart))
+	mux.HandleFunc("POST /api/vdi/desktops/{kind}/{ns}/{member}/update", vdiRoute(handleVDIUpdate))
 	mux.HandleFunc("POST /api/vdi/desktops/{kind}/{ns}/{member}/release", vdiRoute(handleVDIRelease))
 	mux.HandleFunc("GET /api/vdi/desktops/{kind}/{ns}/{member}/connect", vdiRoute(handleVDIConnect))
 }
@@ -175,7 +176,8 @@ func vdiStatus(err error) int {
 	case errors.Is(err, vdi.ErrNotFound), errors.Is(err, vdi.ErrPoolNotFound):
 		return http.StatusNotFound
 	case errors.Is(err, vdi.ErrPoolExhausted), errors.Is(err, vdi.ErrPersistentCTPool),
-		errors.Is(err, vdi.ErrNotRunning), errors.Is(err, vdi.ErrClaimExpired), errors.Is(err, vdi.ErrUnreachable):
+		errors.Is(err, vdi.ErrNotRunning), errors.Is(err, vdi.ErrClaimExpired), errors.Is(err, vdi.ErrUnreachable),
+		errors.Is(err, vdi.ErrNoUpdate):
 		return http.StatusConflict
 	}
 	return http.StatusInternalServerError
@@ -236,6 +238,17 @@ func handleVDIDesktop(w http.ResponseWriter, r *http.Request, b *vdi.Broker, a v
 // e.g. after a failed start at claim time.
 func handleVDIStart(w http.ResponseWriter, r *http.Request, b *vdi.Broker, a vdi.Actor) {
 	d, err := b.Start(a, memberRef(r))
+	if err != nil {
+		errResp(w, vdiStatus(err), err)
+		return
+	}
+	jsonResp(w, http.StatusOK, d)
+}
+
+// POST /api/vdi/desktops/{kind}/{ns}/{member}/update — the owner agrees that
+// the update that waits may restart the desktop now.
+func handleVDIUpdate(w http.ResponseWriter, r *http.Request, b *vdi.Broker, a vdi.Actor) {
+	d, err := b.Update(a, memberRef(r))
 	if err != nil {
 		errResp(w, vdiStatus(err), err)
 		return

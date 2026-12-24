@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
 import {
-  consoleSelection, sessionText, vdiClaimURL, vdiDesktopsURL, vdiDesktopURL, vdiPoolsURL,
+  consoleSelection, freeText, sessionText, updateState, vdiClaimURL, vdiDesktopsURL, vdiDesktopURL, vdiPoolsURL,
 } from '../static/vdi.js';
 
 const vm = (over = {}) => ({ namespace: 'vdi', name: 'desk-1', ...over });
@@ -77,5 +77,18 @@ describe('sessionText', () => {
 
   test('says not connected when no console ever opened', () => {
     assert.equal(sessionText({ connected: false }, now), 'not connected');
+  });
+});
+
+describe('updates that wait', () => {
+  test('ask the owner once, and not without an update', () => {
+    assert.equal(updateState({}), null);
+    assert.equal(updateState({ updateReady: 'v2' }), 'ready');
+    assert.equal(updateState({ updateReady: 'v2', updateAccepted: true }), 'accepted');
+  });
+
+  test('say why a pool has fewer free desktops', () => {
+    assert.equal(freeText({ free: 2, members: 3 }), '2 of 3');
+    assert.equal(freeText({ free: 1, members: 3, reserved: 2 }), '1 of 3, 2 updating');
   });
 });
