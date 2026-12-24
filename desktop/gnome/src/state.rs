@@ -1029,8 +1029,17 @@ impl Corral {
             // Nothing connects before a person gives a name and a password.
             c.status = Status::SignIn(None);
         }
+        let integrated = kind.integrated(&c.vm);
+        if integrated {
+            c.login = Some(rdp::Login {
+                sound: true,
+                ..Default::default()
+            });
+        }
         self.console = Some(c);
-        if kind != Kind::Remote {
+        if integrated {
+            self.start_remote();
+        } else if kind != Kind::Remote {
             self.connect();
         }
     }
@@ -1154,6 +1163,7 @@ impl Corral {
             guest: c.vm.name.clone(),
             login,
             trusted,
+            integrated: c.kind.integrated(&c.vm),
             // The protocol takes even widths only.
             size: (
                 size(c.area.0, 1280.0, 7680.0) as u16 & !1,
@@ -1191,6 +1201,9 @@ impl Corral {
         };
         c.status = Status::Open;
         let user = c.login.take().unwrap_or_default().user;
+        if c.kind.integrated(&c.vm) {
+            return;
+        }
         let key = self.remote_key();
         self.config.remote.entry(key).or_default().user = user;
         self.save_config();

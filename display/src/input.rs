@@ -3,13 +3,15 @@ use qemu_display::{Console, Display, MouseButton};
 use ironrdp_server::{
     KeyboardEvent, MouseButton as RdpMouseButton, MouseEvent, RdpServerInputHandler,
 };
+use std::collections::BTreeSet;
 use tokio::{
-    sync::mpsc::{Receiver, Sender},
+    sync::mpsc::{UnboundedReceiver, UnboundedSender},
     task,
 };
 
 pub struct InputHandler {
-    tx: Sender<InputEvent>,
+    /// Without a limit: a lost event would leave a key down in the guest.
+    tx: UnboundedSender<InputEvent>,
     _task: task::JoinHandle<()>,
 }
 
@@ -22,42 +24,65 @@ enum InputEvent {
 impl RdpServerInputHandler for InputHandler {
     fn keyboard(&mut self, event: KeyboardEvent) {
         tracing::debug!(?event);
-        if let Err(e) = self.tx.try_send(InputEvent::Keyboard(event)) {
+        if let Err(e) = self.tx.send(InputEvent::Keyboard(event)) {
             eprintln!("keyboard error: {e:?}");
         }
     }
 
     fn mouse(&mut self, event: MouseEvent) {
         tracing::trace!(?event);
-        if let Err(e) = self.tx.try_send(InputEvent::Mouse(event)) {
+        if let Err(e) = self.tx.send(InputEvent::Mouse(event)) {
             eprintln!("mouse error: {e:?}");
         }
     }
 }
 
-async fn input_receive_task(mut rx: Receiver<InputEvent>, console: Console) {
+/// The next event. Of pointer positions in a row, only the last one counts.
+async fn next(
+    rx: &mut UnboundedReceiver<InputEvent>,
+    waiting: &mut Option<InputEvent>,
+) -> Option<InputEvent> {
+    let mut event = match waiting.take() {
+        Some(e) => e,
+        None => rx.recv().await?,
+    };
+    while let InputEvent::Mouse(MouseEvent::Move { .. }) = event {
+        match rx.try_recv() {
+            Ok(e @ InputEvent::Mouse(MouseEvent::Move { .. })) => event = e,
+            Ok(e) => {
+                *waiting = Some(e);
+                break;
+            }
+            Err(_) => break,
+        }
+    }
+    Some(event)
+}
+
+async fn input_receive_task(mut rx: UnboundedReceiver<InputEvent>, console: Console) {
+    let mut waiting = None;
+    let mut keys = BTreeSet::new();
+    let mut buttons = Vec::new();
     loop {
-        let res = match rx.recv().await {
+        let res = match next(&mut rx, &mut waiting).await {
             Some(InputEvent::Keyboard(ev)) => match ev {
                 KeyboardEvent::Pressed {
                     code,
                     extended,
                     extended1,
                 } => {
-                    console
-                        .keyboard
-                        .press(qnum(code, extended, extended1))
-                        .await
+                    let key = qnum(code, extended, extended1);
+                    keys.insert(key);
+                    console.keyboard.press(key).await
                 }
                 KeyboardEvent::Released {
                     code,
                     extended,
                     extended1,
                 } => {
-                    console
-                        .keyboard
-                        .release(qnum(code, extended, extended1))
-                        .await
+                    let key = qnum(code, extended, extended1);
+                    keys.remove(&key);
+                    console.keyboard.release(key).await
                 }
                 KeyboardEvent::Synchronize(flags) => {
                     tracing::debug!(?flags, "lock keys sync not supported yet");
@@ -90,8 +115,14 @@ async fn input_receive_task(mut rx: Receiver<InputEvent>, console: Console) {
                         }
                     };
                     match button {
-                        Some(button) if pressed => console.mouse.press(button).await,
-                        Some(button) => console.mouse.release(button).await,
+                        Some(button) if pressed => {
+                            buttons.push(button);
+                            console.mouse.press(button).await
+                        }
+                        Some(button) => {
+                            buttons.retain(|b| *b != button);
+                            console.mouse.release(button).await
+                        }
                         None => Ok(()),
                     }
                 }
@@ -127,12 +158,19 @@ async fn input_receive_task(mut rx: Receiver<InputEvent>, console: Console) {
             eprintln!("input handling error: {e:?}");
         }
     }
+    // The viewer left, maybe with a key down. Nobody else would let it go.
+    for key in keys {
+        let _ = console.keyboard.release(key).await;
+    }
+    for button in buttons {
+        let _ = console.mouse.release(button).await;
+    }
 }
 
 impl InputHandler {
     pub async fn connect(display: &Display<'_>) -> anyhow::Result<InputHandler> {
         let console = display.console(0).await?;
-        let (tx, rx) = tokio::sync::mpsc::channel(30);
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let _task = task::spawn(async move { input_receive_task(rx, console).await });
 
         Ok(Self { _task, tx })
@@ -157,6 +195,35 @@ async fn wheel(console: &Console, button: MouseButton) -> qemu_display::zbus::Re
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn only_positions_that_nobody_needs_are_left_out() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let at = |x| InputEvent::Mouse(MouseEvent::Move { x, y: 0 });
+        let key = |code| {
+            InputEvent::Keyboard(KeyboardEvent::Pressed {
+                code,
+                extended: false,
+                extended1: false,
+            })
+        };
+        for e in [at(1), at(2), key(3), key(3), at(4), at(5)] {
+            tx.send(e).unwrap();
+        }
+        drop(tx);
+        let mut waiting = None;
+        let mut got = Vec::new();
+        while let Some(e) = next(&mut rx, &mut waiting).await {
+            got.push(match e {
+                InputEvent::Mouse(MouseEvent::Move { x, .. }) => x,
+                InputEvent::Keyboard(KeyboardEvent::Pressed { code, .. }) => code.into(),
+                other => panic!("{other:?}"),
+            });
+        }
+        assert_eq!(got, [2, 3, 3, 5]);
+    }
+
     #[test]
     fn the_arrows_are_not_the_keypad() {
         assert_eq!(super::qnum(0x48, false, false), 0x48);

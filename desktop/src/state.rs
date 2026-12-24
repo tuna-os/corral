@@ -1151,6 +1151,10 @@ impl State {
         if kind == Kind::Remote {
             // Nothing connects before a person gives a name and a password.
             console.status = Status::SignIn(None);
+        } else if kind.integrated(&console.vm) {
+            console.login = Some(rdp::Login { sound: true, ..Default::default() });
+            self.consoles.push(console);
+            return self.start_remote(id);
         } else if let (Some(handle), Some(client)) = (self.handle.clone(), &self.client) {
             let path = api::console_path(kind.path(), &console.vm);
             let feed = console.feed.clone();
@@ -1241,6 +1245,7 @@ impl State {
                     token: client.token().map(str::to_string),
                     guest: c.vm.name.clone(),
                     login,
+                    integrated: c.kind.integrated(&c.vm),
                     trusted: Some(certificate).filter(|c| !c.is_empty()),
                     // The protocol takes even widths only.
                     size: (
@@ -1288,6 +1293,9 @@ impl State {
         };
         c.status = Status::Open;
         let login = c.login.take().unwrap_or_default();
+        if c.kind.integrated(&c.vm) {
+            return;
+        }
         let vm = c.vm.clone();
         let key = self.remote_key(&vm);
         let r = self.config.remote.entry(key).or_default();

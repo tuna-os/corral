@@ -23,6 +23,7 @@ use ironrdp::connector::{
 };
 use ironrdp::displaycontrol::{client::DisplayControlClient, pdu::MonitorLayoutEntry};
 use ironrdp::dvc::DrdynvcClient;
+use ironrdp_egfx::client::{GraphicsPipelineClient, GraphicsPipelineHandler};
 use ironrdp::graphics::image_processing::PixelFormat;
 use ironrdp::input::{Database, MouseButton, MousePosition, Operation, Scancode, WheelRotations};
 use ironrdp::pdu::input::fast_path::FastPathInputEvent;
@@ -91,6 +92,10 @@ pub struct Target {
     pub login: Login,
     /// The fingerprint of the certificate that a person accepted.
     pub trusted: Option<String>,
+    /// Corral's own display beside the VM, not a server inside the guest. It has
+    /// a new certificate for each start and takes no password: the way to it
+    /// goes through Corral's server, which knows who asks.
+    pub integrated: bool,
     pub size: (u16, u16),
 }
 
@@ -287,8 +292,8 @@ pub fn fingerprint(der: &[u8]) -> String {
 }
 
 /// Starts TLS. Returns the stream and the guest's public key, or
-/// [`End::Certificate`] if nobody accepted this certificate.
-fn handshake(pipe: Pipe, trusted: Option<&str>) -> Result<(Tls, Vec<u8>), End> {
+/// [`End::Certificate`] if nobody accepted this certificate and it needs that.
+fn handshake(pipe: Pipe, trusted: Option<&str>, integrated: bool) -> Result<(Tls, Vec<u8>), End> {
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let failed = |e: &dyn std::fmt::Display| End::Closed(format!("The guest's encryption failed: {e}"));
     let mut config = rustls::ClientConfig::builder_with_provider(provider.clone())
@@ -313,7 +318,7 @@ fn handshake(pipe: Pipe, trusted: Option<&str>) -> Result<(Tls, Vec<u8>), End> {
         .and_then(|c| c.first())
         .ok_or_else(|| failed(&"it has no certificate"))?;
     let print = fingerprint(der);
-    if trusted != Some(&print) {
+    if !integrated && trusted != Some(&print) {
         return Err(End::Certificate(print));
     }
     let cert = x509_cert::Certificate::from_der(der).map_err(|e| failed(&e))?;
@@ -347,7 +352,7 @@ impl NetworkClient for NoNetwork {
 }
 
 #[allow(deprecated)] // The library wants every field, also the old one.
-fn settings(login: &Login, size: (u16, u16)) -> connector::Config {
+fn settings(login: &Login, size: (u16, u16), integrated: bool) -> connector::Config {
     let (domain, username) = login.parts();
     connector::Config {
         desktop_size: DesktopSize {
@@ -362,7 +367,8 @@ fn settings(login: &Login, size: (u16, u16)) -> connector::Config {
         monitor_extended_layout: None,
         relative_mouse_input: false,
         enable_tls: true,
-        enable_credssp: true,
+        // Without a password there is nothing to prove.
+        enable_credssp: !integrated,
         enable_standard_rdp_security: false,
         credentials: Credentials::UsernamePassword {
             username,
@@ -419,7 +425,9 @@ fn settings(login: &Login, size: (u16, u16)) -> connector::Config {
         enable_server_pointer: false,
         pointer_software_rendering: false,
         multitransport_flags: None,
-        support_dyn_vc_gfx_protocol: false,
+        // Copies of what is on screen already, and exact changes. Guests with
+        // a server of their own keep the bitmaps, which are tested with them.
+        support_dyn_vc_gfx_protocol: integrated,
         rdp_version: gcc::RdpVersion::V5_PLUS,
     }
 }
@@ -445,13 +453,22 @@ fn explain(e: ConnectorError) -> End {
     }
 }
 
+/// Has nothing to add to what the library does.
+struct Quiet;
+impl GraphicsPipelineHandler for Quiet {}
+
 /// The library's side of the connection, with a channel for each thing that a
 /// person allowed.
 fn connector(target: &Target, clip: Clip) -> Result<ClientConnector, End> {
     let address = std::net::SocketAddr::from(([127, 0, 0, 1], 0));
-    let resize = DrdynvcClient::new().with_dynamic_channel(DisplayControlClient::new(|_| Ok(Vec::new())));
+    let mut dynamic = DrdynvcClient::new().with_dynamic_channel(DisplayControlClient::new(|_| Ok(Vec::new())));
+    if target.integrated {
+        // The library puts the picture together. It says that it has no H.264.
+        dynamic = dynamic.with_dynamic_channel(GraphicsPipelineClient::new(Box::new(Quiet), None));
+    }
     let mut client =
-        ClientConnector::new(settings(&target.login, target.size), address).with_static_channel(resize);
+        ClientConnector::new(settings(&target.login, target.size, target.integrated), address)
+            .with_static_channel(dynamic);
     // Only the clipboard has a limit of its own.
     client.static_channels.set_max_message_size(MAX_MESSAGE);
     client.attach_static_channel(CliprdrClient::new(Box::new(clip)));
@@ -491,7 +508,7 @@ fn sign_in(
     if !early.is_empty() {
         return Err(End::Closed("The guest sent data before it was asked to.".into()));
     }
-    let (mut tls, key) = handshake(pipe, target.trusted.as_deref())?;
+    let (mut tls, key) = handshake(pipe, target.trusted.as_deref(), target.integrated)?;
     // Someone closed the console in the meantime, so the password stays here.
     if matches!(rx.try_recv(), Err(TryRecvError::Disconnected)) {
         return Err(End::Closed("Closed.".into()));
@@ -537,7 +554,10 @@ fn run(
     let (tell, clip) = std::sync::mpsc::channel();
     let (done, mut framed) = sign_in(&target, rx, Clip(tell))?;
     let mut keys = Keys {
-        layout: Layout::named(&target.login.keyboard),
+        // A guest's firmware takes keys, not letters. QEMU reads letters from
+        // VNC as this keyboard too.
+        layout: Layout::named(&target.login.keyboard)
+            .or_else(|| target.integrated.then(|| Layout::named("us")).flatten()),
         ..Keys::default()
     };
     drop(target);
@@ -1439,6 +1459,7 @@ mod tests {
                 ..Login::default()
             },
             trusted: None,
+            integrated: false,
             size: (800, 600),
         };
         let mut client = connector(&target, Clip(std::sync::mpsc::channel().0)).unwrap();
@@ -1540,6 +1561,52 @@ mod tests {
         assert!(!format!("{l:?}").contains("hunter2"));
     }
 
+    /// Needs Corral's display, so it does not run with the others:
+    /// `RDP_URL=ws://… cargo test real_display -- --ignored --nocapture`
+    #[test]
+    #[ignore = "needs a VM with the integrated display"]
+    fn real_display() {
+        let target = Target {
+            url: std::env::var("RDP_URL").unwrap(),
+            token: None,
+            guest: "vm".into(),
+            login: Login::default(),
+            trusted: None,
+            integrated: true,
+            size: (1000, 700),
+        };
+        let screen = Arc::new(std::sync::Mutex::new((Screen::default(), 0)));
+        let theirs = screen.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let out = connect(target, move |e| {
+            match e {
+                Event::Open => println!("open"),
+                Event::CanResize => println!("can resize"),
+                Event::CanPaste => println!("can paste"),
+                Event::Text(t) => println!("the guest copied {t:?}"),
+                Event::Picture(i, r) => {
+                    let mut s = theirs.lock().unwrap();
+                    s.1 += 1;
+                    copy(&mut s.0, i, r)?;
+                }
+                Event::Ended(e) => drop(tx.send(e)),
+            }
+            Ok(())
+        });
+        assert_eq!(rx.recv_timeout(Duration::from_secs(5)).ok(), None);
+        let before = screen.lock().unwrap().0.rgba.clone();
+        let mut keys = Vec::new();
+        crate::input::type_text("Hello, World_1", &mut |s, d| keys.extend(vnc::key(s, d)));
+        out.send(keys);
+        std::thread::sleep(Duration::from_secs(3));
+        let s = screen.lock().unwrap();
+        println!("{} pictures, {}x{}", s.1, s.0.w, s.0.h);
+        if let Ok(file) = std::env::var("RDP_SHOT") {
+            std::fs::write(file, &s.0.rgba).unwrap();
+        }
+        assert!(before != s.0.rgba, "the guest shows nothing of what was typed");
+    }
+
     /// Needs a real guest, so it does not run with the others:
     /// `RDP_URL=ws://… RDP_USER=… RDP_PASSWORD=… cargo test real_guest -- --ignored --nocapture`
     #[test]
@@ -1558,6 +1625,7 @@ mod tests {
                 keyboard: std::env::var("RDP_KEYBOARD").unwrap_or("us".into()),
             },
             trusted,
+            integrated: false,
             size: (1000, 700),
         };
         let go = |t: Target, seconds: u64, keys: Vec<u8>| {

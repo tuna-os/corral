@@ -123,7 +123,7 @@ func TestClient_ListVMs_WithVMs(t *testing.T) {
 		{"metadata":{"name":"vm1","namespace":"tailvm"},"spec":{"template":{"spec":{"domain":{"cpu":{"sockets":2},"resources":{"requests":{"memory":"4Gi"}}}}}},"status":{"printableStatus":"Running","ready":true}}
 	]}`, nil)
 	r.AddResponseKV("kubectl", []string{"get", "vmis", "-A", "-o", "json"}, `{"items":[
-		{"metadata":{"name":"vm1","namespace":"tailvm"},"status":{"nodeName":"karnataka","interfaces":[{"ipAddress":"10.0.0.1"}]}}
+		{"metadata":{"name":"vm1","namespace":"tailvm","annotations":{"corral.dev/display":"hook-sidecar-0"}},"status":{"nodeName":"karnataka","interfaces":[{"ipAddress":"10.0.0.1"}]}}
 	]}`, nil)
 	// nodeVendors uses runPkg which uses the package runner
 	r.AddResponseKV("kubectl", []string{"get", "nodes", "-o", "json"}, `{"items":[{"metadata":{"name":"karnataka","labels":{}},"status":{"nodeInfo":{"architecture":"amd64"}}}]}`, nil)
@@ -137,6 +137,9 @@ func TestClient_ListVMs_WithVMs(t *testing.T) {
 	}
 	if vms[0].Name != "vm1" {
 		t.Errorf("name = %q, want vm1", vms[0].Name)
+	}
+	if !vms[0].IntegratedDisplay {
+		t.Error("the integrated display is not in the list")
 	}
 }
 

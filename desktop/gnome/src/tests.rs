@@ -131,6 +131,22 @@ fn remote_desktop_asks_before_it_connects() {
 }
 
 #[test]
+fn corrals_own_display_asks_nothing() {
+    let t = tester(|a| {
+        fill(a);
+        let lab = &mut a.servers[1];
+        lab.vms[0].integrated_display = true;
+        let at = (lab.id.clone(), lab.vms[0].key());
+        a.select(Some(at));
+        a.keep_console();
+    });
+    let c = t.app().console.as_ref().unwrap();
+    assert_eq!(c.kind, Kind::Display);
+    assert!(c.login.is_some(), "it is ready to connect");
+    assert!(!t.has("sign-in"));
+}
+
+#[test]
 fn delete_asks_first() {
     let mut t = tester(|a| open(a, Tab::Console));
     t.act(|a, _| a.ask = Some(Ask::Delete("fedora".into())));

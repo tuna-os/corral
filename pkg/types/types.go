@@ -52,12 +52,15 @@ type VM struct {
 	ISO  string `json:"iso,omitempty"` // ISO download progress
 
 	// KubeVirt-specific
-	Namespace      string   `json:"namespace,omitempty"`
-	LiveMigratable bool     `json:"liveMigratable"` // VMI LiveMigratable condition
-	AgentConnected bool     `json:"agentConnected"` // qemu-guest-agent reachable
-	IsTemplate     bool     `json:"isTemplate"`     // labeled corral.dev/template=true
-	Bootc          bool     `json:"bootc"`          // kernel-boot VM (built by the bootc plugin)
-	Tags           []string `json:"tags,omitempty"` // from corral.dev/tag.<name>=true labels
+	Namespace      string `json:"namespace,omitempty"`
+	LiveMigratable bool   `json:"liveMigratable"` // VMI LiveMigratable condition
+	AgentConnected bool   `json:"agentConnected"` // qemu-guest-agent reachable
+	// IntegratedDisplay says that Corral serves this VM's screen over RDP. VNC
+	// does not work for it then.
+	IntegratedDisplay bool     `json:"integratedDisplay,omitempty"`
+	IsTemplate        bool     `json:"isTemplate"`     // labeled corral.dev/template=true
+	Bootc             bool     `json:"bootc"`          // kernel-boot VM (built by the bootc plugin)
+	Tags              []string `json:"tags,omitempty"` // from corral.dev/tag.<name>=true labels
 	// TagValues is every corral.dev/tag.<key> label, key to value: the
 	// key=value tags `corral create --tag` writes, plus the =true ones above.
 	TagValues map[string]string `json:"tagValues,omitempty"`

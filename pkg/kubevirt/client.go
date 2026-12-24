@@ -369,6 +369,7 @@ func parseVMList(out []byte, vmis map[string]vmiStatus, vendors map[string]strin
 			v.IP = vmi.IP
 			v.LiveMigratable = vmi.LiveMigratable && hasMigrationTarget(vmi.Node, vendors)
 			v.AgentConnected = vmi.AgentConnected
+			v.IntegratedDisplay = vmi.Integrated
 		}
 		vms = append(vms, v)
 	}
@@ -413,6 +414,7 @@ type vmiStatus struct {
 	IP             string
 	LiveMigratable bool
 	AgentConnected bool
+	Integrated     bool
 }
 
 // vmiStatusIndexWithRunner returns live per-VMI facts keyed by "namespace/name".
@@ -466,8 +468,9 @@ func vmiStatusIndexWithRunner(r shell.Runner) map[string]vmiStatus {
 	var res struct {
 		Items []struct {
 			Metadata struct {
-				Name      string `json:"name"`
-				Namespace string `json:"namespace"`
+				Name        string            `json:"name"`
+				Namespace   string            `json:"namespace"`
+				Annotations map[string]string `json:"annotations"`
 			} `json:"metadata"`
 			Status struct {
 				NodeName   string `json:"nodeName"`
@@ -486,7 +489,7 @@ func vmiStatusIndexWithRunner(r shell.Runner) map[string]vmiStatus {
 	}
 	idx := make(map[string]vmiStatus, len(res.Items))
 	for _, it := range res.Items {
-		s := vmiStatus{Node: it.Status.NodeName}
+		s := vmiStatus{Node: it.Status.NodeName, Integrated: it.Metadata.Annotations[displayAnnotation] != ""}
 		if len(it.Status.Interfaces) > 0 {
 			s.IP = it.Status.Interfaces[0].IPAddress
 		}
