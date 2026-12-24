@@ -63,11 +63,14 @@ struct Grab {
     rest: [f32; 2],
 }
 
+/// A part of the picture: where, how large, and its pixels.
+type Part = ((i32, i32), (u32, u32), Pixels);
+
 /// How the pointer looks over the guest's screen.
 pub struct Look {
     pub cursor: Cursor,
-    /// The guest's pointer as a part of the picture: where, how large, what.
-    pub drawn: Option<((i32, i32), (u32, u32), Pixels)>,
+    /// The guest's pointer.
+    pub drawn: Option<Part>,
 }
 
 impl Corral {
