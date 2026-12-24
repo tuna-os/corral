@@ -109,31 +109,9 @@ impl AudioOutHandler for DBusHandler {
     async fn set_volume(&mut self, id: u64, volume: Volume) {
         debug!(?id, ?volume);
 
-        let mut inner = self.inner.lock().unwrap();
-        inner.volume = Some(volume.clone());
-
-        if inner.client_fmt.is_none() {
-            return;
-        }
-
-        let (left, right) = if volume.mute {
-            (0, 0)
-        } else {
-            #[allow(clippy::get_first)]
-            (
-                volume.volume.get(0).copied().unwrap_or(0),
-                volume.volume.get(1).copied().unwrap_or(0),
-            )
-        };
-
-        let (left, right) = ((left as u16) * 257, (right as u16) * 257);
-
-        if let Some(sender) = inner.ev_sender.as_ref() {
-            let _ = sender.send(ServerEvent::Rdpsnd(RdpsndServerMessage::SetVolume {
-                left,
-                right,
-            }));
-        }
+        // Applied in `write`: not every viewer does it, and a new one was
+        // never told.
+        self.inner.lock().unwrap().volume = Some(volume);
     }
 
     async fn write(&mut self, id: u64, mut data: Vec<u8>) {
@@ -159,7 +137,11 @@ impl AudioOutHandler for DBusHandler {
             return;
         }
 
-        // TODO: apply volume if necessary
+        if let Some(volume) = &inner.volume
+            && fmt.bits_per_sample == 16
+        {
+            apply(volume, &mut data);
+        }
 
         if client_fmt.format == pdu::WaveFormat::OPUS {
             let input =
@@ -180,6 +162,24 @@ impl AudioOutHandler for DBusHandler {
     }
 }
 
+/// QEMU leaves the volume of the guest to who plays the sound.
+fn apply(volume: &Volume, samples: &mut [u8]) {
+    let of = |channel: usize| match volume.volume.get(channel) {
+        _ if volume.mute => 0,
+        Some(v) => i32::from(*v),
+        None => 255,
+    };
+    let channels = volume.volume.len().max(1);
+    if (0..channels).all(|c| of(c) == 255) {
+        return;
+    }
+    let (samples, _) = samples.as_chunks_mut::<2>();
+    for (i, sample) in samples.iter_mut().enumerate() {
+        let loud = i32::from(i16::from_le_bytes(*sample)) * of(i % channels) / 255;
+        *sample = (loud as i16).to_le_bytes();
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct SoundHandler {
     inner: Arc<Mutex<Inner>>,
@@ -188,7 +188,8 @@ pub struct SoundHandler {
 impl ServerEventSender for SoundHandler {
     fn set_sender(&mut self, sender: mpsc::UnboundedSender<ServerEvent>) {
         let mut inner = self.inner.lock().unwrap();
-
+        // A new viewer. It has not said yet what it can play.
+        inner.client_fmt = None;
         inner.ev_sender = Some(sender);
     }
 }
@@ -218,6 +219,13 @@ const PCM_48K: pdu::AudioFormat = pdu::AudioFormat {
     data: None,
 };
 
+/// The rate that QEMU mixes at, unless somebody tells it another one.
+const PCM_44K: pdu::AudioFormat = pdu::AudioFormat {
+    n_samples_per_sec: 44100,
+    n_avg_bytes_per_sec: 176400,
+    ..PCM_48K
+};
+
 impl RdpsndServerHandler for RDPSndHandler {
     fn get_formats(&self) -> &[pdu::AudioFormat] {
         let inner = self.inner.lock().unwrap();
@@ -225,18 +233,27 @@ impl RdpsndServerHandler for RDPSndHandler {
         if let Some(nsamples) = &inner.dbus_nsamples
             && [120u32, 240, 480, 960].contains(nsamples)
         {
-            return &[OPUS_48K, PCM_48K];
+            return &[OPUS_48K, PCM_48K, PCM_44K];
         }
 
         debug!("No Opus codec since DBus has incompatible nsamples");
-        &[PCM_48K]
+        &[PCM_48K, PCM_44K]
     }
 
     fn choose_format<'a>(
         &mut self,
         common: &'a [NegotiatedFormat],
     ) -> Option<&'a NegotiatedFormat> {
-        common.first()
+        // Nothing here changes the rate. The VM opens its sound card when it
+        // starts, so its rate is known by now.
+        let rate = match &self.inner.lock().unwrap().state {
+            State::Ready(_, f) => f.n_samples_per_sec,
+            State::Init => 48000,
+        };
+        common
+            .iter()
+            .find(|f| f.format().n_samples_per_sec == rate)
+            .or(common.first())
     }
 
     fn start(
@@ -281,7 +298,6 @@ impl SoundHandler {
             _qemu: None,
         }));
 
-        // TODO: register only after connection?
         let handler = DBusHandler {
             inner: inner.clone(),
         };
@@ -296,5 +312,33 @@ impl SoundHandler {
         inner.lock().unwrap()._qemu = Some(qemu);
 
         Ok(Self { inner })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_guest_sets_the_volume_of_each_side() {
+        let sound: Vec<u8> = [1000i16, 1000, -1000, -1000]
+            .into_iter()
+            .flat_map(i16::to_le_bytes)
+            .collect();
+        for (mute, volume, want) in [
+            (false, vec![255, 255], [1000, 1000, -1000, -1000]),
+            (false, vec![0, 51], [0, 200, 0, -200]),
+            (true, vec![255, 255], [0; 4]),
+        ] {
+            let mut data = sound.clone();
+            apply(&Volume { mute, volume }, &mut data);
+            let got: Vec<i16> = data
+                .as_chunks()
+                .0
+                .iter()
+                .map(|s| i16::from_le_bytes(*s))
+                .collect();
+            assert_eq!(got, want);
+        }
     }
 }

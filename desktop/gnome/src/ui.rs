@@ -397,7 +397,7 @@ impl Corral {
                     });
                 });
             }
-            if self.has_agent() {
+            if self.takes_files() {
                 menu = menu.item("Send Files…", |_: &mut Self, ev| {
                     ev.open_file("Send a File to the Guest", &[], |a: &mut Self, file, _| {
                         a.send_files(vec![file.to_path_buf()]);

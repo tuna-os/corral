@@ -1,3 +1,4 @@
+use crate::agent::Agent;
 use qemu_display::{Console, Display, MouseButton};
 
 use ironrdp_server::{
@@ -59,12 +60,32 @@ async fn next(
     Some(event)
 }
 
-async fn input_receive_task(mut rx: UnboundedReceiver<InputEvent>, console: Console) {
+/// FreeRDP sends the wheel over a channel of its own, as both directions in
+/// one event and 65536 times finer than the usual one.
+fn plain_wheel(ev: InputEvent) -> InputEvent {
+    let step = |v: i32| i16::try_from(v.signum() * 120).unwrap_or(0);
+    match ev {
+        InputEvent::Mouse(MouseEvent::Scroll { x, y: 0 }) => {
+            InputEvent::Mouse(MouseEvent::HorizontalScroll { value: step(x) })
+        }
+        InputEvent::Mouse(MouseEvent::Scroll { y, .. }) => {
+            InputEvent::Mouse(MouseEvent::VerticalScroll { value: step(y) })
+        }
+        other => other,
+    }
+}
+
+async fn input_receive_task(
+    mut rx: UnboundedReceiver<InputEvent>,
+    console: Console,
+    agent: Option<Agent>,
+) {
+    let mut at = (0, 0);
     let mut waiting = None;
     let mut keys = BTreeSet::new();
     let mut buttons = Vec::new();
     loop {
-        let res = match next(&mut rx, &mut waiting).await {
+        let res = match next(&mut rx, &mut waiting).await.map(plain_wheel) {
             Some(InputEvent::Keyboard(ev)) => match ev {
                 KeyboardEvent::Pressed {
                     code,
@@ -94,6 +115,15 @@ async fn input_receive_task(mut rx: UnboundedReceiver<InputEvent>, console: Cons
                     Ok(())
                 }
             },
+            // Without a tablet the VM's own mouse knows no positions.
+            Some(InputEvent::Mouse(ev))
+                if agent.is_some() && !console.mouse.is_absolute().await.unwrap_or(true) =>
+            {
+                if let Some(agent) = &agent {
+                    by_agent(agent, &ev, &mut at, &mut buttons);
+                }
+                Ok(())
+            }
             Some(InputEvent::Mouse(ev)) => match ev {
                 MouseEvent::Move { x, y } => {
                     tracing::trace!(?x, ?y);
@@ -101,31 +131,17 @@ async fn input_receive_task(mut rx: UnboundedReceiver<InputEvent>, console: Cons
                 }
                 MouseEvent::Button {
                     button, pressed, ..
-                } => {
-                    let button = match button {
-                        RdpMouseButton::Left => Some(MouseButton::Left),
-                        RdpMouseButton::Right => Some(MouseButton::Right),
-                        RdpMouseButton::Middle => Some(MouseButton::Middle),
-                        RdpMouseButton::X1 => Some(MouseButton::Side),
-                        RdpMouseButton::X2 => Some(MouseButton::Extra),
-                        // `MouseButton` is non-exhaustive upstream.
-                        other => {
-                            eprintln!("unhandled mouse button: {other:?}");
-                            None
-                        }
-                    };
-                    match button {
-                        Some(button) if pressed => {
-                            buttons.push(button);
-                            console.mouse.press(button).await
-                        }
-                        Some(button) => {
-                            buttons.retain(|b| *b != button);
-                            console.mouse.release(button).await
-                        }
-                        None => Ok(()),
+                } => match known(button) {
+                    Some(button) if pressed => {
+                        buttons.push(button);
+                        console.mouse.press(button).await
                     }
-                }
+                    Some(button) => {
+                        buttons.retain(|b| *b != button);
+                        console.mouse.release(button).await
+                    }
+                    None => Ok(()),
+                },
                 MouseEvent::VerticalScroll { value: 0 } => Ok(()),
                 MouseEvent::VerticalScroll { value } => {
                     let button = if value > 0 {
@@ -162,18 +178,78 @@ async fn input_receive_task(mut rx: UnboundedReceiver<InputEvent>, console: Cons
     for key in keys {
         let _ = console.keyboard.release(key).await;
     }
+    if let (Some(agent), false) = (agent, buttons.is_empty()) {
+        agent.mouse(at.0, at.1, 0);
+    }
     for button in buttons {
         let _ = console.mouse.release(button).await;
     }
 }
 
 impl InputHandler {
-    pub async fn connect(display: &Display<'_>) -> anyhow::Result<InputHandler> {
+    pub async fn connect(
+        display: &Display<'_>,
+        agent: Option<Agent>,
+    ) -> anyhow::Result<InputHandler> {
         let console = display.console(0).await?;
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        let _task = task::spawn(async move { input_receive_task(rx, console).await });
+        let _task = task::spawn(async move { input_receive_task(rx, console, agent).await });
 
         Ok(Self { _task, tx })
+    }
+}
+
+fn known(button: RdpMouseButton) -> Option<MouseButton> {
+    match button {
+        RdpMouseButton::Left => Some(MouseButton::Left),
+        RdpMouseButton::Right => Some(MouseButton::Right),
+        RdpMouseButton::Middle => Some(MouseButton::Middle),
+        RdpMouseButton::X1 => Some(MouseButton::Side),
+        RdpMouseButton::X2 => Some(MouseButton::Extra),
+        // `MouseButton` is non-exhaustive upstream.
+        other => {
+            eprintln!("unhandled mouse button: {other:?}");
+            None
+        }
+    }
+}
+
+/// The same over the guest agent, which takes the whole state each time.
+fn by_agent(agent: &Agent, ev: &MouseEvent, at: &mut (u32, u32), buttons: &mut Vec<MouseButton>) {
+    let mut wheel = None;
+    match ev {
+        MouseEvent::Move { x, y } => *at = ((*x).into(), (*y).into()),
+        MouseEvent::Button {
+            button, pressed, ..
+        } => {
+            let Some(button) = known(*button) else { return };
+            buttons.retain(|b| *b != button);
+            if *pressed {
+                buttons.push(button);
+            }
+        }
+        MouseEvent::VerticalScroll { value } if *value > 0 => wheel = Some(MouseButton::WheelUp),
+        MouseEvent::VerticalScroll { value } if *value < 0 => wheel = Some(MouseButton::WheelDown),
+        _ => return,
+    }
+    let held = buttons.iter().map(|b| mask(*b)).sum();
+    if let Some(wheel) = wheel {
+        agent.mouse(at.0, at.1, held | mask(wheel));
+    }
+    agent.mouse(at.0, at.1, held);
+}
+
+/// A button as the guest agent names it.
+fn mask(button: MouseButton) -> u32 {
+    match button {
+        MouseButton::Left => 1 << 1,
+        MouseButton::Middle => 1 << 2,
+        MouseButton::Right => 1 << 3,
+        MouseButton::WheelUp => 1 << 4,
+        MouseButton::WheelDown => 1 << 5,
+        MouseButton::Side => 1 << 6,
+        MouseButton::Extra => 1 << 7,
+        _ => 0,
     }
 }
 
@@ -196,6 +272,19 @@ async fn wheel(console: &Console, button: MouseButton) -> qemu_display::zbus::Re
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_wheel_of_freerdp_turns_too() {
+        let turned = |x, y| match plain_wheel(InputEvent::Mouse(MouseEvent::Scroll { x, y })) {
+            InputEvent::Mouse(MouseEvent::VerticalScroll { value }) => (0, value),
+            InputEvent::Mouse(MouseEvent::HorizontalScroll { value }) => (value, 0),
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(turned(0, 120 << 16), (0, 120));
+        assert_eq!(turned(0, -120 << 16), (0, -120));
+        assert_eq!(turned(-120 << 16, 0), (-120, 0));
+        assert_eq!(turned(0, 0), (0, 0));
+    }
 
     #[tokio::test]
     async fn only_positions_that_nobody_needs_are_left_out() {

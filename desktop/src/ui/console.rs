@@ -608,14 +608,7 @@ fn surface(s: &State, c: &Console, k: &Kit) -> El {
                 c.fit_terminal();
             })
         })
-        .on_drop_files(|s: &mut State, _, _| {
-            // K3: a console has no way to take a file, so say so.
-            s.notify(
-                Tone::Info,
-                "A console cannot take files",
-                "To give a guest a disk image, drop it on Storage and images.",
-            );
-        });
+        .on_drop_files(move |s: &mut State, files, _| s.send_files(id, files.to_vec()));
     if c.window != MAIN {
         area = area.on_physical_input(|s: &mut State, input, tx| {
             if let Some(e) = modifier_event(input).filter(|_| tx.key_fallback().is_none()) {

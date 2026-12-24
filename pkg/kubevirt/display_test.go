@@ -30,10 +30,16 @@ func TestWithDisplay(t *testing.T) {
 	if len(added) != 2 || !strings.Contains(imagesOf(t, added), `"configMap":{"name":"c"}`) {
 		t.Fatalf("the other sidecar must stay whole: %s", imagesOf(t, added))
 	}
+	if strings.Contains(imagesOf(t, added), "--allow") {
+		t.Fatalf("nothing is allowed by itself: %s", imagesOf(t, added))
+	}
 	// A second "on" replaces the image and does not add another container.
-	again, err := withDisplay(imagesOf(t, added), "hook-sidecar-1", "ours:2")
+	again, err := withDisplay(imagesOf(t, added), "hook-sidecar-1", "ours:2", AllowClipboard, AllowFiles)
 	if err != nil || len(again) != 2 || strings.Contains(imagesOf(t, again), "ours:1") {
 		t.Fatalf("again = %s, %v", imagesOf(t, again), err)
+	}
+	if !strings.Contains(imagesOf(t, again), `"args":["--allow=clipboard,files"]`) {
+		t.Fatalf("the container must know what is allowed: %s", imagesOf(t, again))
 	}
 	off, err := withDisplay(imagesOf(t, again), "hook-sidecar-1", "")
 	if err != nil || len(off) != 1 || strings.Contains(imagesOf(t, off), "ours") {
@@ -79,9 +85,9 @@ func TestFindDisplay(t *testing.T) {
 	args := []string{"get", "pods", "-n", "vms", "-l", "vm.kubevirt.io/name=desk",
 		"--field-selector=status.phase=Running", "-o", displayTemplate}
 	fake := shell.NewFake()
-	fake.AddResponseKV("kubectl", args, "virt-launcher-desk-a \nvirt-launcher-desk-b hook-sidecar-0\n", nil)
+	fake.AddResponseKV("kubectl", args, "virt-launcher-desk-a  \nvirt-launcher-desk-c  files\nvirt-launcher-desk-b hook-sidecar-0 clipboard,files\n", nil)
 	d, ok := Kube{pkg: fake}.FindDisplay("vms", "desk")
-	if !ok || d != (Display{"virt-launcher-desk-b", "hook-sidecar-0"}) {
+	if !ok || d != (Display{Pod: "virt-launcher-desk-b", Container: "hook-sidecar-0", Allows: "clipboard,files"}) {
 		t.Fatalf("d = %+v, %v", d, ok)
 	}
 	if _, ok := (Kube{pkg: fake}).FindDisplay("vms", "desk,a=b"); ok {
@@ -97,7 +103,7 @@ func TestDialRDP_UsesTheDisplay(t *testing.T) {
 		argv = name + " " + strings.Join(args, " ")
 		return exec.Command("cat")
 	}
-	conn, err := RealConsoleDialer{}.dialDisplay("vms", Display{"pod-a", "hook-sidecar-0"})
+	conn, err := RealConsoleDialer{}.dialDisplay("vms", Display{Pod: "pod-a", Container: "hook-sidecar-0"})
 	if err != nil {
 		t.Fatal(err)
 	}

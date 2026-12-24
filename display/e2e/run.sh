@@ -1,6 +1,7 @@
 #!/bin/sh
 # Turns the display on for a VM, opens it with FreeRDP through Corral, types,
-# and keeps the pictures. Needs a cluster with the images of display/.
+# and keeps the pictures. Then agent.sh, for a guest with an agent. Needs a
+# cluster with the images of display/.
 set -eu
 evidence=${EVIDENCE:-evidence}
 ns=corral-display
@@ -57,3 +58,13 @@ kill "$client"
 [ $typed = yes ]
 C
 EVIDENCE=$evidence xvfb-run -a -s "-screen 0 1280x900x24" sh -eu "$evidence/client.sh"
+
+# Nobody allowed files for this VM.
+if corral display send screen "$evidence/status.txt" 2>"$evidence/refused.txt"; then exit 1; fi
+grep -q "does not take files" "$evidence/refused.txt"
+kubectl patch vm screen -n $ns --type merge -p '{"spec":{"runStrategy":"Halted"}}'
+
+corral display on agent --image localhost/corral-display:test --clipboard --files
+kubectl patch vm agent -n $ns --type merge -p '{"spec":{"runStrategy":"Always"}}'
+kubectl wait vmi/agent -n $ns --for=condition=Ready --timeout=5m
+sh "$(dirname "$0")/agent.sh"
