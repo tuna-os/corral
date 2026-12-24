@@ -92,7 +92,9 @@ func (c *Client) vm(described mo.VirtualMachine) *object.VirtualMachine {
 // List converts the estate's virtual machines into Corral VMs. Templates are
 // inventory too — they are flagged, not hidden, the way PVE templates are.
 func (c *Client) List() ([]types.VM, error) {
-	ctx := context.Background()
+	// Without a limit, one wedged vCenter holds up the list of every backend.
+	ctx, cancel := context.WithTimeout(context.Background(), DefaultTimeout)
+	defer cancel()
 	vms, err := c.describeAll(ctx)
 	if err != nil {
 		return nil, err
