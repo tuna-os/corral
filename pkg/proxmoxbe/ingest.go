@@ -107,7 +107,11 @@ func (c *Client) UploadImport(node, storage, path string) (string, error) {
 	req.Header.Set("Authorization", "PVEAPIToken="+c.cfg.Token)
 	req.Header.Set("Content-Type", form.FormDataContentType())
 
-	resp, err := c.http.Do(req)
+	// The client's own timeout covers the request body too, and a disk takes
+	// far longer to send than an API call takes to answer.
+	upload := *c.http
+	upload.Timeout = 0
+	resp, err := upload.Do(req)
 	if err != nil {
 		return "", fmt.Errorf("proxmox: uploading %s: %w", filename, err)
 	}

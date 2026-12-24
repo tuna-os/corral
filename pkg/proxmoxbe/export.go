@@ -235,7 +235,9 @@ func (c *Client) downloadFromURL(urlStr, destPath string) error {
 	if err != nil {
 		return err
 	}
-	resp, err := c.http.Do(req)
+	download := *c.http
+	download.Timeout = 0 // the timeout would cover the whole disk
+	resp, err := download.Do(req)
 	if err != nil {
 		return fmt.Errorf("proxmox: following redirect %s: %w", urlStr, err)
 	}

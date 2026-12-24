@@ -141,9 +141,9 @@ func pveSeam(t *testing.T, f *pveFixture, fixtures map[string]string) (string, s
 	}
 	argvLog := filepath.Join(t.TempDir(), "argv.log")
 	writeStub(t, bin, "vma", `echo "vma $*" >> "$ARGV_LOG"
-mkdir -p "$3"
+mkdir "$3" || exit 1 # like the real one, which refuses an existing directory
 if [ "$FAKE_VMA_EMPTY" = "1" ]; then exit 0; fi
-cp "$FAKE_VMA_FIXTURES"/*.img "$3"/
+cp "$FAKE_VMA_FIXTURES"/* "$3"/
 `, map[string]string{"ARGV_LOG": argvLog, "FAKE_VMA_FIXTURES": fixtureDir})
 	writeStub(t, bin, "zstd", `echo "zstd $*" >> "$ARGV_LOG"
 cp "$2" "$4"
@@ -430,5 +430,27 @@ func TestPVEExport_RawGzPipeline(t *testing.T) {
 	}
 	if string(raw) != "BOOTDISK" {
 		t.Errorf("decompressed artifact holds %q, want the boot disk", raw)
+	}
+}
+
+// The names and the boot order that a real backup of a UEFI guest has.
+func TestExtractVMADisk_PicksTheBootDisk(t *testing.T) {
+	pveSeam(t, &pveFixture{}, map[string]string{
+		"disk-drive-efidisk0.raw":  "FIRMWARE",
+		"disk-drive-scsi0.raw":     "DATADISK",
+		"disk-drive-scsi1.raw":     "BOOTDISK",
+		"disk-drive-tpmstate0.raw": "TPM",
+		"qemu-server.conf":         "boot: order=ide2;scsi1;net0\nname: web\n[before-upgrade]\nboot: order=scsi0\n",
+	})
+	archive := filepath.Join(t.TempDir(), "backup.vma")
+	if err := os.WriteFile(archive, []byte("VMA-BYTES"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	dest := archive + ".disk"
+	if err := extractVMADisk(archive, dest); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := os.ReadFile(dest); string(got) != "BOOTDISK" {
+		t.Errorf("extracted %q, want the disk the guest boots from", got)
 	}
 }
