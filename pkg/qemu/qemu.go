@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -504,12 +505,38 @@ func Start(name string) error {
 	if out, err := systemctlRun("start", svc); err != nil {
 		return fmt.Errorf("starting VM: %w: %s", err, strings.TrimSpace(string(out)))
 	}
+	if err := waitForMonitor(name, unitPath); err != nil {
+		return err
+	}
 
 	fmt.Fprintf(os.Stderr, "VM %q started.\n", name)
 
 	// Show VNC info
 	if meta, err := readMetadata(name); err == nil {
 		fmt.Fprintf(os.Stderr, "  VNC: vnc://%s:%d\n", meta.Tailscale, meta.VncPort)
+	}
+	return nil
+}
+
+// monitorWait is how long Start gives QEMU to open its monitor.
+var monitorWait = 5 * time.Second
+
+// waitForMonitor waits until QEMU answers. systemd says that the unit started
+// as soon as the process exists, and a pause or a USB device right after that
+// would find no monitor. A slow QEMU is not an error; one that ended is.
+func waitForMonitor(name, unitPath string) error {
+	socket := filepath.Join(VMHome(), name, "qmp.sock")
+	if unit, err := os.ReadFile(unitPath); err != nil || !strings.Contains(string(unit), socket) {
+		return nil // An older unit has no monitor to wait for.
+	}
+	for end := time.Now().Add(monitorWait); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
+		if conn, err := net.Dial("unix", socket); err == nil {
+			return conn.Close()
+		}
+		out, _ := systemctlRun("is-active", "corral-"+name)
+		if state := strings.TrimSpace(string(out)); state == "failed" || state == "inactive" {
+			return fmt.Errorf("QEMU ended right after the start. See: journalctl --user -u corral-%s", name)
+		}
 	}
 	return nil
 }
