@@ -49,6 +49,7 @@ jobs:
           fuzz ./pkg/web/ FuzzParseQuantity
           fuzz ./pkg/proxmoxbe/ FuzzMemoryMiB
           fuzz ./pkg/types/ FuzzInstanceRef
+          fuzz ./pkg/types/ FuzzParseSize
           fuzz ./pkg/catalog/ FuzzFind
           fuzz ./pkg/catalog/ FuzzResolveBootc
           fuzz ./pkg/config/ FuzzLoad
