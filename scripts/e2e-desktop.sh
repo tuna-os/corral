@@ -128,10 +128,10 @@ BASE=$WORK/home/.local/share/corral/vms/desktop/disk.qcow2
 sudo podman rmi -f "$REF" >/dev/null || true # its space is for the VMs
 df -h "$WORK"
 
-session_iso "$WORK/alice.iso" 1 alice
+session_iso "$WORK/alicetest.iso" 1 alicetest
 session_iso "$WORK/bob.iso" 1 bob
-session_iso "$WORK/bad.iso" 2 alice
-truncate -s 5G "$WORK/alice-home.raw" "$WORK/bob-home.raw"
+session_iso "$WORK/bad.iso" 2 alicetest
+truncate -s 5G "$WORK/alicetest-home.raw" "$WORK/bob-home.raw"
 
 # ── the boots ────────────────────────────────────────────────────
 # shellcheck source=scripts/e2e-desktop/checks.sh
@@ -154,24 +154,24 @@ has '^session gdm[^ ]* greeter ' "GDM shows its sign-in"
 hasnt '^session gnome-initial-setup |^first-setup yes' "GDM shows no first setup"
 hasnt '^person ' "there is no account of a person"
 
-boot first --session "$WORK/alice.iso" --home "$WORK/alice-home.raw" \
-  "wait user" report lock "write the first desktop of alice" read
-person alice
+boot first --session "$WORK/alicetest.iso" --home "$WORK/alicetest-home.raw" \
+  "wait user" report lock "write the first desktop of alicetest" read
+person alicetest
 has '^session-disk .*TYPE=iso9660' "the session disk is an ISO, as in KubeVirt"
 for key in disable-lock-screen disable-log-out disable-user-switching; do
   has "^$key true false$" "the person cannot change $key"
 done
 has '^locked \(false,\)$' "the screen does not lock when it is told to"
-has '^note the first desktop of alice$' "alice can write to her home"
+has '^note the first desktop of alicetest$' "alicetest can write to her home"
 
-boot again --session "$WORK/alice.iso" --home "$WORK/alice-home.raw" "wait user" report read
-person alice
-has '^note the first desktop of alice$' "alice has her file in a fresh desktop"
+boot again --session "$WORK/alicetest.iso" --home "$WORK/alicetest-home.raw" "wait user" report read
+person alicetest
+has '^note the first desktop of alicetest$' "alicetest has her file in a fresh desktop"
 
-boot other --session "$WORK/bob.iso" --home "$WORK/bob-home.raw" "wait user" report read "search alice"
+boot other --session "$WORK/bob.iso" --home "$WORK/bob-home.raw" "wait user" report read "search alicetest"
 person bob
-has '^note $' "bob does not get the file of alice"
-hasnt '^person alice$|^found ' "nothing in the desktop of bob is about alice"
+has '^note $' "bob does not get the file of alicetest"
+hasnt '^person alicetest$|^found ' "nothing in the desktop of bob is about alicetest"
 
 boot bad --session "$WORK/bad.iso" "wait nobody" report
 nobody

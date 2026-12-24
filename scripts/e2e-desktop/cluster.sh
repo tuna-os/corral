@@ -135,21 +135,21 @@ claim() {
 }
 release() { vdi unassign "$DESK" || fail "the release"; }
 
-claim cluster-first alice@example.com
-person alice
+claim cluster-first alicetest@example.com
+person alicetest
 has '^session-disk .*TYPE=iso9660' "KubeVirt gave the desktop its session disk"
 has '^note $' "the home disk is new"
 release
 
-claim cluster-again alice@example.com
-person alice
-has '^note the desktop of alice$' "alice has her file in a fresh desktop"
+claim cluster-again alicetest@example.com
+person alicetest
+has '^note the desktop of alicetest$' "alicetest has her file in a fresh desktop"
 release
 
 claim cluster-other bob@example.com
 person bob
-has '^note $' "bob does not get the file of alice"
-hasnt '^person alice$|^found ' "nothing in the desktop of bob is about alice"
+has '^note $' "bob does not get the file of alicetest"
+hasnt '^person alicetest$|^found ' "nothing in the desktop of bob is about alicetest"
 release
 
 STEP=cluster

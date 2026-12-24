@@ -103,6 +103,7 @@ journal() {
 }
 
 # search WORD: in names and in files, but not on the program's own command line.
+# The word must be in no file of the image: Homebrew, for one, has files about an "Alice".
 search() {
   { grep -rIlwi -e "$1" /etc /var/lib/AccountsService /home/; find /etc /home/ /var/lib /var/spool -xdev -iname "*$1*"; } 2>/dev/null | sed 's/^/found /'
 }
@@ -119,7 +120,7 @@ if [ "${1:-}" = console ]; then
     wait_user
     report
     read_note
-    if [ "$(login)" != alice ]; then search alice; fi
+    if [ "$(login)" != alicetest ]; then search alicetest; fi
     write_note "the desktop of $(login)"
     echo "# journal"
     journal
