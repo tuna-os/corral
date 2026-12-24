@@ -9,6 +9,8 @@ on:
       - .github/workflows/kubevirt-display.yml
       - cmd/display.go
       - display/**
+      - e2e/display.spec.js
+      - e2e/web.js
       - pkg/kubevirt/console.go
       - pkg/kubevirt/display.go
       - pkg/vdagent/**
@@ -85,6 +87,18 @@ jobs:
           CORRAL_DEFAULT_BACKEND: kubevirt
           EVIDENCE: ${{ runner.temp }}/evidence
         run: PATH="$RUNNER_TEMP:$PATH" sh display/e2e/run.sh
+      - uses: actions/setup-node@v7.2.0
+        with:
+          node-version: 26
+      - name: Use it in the dashboard
+        working-directory: e2e
+        env:
+          CORRAL_BIN: ${{ runner.temp }}/corral
+          CORRAL_E2E: display
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+          npx playwright test --reporter=line --output="$RUNNER_TEMP/evidence/dashboard"
       - name: Say what the cluster did
         if: failure()
         run: |

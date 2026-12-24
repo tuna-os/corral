@@ -39,7 +39,7 @@ sleep 10
 kill -0 $client
 printf 'hello from the viewer: äö' | xclip -selection clipboard -i >/dev/null 2>&1
 end=$(($(date +%s) + 60))
-until [ "$(timeout 5 xclip -selection clipboard -o 2>/dev/null)" = "hello from the guest" ]; do
+until [ "$(timeout 5 xclip -selection clipboard -o 2>/dev/null)" = "the guest has: hello from the viewer: äö" ]; do
 	[ "$(date +%s)" -lt $end ] || { echo "the text of the guest did not come" >&2; exit 1; }
 	sleep 2
 done

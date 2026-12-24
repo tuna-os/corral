@@ -1178,6 +1178,15 @@ jobs:
           CORRAL_NS: corral-vms
         run: scripts/e2e-vdi.sh ./corral
 
+      # The same broker as people see it: two browsers, one pool.
+      - name: VDI in the dashboard
+        working-directory: e2e
+        env:
+          CORRAL_E2E: vdi
+          E2E_CONTAINERDISK: quay.io/kubevirt/cirros-container-disk-demo:latest
+          CORRAL_NS: corral-vms
+        run: npx playwright test --reporter=line --output=test-results/vdi
+
       - name: Verify cleanup left nothing behind
         if: always()
         run: |

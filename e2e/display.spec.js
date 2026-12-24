@@ -1,0 +1,100 @@
+// @ts-check
+// The integrated display in the dashboard: the picture, typing, the clipboard
+// both ways, and files. It needs the VMs of display/e2e/vm.yaml with the
+// display on. The guest `agent` says on its serial console what arrives.
+//
+//   CORRAL_E2E=display npx playwright test
+const { test, expect } = require('@playwright/test');
+const crypto = require('crypto');
+const { kubectl, startWeb } = require('./web');
+
+const NS = 'corral-display';
+let web;
+
+test.use({ viewport: { width: 1280, height: 900 }, permissions: ['clipboard-read', 'clipboard-write'] });
+test.beforeAll(async ({}, info) => { web = await startWeb(8018, { CORRAL_NS: NS }, info.outputPath('corral-web.log')); });
+test.afterAll(() => web?.stop());
+
+const guestSays = () => kubectl(['logs', '-n', NS, '-l', 'vm.kubevirt.io/name=agent', '-c', 'guest-console-log', '--tail=-1']).replaceAll('\r', '');
+
+/** Opens the console of a VM, and returns the display. */
+async function openConsole(page, vm) {
+  await page.goto(web.url);
+  await page.locator(`#tree [data-guest="${vm}"]`).first().click();
+  await page.click('[data-tab="console"]');
+  const start = page.locator('#console-start');
+  const screen = page.locator('#rdp-screen iron-remote-desktop');
+  await expect(start.or(screen).first()).toBeVisible();
+  if (await start.isVisible()) await start.click();
+  await expect(screen).toBeVisible({ timeout: 240_000 });
+  return screen;
+}
+
+/** How many points differ between two pictures of the same size. */
+const changed = (page, a, b) => page.evaluate(async (pictures) => {
+  const [x, y] = await Promise.all(pictures.map(async (p) => {
+    const image = await createImageBitmap(await (await fetch(`data:image/png;base64,${p}`)).blob());
+    const context = new OffscreenCanvas(image.width, image.height).getContext('2d');
+    context.drawImage(image, 0, 0);
+    return new Uint32Array(context.getImageData(0, 0, image.width, image.height).data.buffer);
+  }));
+  return x.length === y.length ? x.reduce((n, v, i) => n + (v !== y[i]), 0) : -1;
+}, [a.toString('base64'), b.toString('base64')]);
+
+test('the dashboard shows the guest, and what is typed appears', async ({ page }) => {
+  const screen = await openConsole(page, 'screen');
+  // Nobody hears the keys while the guest starts. Letters must come, and go
+  // when they are erased: a message of the guest does not do that.
+  await expect(async () => {
+    await screen.click();
+    const before = await screen.screenshot();
+    await page.keyboard.type('hello from corral', { delay: 80 });
+    await page.waitForTimeout(1500);
+    const typed = await screen.screenshot();
+    for (let i = 0; i < 17; i++) await page.keyboard.press('Backspace', { delay: 50 });
+    await page.waitForTimeout(1500);
+    const letters = await changed(page, before, typed);
+    const left = await changed(page, before, await screen.screenshot());
+    expect(letters).toBeGreaterThan(200);
+    expect(left).toBeGreaterThanOrEqual(0);
+    expect(left).toBeLessThan(letters / 4);
+  }).toPass({ timeout: 240_000 });
+  await expect(page.locator('#rdp-files'), 'nobody allowed files for this VM').toHaveCount(0);
+});
+
+test('text on the clipboard goes both ways', async ({ page }) => {
+  const screen = await openConsole(page, 'agent');
+  await expect.poll(guestSays, { timeout: 240_000 }).toContain('GUEST-READY');
+  const text = `from the browser äöü ${Date.now()}`;
+  await expect(async () => {
+    await page.evaluate((t) => navigator.clipboard.writeText(t), text);
+    await screen.click();
+    await expect.poll(guestSays, { timeout: 8000 }).toContain(`GUEST-CLIPBOARD ${text}`);
+  }).toPass({ timeout: 60_000 });
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText()), { timeout: 30_000 }).toBe(`the guest has: ${text}`);
+});
+
+test('files get into the guest, dropped or chosen', async ({ page }) => {
+  await openConsole(page, 'agent');
+  await expect.poll(guestSays, { timeout: 240_000 }).toContain('GUEST-READY');
+  const arrived = (name, content) => expect.poll(guestSays, { timeout: 60_000 })
+    .toContain(`GUEST-FILE ${crypto.createHash('sha256').update(content).digest('hex')} ${name}`);
+
+  // The guest renames a file that it has already.
+  const now = Date.now();
+  const dropped = `dropped ${now}`;
+  const name = `dropped & ä ${now}.txt`;
+  await page.evaluate(([content, file]) => {
+    const dataTransfer = new DataTransfer();
+    dataTransfer.items.add(new File([content], file));
+    for (const type of ['dragover', 'drop']) {
+      document.querySelector('#rdp-screen').dispatchEvent(new DragEvent(type, { dataTransfer, bubbles: true, cancelable: true }));
+    }
+  }, [dropped, name]);
+  await expect(page.locator('.toast')).toContainText('normally in Downloads', { timeout: 60_000 });
+  await arrived(name, dropped);
+
+  const chosen = crypto.randomBytes(2_000_000);
+  await page.setInputFiles('#rdp-files-input', { name: 'chosen.bin', mimeType: 'application/octet-stream', buffer: chosen });
+  await arrived('chosen.bin', chosen);
+});
