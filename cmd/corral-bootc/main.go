@@ -27,6 +27,7 @@ import (
 	"strings"
 
 	"github.com/spf13/cobra"
+	"github.com/tuna-os/corral/pkg/backend"
 	"github.com/tuna-os/corral/pkg/bootc"
 	"github.com/tuna-os/corral/pkg/catalog"
 	"github.com/tuna-os/corral/pkg/config"
@@ -89,6 +90,8 @@ var newBuilder = func(sudo bool) bootc.Builder { return bootc.LocalBuilder{Sudo:
 
 var targetFor = bootc.TargetFor
 
+var findInstance = backend.Find
+
 // buildAndImport is the off-cluster path: build the disk here with podman,
 // then hand it to the backend's target. The split is the point of #130 — the
 // same built disk works for local QEMU and for libvirt, and neither needs a
@@ -102,6 +105,12 @@ func buildAndImport(name string, target config.ContextConfig, image, sshKey, dis
 	importer, err := targetFor(target.Backend)
 	if err != nil {
 		return err
+	}
+	// Before the build: it takes minutes, and the import refuses the name anyway.
+	if _, found, err := findInstance(types.InstanceRef{Backend: target.Backend, Context: target.Context, Name: name}); err != nil {
+		return fmt.Errorf("checking whether %s already has a VM named %q: %w", target.Backend, name, err)
+	} else if found {
+		return fmt.Errorf("%s already has a VM named %q; delete it first or use another name", target.Backend, name)
 	}
 	builder := newBuilder(useSudo)
 	if err := builder.Available(); err != nil {
@@ -579,8 +588,11 @@ preserved. Use this to apply image updates.`,
 	}
 
 	root := &cobra.Command{
-		Use:   "corral-bootc",
-		Short: "Corral bootc plugin — boot a container image as a VM",
+		Use: "corral-bootc",
+		// The runners below read the active context, so it is set once here and
+		// no command can forget it.
+		PersistentPreRunE: func(*cobra.Command, []string) error { return backend.UseContext(contextName) },
+		Short:             "Corral bootc plugin — boot a container image as a VM",
 	}
 	root.PersistentFlags().StringVarP(&namespace, "namespace", "n", kubevirt.DefaultNamespace, "Namespace (KubeVirt only)")
 	root.PersistentFlags().StringVar(&contextName, "context", "", "Corral context to build for (default: the selected context)")

@@ -1,6 +1,7 @@
 package bootc
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,8 +15,6 @@ import (
 // check found.
 func TestImport_ChecksTheDiskBeforeCopyingIt(t *testing.T) {
 	restoreHome, restoreCreate := vmHome, createLocalVM
-	home := t.TempDir()
-	vmHome = func() string { return home }
 	createLocalVM = func(types.CreateOpts) error { return nil }
 	t.Cleanup(func() { vmHome, createLocalVM = restoreHome, restoreCreate })
 
@@ -40,6 +39,8 @@ func TestImport_ChecksTheDiskBeforeCopyingIt(t *testing.T) {
 			{`{"format":"vmdk"}`, ""},
 		} {
 			t.Run(name+" "+tc.info, func(t *testing.T) {
+				home := t.TempDir()
+				vmHome = func() string { return home }
 				fake := withFake(t)
 				fake.AddPrefixResponse("/fake/bin/qemu-img", "", nil)
 				fake.AddPrefixResponse("/fake/bin/qemu-img info", tc.info, nil)
@@ -64,6 +65,59 @@ func TestImport_ChecksTheDiskBeforeCopyingIt(t *testing.T) {
 					t.Errorf("convert ran as %q, want the format %s", convert, tc.format)
 				}
 			})
+		}
+	}
+}
+
+// Import must never write over a disk that is already there.
+func TestImport_NeverReplacesAnotherInstance(t *testing.T) {
+	restoreHome, restoreCreate := vmHome, createLocalVM
+	home := t.TempDir()
+	vmHome = func() string { return home }
+	createLocalVM = func(types.CreateOpts) error { return errors.New("no qemu") }
+	t.Cleanup(func() { vmHome, createLocalVM = restoreHome, restoreCreate })
+	fake := withFake(t)
+	fake.AddPrefixResponse("/fake/bin/qemu-img", "", nil)
+	fake.AddPrefixResponse("/fake/bin/qemu-img info", `{"format":"raw"}`, nil)
+	fake.AddPrefixResponse("virsh", "", nil)
+
+	built := filepath.Join(t.TempDir(), "built.raw")
+	theirs := filepath.Join(home, "taken", "disk.qcow2")
+	diskDir := t.TempDir()
+	otherDomain := filepath.Join(diskDir, "dev.qcow2")
+	if err := os.MkdirAll(filepath.Dir(theirs), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{built, theirs, otherDomain} {
+		if err := os.WriteFile(path, []byte("precious"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	err := (QEMUTarget{}).Import(types.InstanceRef{Name: "taken"}, built, CreateOpts{})
+	if err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Errorf("err = %v, want a refusal", err)
+	}
+	// A failed import gives its name back.
+	if err := (QEMUTarget{}).Import(types.InstanceRef{Name: "fresh"}, built, CreateOpts{}); err == nil {
+		t.Error("the create error was lost")
+	}
+	if _, err := os.Stat(filepath.Join(home, "fresh")); !os.IsNotExist(err) {
+		t.Errorf("a failed import left its directory: %v", err)
+	}
+
+	// Another connection's domain of the same name keeps its disk file.
+	if err := (LibvirtTarget{DiskDir: diskDir}).Import(types.InstanceRef{Name: "dev"}, built, CreateOpts{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(diskDir, "dev-2.qcow2")); err != nil {
+		t.Errorf("the new domain has no disk of its own: %v", err)
+	}
+	for _, call := range fake.Calls() {
+		if len(call.Args) > 0 && call.Args[0] == "convert" {
+			if target := call.Args[len(call.Args)-1]; target == theirs || target == otherDomain {
+				t.Errorf("an import wrote over %s", target)
+			}
 		}
 	}
 }

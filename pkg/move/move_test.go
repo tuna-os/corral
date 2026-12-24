@@ -8,9 +8,11 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tuna-os/corral/pkg/backend"
 	"github.com/tuna-os/corral/pkg/export"
+	"github.com/tuna-os/corral/pkg/snapshot"
 	"github.com/tuna-os/corral/pkg/types"
 )
 
@@ -32,6 +34,17 @@ type stub struct {
 	ingestErr  error
 	stopErr    error
 	deleteErr  error
+
+	// What the backends list. A stopped source stays listed, and an ingested
+	// destination appears, unless a test says otherwise.
+	existing   map[string]types.VM
+	findErr    error
+	neverStops bool
+	lostIngest bool
+	disks      []string
+	disksErr   error
+	// consistency is what the export says about its copy.
+	consistency snapshot.Consistency
 
 	stopped  []string
 	deleted  []string
@@ -56,7 +69,9 @@ func newStub(t *testing.T) *stub {
 			"xen":     {export.XVA},
 			"vsphere": {export.Qcow2, export.RawGz},
 		},
-		free: 1 << 40,
+		free:     1 << 40,
+		existing: map[string]types.VM{},
+		disks:    []string{"vda"},
 	}
 
 	saved := struct {
@@ -76,6 +91,20 @@ func newStub(t *testing.T) *stub {
 		formatsFor, freeSpace = saved.formatsFor, saved.freeSpace
 	})
 
+	savedFind, savedDisks, savedTimeout, savedPoll := findInstance, dataDisks, stopTimeout, stopPoll
+	t.Cleanup(func() {
+		findInstance, dataDisks, stopTimeout, stopPoll = savedFind, savedDisks, savedTimeout, savedPoll
+	})
+	stopTimeout, stopPoll = 20*time.Millisecond, time.Millisecond
+	findInstance = func(ref types.InstanceRef) (types.VM, bool, error) {
+		if s.findErr != nil {
+			return types.VM{}, false, s.findErr
+		}
+		vm, ok := s.existing[ref.Backend+"/"+ref.Name]
+		return vm, ok, nil
+	}
+	dataDisks = func(types.InstanceRef) ([]string, error) { return s.disks, s.disksErr }
+
 	canIngest = func(b string) bool { return s.ingestable[b] }
 	ingestReason = func(b string) string { return "stub: " + b + " has no ingest path" }
 	acceptsUEFI = func(ref types.InstanceRef) bool { return s.uefiOK[ref.Backend] }
@@ -93,7 +122,7 @@ func newStub(t *testing.T) *stub {
 		}
 		s.exportedTo = req.Dest
 		progress(export.Progress{Stage: "exporting", Done: 4, Total: 4})
-		return export.Result{Path: req.Dest, Format: req.Format, Bytes: 4}, nil
+		return export.Result{Path: req.Dest, Format: req.Format, Bytes: 4, Consistency: s.consistency}, nil
 	}
 	ingestDisk = func(ref types.InstanceRef, disk string, shape backend.Shape) error {
 		if s.ingestErr != nil {
@@ -104,6 +133,9 @@ func newStub(t *testing.T) *stub {
 		}
 		s.ingested = append(s.ingested, ref)
 		s.shapes = append(s.shapes, shape)
+		if !s.lostIngest {
+			s.existing[ref.Backend+"/"+ref.Name] = types.VM{Name: ref.Name, Backend: ref.Backend}
+		}
 		return nil
 	}
 	powerOff = func(ref types.InstanceRef) error {
@@ -111,6 +143,7 @@ func newStub(t *testing.T) *stub {
 			return s.stopErr
 		}
 		s.stopped = append(s.stopped, ref.Name)
+		s.existing[ref.Backend+"/"+ref.Name] = types.VM{Name: ref.Name, Backend: ref.Backend, Running: s.neverStops}
 		return nil
 	}
 	removeSource = func(ref types.InstanceRef) error {

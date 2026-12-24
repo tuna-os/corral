@@ -389,7 +389,7 @@ func TestExecuteRetainsSourceUnlessDeleteSource(t *testing.T) {
 		t.Errorf("the default move must leave the source alone, got %+v / %v", result, s.deleted)
 	}
 
-	drop := Target{Backend: "qemu", Scratch: dir, DeleteSource: true}
+	drop := Target{Backend: "qemu", Name: "web-2", Scratch: dir, DeleteSource: true}
 	result, err = Execute(context.Background(), Preflight(sourceVM(), drop), nil)
 	if err != nil {
 		t.Fatalf("Execute: %v", err)

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 
+	"github.com/tuna-os/corral/pkg/config"
 	"github.com/tuna-os/corral/pkg/types"
 )
 
@@ -26,6 +27,22 @@ func ActivateContext(ref types.InstanceRef) {
 	if name, ok := contextEnv[ref.Backend]; ok {
 		_ = os.Setenv(name, ref.Context)
 	}
+}
+
+// UseContext activates the Corral context that a plugin's --context names, so
+// that every kubectl, incus and virsh call of this process goes there. An empty
+// name keeps the selected context. It is for one-shot commands, like
+// ActivateContext.
+func UseContext(name string) error {
+	if name == "" {
+		return nil
+	}
+	target, ok := config.FindContext(name)
+	if !ok {
+		return fmt.Errorf("unknown context %q (see corral context ls)", name)
+	}
+	ActivateContext(types.InstanceRef{Backend: target.Backend, Context: target.Context})
+	return nil
 }
 
 // SnapshotContexts records the variables ActivateContext can overwrite and

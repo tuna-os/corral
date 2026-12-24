@@ -22,9 +22,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/tuna-os/corral/pkg/backend"
 	"github.com/tuna-os/corral/pkg/export"
+	"github.com/tuna-os/corral/pkg/snapshot"
 	"github.com/tuna-os/corral/pkg/types"
 )
 
@@ -194,6 +196,18 @@ var (
 		return power.Delete(ref.Name)
 	}
 
+	// findInstance looks one instance up in its backend's own listing. found is
+	// false only when the backend answered and does not have it.
+	findInstance = backend.Find
+
+	// dataDisks lists the disks that hold the source's data.
+	dataDisks = backend.DataDisks
+
+	// The guest's own shutdown decides how long a stop takes. These are vars so
+	// a test does not have to wait for one.
+	stopTimeout = 5 * time.Minute
+	stopPoll    = 2 * time.Second
+
 	inspectGuest = backend.Inspect
 	canIngest    = backend.CanIngest
 	ingestReason = backend.IngestRefusal
@@ -306,6 +320,20 @@ func Preflight(src Source, dst Target) Plan {
 			"a UEFI guest booted on a BIOS machine shows a blank screen; move it to a backend that can express EFI boot")
 	}
 
+	// A name that is taken. Nothing below the ingest may replace an instance:
+	// the disk under that name belongs to somebody.
+	if canIngest(to.Backend) {
+		if _, found, err := findInstance(to); err != nil {
+			refuse(fmt.Sprintf("could not check whether %s already has an instance named %s", to.Backend, to.Name),
+				err.Error())
+		} else if found {
+			refuse(fmt.Sprintf("%s already has an instance named %s", to.Backend, to.Name),
+				"give the moved instance another name, or remove the existing one first")
+		}
+	}
+
+	extraDisks := planDisks(&plan, from, refuse)
+
 	// Space. Provisioned size is the worst case both for the artifact and for
 	// what the destination will allocate.
 	scratch := firstNonEmpty(dst.Scratch, os.TempDir())
@@ -339,9 +367,37 @@ func Preflight(src Source, dst Target) Plan {
 			"the source is running and will be stopped before its disk is exported")
 	}
 
-	plan.Dropped = droppedConfig(src, to)
+	plan.Dropped = append(droppedConfig(src, to), extraDisks...)
 	plan.Steps = stepsFor(plan, src)
 	return plan
+}
+
+// planDisks says what happens to a guest with more than one disk. An export
+// holds the first one only. That is a loss the operator must know about, and
+// with --delete-source the other disks would be gone, so that is refused.
+func planDisks(plan *Plan, from types.InstanceRef, refuse func(reason, remedy string)) []string {
+	if !export.Supported(from.Backend) {
+		return nil // refused already
+	}
+	disks, err := dataDisks(from)
+	if err != nil {
+		if plan.DeleteSource {
+			refuse(fmt.Sprintf("could not list the disks of %s, so deleting it could lose data", from.Name), err.Error())
+		} else {
+			plan.Warnings = append(plan.Warnings,
+				fmt.Sprintf("could not list the source's disks (%v); a move copies one disk only", err))
+		}
+		return nil
+	}
+	if len(disks) < 2 {
+		return nil
+	}
+	if plan.DeleteSource {
+		refuse(fmt.Sprintf("%s has %d disks (%s) and a move copies one, so deleting the source would lose the others",
+			from.Name, len(disks), strings.Join(disks, ", ")),
+			"move without --delete-source, copy the other disks, and then delete the source yourself")
+	}
+	return []string{fmt.Sprintf("every disk except one (the source has %d: %s)", len(disks), strings.Join(disks, ", "))}
 }
 
 // droppedConfig names what will not survive. Deliberately incomplete travel is
@@ -355,6 +411,9 @@ func droppedConfig(src Source, to types.InstanceRef) []string {
 		dropped = append(dropped, "PVE HA group, boot order, and per-disk cache settings")
 	case "incus":
 		dropped = append(dropped, "Incus profiles and device overrides")
+	}
+	if src.VM.Backend == "incus" {
+		dropped = append(dropped, "attached custom storage volumes (they stay in Incus)")
 	}
 	if src.VM.Bootc {
 		dropped = append(dropped, "the bootc image reference (the moved instance is a plain disk, no longer image-managed)")
@@ -462,10 +521,20 @@ func makePrivateDir(dir string) error {
 func execute(ctx context.Context, plan Plan, progress ProgressFunc) (Result, error) {
 	result := Result{Destination: plan.Destination, Warnings: plan.Warnings, Dropped: plan.Dropped}
 
+	// Preflight checked this, but a plan can wait for a confirmation, and an
+	// export can take hours. So it is asked now, before the source is stopped,
+	// and once more right before the ingest.
+	if err := destinationFree(plan.Destination); err != nil {
+		return result, err
+	}
+
 	if plan.StopFirst {
 		progress.report("stopping source", 0, 0)
 		if err := powerOff(plan.Source); err != nil {
 			return result, fmt.Errorf("stopping %s: %w", plan.Source.Name, err)
+		}
+		if err := waitStopped(ctx, plan.Source); err != nil {
+			return result, err
 		}
 		result.SourceStopped = true
 	}
@@ -481,6 +550,15 @@ func execute(ctx context.Context, plan Plan, progress ProgressFunc) (Result, err
 	}
 	defer os.Remove(exported.Path)
 	result.Bytes = exported.Bytes
+	// The disk of a guest that was still writing is torn. A move ends with the
+	// source stopped or deleted, so a copy like that is not good enough.
+	if exported.Consistency != "" && exported.Consistency != snapshot.Offline {
+		return result, fmt.Errorf("%s was running while its disk was exported (%s copy), so the copy was not used; stop it and move it again",
+			plan.Source.Name, exported.Consistency)
+	}
+	if err := destinationFree(plan.Destination); err != nil {
+		return result, err
+	}
 
 	progress.report("ingesting", 0, exported.Bytes)
 	// Ingest consumes the disk, so a failure here has already possibly moved
@@ -490,6 +568,17 @@ func execute(ctx context.Context, plan Plan, progress ProgressFunc) (Result, err
 		return result, fmt.Errorf("creating %s on %s: %w (the source is intact%s)",
 			plan.Destination.Name, plan.Destination.Backend, err,
 			map[bool]string{true: " but stopped", false: ""}[result.SourceStopped])
+	}
+
+	progress.report("verifying", exported.Bytes, exported.Bytes)
+	if _, found, err := findInstance(plan.Destination); err != nil {
+		result.Warnings = append(result.Warnings,
+			fmt.Sprintf("could not confirm that %s exists on %s, so the source was kept: %v",
+				plan.Destination.Name, plan.Destination.Backend, err))
+		return result, nil
+	} else if !found {
+		return result, fmt.Errorf("%s reported success but does not list %s; the source was kept",
+			plan.Destination.Backend, plan.Destination.Name)
 	}
 
 	if plan.DeleteSource {
@@ -506,6 +595,47 @@ func execute(ctx context.Context, plan Plan, progress ProgressFunc) (Result, err
 
 	progress.report("done", exported.Bytes, exported.Bytes)
 	return result, nil
+}
+
+// destinationFree fails unless the destination answers that it has no instance
+// of that name.
+func destinationFree(to types.InstanceRef) error {
+	_, found, err := findInstance(to)
+	if err != nil {
+		return fmt.Errorf("checking whether %s already has an instance named %s: %w", to.Backend, to.Name, err)
+	}
+	if found {
+		return fmt.Errorf("%s already has an instance named %s; a move never replaces one", to.Backend, to.Name)
+	}
+	return nil
+}
+
+// waitStopped waits until the source is really off. Most backends only pass
+// the request on: `virsh shutdown` returns while the guest still writes to its
+// disk, and a disk read then is torn.
+func waitStopped(ctx context.Context, ref types.InstanceRef) error {
+	deadline := time.Now().Add(stopTimeout)
+	for {
+		vm, found, err := findInstance(ref)
+		if err == nil && !found {
+			return fmt.Errorf("%s is no longer listed on %s after the stop", ref.Name, ref.Backend)
+		}
+		if err == nil && !vm.Running {
+			return nil
+		}
+		if time.Now().After(deadline) {
+			if err != nil {
+				return fmt.Errorf("could not tell whether %s stopped: %w", ref.Name, err)
+			}
+			return fmt.Errorf("%s did not shut down within %s, so nothing was moved; it may still be shutting down",
+				ref.Name, stopTimeout)
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(stopPoll):
+		}
+	}
 }
 
 // ── helpers ───────────────────────────────────────────────────────

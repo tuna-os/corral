@@ -193,3 +193,20 @@ func memMB(vm mo.VirtualMachine) string {
 	}
 	return fmt.Sprintf("%d MB", vm.Config.Hardware.MemoryMB)
 }
+
+// Disks names the VM's virtual disks, as vSphere labels them.
+func (c *Client) Disks(ctx context.Context, name string) ([]string, error) {
+	described, err := c.describe(ctx, name)
+	if err != nil {
+		return nil, err
+	}
+	devices, err := c.vm(described).Device(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("vsphere: disks of %q: %w", name, err)
+	}
+	var disks []string
+	for _, disk := range devices.SelectByType((*govmtypes.VirtualDisk)(nil)) {
+		disks = append(disks, devices.Name(disk))
+	}
+	return disks, nil
+}
