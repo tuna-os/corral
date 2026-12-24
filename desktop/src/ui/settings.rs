@@ -2,12 +2,12 @@
 
 use super::*;
 use crate::config::Config;
-use crate::form::{Field, Form};
+use crate::form::{Field, Form, Values};
 use crate::input::Release;
 use crate::model::Theme;
 use crate::state::Tone;
 use rune_kit::{SegmentedControl, Slider, Switch};
-use serde_json::json;
+use serde_json::{Value, json};
 
 /// A choice between a few values. `get` finds it in the settings.
 fn choice(
@@ -380,6 +380,21 @@ fn check_colour(v: &str) -> Result<(), String> {
         .ok_or("A colour is # and six digits, for example #3b82f6.".into())
 }
 
+/// The server clears a field that is sent empty and keeps one that is not sent.
+fn brand_body(t: &Theme, v: &Values) -> Value {
+    let mut body = json!({"accent": v["accent"], "brand_title": v["title"]});
+    for (key, field) in [("brand_emoji", "emoji"), ("brand_subtitle", "subtitle")] {
+        if !v[field].is_empty() {
+            body[key] = json!(v[field]);
+        }
+    }
+    if v["accent"] == t.accent {
+        // For a new accent, the server keeps the one in its settings or derives it.
+        body["accent_2"] = json!(t.accent_2);
+    }
+    body
+}
+
 impl State {
     /// Keeps the settings after a change, and uses them.
     pub fn set_config(&mut self) {
@@ -425,20 +440,12 @@ impl State {
                 let t = t.clone();
                 move |s, v| {
                     check_colour(&v["accent"])?;
-                    let mut body = json!(t);
-                    for (key, field) in [
-                        ("accent", "accent"),
-                        ("brand_title", "title"),
-                        ("brand_emoji", "emoji"),
-                        ("brand_subtitle", "subtitle"),
-                    ] {
-                        body[key] = json!(v[field]);
-                    }
-                    if v["accent"] != t.accent {
-                        // An empty field keeps what the server has. If that is nothing, it derives this colour.
-                        body["accent_2"] = json!("");
-                    }
-                    s.submit("Name and colour", "PUT", "/api/theme".into(), Some(body));
+                    s.submit(
+                        "Name and colour",
+                        "PUT",
+                        "/api/theme".into(),
+                        Some(brand_body(&t, v)),
+                    );
                     Ok(())
                 }
             })
@@ -448,6 +455,38 @@ impl State {
             )
             .field(Field::text("subtitle", "Line under it", &t.brand_subtitle).hint("Leave empty to keep it"))
             .field(Field::text("accent", "Accent colour", &t.accent).required()),
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_empty_brand_field_is_not_sent() {
+        let t = Theme {
+            accent: "#111111".into(),
+            accent_2: "#222222".into(),
+            custom_css: "a{}".into(),
+            ..Theme::default()
+        };
+        let body = |accent: &str, emoji: &str| {
+            let v = [
+                ("title", "Lab"),
+                ("emoji", emoji),
+                ("subtitle", ""),
+                ("accent", accent),
+            ];
+            brand_body(&t, &v.map(|(k, v)| (k, v.to_string())).into())
+        };
+        assert_eq!(
+            body("#111111", ""),
+            json!({"accent": "#111111", "accent_2": "#222222", "brand_title": "Lab"})
+        );
+        assert_eq!(
+            body("#333333", "X"),
+            json!({"accent": "#333333", "brand_title": "Lab", "brand_emoji": "X"})
         );
     }
 }

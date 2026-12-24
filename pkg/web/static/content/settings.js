@@ -98,9 +98,9 @@ export async function renderSettings(main) {
       ${row('Start again', '<button class="btn sm danger" id="set-forget">Forget everything…</button>', 'Puts this browser back to how Corral ships.')}`],
     ['server', 'Server branding', `
       <p class="muted set-lede">For everyone who uses this server. Nothing changes for them until you save.</p>
-      ${row('Title', `<input id="set-brand-title" aria-label="Title" value="${esc(theme.brand_title)}" placeholder="Corral">`)}
-      ${row('Emoji', `<input id="set-brand-emoji" aria-label="Emoji" value="${esc(theme.brand_emoji)}" placeholder="🤠" maxlength="4" style="width:80px">`)}
-      ${row('Subtitle', `<input id="set-brand-subtitle" aria-label="Subtitle" value="${esc(theme.brand_subtitle)}" placeholder="Virtual Environment">`)}
+      ${row('Title', `<input id="set-brand-title" aria-label="Title" value="${esc(theme.brand_title)}" placeholder="Corral">`, 'Leave empty for the usual title.')}
+      ${row('Emoji', `<input id="set-brand-emoji" aria-label="Emoji" value="${esc(theme.brand_emoji)}" placeholder="🤠" maxlength="4" style="width:80px">`, 'Leave empty for the usual emoji.')}
+      ${row('Subtitle', `<input id="set-brand-subtitle" aria-label="Subtitle" value="${esc(theme.brand_subtitle)}" placeholder="Virtual Environment">`, 'Leave empty for the usual subtitle.')}
       <div class="set-row set-tall"><div class="set-what"><span class="set-name">Custom CSS</span><span class="muted">Added to every page. The accent colour above is saved with it.</span></div>
         <textarea id="set-css" rows="8" aria-label="Custom CSS" spellcheck="false" placeholder="/* Custom CSS injected into every page */">${esc(theme.custom_css)}</textarea></div>
       <div class="dialog-actions set-actions">
