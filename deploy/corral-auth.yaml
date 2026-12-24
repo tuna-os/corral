@@ -1,0 +1,148 @@
+# OIDC sign-on for the in-cluster web UI: the corral-auth gateway (ADR-0006) in
+# front of corral-web. Opt-in. Apply it after deploy/corral-web.yaml, and only
+# after the steps in docs/deployment-modes.md ("In the cluster"):
+#
+#   - Set the three CORRAL_OIDC_* placeholders below.
+#   - Create the Secret `corral-auth` with the keys CORRAL_OIDC_CLIENT_SECRET
+#     and CORRAL_AUTH_COOKIE_SECRET (32+ bytes). No Secret belongs in git.
+#   - kubectl -n corral set env deploy/corral-web \
+#       CORRAL_AUTH_REQUIRED=true CORRAL_ADMINS="alice@example.com"
+#   - kubectl -n corral delete ingress corral-web
+#
+# The gateway speaks plain HTTP: put your own TLS Ingress or load balancer in
+# front of Service corral-auth.
+---
+# Logged-out sessions stay revoked across restarts.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: corral-auth
+  namespace: corral
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: 16Mi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: corral-auth
+  namespace: corral
+  labels:
+    app: corral-auth
+spec:
+  # One replica: the revocation list is held in memory and written to one file.
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: corral-auth
+  template:
+    metadata:
+      labels:
+        app: corral-auth
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: corral-auth
+          image: ghcr.io/tuna-os/corral:latest
+          imagePullPolicy: Always
+          command: ["/usr/local/bin/corral-auth"]
+          env:
+            - name: CORRAL_AUTH_ADDR
+              value: ":8443"
+            - name: CORRAL_AUTH_UPSTREAM
+              value: http://corral-web.corral.svc.cluster.local:80
+            - name: CORRAL_OIDC_ISSUER
+              value: https://idp.example.com # placeholder
+            - name: CORRAL_OIDC_CLIENT_ID
+              value: corral # placeholder
+            - name: CORRAL_OIDC_REDIRECT_URL
+              value: https://corral.example.com/auth/callback # placeholder
+            # Same file as --revocation-store.
+            - name: CORRAL_AUTH_REVOCATION_STORE
+              value: /var/lib/corral-auth/revoked.json
+            - name: CORRAL_OIDC_CLIENT_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: corral-auth
+                  key: CORRAL_OIDC_CLIENT_SECRET
+            - name: CORRAL_AUTH_COOKIE_SECRET
+              valueFrom:
+                secretKeyRef:
+                  name: corral-auth
+                  key: CORRAL_AUTH_COOKIE_SECRET
+          ports:
+            - containerPort: 8443
+              name: http
+          # TCP only: every HTTP path other than /auth/* asks for a sign-in.
+          livenessProbe:
+            tcpSocket:
+              port: 8443
+            periodSeconds: 10
+          readinessProbe:
+            tcpSocket:
+              port: 8443
+            periodSeconds: 5
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 128Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: state
+              mountPath: /var/lib/corral-auth
+      volumes:
+        - name: state
+          persistentVolumeClaim:
+            claimName: corral-auth
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: corral-auth
+  namespace: corral
+spec:
+  selector:
+    app: corral-auth
+  ports:
+    - name: http
+      port: 80
+      targetPort: 8443
+---
+# Only the gateway may reach corral-web, which trusts its identity headers.
+# The name is that of the policy in corral-web.yaml on purpose: NetworkPolicies
+# add up, so this one must replace it. Needs a CNI that enforces NetworkPolicy.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: corral-web-only-from-proxy
+  namespace: corral
+spec:
+  podSelector:
+    matchLabels:
+      app: corral-web
+  policyTypes:
+    - Ingress
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: corral-auth
+      ports:
+        - port: 8006

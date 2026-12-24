@@ -72,6 +72,54 @@ CORRAL_ADMINS="alice@github,bob@github" corral web --addr 127.0.0.1:8006
 
 Check the result at `GET /api/whoami`. It shows login, name, admin state, and whether the allowlist applies.
 
+### In the cluster
+
+`deploy/corral-auth.yaml` is an opt-in layer over `deploy/corral-web.yaml`. It uses the same image, which also carries `/usr/local/bin/corral-auth`.
+
+```text
+browser -> TLS edge -> corral-auth Service -> gateway pod -> corral-web Service -> pod
+```
+
+The manifest ships:
+
+- A `corral-auth` Deployment and Service. The command of the image is overridden.
+- A PersistentVolumeClaim for the `--revocation-store` file, so logouts survive restarts.
+- A NetworkPolicy that replaces `corral-web-only-from-proxy`. It admits only pods with the label `app: corral-auth` in the `corral` namespace to corral-web. It needs a CNI that enforces NetworkPolicy; Flannel does not.
+
+It ships no Secret and no TLS edge.
+
+1. Register a client at your OIDC provider. The redirect URL is `https://<your-host>/auth/callback`.
+2. In `deploy/corral-auth.yaml`, set `CORRAL_OIDC_ISSUER`, `CORRAL_OIDC_CLIENT_ID` and `CORRAL_OIDC_REDIRECT_URL`.
+3. Put the client secret in a file outside the repository, with no trailing newline. Then apply in this order:
+
+```bash
+kubectl apply -f deploy/corral-web.yaml
+
+# Secrets come from files, never from argv or git.
+umask 077
+openssl rand -base64 32 | tr -d '\n' > /path/to/cookie-secret
+kubectl -n corral create secret generic corral-auth \
+  --from-file=CORRAL_OIDC_CLIENT_SECRET=/path/to/client-secret \
+  --from-file=CORRAL_AUTH_COOKIE_SECRET=/path/to/cookie-secret
+
+# Refuse anonymous API calls, and name who may change state.
+kubectl -n corral set env deploy/corral-web \
+  CORRAL_AUTH_REQUIRED=true CORRAL_ADMINS="alice@example.com"
+
+# Drop the Tailscale path, then add the gateway.
+kubectl -n corral delete ingress corral-web
+kubectl apply -f deploy/corral-auth.yaml
+kubectl -n corral rollout status deploy/corral-auth
+```
+
+If you run the proxy from [Without the operator](#without-the-operator), delete it too: `kubectl delete -f deploy/corral-web-tailscale-proxy.yaml`. Delete the file that holds the client secret after you create the Secret.
+
+4. Point your TLS Ingress or load balancer at Service `corral-auth`, port 80. Never expose it without TLS.
+
+`CORRAL_ADMINS` takes the OIDC email if the provider sets `email_verified`. If not, use the `issuer|subject` login that `GET /api/whoami` shows.
+
+`kubectl apply -f deploy/corral-web.yaml` brings back the Tailscale Ingress and the old NetworkPolicy. After each such apply, delete the Ingress and apply `deploy/corral-auth.yaml` again. Anyone who can create pods in the `corral` namespace can use the gateway label to reach corral-web.
+
 ### TLS edge
 
 `corral-auth` speaks plain HTTP. It must sit behind a TLS proxy on a public box. Basic-auth must never ride plaintext.

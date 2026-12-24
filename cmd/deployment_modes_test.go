@@ -9,9 +9,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 
+	"github.com/Masterminds/semver/v3"
 	"gopkg.in/yaml.v3"
 )
 
@@ -310,5 +313,111 @@ func TestGeneratedWebUnitVerifies(t *testing.T) {
 	}
 	if out, err := exec.Command("systemd-analyze", "verify", path).CombinedOutput(); err != nil {
 		t.Errorf("systemd-analyze verify: %v\n%s", err, out)
+	}
+}
+
+// TestContainerfileShipsAuthGateway pins the in-cluster OIDC setup's image:
+// the web image carries corral-auth, built for the target platform with a Go
+// toolchain that go.mod accepts, and `corral web` stays the entrypoint.
+func TestContainerfileShipsAuthGateway(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "Containerfile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	for _, want := range []string{
+		"FROM --platform=$BUILDPLATFORM docker.io/library/golang:",
+		"GOARCH=${TARGETARCH}",
+		"./cmd/corral-auth",
+		"/usr/local/bin/corral-auth",
+		`ENTRYPOINT ["/usr/local/bin/corral", "web", "--addr", "0.0.0.0:8006"]`,
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("Containerfile missing %q", want)
+		}
+	}
+
+	mod, err := os.ReadFile(filepath.Join("..", "go.mod"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	need := regexp.MustCompile(`(?m)^go (\S+)$`).FindSubmatch(mod)
+	got := regexp.MustCompile(`library/golang:([0-9.]+)`).FindStringSubmatch(text)
+	if need == nil || got == nil {
+		t.Fatalf("no Go version in go.mod (%q) or Containerfile (%q)", need, got)
+	}
+	// The official image sets GOTOOLCHAIN=local, so an older one cannot build.
+	if semver.MustParse(got[1]).LessThan(semver.MustParse(string(need[1]))) {
+		t.Errorf("Containerfile golang:%s is older than go.mod %s", got[1], need[1])
+	}
+}
+
+func TestCorralAuthManifest(t *testing.T) {
+	// The gateway overlay must leave one path to corral-web: through the
+	// gateway. NetworkPolicies add up, so it has to replace the base policy
+	// by name, and admit the gateway pods only.
+	path := filepath.Join("..", "deploy", "corral-auth.yaml")
+	docs := loadManifests(t, path)
+	byKind := map[string][]map[string]any{}
+	for _, doc := range docs {
+		kind, _ := doc["kind"].(string)
+		byKind[kind] = append(byKind[kind], doc)
+	}
+	for _, kind := range []string{"Deployment", "Service", "PersistentVolumeClaim", "NetworkPolicy"} {
+		if len(byKind[kind]) != 1 {
+			t.Fatalf("found %d %s docs, want 1", len(byKind[kind]), kind)
+		}
+	}
+	if len(byKind["Secret"]) != 0 || len(byKind["Ingress"]) != 0 {
+		t.Error("manifest must not carry a Secret or an Ingress")
+	}
+
+	policy := byKind["NetworkPolicy"][0]
+	if name := policy["metadata"].(map[string]any)["name"]; name != "corral-web-only-from-proxy" {
+		t.Errorf("NetworkPolicy name = %v, want the base policy's name so it is replaced", name)
+	}
+	spec, err := yaml.Marshal(policy["spec"])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got, want any
+	if err := yaml.Unmarshal(spec, &got); err != nil {
+		t.Fatal(err)
+	}
+	if err := yaml.Unmarshal([]byte(`
+podSelector: {matchLabels: {app: corral-web}}
+policyTypes: [Ingress]
+ingress:
+  - from:
+      - podSelector: {matchLabels: {app: corral-auth}}
+    ports:
+      - port: 8006
+`), &want); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("NetworkPolicy spec must admit only the gateway, got:\n%s", spec)
+	}
+
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, s := range []string{
+		`command: ["/usr/local/bin/corral-auth"]`,
+		"value: http://corral-web.corral.svc.cluster.local:80",
+		"name: CORRAL_OIDC_CLIENT_SECRET",
+		"name: CORRAL_AUTH_COOKIE_SECRET",
+		"secretKeyRef:",
+		"value: /var/lib/corral-auth/revoked.json",
+		"mountPath: /var/lib/corral-auth",
+		"claimName: corral-auth",
+		"type: Recreate",
+		"CORRAL_AUTH_REQUIRED=true",
+		"CORRAL_ADMINS=",
+	} {
+		if !strings.Contains(string(raw), s) {
+			t.Errorf("corral-auth.yaml missing %q", s)
+		}
 	}
 }
