@@ -94,8 +94,23 @@ func isAdmin(r *http.Request) bool {
 		return true // no allowlist → open / single-user
 	}
 	login, _ := caller(r)
-	email := strings.ToLower(strings.TrimSpace(r.Header.Get("Tailscale-User-Email")))
-	return login != "" && (admins[strings.ToLower(login)] || (email != "" && admins[email]))
+	if login == "" {
+		return false
+	}
+	email := gatewayEmail(r, login)
+	return admins[strings.ToLower(login)] || (email != "" && admins[email])
+}
+
+// gatewayEmail is the verified email that corral-auth sends with an OIDC
+// login. Tailscale does not know the Tailscale-User-Email header and passes on
+// what the client put there, so the header counts only next to a login that
+// Tailscale never sends: corral-auth writes an OIDC login as issuer|subject,
+// and Tailscale replaces the login header of every request.
+func gatewayEmail(r *http.Request, login string) string {
+	if !strings.Contains(login, "|") {
+		return ""
+	}
+	return strings.ToLower(strings.TrimSpace(r.Header.Get("Tailscale-User-Email")))
 }
 
 // peerServiceAuth validates the optional machine credential used by another
@@ -104,13 +119,35 @@ func isAdmin(r *http.Request) bool {
 func peerServiceAuth(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		r.Header.Del("Corral-Service-Identity")
-		expected := strings.TrimSpace(os.Getenv("CORRAL_PEER_TOKEN"))
-		provided := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
-		if expected != "" && len(provided) == len(expected) && subtle.ConstantTimeCompare([]byte(provided), []byte(expected)) == 1 {
+		if hasBearer(r, os.Getenv("CORRAL_PEER_TOKEN")) {
 			r.Header.Set("Corral-Service-Identity", "corral-peer")
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+// needsLogin reports whether CORRAL_AUTH_REQUIRED keeps an anonymous caller
+// from this route: everything but the page itself, whoami and the probes.
+func needsLogin(r *http.Request) bool {
+	switch p := r.URL.Path; {
+	case p == "/api/whoami":
+		return false
+	case strings.HasPrefix(p, "/api2/"):
+		// With a token of its own, the Proxmox API authenticates its clients.
+		return os.Getenv("CORRAL_PROXMOX_TOKEN") == ""
+	case p == "/metrics":
+		return !hasBearer(r, os.Getenv("CORRAL_METRICS_TOKEN"))
+	default:
+		return strings.HasPrefix(p, "/api/")
+	}
+}
+
+// hasBearer reports whether r carries token as its bearer token. No token
+// configured means no.
+func hasBearer(r *http.Request, token string) bool {
+	token = strings.TrimSpace(token)
+	provided := strings.TrimSpace(strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "))
+	return token != "" && subtle.ConstantTimeCompare([]byte(provided), []byte(token)) == 1
 }
 
 // adminGate wraps the router: safe (GET/HEAD/OPTIONS) requests always pass;
@@ -119,7 +156,7 @@ func peerServiceAuth(next http.Handler) http.Handler {
 func adminGate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		login, _ := caller(r)
-		if authenticationRequired() && strings.HasPrefix(r.URL.Path, "/api/") && r.URL.Path != "/api/whoami" && login == "" {
+		if login == "" && authenticationRequired() && needsLogin(r) {
 			errResp(w, http.StatusUnauthorized, fmt.Errorf("authentication required"))
 			return
 		}

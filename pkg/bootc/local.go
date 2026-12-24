@@ -573,6 +573,10 @@ func (QEMUTarget) Import(ref types.InstanceRef, disk string, opts CreateOpts) (e
 	if _, err := os.Stat(disk); err != nil {
 		return fmt.Errorf("built disk %s is missing: %w", disk, err)
 	}
+	// The name becomes a directory, so ../x must not get that far.
+	if err := qemu.ValidateVMName(ref.Name); err != nil {
+		return err
+	}
 	vmDir := filepath.Join(vmHome(), ref.Name)
 	// The Force below would let this replace another VM's disk without a word.
 	// A caller that means to replace a VM deletes it first.
@@ -727,6 +731,10 @@ func localLibvirtURI(uri string) bool {
 }
 
 func (l LibvirtTarget) Import(ref types.InstanceRef, disk string, opts CreateOpts) (err error) {
+	// The name becomes part of a path below, as in the QEMU target.
+	if err := qemu.CheckVMName(ref.Name); err != nil {
+		return err
+	}
 	if _, err := os.Stat(disk); err != nil {
 		return fmt.Errorf("built disk %s is missing: %w", disk, err)
 	}

@@ -126,6 +126,18 @@ describe('inventory keys and URLs', () => {
     assert.equal(vmKey({ ...vm, peer: 'east', context: 'lab' }), 'east/lab/corral-vms/web-prod');
   });
 
+  test('a name with a path in it stays one segment', () => {
+    const odd = { namespace: 'incus', name: '../kubevirt/prod?x#y' };
+    const escaped = '..%2Fkubevirt%2Fprod%3Fx%23y';
+    assert.equal(vmURL(odd), `/api/vms/incus/${escaped}`);
+    assert.equal(ctURL(odd, '/stop'), `/api/cts/incus/${escaped}/stop`);
+    const page = globalThis.location;
+    globalThis.location = { protocol: 'http:', host: 'lab' };
+    assert.ok(wsURL('vnc', odd).endsWith(`/api/vnc/incus/${escaped}`));
+    assert.ok(rdpURL(odd).includes(`/api/rdp/incus/${escaped}?`));
+    globalThis.location = page;
+  });
+
   test('vmURL addresses the VM, with an optional suffix', () => {
     assert.equal(vmURL(vm), '/api/vms/corral-vms/web-prod');
     assert.equal(vmURL(vm, '/start'), '/api/vms/corral-vms/web-prod/start');

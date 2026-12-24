@@ -111,3 +111,10 @@ func TestExecuteStopsWaitingWhenCancelled(t *testing.T) {
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestPreflightRefusesAPathAsAName(t *testing.T) {
+	newStub(t)
+	dst := to("qemu")
+	dst.Name = "../../escape"
+	mustRefuse(t, Preflight(sourceVM(), dst), "is not a name")
+}

@@ -121,3 +121,25 @@ func TestImport_NeverReplacesAnotherInstance(t *testing.T) {
 		}
 	}
 }
+
+func TestImportRefusesANameThatIsAPath(t *testing.T) {
+	home := t.TempDir()
+	previous := vmHome
+	vmHome = func() string { return filepath.Join(home, "vms") }
+	t.Cleanup(func() { vmHome = previous })
+	disk := filepath.Join(t.TempDir(), "disk.qcow2")
+	if err := os.WriteFile(disk, []byte("disk"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"../../escape", "..", "a/b"} {
+		if err := (QEMUTarget{}).Import(types.InstanceRef{Backend: "qemu", Name: name}, disk, CreateOpts{}); err == nil {
+			t.Errorf("qemu accepted the name %q", name)
+		}
+		if err := (LibvirtTarget{DiskDir: filepath.Join(home, "pool")}).Import(types.InstanceRef{Backend: "libvirt", Name: name}, disk, CreateOpts{}); err == nil {
+			t.Errorf("libvirt accepted the name %q", name)
+		}
+	}
+	if entries, _ := os.ReadDir(home); len(entries) != 0 {
+		t.Errorf("something was written: %v", entries)
+	}
+}

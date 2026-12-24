@@ -218,7 +218,7 @@ export async function renderSettings(main) {
     // Branding.
     const brand = document.querySelector('.brand');
     if (brand) {
-      brand.innerHTML = `${emoji.value ? emoji.value + ' ' : ''}<strong>${esc(title.value || 'Corral')}</strong> <span>${esc(subtitle.value || '')}</span>`;
+      brand.innerHTML = `${emoji.value ? esc(emoji.value) + ' ' : ''}<strong>${esc(title.value || 'Corral')}</strong> <span>${esc(subtitle.value || '')}</span>`;
     }
     // Custom CSS preview.
     if (!themePreview) {

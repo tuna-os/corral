@@ -285,6 +285,10 @@ func Preflight(src Source, dst Target) Plan {
 		refuse("no destination backend was given", "pass --to with a backend name")
 		return plan
 	}
+	// A local backend makes a directory or a file of this name.
+	if to.Name == "." || to.Name == ".." || strings.ContainsAny(to.Name, `/\`) {
+		refuse(fmt.Sprintf("%q is not a name for an instance", to.Name), "use a name without a path separator")
+	}
 	if from.Backend == to.Backend && from.Context == to.Context {
 		refuse(fmt.Sprintf("the source and destination are both %s in the same context",
 			from.Backend),

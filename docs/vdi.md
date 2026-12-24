@@ -139,7 +139,7 @@ The broker serves pools of VMs and [CT-backed pools](vdi-ct-pools.md).
 | `CORRAL_VDI_BROKER=1` | Turns the broker on. When it is off, every `/api/vdi/` route answers 404. |
 | `CORRAL_VDI_NAMESPACES` | Comma-separated namespaces whose pools the broker serves. Default: Corral's default namespace. The broker ignores pool labels in any other namespace. |
 | `CORRAL_ADMINS` | The admin allowlist of [ADR-0003](adr/0003-identity-source.md). Admins may inspect, start, and release any user's desktop. |
-| `CORRAL_AUTH_REQUIRED=1` | Recommended. Refuses every anonymous `/api` call, not only the broker's. |
+| `CORRAL_AUTH_REQUIRED=1` | Recommended. Refuses every anonymous call to `/api`, `/api2` and `/metrics`, not only the broker's. `/api2` accepts `CORRAL_PROXMOX_TOKEN` instead, and `/metrics` accepts `CORRAL_METRICS_TOKEN`. |
 | `CORRAL_VDI_DISCONNECT_GRACE` | How long a desktop stays claimed after its last console closes. Default `15m`; `0` turns off disconnect reclaim. See [Sessions and reclaim](#sessions-and-reclaim). |
 | `CORRAL_VDI_MAX_SESSION` | The maximum age of a claim, such as `8h`. Default `0`: no maximum. |
 

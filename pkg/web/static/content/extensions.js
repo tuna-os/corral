@@ -110,7 +110,7 @@ export async function renderExtensions(main) {
       })) return;
       b.disabled = true; b.textContent = 'Installing…';
       const source = b.dataset.source ? `?source=${encodeURIComponent(b.dataset.source)}` : '';
-      try { await sendJSON(`/api/plugins/${b.dataset.extAdd}/install${source}`, { acceptPermissions: !!permissions }); toast('Installed'); }
+      try { await sendJSON(`/api/plugins/${encodeURIComponent(b.dataset.extAdd)}/install${source}`, { acceptPermissions: !!permissions }); toast('Installed'); }
       catch (e) { toast(e.message); }
       if (open()) renderExtensions(main);
     };
@@ -118,7 +118,7 @@ export async function renderExtensions(main) {
   main.querySelectorAll('[data-ext-rm]').forEach((b) => {
     b.onclick = async () => {
       if (!await confirmAction({ title: `Remove ${b.dataset.extRm}?`, note: 'What it adds to Corral goes with it.', action: 'Remove', danger: true })) return;
-      try { await api(`/api/plugins/${b.dataset.extRm}`, { method: 'DELETE' }); toast('Removed'); }
+      try { await api(`/api/plugins/${encodeURIComponent(b.dataset.extRm)}`, { method: 'DELETE' }); toast('Removed'); }
       catch (e) { toast(e.message); }
       if (open()) renderExtensions(main);
     };

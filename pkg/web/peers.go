@@ -25,7 +25,17 @@ var peerInventory sync.Map // encoded namespace/name -> peerVM
 // peerRelayClient carries requests about one VM to its peer. It has no total
 // limit: an export streams gigabytes, and the peer prepares the disk before it
 // answers at all. The caller's own request bounds it, and dialing is bounded.
-var peerRelayClient = &http.Client{Transport: peerRelayTransport()}
+var peerRelayClient = &http.Client{
+	Transport: peerRelayTransport(),
+	// A redirect goes to a path that this server did not check. Do not take
+	// the peer token there.
+	CheckRedirect: func(req *http.Request, _ []*http.Request) error {
+		if req.Header.Get("Authorization") != "" {
+			return http.ErrUseLastResponse
+		}
+		return nil
+	},
+}
 
 func peerRelayTransport() http.RoundTripper {
 	t := http.DefaultTransport.(*http.Transport).Clone()
@@ -253,9 +263,16 @@ func isBulk(path string) bool {
 }
 
 func proxyPeerVM(w http.ResponseWriter, r *http.Request, peer config.PeerConfig, remoteNS string) {
-	encodedPrefix := "/api/vms/" + url.PathEscape(r.PathValue("ns")) + "/" + url.PathEscape(r.PathValue("name"))
+	parts, ok := relaySegments(r.URL)
+	if !ok || len(parts) < 2 {
+		errResp(w, http.StatusBadRequest, fmt.Errorf("invalid Corral peer path"))
+		return
+	}
 	remotePrefix := "/api/vms/" + url.PathEscape(remoteNS) + "/" + url.PathEscape(r.PathValue("name"))
-	path := strings.Replace(r.URL.EscapedPath(), encodedPrefix, remotePrefix, 1)
+	path := remotePrefix
+	for _, segment := range parts[2:] {
+		path += "/" + url.PathEscape(segment)
+	}
 	target := peer.URL + path
 	if query := relayQuery(r, peer); len(query) > 0 {
 		target += "?" + query.Encode()
@@ -315,6 +332,25 @@ func proxyPeerVM(w http.ResponseWriter, r *http.Request, peer config.PeerConfig,
 // answer is cut, is then not JSON, and the caller gets an empty object.
 const maxPeerVMInfo = 16 << 20
 
+// relaySegments splits the path below /api/vms/ into its decoded segments. The
+// relay's checks and the peer's router must see the same route, so a path that
+// the peer would clean first (an empty or a dot segment) is refused.
+func relaySegments(u *url.URL) ([]string, bool) {
+	rest, ok := strings.CutPrefix(u.EscapedPath(), "/api/vms/")
+	if !ok {
+		return nil, false
+	}
+	segments := strings.Split(rest, "/")
+	for i, segment := range segments {
+		decoded, err := url.PathUnescape(segment)
+		if err != nil || decoded == "" || decoded == "." || decoded == ".." {
+			return nil, false
+		}
+		segments[i] = decoded
+	}
+	return segments, true
+}
+
 // peerGate makes every VM subresource federatable, not just lifecycle and
 // info. It runs before the route table so newly-added capability endpoints do
 // not accidentally fall through to the local Kubernetes context.
@@ -324,7 +360,11 @@ func peerGate(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		parts := strings.Split(strings.TrimPrefix(r.URL.Path, "/api/vms/"), "/")
+		parts, ok := relaySegments(r.URL)
+		if !ok {
+			errResp(w, http.StatusBadRequest, fmt.Errorf("invalid Corral peer path"))
+			return
+		}
 		if len(parts) < 2 {
 			next.ServeHTTP(w, r)
 			return
