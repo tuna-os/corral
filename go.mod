@@ -3,6 +3,7 @@ module github.com/tuna-os/corral
 go 1.27.5
 
 require (
+	github.com/godbus/dbus/v5 v5.2.4
 	charm.land/bubbles/v2 v2.2.2
 	charm.land/bubbletea/v2 v2.4.1
 	charm.land/lipgloss/v2 v2.1.1

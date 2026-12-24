@@ -83,6 +83,14 @@ func localVMAction(w http.ResponseWriter, user, name, action string) {
 		errResp(w, localErrStatus(err), err)
 		return
 	}
+	if desktopServer() && action != "stop" {
+		// A person may have to allow each device, so the answer does not wait.
+		go func() {
+			if err := qemu.AttachRemembered(name); err != nil {
+				taskBegin(user, "attach USB", localNS+"/"+name)(err)
+			}
+		}()
+	}
 	jsonResp(w, http.StatusOK, map[string]string{"status": action})
 }
 

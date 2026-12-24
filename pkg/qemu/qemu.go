@@ -478,6 +478,9 @@ func Start(name string) error {
 			return err
 		}
 	}
+	if err := applyHardware(name); err != nil {
+		return err
+	}
 	if !userSystemd() {
 		// No unit can run here, so the VM's own state directory is what says
 		// whether it exists.
@@ -974,7 +977,7 @@ func qemuArgs(opts generateUnitOpts) []string {
 	)
 	if arch == types.ArchARM64 {
 		args = append(args, "-device", "virtio-gpu-pci",
-			"-device", "qemu-xhci", "-device", "usb-kbd", "-device", "usb-tablet")
+			"-device", "qemu-xhci,id=usb,p2=8,p3=8", "-device", "usb-kbd", "-device", "usb-tablet")
 	} else {
 		args = append(args, "-vga", "virtio")
 	}
@@ -1098,7 +1101,11 @@ func accelArgsFor(goos, hostArch string, guestArch types.GuestArch, hasKVM bool,
 // request, so every argument is quoted, and one that would end the line, and
 // with it start a new directive, is refused.
 func generateUnit(opts generateUnitOpts) (string, error) {
-	args := append([]string{opts.QemuPath}, qemuArgs(opts)...)
+	return renderUnit(opts.Name, opts.QemuPath, qemuArgs(opts))
+}
+
+func renderUnit(name, binary string, qemuArgs []string) (string, error) {
+	args := append([]string{binary}, qemuArgs...)
 	for i, arg := range args {
 		if strings.ContainsFunc(arg, unicode.IsControl) {
 			return "", fmt.Errorf("%q has a control character, which a VM's settings cannot hold", arg)
@@ -1119,7 +1126,7 @@ StandardError=journal
 
 [Install]
 WantedBy=default.target
-`, opts.Name, strings.Join(args, " ")), nil
+`, name, strings.Join(args, " ")), nil
 }
 
 // plainUnitArg matches what systemd takes literally without quotes.
