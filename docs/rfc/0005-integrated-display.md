@@ -87,8 +87,22 @@ can choose another one. The first that works wins.
 - **macOS.** Apple allows macOS guests on Apple hardware only. The fast mode of
   Screen Sharing needs
   [an Apple silicon Mac on both sides](https://support.apple.com/guide/remote-desktop/apdf8e09f5a9/mac),
-  and Apple does not say that it works in a VM. Our client can use only the
-  normal mode, which is VNC.
+  says Apple. The Mac that shows its screen does need it, but others have found
+  out how the viewer's side works:
+
+  | Project | Licence | What it says |
+  |---|---|---|
+  | [noVNC-ARD](https://github.com/peetinc/noVNC-ARD) | MPL-2.0 | Works with macOS 27 since October 2026, and is experimental |
+  | [iShareScreen](https://github.com/renegadelink/iShareScreen) | AGPL-3.0 | Python, for Windows, Linux and macOS |
+
+  Both describe the same thing: the session starts over VNC on TCP 5900, and
+  then HEVC with full colour comes over encrypted UDP on 5900 and 5901, with
+  AAC-ELD sound. We can write our own client in Rust from such facts. We do not
+  copy code from the AGPL project. Open points: neither says whether a macOS
+  *guest* offers this mode, UDP does not go through `kubectl exec` or an SSH
+  tunnel, and lost packets leave a damaged picture. So the order is: Apple's own
+  sign-in and codec over TCP first, which also helps in a tunnel, and the UDP
+  mode after a test with a real Mac. Until then our client uses plain VNC.
 
 ## The stream: what is fast
 

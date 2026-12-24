@@ -9,8 +9,14 @@ use quick_xml::{Reader, Writer};
 /// bus is one folder deeper.
 pub const BUS: &str = "unix:path=/var/run/kubevirt-hooks/hook-sidecar-0/display/bus";
 
+/// The port that the guest agent opens.
+const AGENT: &str = "com.redhat.spice.0";
+
 /// Puts a D-Bus display in the place of the VNC one, and adds the port of the
 /// guest agent for the clipboard.
+///
+/// KubeVirt calls the hook more than once for a start, also with what the hook
+/// gave before. So a second time adds nothing.
 ///
 /// KubeVirt's own VNC console does not work for this VM then: QEMU can have
 /// both, but KubeVirt's libvirt takes one kind of display only for now.
@@ -19,6 +25,7 @@ pub fn with_dbus_display(xml: &str, bus: &str) -> Result<String> {
     let mut writer = Writer::new(Vec::new());
     let mut skip = 0usize;
     let mut done = false;
+    let mut agent = false;
     loop {
         let event = reader.read_event().context("the VM's XML is not valid")?;
         match &event {
@@ -33,8 +40,16 @@ pub fn with_dbus_display(xml: &str, bus: &str) -> Result<String> {
             }
             Event::Empty(e) if e.name().as_ref() == b"graphics" => continue,
             _ if skip > 0 => continue,
+            Event::Start(e) | Event::Empty(e) if e.name().as_ref() == b"target" => {
+                // QEMU takes one port with this name.
+                let name = e.try_get_attribute("name")?;
+                agent |= name.is_some_and(|n| n.value.as_ref() == AGENT.as_bytes());
+            }
             Event::End(e) if e.name().as_ref() == b"devices" => {
                 display(&mut writer, bus)?;
+                if !agent {
+                    agent_port(&mut writer)?;
+                }
                 done = true;
             }
             _ => {}
@@ -51,6 +66,10 @@ fn display(w: &mut Writer<Vec<u8>>, bus: &str) -> Result<()> {
     w.write_event(Event::Empty(
         BytesStart::new("graphics").with_attributes([("type", "dbus"), ("address", bus)]),
     ))?;
+    Ok(())
+}
+
+fn agent_port(w: &mut Writer<Vec<u8>>) -> Result<()> {
     w.create_element("channel")
         .with_attribute(("type", "qemu-vdagent"))
         .write_inner_content(|w| {
@@ -64,7 +83,7 @@ fn display(w: &mut Writer<Vec<u8>>, bus: &str) -> Result<()> {
                 Ok(())
             })?;
             w.create_element("target")
-                .with_attributes([("type", "virtio"), ("name", "com.redhat.spice.0")])
+                .with_attributes([("type", "virtio"), ("name", AGENT)])
                 .write_empty()?;
             Ok(())
         })?;
@@ -86,6 +105,16 @@ mod tests {
         );
         assert!(!out.contains("vnc") && !out.contains("listen"), "{out}");
         assert!(out.contains(r#"name="com.redhat.spice.0""#), "{out}");
+    }
+
+    #[test]
+    fn a_second_time_adds_nothing() {
+        let once = with_dbus_display(VM, "unix:path=/b").unwrap();
+        let twice = with_dbus_display(&once, "unix:path=/b").unwrap();
+        assert_eq!(twice.len(), once.len(), "{twice}");
+        for part in [AGENT, "<graphics"] {
+            assert_eq!(twice.matches(part).count(), 1, "{twice}");
+        }
     }
 
     #[test]
