@@ -7,10 +7,11 @@
 # The script builds a static corral binary (CGO_ENABLED=0, like CI), stages
 # build/<arch>/{corral,kubectl,virtctl} next to the Containerfile, builds the
 # image, starts it, and curls /healthz and /readyz from the host. It stops and
-# removes the test container on exit. It needs network access once, to fetch
-# kubectl/virtctl when they are missing from build/<arch>/.
+# removes the test container on exit. It needs network access to fetch
+# kubectl/virtctl when they are missing from build/<arch>/, and for the image
+# build's Go stage, which compiles corral-auth.
 #
-# Exit code is 0 only when both probes answer. No VPN or live cluster needed.
+# Exit code is 0 only when corral-auth --help runs and both probes answer. No VPN or live cluster needed.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -55,6 +56,15 @@ chmod +x "$STAGE"/corral "$STAGE"/kubectl "$STAGE"/virtctl
 
 echo "Building image $IMAGE with $RUNTIME..."
 "$RUNTIME" build -f Containerfile -t "$IMAGE" .
+
+# The in-cluster OIDC gateway runs from the same image with its command
+# overridden (deploy/corral-auth.yaml), so it must start too.
+echo "Checking that corral-auth starts..."
+if ! help="$("$RUNTIME" run --rm --entrypoint /usr/local/bin/corral-auth "$IMAGE" --help)" ||
+  [[ "$help" != *"--revocation-store"* ]]; then
+  echo "FAIL: corral-auth --help did not run in $IMAGE" >&2
+  exit 1
+fi
 
 NAME="corral-image-smoke-$$"
 cleanup() { "$RUNTIME" rm -f "$NAME" >/dev/null 2>&1 || true; }
