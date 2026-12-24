@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"testing"
@@ -19,7 +20,7 @@ func TestInstalledRootRunnerEmbedsSetfilesTolerant(t *testing.T) {
 	}
 	open := strings.Index(InstalledRootRunner, `chroot "$R" /bin/sh -c '`)
 	def := strings.Index(InstalledRootRunner, "corral_setfiles() {")
-	call := strings.Index(InstalledRootRunner, "corral_setfiles -c ")
+	call := strings.Index(InstalledRootRunner, "corral_setfiles setfiles -c ")
 	if open < 0 || def < open || call < def {
 		t.Fatalf("corral_setfiles must be defined inside the chroot relabel script before it is called (open %d, def %d, call %d)", open, def, call)
 	}
@@ -109,6 +110,50 @@ corral_setfiles fake_setfiles -c policy file_contexts /etc /var
 					t.Errorf("corral_setfiles left %d file(s) in TMPDIR", len(left))
 				}
 			})
+		}
+	}
+}
+
+// The relabel step of the runner must really start setfiles, with the policy of
+// the image if it has one.
+func TestInstalledRootRunnerRunsSetfiles(t *testing.T) {
+	sh, err := exec.LookPath("sh")
+	if err != nil {
+		t.Skip("no sh")
+	}
+	const open = `chroot "$R" /bin/sh -c '`
+	_, script, found := strings.Cut(InstalledRootRunner, open)
+	end := strings.LastIndex(script, "'")
+	if !found || end < 0 {
+		t.Fatal("the runner has no relabel script")
+	}
+	for _, withPolicy := range []bool{true, false} {
+		dir := t.TempDir()
+		selinux := filepath.Join(dir, "selinux")
+		contexts := filepath.Join(selinux, "targeted/contexts/files/file_contexts")
+		files := map[string]string{
+			filepath.Join(selinux, "config"): "SELINUXTYPE=targeted\n", contexts: "",
+			filepath.Join(dir, "bin/setfiles"): "#!/bin/sh\necho \"ran $*\"\n",
+		}
+		want := "ran " + contexts + " /etc /var\n"
+		if withPolicy {
+			policy := filepath.Join(selinux, "targeted/policy/policy.33")
+			files[policy] = ""
+			want = "ran -c " + policy + " " + contexts + " /etc /var\n"
+		}
+		for path, content := range files {
+			if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(path, []byte(content), 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		cmd := exec.Command(sh, "-c", strings.ReplaceAll(script[:end], "/etc/selinux", selinux))
+		cmd.Env = append(os.Environ(), "PATH="+filepath.Join(dir, "bin")+":"+os.Getenv("PATH"), "TMPDIR="+dir)
+		out, err := cmd.CombinedOutput()
+		if err != nil || string(out) != want {
+			t.Errorf("with policy %v: the relabel step gave %q (%v), want %q", withPolicy, out, err, want)
 		}
 	}
 }
