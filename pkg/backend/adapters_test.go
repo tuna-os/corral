@@ -967,3 +967,40 @@ func TestKubevirtAdapter_CloneNamesBothSides(t *testing.T) {
 		}
 	}
 }
+
+// The rest of what a Proxmox guest can do, and the request each sends.
+func TestProxmoxAdapter_RemainingFamilies(t *testing.T) {
+	for _, tc := range []struct {
+		name, want string
+		call       func(Adapter) error
+	}{
+		{"delete", "DELETE /nodes/pve1/qemu/100", func(a Adapter) error { return a.(Power).Delete("web-prod") }},
+		{"scale", "PUT /nodes/pve1/qemu/100/config", func(a Adapter) error { return a.(Sizer).Scale("web-prod", 2, "4Gi") }},
+		{"expand", "PUT /nodes/pve1/qemu/100/resize", func(a Adapter) error { return a.(Storer).ExpandDisk("web-prod", "", "10Gi") }},
+		{"remove disk", "PUT /nodes/pve1/qemu/100/config", func(a Adapter) error { return a.(Storer).RemoveDisk("web-prod", "scsi1") }},
+		{"clone", "POST /nodes/pve1/qemu/100/clone", func(a Adapter) error { return a.(Cloner).Clone("web-prod", "copy") }},
+		{"template", "POST /nodes/pve1/qemu/100/template", func(a Adapter) error { return a.(Templater).MarkTemplate("web-prod", true) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakePVE(t)
+			adapter, err := For(types.InstanceRef{Backend: "proxmox", Context: proxmoxSeam(t, f), Name: "web-prod"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := tc.call(adapter); err != nil {
+				t.Fatal(err)
+			}
+			if !f.saw(tc.want) {
+				t.Errorf("did not send %s; requests were %v", tc.want, f.requests)
+			}
+		})
+	}
+	f := newFakePVE(t)
+	adapter, err := For(types.InstanceRef{Backend: "proxmox", Context: proxmoxSeam(t, f), Name: "web-prod"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := adapter.(Storer).RemoveDisk("web-prod", ""); err == nil || f.saw("PUT") {
+		t.Error("removing a disk without naming one must be refused")
+	}
+}
