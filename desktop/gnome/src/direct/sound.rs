@@ -9,12 +9,16 @@ use ironrdp_rdpsnd_native::cpal::RdpsndBackend;
 use qemu_display::{AudioInHandler, AudioOutHandler, PCMInfo, Volume};
 use std::borrow::Cow;
 use std::collections::{HashMap, VecDeque};
-use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// A guest that is silent for this long gives the loudspeaker back.
 const IDLE: Duration = Duration::from_secs(3);
+
+/// How many pieces of sound can wait for a loudspeaker that opens. The rest is
+/// lost, and not late.
+const BEHIND: usize = 64;
 
 /// What the guest did not take of the microphone's sound, in packets. More would
 /// only be late.
@@ -70,12 +74,12 @@ fn play(rx: &Receiver<Play>) {
 
 pub struct Player {
     streams: HashMap<u64, AudioFormat>,
-    out: Sender<Play>,
+    out: SyncSender<Play>,
 }
 
 impl Player {
     pub fn new() -> Self {
-        let (out, rx) = channel();
+        let (out, rx) = sync_channel(BEHIND);
         std::thread::spawn(move || play(&rx));
         Self {
             streams: HashMap::new(),
@@ -111,12 +115,12 @@ impl AudioOutHandler for Player {
     async fn set_enabled(&mut self, _: u64, _: bool) {}
 
     async fn set_volume(&mut self, _: u64, v: Volume) {
-        let _ = self.out.send(Play::Volume(volume(&v)));
+        let _ = self.out.try_send(Play::Volume(volume(&v)));
     }
 
     async fn write(&mut self, id: u64, data: Vec<u8>) {
         if let Some(f) = self.streams.get(&id) {
-            let _ = self.out.send(Play::Wave(f.clone(), data));
+            let _ = self.out.try_send(Play::Wave(f.clone(), data));
         }
     }
 }
@@ -126,6 +130,11 @@ struct Heard {
     packets: VecDeque<Vec<u8>>,
     /// How much of the first packet is taken.
     taken: usize,
+    /// When the microphone last said something, and the bytes in 10 milliseconds.
+    clock: Option<(Instant, usize)>,
+    /// How much silence went to the guest since then.
+    given: usize,
+    started: bool,
 }
 
 impl Heard {
@@ -135,6 +144,30 @@ impl Heard {
             self.taken = 0;
         }
         self.packets.push_back(packet);
+        self.started = true;
+    }
+
+    /// What there is, and silence in place of a microphone that says nothing. A
+    /// program in the guest fails when its time does not go on.
+    fn read(&mut self, size: usize, now: Instant) -> Vec<u8> {
+        let out = self.take(size);
+        let Some((last, packet)) = &mut self.clock else {
+            return out;
+        };
+        if !out.is_empty() {
+            (*last, self.given) = (now, 0);
+            return out;
+        }
+        let due = now.duration_since(*last).as_millis() as usize / 10 * *packet;
+        // Linux waits only 100 milliseconds. A microphone that has started is late
+        // now and then, and silence would be a gap in what it hears.
+        let patience = if self.started { 8 * *packet } else { 0 };
+        if due <= self.given + patience {
+            return out;
+        }
+        let silence = (*packet).min(size);
+        self.given += silence;
+        vec![0; silence]
     }
 
     fn take(&mut self, size: usize) -> Vec<u8> {
@@ -176,8 +209,9 @@ impl Microphone {
                 device.close();
                 *lock(&theirs) = Heard::default();
                 if let Some(f) = wanted {
-                    // 10 milliseconds. Without a microphone the guest hears nothing.
+                    // 10 milliseconds.
                     let packet = f.n_samples_per_sec as usize / 100 * usize::from(f.n_block_align);
+                    lock(&theirs).clock = Some((Instant::now(), packet));
                     let into = theirs.clone();
                     device.open(&f, &f, packet, Box::new(move |p| lock(&into).put(p)));
                 }
@@ -215,7 +249,7 @@ impl AudioInHandler for Microphone {
 
     /// QEMU waits for this answer, so it never waits for the microphone.
     async fn read(&mut self, _: u64, size: u64) -> Vec<u8> {
-        lock(&self.heard).take(usize::try_from(size).unwrap_or(0))
+        lock(&self.heard).read(usize::try_from(size).unwrap_or(0), Instant::now())
     }
 }
 
@@ -235,6 +269,23 @@ mod tests {
         );
         (0..100).for_each(|i| h.put(vec![i]));
         assert_eq!(h.take(1000).len(), WAITING);
+    }
+
+    #[test]
+    fn a_guest_without_a_microphone_records_silence_at_the_right_speed() {
+        let start = Instant::now();
+        let mut h = Heard {
+            clock: Some((start, 4)),
+            ..Heard::default()
+        };
+        assert!(h.read(100, start + Duration::from_millis(5)).is_empty());
+        let second = start + Duration::from_secs(1);
+        let all: usize = (0..1000).map(|_| h.read(100, second).len()).sum();
+        assert_eq!(all, 100 * 4);
+        h.put(vec![7; 8]);
+        assert_eq!(h.read(100, second), [7; 8]);
+        assert!(h.read(100, second + Duration::from_millis(80)).is_empty());
+        assert!(!h.read(100, second + Duration::from_millis(90)).is_empty());
     }
 
     #[test]

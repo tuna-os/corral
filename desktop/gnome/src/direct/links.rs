@@ -260,10 +260,7 @@ impl Corral {
                 } else {
                     Cursor::Default
                 },
-                drawn: shape.map(|s| {
-                    let at = (p.at.0 - s.hot.0 as i32, p.at.1 - s.hot.1 as i32);
-                    (at, s.size, p.pixels.clone())
-                }),
+                drawn: shape.map(|s| (p.at, s.size, p.pixels.clone())),
             };
         }
         // Before the guest has a pointer, a cross shows where a click goes.
@@ -406,7 +403,7 @@ mod tests {
         a.seen(id, Seen::Place { x: 9, y: 9, on: true });
         let look = a.look(a.console.as_ref().unwrap());
         assert!(look.cursor == Cursor::Default);
-        assert_eq!(look.drawn.map(|d| (d.0, d.1)), Some(((8, 9), (2, 1))));
+        assert_eq!(look.drawn.map(|d| (d.0, d.1)), Some(((9, 9), (2, 1))));
         let mut tx = Tx::default();
         a.grab(&mut tx);
         a.pointer.grab.as_mut().unwrap().buttons = 1;

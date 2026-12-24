@@ -404,22 +404,31 @@ fn the_engine_runs_a_machine() {
 struct Machine {
     client: api::Client,
     vm: Vm,
-    files: Vec<std::path::PathBuf>,
     _engine: crate::engine::Engine,
 }
 
 impl Machine {
     /// Starts one from a disc. `None` without an engine, which CI must have.
-    fn start(name: &str, disc: std::path::PathBuf, files: Vec<std::path::PathBuf>) -> Option<Self> {
+    fn start(name: &str, disc: std::path::PathBuf) -> Option<Self> {
         if std::env::var_os("CORRAL_BIN").is_none() {
             assert!(std::env::var_os("CI").is_none(), "CI must set CORRAL_BIN");
             eprintln!("CORRAL_BIN is not set, so there is no engine to try");
             return None;
         }
+        // A machine's ports come from its name, and another program can have them.
+        (0..5)
+            .find_map(|i| {
+                let name = format!("app-{name}-{}-{i}", std::process::id());
+                Self::try_start(&name, &disc)
+            })
+            .expect("no machine started")
+            .into()
+    }
+
+    fn try_start(name: &str, disc: &std::path::Path) -> Option<Self> {
         let (engine, client) = crate::engine::Engine::start().unwrap();
-        let name = format!("app-{name}-{}", std::process::id());
         let mut n = new();
-        (n.name, n.cpu, n.memory, n.disk, n.uefi) = (name.clone(), 1, 1.0, 1.0, false);
+        (n.name, n.cpu, n.memory, n.disk, n.uefi) = (name.into(), 1, 1.0, 1.0, false);
         n.source = Source::File(disc.to_string_lossy().into_owned());
         client
             .call_slow("POST", "/api/vms", Some(n.body().unwrap()))
@@ -429,18 +438,15 @@ impl Machine {
         let m = Self {
             client,
             vm,
-            files,
             _engine: engine,
         };
-        let path = crate::state::local(&name, "/hardware");
+        let path = crate::state::local(name, "/hardware");
         let mut h: Hardware = m.client.get(&path).unwrap();
         h.sound = true;
         let h = serde_json::to_value(&h).ok();
         m.client.call_slow("PUT", &path, h).unwrap();
-        m.client
-            .call_slow("POST", &api::vm_path(&m.vm, "/start"), None)
-            .unwrap();
-        Some(m)
+        let started = m.client.call_slow("POST", &api::vm_path(&m.vm, "/start"), None);
+        started.is_ok().then_some(m)
     }
 
     /// Its own display. `None` if this QEMU has only VNC.
@@ -457,11 +463,14 @@ impl Machine {
     fn console(&self, link: Option<&Link>) -> (Console, Arc<AtomicUsize>) {
         let mut c = Console::new(1, self.vm.clone(), Kind::Display);
         let count = Arc::new(AtomicUsize::new(0));
-        let (feed, pictures) = (c.feed.clone(), count.clone());
+        let (feed, shown, pictures) = (c.feed.clone(), c.feed.clone(), count.clone());
         c.out = Some(match link {
             Some(link) => link.show(feed, move |seen| match seen {
                 Seen::Failed(e) => panic!("{e}"),
-                _ => drop(pictures.fetch_add(1, Ordering::Release)),
+                _ => {
+                    shown.queued.store(false, Ordering::Release);
+                    pictures.fetch_add(1, Ordering::Release);
+                }
             }),
             None => {
                 let url = self.client.ws_url(&api::console_path("vnc", &self.vm));
@@ -478,7 +487,6 @@ impl Machine {
             }
         });
         within(10, || {
-            c.feed.queued.store(false, Ordering::Release);
             c.take_frame();
             (c.status == Status::Open && c.screen.0 > 0.0).then_some(())
         });
@@ -489,9 +497,6 @@ impl Machine {
 impl Drop for Machine {
     fn drop(&mut self) {
         let _ = self.client.call_slow("DELETE", &api::vm_path(&self.vm, ""), None);
-        for f in &self.files {
-            let _ = std::fs::remove_file(f);
-        }
     }
 }
 
@@ -537,6 +542,28 @@ fn lit(c: &Console) -> usize {
     pixels.iter().filter(|p| p[..3] != [0; 3]).count()
 }
 
+/// How many pixels changed since the last call. It looks only where the display
+/// said so, because the time that this takes is measured too.
+fn changes(c: &Console, shown: &mut [u8]) -> usize {
+    let mut rfb = c.feed.rfb();
+    let (width, mut n) = (rfb.screen.w, 0);
+    for [x, y, w, h] in std::mem::take(&mut rfb.screen.dirty) {
+        for row in y..y + h {
+            let at = (row as usize * width + x as usize) * 4..;
+            let (new, old) = (&rfb.screen.rgba[at.clone()], &mut shown[at]);
+            let w = w as usize * 4;
+            let pixels = new[..w]
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(old[..w].as_chunks::<4>().0);
+            n += pixels.filter(|(a, b)| a != b).count();
+            old[..w].copy_from_slice(&new[..w]);
+        }
+    }
+    n
+}
+
 fn type_key(c: &mut Console, sym: u32) {
     c.keys(|_, send| {
         send(sym, true);
@@ -548,9 +575,10 @@ fn type_key(c: &mut Console, sym: u32) {
 fn a_machine_here_takes_keys_over_its_own_display() {
     let disc = std::env::temp_dir().join(format!("app-typing-{}.iso", std::process::id()));
     std::fs::write(&disc, typing_disc()).unwrap();
-    let Some(m) = Machine::start("typing", disc.clone(), vec![disc]) else {
-        return;
-    };
+    let m = Machine::start("typing", disc.clone());
+    // QEMU has it open.
+    std::fs::remove_file(&disc).unwrap();
+    let Some(m) = m else { return };
     let link = m.link();
     if link.is_none() {
         let help = std::process::Command::new("qemu-system-x86_64")
@@ -596,7 +624,7 @@ fn key_to_picture() {
     let disc = std::env::var_os("CORRAL_GUEST_ISO")
         .expect("CORRAL_GUEST_ISO")
         .into();
-    let m = Machine::start("speed", disc, Vec::new()).unwrap();
+    let m = Machine::start("speed", disc).unwrap();
     let link = m.link().expect("this QEMU has no D-Bus display");
     let wait = std::env::var("CORRAL_GUEST_SECONDS").map_or(60, |s| s.parse().unwrap());
     std::thread::sleep(Duration::from_secs(wait));
@@ -606,22 +634,20 @@ fn key_to_picture() {
         let direct = round % 2 == 0;
         let (mut c, count) = m.console(direct.then_some(&link));
         std::thread::sleep(Duration::from_secs(1));
+        let mut shown = c.feed.rfb().screen.rgba.clone();
         for i in 0..30u32 {
             let sym = if i % 2 == 0 { u32::from('W') } else { 0xff08 };
-            // The cursor blinks too. So the picture must have many new pixels.
-            let before = lit(&c);
-            let seen = count.load(Ordering::Acquire);
+            changes(&c, &mut shown);
+            let mut seen = count.load(Ordering::Acquire);
             let start = Instant::now();
             type_key(&mut c, sym);
-            let mut last = seen;
             let took = loop {
                 let now = count.load(Ordering::Acquire);
-                if now != last {
-                    last = now;
-                    if lit(&c).abs_diff(before) > 24 {
-                        break Some(start.elapsed());
-                    }
+                // The cursor blinks too, and has fewer pixels than a letter.
+                if now != seen && changes(&c, &mut shown) > 24 {
+                    break Some(start.elapsed());
                 }
+                seen = now;
                 if start.elapsed() > Duration::from_secs(2) {
                     break None;
                 }
@@ -634,6 +660,7 @@ fn key_to_picture() {
     }
     for (name, mut t) in ["D-Bus", "VNC"].into_iter().zip(times) {
         t.sort();
+        assert!(!t.is_empty(), "the guest shows nothing over {name}");
         let ms = |i: usize| t[i.min(t.len() - 1)].as_secs_f64() * 1000.0;
         println!(
             "{name}: {} of 90 keys, median {:.1} ms, 9 of 10 under {:.1} ms, worst {:.1} ms",

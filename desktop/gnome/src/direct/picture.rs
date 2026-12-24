@@ -17,7 +17,7 @@ pub enum Seen {
     /// The feed has something new.
     Picture,
     Shape(Shape),
-    /// Where the guest's pointer is, and if it shows.
+    /// Where the corner of the guest's pointer is, and if it shows.
     Place {
         x: i32,
         y: i32,
