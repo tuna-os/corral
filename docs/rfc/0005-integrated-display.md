@@ -50,6 +50,25 @@ Do not bring back the SPICE server. Take the three parts that are good today:
   The time of the guest is in both. VNC looks for changes with a timer of
   30 ms; D-Bus sends a change when the guest makes it.
 
+## Who works on this already
+
+Several projects use QEMU's D-Bus display. None that we found joins all of it for KubeVirt.
+
+| Project | What it has | State (December 2026) | Licence |
+|---|---|---|---|
+| [QSM Direct](https://github.com/rdmitry0911/qsm-rd) | For Proxmox, in the browser over WebRTC: H.264 and HEVC on the GPU, sound, microphone, text clipboard, files both ways | Releases in active development; the guest part is for Linux only | GPL-3.0 |
+| [Kyber and RDP consoles](https://lore.proxmox.com/pve-devel/20260826074347.1256659-6-alexandre.derumier@groupe-cyllene.com/T/) | For Proxmox: [Kyber](https://gitlab.com/kyber/kyber), the low-latency streaming from VLC developers, and RDP with IronRDP | Patches for discussion, second version of August | Kyber: AGPL-3.0 or commercial |
+| [libmks](https://gitlab.gnome.org/GNOME/libmks) and [the new Boxes](https://feborg.es/) | A GTK 4 widget for local VMs with sound, clipboard and GPU buffers; Boxes is moving to it | Beta in August; the newest Boxes tag is 50.2 | LGPL |
+| [qemu-display](https://gitlab.com/marcandre.lureau/qemu-display) | Rust library, with a VNC and an RDP server | Active | MIT |
+| [VDI and KubeVirt](https://video.fosdem.org/2026/h2213/CFCCDQ-vdi-and-kubevirt.vtt) | The idea and a demo for KubeVirt | We found no KubeVirt proposal or code to use | — |
+
+So we should **not** write a streaming server. We build on `qemu-display`, and
+Corral adds what is missing: KubeVirt, the same experience for all backends,
+the guest agent, printers, and the sign-in and roles that exist. Before phase 4
+we compare QSM's and Kyber's streaming with RDP on a real GPU. Both run as
+their own process, so their licences need a decision by a maintainer before we
+ship either one.
+
 ## Each feature
 
 | Feature | On this computer | On KubeVirt | Part that does it |
@@ -85,8 +104,9 @@ Do not bring back the SPICE server. Take the three parts that are good today:
 
 VNC and RDP are for desktops. For games over a network, start with Sunshine: it
 encodes on the GPU in the guest, where the picture already is. Corral can
-install it, pair it and open it with one click. We do not write our own video
-protocol unless a measurement shows that these are not enough.
+install it, pair it and open it with one click. Kyber and QSM do the same from
+outside the guest, so they need nothing in it. We do not write our own video
+protocol.
 
 A fast picture is half of it. Games also need relative mouse movement, a
 frame rate that follows the monitor, CPU pinning and huge pages.
