@@ -1,0 +1,76 @@
+name: Auto release
+
+# Releases main without a maintainer. Once a day, and when release notes land
+# on main, next-release.sh decides whether a release is due and its version.
+# When every check on the commit has passed, this tags it and starts
+# release.yml on the tag, which builds, signs and publishes.
+#
+# To choose the version or write the notes, merge docs/releases/<tag>.md.
+# To pause releases, disable this workflow in the Actions tab.
+
+on:
+  schedule:
+    - cron: "43 6 * * *"
+  push:
+    branches: [main]
+    paths: ["docs/releases/v*.md"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: auto-release
+  cancel-in-progress: false
+
+jobs:
+  auto-release:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 75
+    permissions:
+      contents: write # create the tag
+      actions: write # start release.yml: a tag made with this token starts nothing
+      checks: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      # A tag cannot be moved, so a build that failed is run again on it.
+      - name: Finish an earlier release
+        run: |
+          last=$(git tag --list 'v*' --sort=-v:refname | grep -Ex 'v[0-9]+\.[0-9]+\.[0-9]+' | head -n1)
+          if gh release view "$last" --json assets --jq '.assets[].name' | grep -qx SHA256SUMS; then
+            exit 0
+          fi
+          busy=$(gh run list --workflow release.yml --branch "$last" --json status --jq '[.[] | select(.status != "completed")] | length')
+          if [ "$busy" = 0 ]; then
+            echo "::warning::$last has no binaries. Building it again."
+            gh workflow run release.yml --ref "$last"
+          fi
+
+      - name: Decide the version
+        id: next
+        run: echo "version=$(.github/scripts/next-release.sh)" >> "$GITHUB_OUTPUT"
+
+      - name: Wait for the checks
+        if: steps.next.outputs.version != ''
+        env:
+          SELF: auto-release
+        run: .github/scripts/wait-for-checks.sh "$GITHUB_SHA"
+
+      - name: Tag and release
+        if: steps.next.outputs.version != ''
+        env:
+          VERSION: ${{ steps.next.outputs.version }}
+        run: |
+          tag=$(gh api "repos/$GH_REPO/git/tags" -f tag="$VERSION" -f message="Corral $VERSION" \
+            -f object="$GITHUB_SHA" -f type=commit --jq .sha)
+          gh api "repos/$GH_REPO/git/refs" -f ref="refs/tags/$VERSION" -f sha="$tag" --silent
+          gh workflow run release.yml --ref "$VERSION"
+          echo "Releasing $VERSION from $GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"

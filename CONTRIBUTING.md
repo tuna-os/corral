@@ -67,6 +67,21 @@ CI also runs these checks. `just ci` does not run them.
   tests read it. A draft PR skips the e2e, UI, QEMU and image jobs. The
   `run-heavy` label runs all jobs.
 
+## Releases
+
+Releases are automatic (`.github/workflows/auto-release.yml`). Every day, a job
+looks at the commits on `main` since the last release that change the `corral`
+binary. If all checks pass, it tags `main` and publishes.
+
+- `feat` raises the minor version. `fix` and `perf` raise the patch version. A
+  `!` marks a breaking change. Other types do not start a release.
+- Releases are at least a week apart. `fix(security): ...` goes out the same day.
+- To choose the version or write the notes, merge `docs/releases/<tag>.md`. That
+  version is released as soon as the checks pass.
+- To pause releases, disable the **Auto release** workflow in the Actions tab.
+
+A release tag cannot be moved or deleted.
+
 ## Pull Requests
 
 - Keep PRs focused — one change per PR.
