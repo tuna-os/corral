@@ -170,3 +170,23 @@ func TestTheme_DeriveAccent2(t *testing.T) {
 		t.Errorf("deriveAccent2 for the default accent = %s, want %s", got, themeDefaults.Accent2)
 	}
 }
+
+// Run with -race: pages are served while an admin changes the theme.
+func TestTheme_ReadsAndWritesDoNotRace(t *testing.T) {
+	saved := currentTheme()
+	t.Cleanup(func() { activeTheme = saved })
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 100 {
+			applyThemeUpdate(ThemeConfig{Accent: "#123456"})
+			loadThemeFromConfig(&config.Config{})
+			applyCLITheme()
+		}
+	}()
+	for range 100 {
+		injectTheme("<head></head>")
+		handleGetTheme(httptest.NewRecorder(), nil)
+	}
+	<-done
+}
