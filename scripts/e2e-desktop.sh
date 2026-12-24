@@ -152,11 +152,26 @@ hasnt() {
 # Domains and names of what Corral's units do. Others are not about Corral; the
 # report has them.
 DENIED='^avc .*(corral|session-login|name="(person|custom\.conf)"|tcontext=[^ ]*:unlabeled_t|scontext=[^ ]*:(useradd|groupadd|setfiles|mount|fsadm|initrc|unconfined_service)_t)'
+# Each useradd on Fedora 45 gets this one: libnss_systemd looks for a socket of
+# systemd, and the policy of Fedora does not let it. The account is made anyway.
+KNOWN='^avc .* \{ read \} .*comm="(useradd|groupadd)" name="io\.systemd\.NamespaceResource" .*tcontext=[^ ]*:systemd_nsresourced_runtime_t:'
+allowed() {
+  local found
+  found=$(answers | grep -E -- "$DENIED" | grep -Ev -- "$KNOWN" || true)
+  if [ -z "$(answers)" ]; then
+    fail "SELinux denies nothing of Corral (no answer)"
+  elif [ -n "$found" ]; then
+    echo "$found"
+    fail "SELinux denies nothing of Corral"
+  else
+    ok "SELinux denies nothing of Corral"
+  fi
+}
 nobody() {
   hasnt '^session [^ ]+ user ' "nobody has a session"
   has '^shell no$' "GNOME runs for no person"
   has '^gdm-login $' "GDM signs nobody in"
-  hasnt "$DENIED" "SELinux denies nothing of Corral"
+  allowed
 }
 person() { # LOGIN
   has "^session $1 user (wayland|x11) yes " "$1 is signed in"
@@ -169,7 +184,7 @@ person() { # LOGIN
   has '^home-mount /dev/.* ext4 .*nodev' "the home folder is on the home disk"
   has '^first-setup no$' "GNOME asks for no first setup"
   has '^selinux Enforcing$' "SELinux is on"
-  hasnt "$DENIED" "SELinux denies nothing of Corral"
+  allowed
 }
 
 boot free "wait nobody" report

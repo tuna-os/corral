@@ -26,7 +26,7 @@
   [Bootables](https://bootables.org) with `--session-disk` and `--home-disk` and
   boots it in QEMU. It checks who is signed in with the session disk of one
   person, of another, a bad one and none, and keeps a picture of each. It runs
-  for changes to that part of the guest, and on demand. It has not run yet.
+  for changes to that part of the guest, and on demand.
 - **Cluster e2e** (`e2e-kind` job in `.github/workflows/ci.yml`): kind + emulated KubeVirt on
   GitHub runners — real `kubectl`/`virtctl` against a real API server.
 - **The generated layer, in a real bootc image** (`just vmtest-layer`, the

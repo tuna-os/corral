@@ -1,7 +1,7 @@
 # RFC-0006: An account for each person in a desktop pool
 
-**Status:** Accepted on 2026-12-24, and built as option 6. It has not run on a
-cluster or in a real desktop yet, so step 5 is open. See [Decisions](#decisions).
+**Status:** Accepted on 2026-12-24, and built as option 6. It signs
+people in to real desktops in QEMU. It has not run on a cluster, so step 5 is open. See [Decisions](#decisions).
 **Date:** 2026-12-24
 **Tracks:** [#926](https://github.com/tuna-os/corral/issues/926)
 
@@ -259,7 +259,8 @@ never used twice, and option 5 has that.
    with GDM and without an account with the ID 1000. Check the sign-in itself,
    the ISO that KubeVirt makes, SELinux, and the GNOME settings.
    `scripts/e2e-desktop.sh` checks all of that in QEMU, with an ISO made with the
-   same options as KubeVirt's. It has not run with a GNOME image yet.
+   same options as KubeVirt's, and passes with an image of Fedora and one of
+   AlmaLinux. What is left is the cluster, and the ISO that KubeVirt makes.
 6. Later: persistent pools with option 5.
 
 ## Questions that are open
