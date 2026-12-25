@@ -327,11 +327,14 @@ has an `<audio>` element. The hook writes it.
 3. **3D graphics**: virtio-gpu with Venus, and the GPU's buffer straight to the
    window. *Done when* `vkcube` runs at the rate of the monitor. **First part
    built:** a local VM made with `CORRAL_QEMU_GPU=1` has virtio-gpu with Venus
-   and OpenGL on its D-Bus display. QEMU does not start with VNC beside that, so
-   the VM has none. Our apps do not show the GPU's buffer yet, so the window has
-   no picture from the moment the guest's 3D driver takes the screen. Venus
-   needs Linux 6.13 or later and virglrenderer 1.0 on the host, and Mesa 24.2 or
-   later in the guest. Not tested on a GPU.
+   and OpenGL on its D-Bus display. The VM has no graphical console at all, in
+   any client. QEMU does not start with VNC beside that display, and our apps
+   offer the Display console of a local VM only where it has VNC. So nobody
+   sees the firmware, the boot loader or an installer, and an interactive
+   install from an ISO is not possible. SSH and the serial terminal are the
+   ways in. Next: the Display console over the direct display, and the GPU's
+   buffer in it. Venus needs Linux 6.13 or later and virglrenderer 1.0 on the
+   host, and Mesa 24.2 or later in the guest. Not tested on a GPU.
 4. **KubeVirt**: the `corral-display` plugin with RDP, clipboard and files.
    **Built** as a hook sidecar. Open: a Windows guest, live migration, pictures on
    the clipboard of our apps, sound in the dashboard, a real USB device.

@@ -227,7 +227,11 @@ func plainSize(size string) string {
 }
 
 // Create creates a new QEMU VM.
-func Create(opts types.CreateOpts) error {
+func Create(opts types.CreateOpts) error { return create(opts, gpuEnabled()) }
+
+// create is Create with the choice of 3D graphics, for a caller that has it
+// from another VM.
+func create(opts types.CreateOpts, gpu bool) error {
 	name := opts.Name
 	if err := ValidateVMName(name); err != nil {
 		return err
@@ -250,14 +254,20 @@ func Create(opts types.CreateOpts) error {
 		}
 	}
 
-	if err := os.MkdirAll(vmDir, 0755); err != nil {
-		return fmt.Errorf("creating VM directory: %w", err)
-	}
-
-	// Find QEMU binaries
+	// Find QEMU binaries, and refuse what they cannot run, before anything is
+	// written.
 	qemuPath, qemuImgPath, err := findQEMU(arch)
 	if err != nil {
 		return err
+	}
+	if gpu {
+		if err := checkGPUSupport(qemuPath); err != nil {
+			return err
+		}
+	}
+
+	if err := os.MkdirAll(vmDir, 0755); err != nil {
+		return fmt.Errorf("creating VM directory: %w", err)
 	}
 
 	mem := plainSize(opts.Mem)
@@ -407,12 +417,6 @@ func Create(opts types.CreateOpts) error {
 		tpmArgs = TPMArgs(name)
 	}
 
-	// 3D graphics reach the window over the direct display only.
-	gpu := gpuEnabled()
-	if gpu && !qemuOffers(qemuPath, "-display", "dbus") {
-		return fmt.Errorf("3D graphics need a QEMU with the D-Bus display, and %s has none", qemuPath)
-	}
-
 	// Systemd unit
 	acceleration := hostAccelerator(arch)
 	unitOpts := generateUnitOpts{
@@ -543,7 +547,7 @@ func Start(name string) error {
 	fmt.Fprintf(os.Stderr, "VM %q started.\n", name)
 
 	// Show VNC info
-	if meta, err := readMetadata(name); err == nil {
+	if meta, err := readMetadata(name); err == nil && !meta.GPU {
 		fmt.Fprintf(os.Stderr, "  VNC: vnc://%s:%d\n", meta.Tailscale, meta.VncPort)
 	}
 	return nil

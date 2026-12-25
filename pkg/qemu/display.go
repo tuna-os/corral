@@ -14,8 +14,8 @@ import (
 
 // The display of a local VM for a program on the same computer.
 //
-// QEMU always has VNC, for the dashboard and for `corral vnc`. Where it can, it
-// also offers its D-Bus display: a program hands it one end of a socket through
+// QEMU has VNC, for the dashboard and for `corral vnc`, except for a VM with 3D
+// graphics (see gpuEnabled). Where it can, it also offers its D-Bus display: a program hands it one end of a socket through
 // QMP and gets the picture, the sound and the input over the other end. There
 // is no bus, and nothing listens. Who may use the QMP socket may use it.
 

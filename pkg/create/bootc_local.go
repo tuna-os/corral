@@ -17,6 +17,10 @@ func (r request) runLocalBootcCreate(name string) error {
 	if qemu.Exists(name) && !r.Force {
 		return fmt.Errorf("VM %q already exists. Use --force to overwrite", name)
 	}
+	// The build takes long and writes the disk, so a refusal comes first.
+	if err := qemu.CheckGPU(""); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(vmDir, 0755); err != nil {
 		return fmt.Errorf("creating VM directory: %w", err)
 	}

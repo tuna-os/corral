@@ -1,6 +1,12 @@
 package qemu
 
 import (
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -38,12 +44,130 @@ func TestA3DVMHasVenusAndAGLDisplay(t *testing.T) {
 	}
 }
 
-func TestA3DVMHasNoVNCAddress(t *testing.T) {
+func TestA3DVMHasNoVNC(t *testing.T) {
 	recordedVM(t, "vm")
 	if err := updateMetadata("vm", map[string]any{"vnc_port": 5901, "gpu": true}); err != nil {
 		t.Fatal(err)
 	}
 	if addr, err := VNCAddr("vm"); err == nil {
 		t.Errorf("a VM without VNC has the address %s", addr)
+	}
+	if err := Viewer("vm"); err == nil {
+		t.Error("a viewer opened for a VM without VNC")
+	}
+	vms, err := List()
+	if err != nil || len(vms) != 1 {
+		t.Fatalf("List: %v, %v", vms, err)
+	}
+	if vms[0].VNC != "" || vms[0].Capabilities.VNC {
+		t.Errorf("the list offers VNC %q, %v", vms[0].VNC, vms[0].Capabilities.VNC)
+	}
+}
+
+func TestStart_PrintsNoVNCAddressForA3DVM(t *testing.T) {
+	for gpu, want := range map[bool]bool{false: true, true: false} {
+		read, write, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		stderr := os.Stderr
+		os.Stderr = write
+		err = startWithUnit(t, "active", func(string) {
+			meta := `{"name":"vm","vnc_port":5901,"tailscale_ip":"127.0.0.1","gpu":` + strconv.FormatBool(gpu) + `}`
+			if err := os.WriteFile(filepath.Join(VMHome(), "vm", "metadata.json"), []byte(meta), 0o600); err != nil {
+				t.Error(err)
+			}
+		})
+		os.Stderr = stderr
+		if err := errors.Join(err, write.Close()); err != nil {
+			t.Fatal(err)
+		}
+		out, err := io.ReadAll(read)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(string(out), "vnc://"); got != want {
+			t.Errorf("gpu=%v: %s", gpu, out)
+		}
+	}
+}
+
+// fakeHost is a computer whose QEMU does nothing and whose qemu-img writes
+// "new" over the disk that it is told to make.
+func fakeHost(t *testing.T) {
+	t.Helper()
+	bin, home := t.TempDir(), t.TempDir()
+	for name, script := range map[string]string{
+		"qemu-system-x86_64": "",
+		"qemu-img": `case $1 in
+info) echo '{"format":"qcow2"}' ;;
+create) echo new > "$4" ;;
+convert) echo new > "$7" ;;
+esac`,
+	} {
+		if err := os.WriteFile(filepath.Join(bin, name), []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
+	SetSystemctl(func(...string) ([]byte, error) { return nil, nil })
+	t.Cleanup(func() { SetSystemctl(nil) })
+}
+
+func TestClone_KeepsTheSourcesGraphics(t *testing.T) {
+	for _, gpu := range []bool{true, false} {
+		fakeHost(t)
+		stubOffers(t, "-display dbus")
+		t.Setenv("CORRAL_QEMU_GPU", map[bool]string{true: "1"}[gpu])
+		if err := Create(types.CreateOpts{Name: "source", Arch: types.ArchAMD64}); err != nil {
+			t.Fatal(err)
+		}
+		// The process that clones can have the other setting.
+		t.Setenv("CORRAL_QEMU_GPU", map[bool]string{false: "1"}[gpu])
+		if err := Clone("source", "copy"); err != nil {
+			t.Fatal(err)
+		}
+		meta, err := readMetadata("copy")
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd, err := readLaunchCommand("copy")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if meta.GPU != gpu || hasGPU(cmd.Args) != gpu || slices.Contains(cmd.Args, "-vnc") == gpu {
+			t.Errorf("source gpu=%v, the clone has gpu=%v: %v", gpu, meta.GPU, cmd.Args)
+		}
+	}
+}
+
+func TestCreate_Refuses3DBeforeItWrites(t *testing.T) {
+	fakeHost(t)
+	stubOffers(t)
+	t.Setenv("CORRAL_QEMU_GPU", "1")
+	opts := types.CreateOpts{Name: "vm", Arch: types.ArchAMD64}
+	if err := Create(opts); err == nil {
+		t.Fatal("made a 3D VM without the D-Bus display")
+	}
+	if Exists("vm") {
+		t.Error("half a VM keeps the name")
+	}
+
+	dir := filepath.Join(VMHome(), "vm")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	disk := filepath.Join(dir, "disk.qcow2")
+	if err := os.WriteFile(disk, []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	opts.Force = true
+	if err := Create(opts); err == nil {
+		t.Fatal("made a 3D VM without the D-Bus display")
+	}
+	if got, err := os.ReadFile(disk); err != nil || string(got) != "old" {
+		t.Errorf("the disk was written: %q, %v", got, err)
 	}
 }

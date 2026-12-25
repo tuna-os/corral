@@ -133,11 +133,11 @@ func Clone(name, newName string) (err error) {
 			err = errors.Join(err, os.RemoveAll(copied))
 		}
 	}()
-	err = Create(types.CreateOpts{
+	err = create(types.CreateOpts{
 		Name: newName, Backend: "qemu", Arch: meta.Arch, UEFI: varsErr == nil,
 		CPU: state.Hardware.CPU, Mem: state.Hardware.Memory,
 		QCOW: filepath.Join(dir, "disk.qcow2"), TPM: meta.TPM,
-	})
+	}, meta.GPU)
 	if err != nil {
 		return err
 	}
