@@ -214,6 +214,10 @@ pub struct Corral {
     pub sent: Vec<String>,
     pub tab: Tab,
     pub details: Details,
+    /// Counts the visits to machines, to tell a late answer from a current one.
+    pub visit: u64,
+    /// The folders that this visit shared. They end with it.
+    visit_folders: Vec<u32>,
     pub console: Option<Console>,
     /// Which console the person chose for the machine on screen.
     pub kind: Option<Kind>,
@@ -252,6 +256,8 @@ impl Corral {
             sent: Vec::new(),
             tab: Tab::default(),
             details: Details::default(),
+            visit: 0,
+            visit_folders: Vec::new(),
             console: None,
             kind: None,
             full_screen: false,
@@ -509,6 +515,7 @@ impl Corral {
             return;
         }
         self.close_console();
+        self.end_visit();
         // Noted when a person leaves, so the list does not move under the pointer.
         if let Some((s, key)) = &self.selected {
             let now = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_secs());
@@ -524,6 +531,15 @@ impl Corral {
         self.details = Details::default();
         self.load_details();
         self.keep_console();
+    }
+
+    /// Ends what was for this visit only. The machine and its server can be
+    /// gone already.
+    fn end_visit(&mut self) {
+        self.visit += 1;
+        for id in std::mem::take(&mut self.visit_folders) {
+            self.end_folder(id);
+        }
     }
 
     pub fn show(&mut self, tab: Tab) {
@@ -1054,6 +1070,9 @@ impl Corral {
             return;
         }
         let old = self.folder_share().map(|s| s.id);
+        let visit = self.visit;
+        #[cfg(test)]
+        self.sent.push("POST /api/local/folders/remote".into());
         let body = json!({
             "server": server, "token": client.token().unwrap_or_default(), "namespace": vm.namespace,
             "name": vm.name, "context": vm.context, "folder": folder, "write": write,
@@ -1066,12 +1085,51 @@ impl Corral {
                 }
                 c.call_slow("POST", "/api/local/folders/remote", Some(body))
             },
+            move |app, answer| app.folder_shared(visit, answer),
+        );
+    }
+
+    /// The folder that the person chose in the dialog of visit `visit`.
+    pub fn folder_chosen(&mut self, visit: u64, folder: String) {
+        // Not for the machine that is on screen now, if the person left since.
+        if visit == self.visit {
+            self.share_folder(folder, false);
+        }
+    }
+
+    /// The answer to the folder that visit `visit` asked for.
+    pub fn folder_shared(&mut self, visit: u64, answer: Answer<Value>) {
+        let id = answer.as_ref().ok().and_then(|share| share["id"].as_u64());
+        let id = id.and_then(|id| u32::try_from(id).ok());
+        if visit != self.visit {
+            // The person left while it connected.
+            if let Some(id) = id {
+                self.end_folder(id);
+            }
+            return;
+        }
+        self.visit_folders.extend(id);
+        self.details.folder_waits = false;
+        if let Err(e) = answer {
+            self.say(e.message);
+        }
+        self.load_folder_shares();
+    }
+
+    /// Takes back a folder, which may have gone already.
+    fn end_folder(&mut self, id: u32) {
+        let path = format!("/api/local/folders/remote/{id}");
+        #[cfg(test)]
+        self.sent.push(format!("DELETE {path}"));
+        self.job(
+            HERE,
+            move |c| c.call_slow("DELETE", &path, None),
             |app, answer| {
-                app.details.folder_waits = false;
-                if let Err(e) = answer {
+                if let Err(e) = answer
+                    && e.status != 404
+                {
                     app.say(e.message);
                 }
-                app.load_folder_shares();
             },
         );
     }
