@@ -217,6 +217,9 @@ func acquireLease(namespace, pool, member, identity string) (bool, error) {
 	// clone for a persistent member and keeps its disks.
 	if golden := current.Metadata.Annotations[annoGolden]; golden != "" {
 		ref.Annotations = map[string]string{annoGolden: golden}
+		if size := current.Metadata.Annotations[annoHomeSize]; size != "" {
+			ref.Annotations[annoHomeSize] = size
+		}
 	}
 	return replaceLease(ref, identity, claimDuration, now, current.Metadata.ResourceVersion), nil
 }

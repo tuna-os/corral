@@ -86,6 +86,8 @@ type MemberClaim struct {
 	// recorded on the Lease before it began to recycle the member. Empty
 	// for all other claims.
 	Golden string
+	// HomeSize is kept with Golden, for the same recycle.
+	HomeSize string
 }
 
 // UpdateMarks connect a desktop to the program that updates it, such as the
