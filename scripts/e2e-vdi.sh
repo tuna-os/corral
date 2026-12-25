@@ -309,6 +309,9 @@ rules_of() { expect 200 "$(call root@e2e GET "/api/vms/$NS/$legacymember/rules")
 expect 403 "$(call root@e2e GET "/api/usb/$NS/$legacymember")" "a USB device is refused"
 kubectl delete configmap "$config" -n "$NS" >/dev/null
 [ "$(rules_of | jq length)" = 5 ] || fail "without its settings the pool turns off only $(cat "$BODY")"
+if "$OLD/new-vdi" -n "$NS" pool set "$POOL" --rule "" >"$BODY" 2>&1; then fail "pool set makes lost settings again without saying who may use the pool"; fi
+"$OLD/new-vdi" -n "$NS" pool set "$POOL" --everybody || fail "pool set --everybody does not repair the settings"
+[ "$(rules_of)" = '["usb"]' ] || fail "the settings came back without the rule: $(cat "$BODY")"
 "$OLD/new-vdi" -n "$NS" pool set "$POOL" --rule "" || fail "pool set takes no rule away"
 [ "$(rules_of)" = '[]' ] || fail "the rules stay: $(cat "$BODY")"
 ok "the rules of a pool hold, and lost settings turn everything off"
