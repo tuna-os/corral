@@ -8,7 +8,7 @@
 //! password leaves this computer before the certificate is accepted.
 
 use crate::layouts::{Layout, Stroke};
-use crate::vnc::{Act, Screen, acts};
+use crate::vnc::{Act, Copied, Screen, acts};
 use crate::wire::{self, Outgoing, Socket};
 use corral_h264::H264Decoder;
 use ironrdp::cliprdr::backend::CliprdrBackend;
@@ -22,6 +22,7 @@ use ironrdp::connector::{
     self, ClientConnector, ConnectionResult, ConnectorError, ConnectorErrorKind, Credentials, DesktopSize,
     Sequence as _, connection_activation::ConnectionActivationState, sspi,
 };
+use ironrdp::core::MonotonicInstant;
 use ironrdp::displaycontrol::{client::DisplayControlClient, pdu::MonitorLayoutEntry};
 use ironrdp::dvc::DrdynvcClient;
 use ironrdp::graphics::image_processing::PixelFormat;
@@ -32,15 +33,17 @@ use ironrdp::pdu::rdp::client_info::{PerformanceFlags, TimezoneInfo};
 use ironrdp::pdu::rdp::headers::{ShareDataPdu, decode_share_data};
 use ironrdp::pdu::{Action, gcc, mcs, nego::NegoRequestData};
 use ironrdp::session::image::DecodedImage;
-use ironrdp::session::{ActiveStage, ActiveStageBuilder, ActiveStageOutput};
+use ironrdp::session::{ActiveStage, ActiveStageBuilder, ActiveStageOutput, SessionResult};
+use ironrdp::svc::SvcProcessor as _;
 use ironrdp_blocking::Framed;
+use ironrdp_cliprdr_format::bitmap::{dib_to_png, dibv5_to_png, png_to_cf_dib};
 use ironrdp_egfx::client::{GraphicsPipelineClient, GraphicsPipelineHandler};
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::{CryptoProvider, verify_tls12_signature, verify_tls13_signature};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConnection, DigitallySignedStruct, SignatureScheme, StreamOwned};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -110,8 +113,8 @@ pub enum Event<'a> {
     CanResize,
     /// The guest's clipboard works.
     CanPaste,
-    /// Someone copied text in the guest.
-    Text(String),
+    /// Someone copied something in the guest.
+    Copied(Copied),
     Ended(End),
 }
 
@@ -561,6 +564,61 @@ fn sign_in(
     Ok((outcome, framed))
 }
 
+/// Keeps a clipboard message over [`MAX_MESSAGE`] from the library, which would
+/// end the session for it. A guest can copy a picture that large.
+struct TooLong {
+    /// The clipboard's channel.
+    channel: Option<u16>,
+    /// The message that goes by answers a request of this client.
+    reply: bool,
+}
+
+impl TooLong {
+    /// What the guest sent, unless it is a part of such a message. Every part
+    /// says how long the whole message is, and none of them is kept. At the end
+    /// of an answer, the library hears that the guest could not give it.
+    fn process(
+        &mut self,
+        stage: &mut ActiveStage,
+        image: &mut DecodedImage,
+        action: Action,
+        frame: &[u8],
+        at: Option<MonotonicInstant>,
+    ) -> SessionResult<Vec<ActiveStageOutput>> {
+        // The header of a channel: the length of the message and flags. The
+        // client asks for no compression, so the message's own header is next.
+        const FIRST: u32 = 1;
+        const LAST: u32 = 2;
+        const COMPRESSED: u32 = 0x0020_0000;
+        let part = matches!(action, Action::X224)
+            .then(|| mcs::decode_send_data_indication(frame).ok())
+            .flatten()
+            .filter(|d| Some(d.channel_id) == self.channel)
+            .and_then(|d| d.user_data.split_first_chunk::<8>());
+        if let Some((head, data)) = part {
+            let [a, b, c, d, e, f, g, h] = *head;
+            let length = u32::from_le_bytes([a, b, c, d]) as usize;
+            let flags = u32::from_le_bytes([e, f, g, h]);
+            if length > MAX_MESSAGE && flags & COMPRESSED == 0 {
+                if flags & FIRST != 0 {
+                    // CB_FORMAT_DATA_RESPONSE.
+                    self.reply = data.starts_with(&[5, 0]);
+                }
+                if flags & LAST != 0
+                    && std::mem::take(&mut self.reply)
+                    && let Some(c) = stage.get_svc_processor_mut::<CliprdrClient>()
+                {
+                    // The same answer with CB_RESPONSE_FAIL and no data. The
+                    // library sends nothing back for it.
+                    let _ = c.process(&[5, 0, 2, 0, 0, 0, 0, 0]);
+                }
+                return Ok(Vec::new());
+            }
+        }
+        stage.process(image, action, frame, at)
+    }
+}
+
 // ── The session ─────────────────────────────────────────────────
 
 fn lost(e: impl std::fmt::Display) -> End {
@@ -573,14 +631,15 @@ struct Session<'a> {
     framed: Framed<Tls>,
     on: &'a mut dyn FnMut(Event) -> Result<(), String>,
     clip: Receiver<Clipped>,
-    /// The text that a person gave to the guest.
-    offer: Option<String>,
+    /// What a person gave to the guest.
+    offer: Option<Offer>,
+    long: TooLong,
 }
 
 /// What a second connection needs from the first.
 struct Rest {
     size: (u16, u16),
-    offer: Option<String>,
+    offer: Option<Offer>,
 }
 
 /// Shows the guest until the end. If a picture does not decode, it connects
@@ -622,7 +681,7 @@ fn session(
     let video = h264.is_some();
     let mut size = target.size;
     let (tell, clip) = std::sync::mpsc::channel();
-    let (done, mut framed) = sign_in(&target, orders, Clip(tell), h264)?;
+    let (done, mut framed) = sign_in(&target, orders, Clip::new(tell), h264)?;
     let mut keys = Keys {
         // A guest's firmware takes keys, not letters. QEMU reads letters from
         // VNC as this keyboard too.
@@ -638,6 +697,10 @@ fn session(
         on(Event::Open)?;
     }
     let again = done.activation_factory;
+    let long = TooLong {
+        channel: done.static_channels.get_channel_id_by_type::<CliprdrClient>(),
+        reply: false,
+    };
     let mut s = Session {
         image: picture(done.desktop_size),
         stage: ActiveStageBuilder {
@@ -655,6 +718,7 @@ fn session(
         on,
         clip,
         offer: rest.and_then(|r| r.offer),
+        long,
     };
     // Lock keys on this computer do not count in the guest.
     s.input(&[ironrdp::input::synchronize_event(false, true, false, false)])?;
@@ -667,7 +731,8 @@ fn session(
                     for act in acts(&bytes) {
                         match act {
                             Act::Size { w, h } => size = s.resize(w, h)?,
-                            Act::Clipboard(text) => s.offer(text)?,
+                            Act::Clipboard(text) => s.offer(Offer::Text(text))?,
+                            Act::Picture(png) => s.offer(Offer::Picture(png))?,
                             act => events.extend(keys.act(act)),
                         }
                     }
@@ -693,7 +758,10 @@ fn session(
             Err(e) => return Err(lost(e)),
         };
         let at = s.framed.last_read_at();
-        let out = s.stage.process(&mut s.image, action, &frame, at).map_err(lost)?;
+        let out = s
+            .long
+            .process(&mut s.stage, &mut s.image, action, &frame, at)
+            .map_err(lost)?;
         if s.take(out)? {
             s.activate(&again)?;
             // The old picture has the old size.
@@ -740,11 +808,11 @@ impl Session<'_> {
         Ok((w as u16, h as u16))
     }
 
-    /// Tells the guest that this computer has text for it. The guest fetches
-    /// the text when someone pastes.
-    fn offer(&mut self, text: String) -> Result<(), End> {
-        self.offer = Some(text);
-        let list = [ClipboardFormat::new(ClipboardFormatId::CF_UNICODETEXT)];
+    /// Tells the guest that this computer has something for it. The guest
+    /// fetches it when someone pastes.
+    fn offer(&mut self, offer: Offer) -> Result<(), End> {
+        let list = [ClipboardFormat::new(offer.format())];
+        self.offer = Some(offer);
         self.cliprdr(|c| c.initiate_copy(&list))
     }
 
@@ -777,17 +845,10 @@ impl Session<'_> {
                     }
                     (self.on)(Event::CanPaste)?;
                 }
-                Clipped::New => self.cliprdr(|c| c.initiate_paste(ClipboardFormatId::CF_UNICODETEXT))?,
-                Clipped::Text(t) => (self.on)(Event::Text(t))?,
+                Clipped::New(format) => self.cliprdr(|c| c.initiate_paste(format))?,
+                Clipped::Copied(c) => (self.on)(Event::Copied(c))?,
                 Clipped::Asked(format) => {
-                    let answer = match &self.offer {
-                        Some(t) if format == ClipboardFormatId::CF_UNICODETEXT => {
-                            OwnedFormatDataResponse::new_unicode_string(
-                                &t.replace("\r\n", "\n").replace('\n', "\r\n"),
-                            )
-                        }
-                        _ => OwnedFormatDataResponse::new_error(),
-                    };
+                    let answer = answer(self.offer.as_ref(), format);
                     self.cliprdr(|c| c.submit_format_data(answer))?;
                 }
             }
@@ -847,7 +908,9 @@ impl Session<'_> {
                         Between::Skip => continue,
                         Between::Channel => {
                             let at = self.framed.last_read_at();
-                            let out = self.stage.process(&mut self.image, Action::X224, &pdu, at);
+                            let out =
+                                self.long
+                                    .process(&mut self.stage, &mut self.image, Action::X224, &pdu, at);
                             self.take(out.map_err(lost)?)?;
                             continue;
                         }
@@ -938,8 +1001,8 @@ pub fn copy(screen: &mut Screen, image: &DecodedImage, rects: &[[usize; 4]]) -> 
 // ── The clipboard and folders ───────────────────────────────────
 
 /// The largest message that the guest can send on one channel, such as its
-/// clipboard. A larger one ends the session, because the library reads all of it
-/// into memory.
+/// clipboard, because the library reads all of it into memory. A larger one ends
+/// the session, but the clipboard's are dropped before: see [`TooLong`].
 const MAX_MESSAGE: usize = 64 << 20;
 
 /// What the clipboard channel wants from the session.
@@ -947,23 +1010,71 @@ const MAX_MESSAGE: usize = 64 << 20;
 enum Clipped {
     Start,
     Ready,
-    /// The guest has new text.
-    New,
-    Text(String),
+    /// The guest has something new, in this format.
+    New(ClipboardFormatId),
+    /// What this computer can take of what the guest copied.
+    Copied(Copied),
     /// Someone pastes in the guest.
     Asked(ClipboardFormatId),
 }
 
-/// Text only. The guest learns nothing about this computer's clipboard until a
-/// person sends it.
+/// What a person gave to the guest.
+enum Offer {
+    Text(String),
+    /// A PNG.
+    Picture(Vec<u8>),
+}
+
+impl Offer {
+    fn format(&self) -> ClipboardFormatId {
+        match self {
+            Offer::Text(_) => ClipboardFormatId::CF_UNICODETEXT,
+            Offer::Picture(_) => ClipboardFormatId::CF_DIB,
+        }
+    }
+}
+
+/// What the guest gets when it asks for `format`.
+fn answer(offer: Option<&Offer>, format: ClipboardFormatId) -> OwnedFormatDataResponse {
+    let made = offer.filter(|o| o.format() == format).and_then(|o| match o {
+        Offer::Text(t) => Some(OwnedFormatDataResponse::new_unicode_string(
+            &t.replace("\r\n", "\n").replace('\n', "\r\n"),
+        )),
+        Offer::Picture(png) => png_to_cf_dib(png).ok().map(OwnedFormatDataResponse::new_data),
+    });
+    made.unwrap_or_else(OwnedFormatDataResponse::new_error)
+}
+
+/// The most that this client asks for before the guest answers.
+const MAX_ASKED: usize = 8;
+
+/// The largest picture that the clipboard of this computer takes, as a PNG.
+const MAX_PNG: usize = 32 << 20;
+
+/// Text and pictures. The guest learns nothing about this computer's clipboard
+/// until a person sends it.
 #[derive(Debug)]
-struct Clip(Sender<Clipped>);
+struct Clip {
+    tell: Sender<Clipped>,
+    /// The formats that this client asked for. The guest answers in this order,
+    /// and an answer does not name its format. `None` is for a copy that the
+    /// guest has replaced since.
+    asked: VecDeque<Option<ClipboardFormatId>>,
+    /// [`MAX_PNG`], or less in a test.
+    max_png: usize,
+}
 
 ironrdp::core::impl_as_any!(Clip);
 
 impl Clip {
+    fn new(tell: Sender<Clipped>) -> Self {
+        let asked = VecDeque::new();
+        let max_png = MAX_PNG;
+        Clip { tell, asked, max_png }
+    }
+
     fn tell(&self, c: Clipped) {
-        let _ = self.0.send(c);
+        let _ = self.tell.send(c);
     }
 }
 
@@ -985,21 +1096,47 @@ impl CliprdrBackend for Clip {
     }
     fn on_process_negotiated_capabilities(&mut self, _: ClipboardGeneralCapabilityFlags) {}
     fn on_remote_copy(&mut self, formats: &[ClipboardFormat]) {
-        if formats
-            .iter()
-            .any(|f| f.id() == ClipboardFormatId::CF_UNICODETEXT)
-        {
-            self.tell(Clipped::New);
+        // The guest's last copy is history now. If the new one does not arrive,
+        // this computer must not offer the old one in its place.
+        self.asked.iter_mut().for_each(|a| *a = None);
+        self.tell(Clipped::Copied(Copied::Nothing));
+        // Text first. CF_DIB before CF_DIBV5: Windows makes one from the other,
+        // and a CF_DIBV5 made so can be clear all over.
+        let known = [
+            ClipboardFormatId::CF_UNICODETEXT,
+            ClipboardFormatId::CF_DIB,
+            ClipboardFormatId::CF_DIBV5,
+        ];
+        let best = known.into_iter().find(|k| formats.iter().any(|f| f.id() == *k));
+        if let Some(format) = best.filter(|_| self.asked.len() < MAX_ASKED) {
+            self.asked.push_back(Some(format));
+            self.tell(Clipped::New(format));
         }
     }
     fn on_format_data_request(&mut self, request: FormatDataRequest) {
         self.tell(Clipped::Asked(request.format));
     }
     fn on_format_data_response(&mut self, response: FormatDataResponse<'_>) {
-        if !response.is_error()
-            && let Ok(t) = response.to_unicode_string()
-        {
-            self.tell(Clipped::Text(t.replace("\r\n", "\n")));
+        let Some(Some(format)) = self.asked.pop_front() else {
+            return;
+        };
+        if response.is_error() {
+            return;
+        }
+        // A picture that is broken or too large is dropped. The library checks
+        // its width and height before it makes room for the pixels.
+        let png = match format {
+            ClipboardFormatId::CF_DIB => dib_to_png(response.data()),
+            ClipboardFormatId::CF_DIBV5 => dibv5_to_png(response.data()),
+            _ => {
+                if let Ok(t) = response.to_unicode_string() {
+                    self.tell(Clipped::Copied(Copied::Text(t.replace("\r\n", "\n"))));
+                }
+                return;
+            }
+        };
+        if let Some(png) = png.ok().filter(|p| p.len() <= self.max_png) {
+            self.tell(Clipped::Copied(Copied::Picture(png)));
         }
     }
     fn on_file_contents_request(&mut self, _: FileContentsRequest) {}
@@ -1260,7 +1397,7 @@ impl Keys {
             Act::Key { sym, down: true } => self.press(sym),
             Act::Key { sym, down: false } => self.down.remove(&sym).into_iter().collect(),
             Act::Pointer { buttons, x, y } => self.pointer(buttons, x, y),
-            Act::Size { .. } | Act::Clipboard(_) => Vec::new(),
+            Act::Size { .. } | Act::Clipboard(_) | Act::Picture(_) => Vec::new(),
         };
         self.db.apply(ops).into_vec()
     }
@@ -1375,6 +1512,8 @@ mod tests {
     use super::*;
     use crate::vnc;
     use ironrdp::pdu::input::fast_path::KeyboardFlags;
+    use ironrdp::pdu::x224::X224;
+    use ironrdp::svc::StaticChannelSet;
 
     fn keys(layout: &str) -> Keys {
         Keys {
@@ -1517,14 +1656,13 @@ mod tests {
     #[test]
     fn the_guest_learns_about_the_clipboard_only_from_a_person() {
         let (tx, rx) = std::sync::mpsc::channel();
-        let mut c = Clip(tx);
+        let mut c = Clip::new(tx);
         c.on_request_format_list();
         assert!(matches!(rx.try_recv(), Ok(Clipped::Start)));
-        // A picture is not text, so nothing comes over.
-        c.on_remote_copy(&[ClipboardFormat::new(ClipboardFormatId::CF_DIB)]);
-        assert!(rx.try_recv().is_err());
+        c.on_remote_copy(&[ClipboardFormat::new(ClipboardFormatId::CF_UNICODETEXT)]);
+        assert_eq!(asked(&rx), Some(ClipboardFormatId::CF_UNICODETEXT));
         c.on_format_data_response(FormatDataResponse::new_unicode_string("a\r\nü"));
-        assert!(matches!(rx.try_recv(), Ok(Clipped::Text(t)) if t == "a\nü"));
+        assert_eq!(copied(&rx), Some(Copied::Text("a\nü".into())));
         let mut bytes = vnc::clipboard("grüße");
         bytes.extend(vnc::key(0x61, true));
         assert_eq!(
@@ -1537,6 +1675,235 @@ mod tests {
                 }
             ]
         );
+    }
+
+    /// The format that the backend asks for now, after it forgot the last copy.
+    fn asked(rx: &Receiver<Clipped>) -> Option<ClipboardFormatId> {
+        assert_eq!(copied(rx), Some(Copied::Nothing));
+        match rx.try_recv() {
+            Ok(Clipped::New(format)) => Some(format),
+            _ => None,
+        }
+    }
+
+    fn copied(rx: &Receiver<Clipped>) -> Option<Copied> {
+        match rx.try_recv() {
+            Ok(Clipped::Copied(c)) => Some(c),
+            Ok(other) => panic!("{other:?}"),
+            Err(_) => None,
+        }
+    }
+
+    /// A red and a half-clear blue pixel, one above the other.
+    const PIXELS: [u8; 8] = [255, 0, 0, 255, 0, 0, 255, 128];
+
+    fn png() -> Vec<u8> {
+        rune::ClipboardImage::from_rgba(1, 2, &PIXELS)
+            .unwrap()
+            .png()
+            .to_vec()
+    }
+
+    #[test]
+    fn a_picture_of_the_guest_comes_over_as_png() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut c = Clip::new(tx);
+        let dib = ironrdp_cliprdr_format::bitmap::png_to_cf_dib(&png()).unwrap();
+        let v5 = ironrdp_cliprdr_format::bitmap::png_to_cf_dibv5(&png()).unwrap();
+        for (format, data) in [
+            (ClipboardFormatId::CF_DIB, dib),
+            (ClipboardFormatId::CF_DIBV5, v5),
+        ] {
+            c.on_remote_copy(&[ClipboardFormat::new(format)]);
+            assert_eq!(asked(&rx), Some(format));
+            c.on_format_data_response(FormatDataResponse::new_data(data));
+            let Some(Copied::Picture(made)) = copied(&rx) else {
+                panic!("no picture for {format:?}");
+            };
+            let image = rune::ClipboardImage::from_png(made).unwrap();
+            assert_eq!(image.size(), (1, 2));
+        }
+        // Text wins over a picture of the same thing, and CF_DIB over CF_DIBV5.
+        let both = [ClipboardFormatId::CF_DIB, ClipboardFormatId::CF_UNICODETEXT];
+        c.on_remote_copy(&both.map(ClipboardFormat::new));
+        assert_eq!(asked(&rx), Some(ClipboardFormatId::CF_UNICODETEXT));
+        let both = [ClipboardFormatId::CF_DIBV5, ClipboardFormatId::CF_DIB];
+        c.on_remote_copy(&both.map(ClipboardFormat::new));
+        assert_eq!(asked(&rx), Some(ClipboardFormatId::CF_DIB));
+    }
+
+    #[test]
+    fn a_broken_or_huge_picture_of_the_guest_is_dropped() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut c = Clip::new(tx);
+        let good = ironrdp_cliprdr_format::bitmap::png_to_cf_dib(&png()).unwrap();
+        // Width and height are at bytes 4 and 8 of the header.
+        let sized = |w: i32, h: i32| {
+            let mut d = good.clone();
+            d[4..8].copy_from_slice(&w.to_le_bytes());
+            d[8..12].copy_from_slice(&h.to_le_bytes());
+            d[20..24].fill(0); // No declared number of bytes.
+            d
+        };
+        let bad = [
+            Vec::new(),
+            vec![1; 50],
+            good[..good.len() - 1].to_vec(),
+            sized(10_000, 10_000),
+            sized(i32::MAX, i32::MAX),
+            sized(1, i32::MIN),
+            sized(-1, 1),
+            sized(0, 0),
+        ];
+        for data in bad {
+            for format in [ClipboardFormatId::CF_DIB, ClipboardFormatId::CF_DIBV5] {
+                c.on_remote_copy(&[ClipboardFormat::new(format)]);
+                assert_eq!(asked(&rx), Some(format));
+                c.on_format_data_response(FormatDataResponse::new_data(data.clone()));
+                assert!(rx.try_recv().is_err(), "{} bytes", data.len());
+            }
+        }
+        // An answer that nobody asked for does nothing.
+        c.on_format_data_response(FormatDataResponse::new_data(good));
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
+    fn a_picture_over_the_limit_of_this_computer_is_dropped() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut c = Clip::new(tx);
+        assert_eq!(c.max_png, MAX_PNG);
+        let dib = ironrdp_cliprdr_format::bitmap::png_to_cf_dib(&png()).unwrap();
+        let length = ironrdp_cliprdr_format::bitmap::dib_to_png(&dib).unwrap().len();
+        for (limit, fits) in [(length, true), (length - 1, false)] {
+            c.max_png = limit;
+            c.on_remote_copy(&[ClipboardFormat::new(ClipboardFormatId::CF_DIB)]);
+            assert_eq!(asked(&rx), Some(ClipboardFormatId::CF_DIB));
+            c.on_format_data_response(FormatDataResponse::new_data(dib.clone()));
+            assert_eq!(copied(&rx).is_some(), fits);
+        }
+    }
+
+    #[test]
+    fn a_late_answer_for_an_old_copy_is_dropped() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut c = Clip::new(tx);
+        let text = [ClipboardFormat::new(ClipboardFormatId::CF_UNICODETEXT)];
+        for _ in 0..2 {
+            c.on_remote_copy(&text);
+            assert!(asked(&rx).is_some());
+        }
+        c.on_format_data_response(FormatDataResponse::new_unicode_string("old"));
+        assert_eq!(copied(&rx), None);
+        c.on_format_data_response(FormatDataResponse::new_unicode_string("new"));
+        assert_eq!(copied(&rx), Some(Copied::Text("new".into())));
+        // Something that this client cannot take also ends the old copy.
+        c.on_remote_copy(&[]);
+        assert_eq!(copied(&rx), Some(Copied::Nothing));
+    }
+
+    #[test]
+    fn a_guest_cannot_make_this_client_ask_without_end() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut c = Clip::new(tx);
+        for _ in 0..1000 {
+            c.on_remote_copy(&[ClipboardFormat::new(ClipboardFormatId::CF_DIB)]);
+        }
+        let asked = rx.try_iter().filter(|c| matches!(c, Clipped::New(_)));
+        assert_eq!(asked.count(), MAX_ASKED);
+    }
+
+    #[test]
+    fn a_picture_of_this_computer_is_offered_and_answered_as_a_dib() {
+        let bytes = vnc::picture(&png());
+        let [Act::Picture(sent)] = &acts(&bytes)[..] else {
+            panic!("no picture");
+        };
+        assert_eq!(sent, &png());
+        assert!(acts(&bytes[..bytes.len() - 1]).is_empty());
+        let offer = Offer::Picture(sent.clone());
+        assert_eq!(offer.format(), ClipboardFormatId::CF_DIB);
+        let answer = answer(Some(&offer), ClipboardFormatId::CF_DIB);
+        assert!(!answer.is_error());
+        let back = ironrdp_cliprdr_format::bitmap::dib_to_png(answer.data()).unwrap();
+        assert_eq!(rune::ClipboardImage::from_png(back).unwrap().size(), (1, 2));
+        let text = Offer::Text("a\nb".into());
+        assert_eq!(text.format(), ClipboardFormatId::CF_UNICODETEXT);
+        assert!(super::answer(Some(&text), ClipboardFormatId::CF_DIB).is_error());
+        assert!(super::answer(Some(&offer), ClipboardFormatId::CF_UNICODETEXT).is_error());
+        assert!(super::answer(Some(&Offer::Picture(vec![1; 50])), ClipboardFormatId::CF_DIB).is_error());
+        assert!(super::answer(None, ClipboardFormatId::CF_DIB).is_error());
+    }
+
+    #[test]
+    fn an_oversized_picture_of_the_guest_does_not_end_the_session() {
+        const CHANNEL: u16 = 1004;
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut channels = StaticChannelSet::new();
+        channels.insert(CliprdrClient::new(Box::new(Clip::new(tx))));
+        channels.attach_channel_id(std::any::TypeId::of::<CliprdrClient>(), CHANNEL);
+        let mut stage = ActiveStageBuilder {
+            static_channels: channels,
+            user_channel_id: 1002,
+            io_channel_id: 1003,
+            message_channel_id: None,
+            share_id: 0,
+            compression_type: None,
+            enable_server_pointer: false,
+            pointer_software_rendering: false,
+        }
+        .build();
+        let mut image = picture(DesktopSize { width: 4, height: 4 });
+        let mut long = TooLong {
+            channel: Some(CHANNEL),
+            reply: false,
+        };
+        // One part of a message: its whole length, flags and some bytes.
+        let mut guest = |stage: &mut ActiveStage, length: usize, flags: u32, data: &[u8]| {
+            let part = [&(length as u32).to_le_bytes()[..], &flags.to_le_bytes(), data].concat();
+            let message = mcs::SendDataIndication {
+                initiator_id: 1002,
+                channel_id: CHANNEL,
+                user_data: part.into(),
+            };
+            let frame = ironrdp::core::encode_vec(&X224(message)).unwrap();
+            let at = None;
+            long.process(stage, &mut image, Action::X224, &frame, at).unwrap();
+        };
+        let paste = |stage: &mut ActiveStage, format| {
+            let c = stage.get_svc_processor_mut::<CliprdrClient>().unwrap();
+            drop(c.initiate_paste(format).unwrap());
+        };
+        // The guest is ready, takes the first list and copies a picture.
+        guest(&mut stage, 8, 3, &[1, 0, 0, 0, 0, 0, 0, 0]);
+        assert!(matches!(rx.try_recv(), Ok(Clipped::Start)));
+        let c = stage.get_svc_processor_mut::<CliprdrClient>().unwrap();
+        drop(c.initiate_copy(&[]).unwrap());
+        guest(&mut stage, 8, 3, &[3, 0, 1, 0, 0, 0, 0, 0]);
+        assert!(matches!(rx.try_recv(), Ok(Clipped::Ready)));
+        paste(&mut stage, ClipboardFormatId::CF_DIB);
+        let c = stage.get_svc_processor_mut::<CliprdrClient>().unwrap();
+        let backend = c.downcast_backend_mut::<Clip>().unwrap();
+        backend.on_remote_copy(&[ClipboardFormat::new(ClipboardFormatId::CF_DIB)]);
+        assert_eq!(asked(&rx), Some(ClipboardFormatId::CF_DIB));
+
+        // The answer is a 6000x4000 photo, here in three parts.
+        let long_one = MAX_MESSAGE + 1;
+        guest(&mut stage, long_one, 1, &[5, 0, 1, 0, 0, 0, 0, 5]);
+        guest(&mut stage, long_one, 0, &[0; 100]);
+        guest(&mut stage, long_one, 2, &[0; 100]);
+
+        // The channel works, and the next answer is for the next request.
+        let backend = stage
+            .get_svc_processor_mut::<CliprdrClient>()
+            .and_then(|c| c.downcast_backend_mut::<Clip>())
+            .unwrap();
+        assert!(backend.asked.is_empty());
+        backend.on_remote_copy(&[ClipboardFormat::new(ClipboardFormatId::CF_UNICODETEXT)]);
+        assert_eq!(asked(&rx), Some(ClipboardFormatId::CF_UNICODETEXT));
+        paste(&mut stage, ClipboardFormatId::CF_UNICODETEXT);
+        guest(&mut stage, 12, 3, &[5, 0, 1, 0, 4, 0, 0, 0, b'a', 0, 0, 0]);
+        assert_eq!(copied(&rx), Some(Copied::Text("a".into())));
     }
 
     #[test]
@@ -1554,7 +1921,7 @@ mod tests {
             integrated: false,
             size: (800, 600),
         };
-        let mut client = connector(&target, Clip(std::sync::mpsc::channel().0), None).unwrap();
+        let mut client = connector(&target, Clip::new(std::sync::mpsc::channel().0), None).unwrap();
         assert_eq!(
             client.static_channels.len(),
             3 + usize::from(cfg!(feature = "sound"))
@@ -1679,7 +2046,10 @@ mod tests {
                 Event::Open => println!("open"),
                 Event::CanResize => println!("can resize"),
                 Event::CanPaste => println!("can paste"),
-                Event::Text(t) => println!("the guest copied {t:?}"),
+                Event::Copied(Copied::Picture(p)) => {
+                    println!("the guest copied a picture of {} bytes", p.len())
+                }
+                Event::Copied(c) => println!("the guest copied {c:?}"),
                 Event::Picture(i, r) => {
                     let mut s = theirs.lock().unwrap();
                     s.1 += 1;
@@ -1737,7 +2107,10 @@ mod tests {
                     Event::Open => println!("open"),
                     Event::CanResize => println!("can resize"),
                     Event::CanPaste => println!("can paste"),
-                    Event::Text(t) => println!("the guest copied {t:?}"),
+                    Event::Copied(Copied::Picture(p)) => {
+                        println!("the guest copied a picture of {} bytes", p.len())
+                    }
+                    Event::Copied(c) => println!("the guest copied {c:?}"),
                     Event::Picture(i, r) => copy(&mut theirs.lock().unwrap(), i, r)?,
                     Event::Ended(e) => drop(tx.send(e)),
                 }

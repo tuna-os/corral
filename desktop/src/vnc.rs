@@ -121,6 +121,16 @@ enum Stage {
     Rects(u16),
 }
 
+/// What a guest copied last.
+#[derive(Debug, PartialEq)]
+pub enum Copied {
+    /// Something that did not arrive, so there is nothing to offer.
+    Nothing,
+    Text(String),
+    /// A PNG.
+    Picture(Vec<u8>),
+}
+
 pub struct Rfb {
     stage: Stage,
     input: Vec<u8>,
@@ -130,10 +140,11 @@ pub struct Rfb {
     pub name: String,
     /// The guest accepts a new display size.
     pub can_resize: bool,
-    /// It takes text from [`clipboard`].
+    /// It takes text from [`clipboard`] and pictures from [`picture`].
     pub can_paste: bool,
-    /// The last text the guest copied. The client shows it only when asked.
-    pub guest_text: Option<String>,
+    /// What the guest copied since the client looked. The client shows it only
+    /// when asked.
+    pub copied: Option<Copied>,
     screen_id: u32,
 }
 
@@ -168,7 +179,7 @@ impl Default for Rfb {
             name: String::new(),
             can_resize: false,
             can_paste: false,
-            guest_text: None,
+            copied: None,
             screen_id: 0,
         }
     }
@@ -278,7 +289,8 @@ impl Rfb {
                         return Err("The guest sent too much clipboard text.".into());
                     }
                     let text = &need!(self.peek(8 + n))[8..];
-                    self.guest_text = Some(text.iter().map(|&b| b as char).collect()); // Latin-1.
+                    let text = text.iter().map(|&b| b as char).collect(); // Latin-1.
+                    self.copied = Some(Copied::Text(text));
                     self.at += 8 + n;
                 }
                 kind => return Err(format!("The guest's display sent an unknown message ({kind}).")),
@@ -449,6 +461,8 @@ pub enum Act {
     },
     /// The clipboard, because a person asked for it.
     Clipboard(String),
+    /// A picture of the clipboard as a PNG, because a person asked for it.
+    Picture(Vec<u8>),
 }
 
 /// Text for the guest's clipboard. Only for [`acts`]: a VNC server reads other text.
@@ -456,6 +470,14 @@ pub fn clipboard(text: &str) -> Vec<u8> {
     let mut m = vec![6, 0, 0, 0];
     m.extend_from_slice(&(text.len() as u32).to_be_bytes());
     m.extend_from_slice(text.as_bytes());
+    m
+}
+
+/// A PNG for the guest's clipboard. Only for [`acts`], like [`clipboard`].
+pub fn picture(png: &[u8]) -> Vec<u8> {
+    let mut m = vec![252, 0, 0, 0];
+    m.extend_from_slice(&(png.len() as u32).to_be_bytes());
+    m.extend_from_slice(png);
     m
 }
 
@@ -488,6 +510,10 @@ pub fn acts(mut b: &[u8]) -> Vec<Act> {
             6 if b.len() >= 8 && b.len() - 8 >= be32(&b[4..]) as usize => {
                 let end = 8 + be32(&b[4..]) as usize;
                 (end, Act::Clipboard(String::from_utf8_lossy(&b[8..end]).into()))
+            }
+            252 if b.len() >= 8 && b.len() - 8 >= be32(&b[4..]) as usize => {
+                let end = 8 + be32(&b[4..]) as usize;
+                (end, Act::Picture(b[8..end].to_vec()))
             }
             _ => break,
         };

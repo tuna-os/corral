@@ -232,7 +232,7 @@ VM's name.
 | Picture | Built: shared memory. Not built: the GPU's own buffer | Built: RDP | D-Bus `Listener` |
 | Keyboard, mouse, touch | Built, without touch | Built, without touch | D-Bus |
 | Sound and microphone | Built. The microphone is off until you turn it on for a VM | Sound is built. The apps and FreeRDP play it, the dashboard does not | D-Bus `Audio` |
-| Clipboard: text and images | Built | Built, off by default for each VM. Our apps copy text only | Guest agent |
+| Clipboard: text and images | Built | Built, off by default for each VM. Pictures in our apps have unit tests only | Guest agent |
 | Drop files on the window | Built | Built, off by default for each VM, up to 4 GiB | Guest agent, file transfer |
 | Copy files out of the guest | Shared folder | Shared folder | See below |
 | Shared folder | Built (9p) | WebDAV | `spice-webdavd`, port `org.spice-space.webdav.0` |
@@ -342,8 +342,8 @@ has an `<audio>` element. The hook writes it.
    The **GPU probe** workflow (`scripts/gpu-probe.sh`, run by hand) reports
    which of these the GPU runners have, and whether QEMU starts there.
 4. **KubeVirt**: the `corral-display` plugin with RDP, clipboard and files.
-   **Built** as a hook sidecar. Open: a Windows guest, live migration, pictures on
-   the clipboard of our apps, sound in the dashboard, a real USB device.
+   **Built** as a hook sidecar. Open: a Windows guest, live migration, a try of the
+   clipboard pictures of our apps, sound in the dashboard, a real USB device.
 5. **Printers and folders**, for both.
 6. **Games over the network**: Sunshine set up by Corral.
 

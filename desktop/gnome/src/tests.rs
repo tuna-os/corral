@@ -1192,3 +1192,60 @@ fn match_the_windows_size_stays_on_until_it_is_unchecked() {
     full_screen(&mut t, true);
     assert_eq!(asked(), 0, "unchecked");
 }
+
+#[test]
+fn paste_gives_a_picture_only_to_a_guest_that_takes_one() {
+    let red = rune::ClipboardImage::from_rgba(1, 1, &[255, 0, 0, 255]).unwrap();
+    let picture = rune::ClipboardContent::new("").with_image(red.clone());
+    let text = rune::ClipboardContent::new("a");
+    let typed: Vec<u8> = [crate::vnc::key(0x61, true), crate::vnc::key(0x61, false)].concat();
+    for (kind, can_paste, content, wanted) in [
+        (Kind::Remote, true, &picture, crate::vnc::picture(red.png())),
+        (Kind::Remote, true, &text, crate::vnc::clipboard("a")),
+        (Kind::Display, false, &picture, Vec::new()),
+        (Kind::Display, false, &text, typed),
+        (Kind::Terminal, true, &picture, Vec::new()),
+    ] {
+        let (mut t, rx) = open_console(kind, can_paste);
+        let board = rune::clipboard::memory();
+        t.runtime().use_clipboard(&board);
+        board.set_content(content.clone());
+        t.click("keys");
+        t.click("keys-Paste");
+        t.settle();
+        let got: Vec<u8> = rx.try_iter().flatten().collect();
+        assert_eq!(got, wanted, "{kind:?} {can_paste}");
+    }
+}
+
+#[test]
+fn a_person_copies_the_picture_of_the_guest() {
+    let red = rune::ClipboardImage::from_rgba(1, 1, &[255, 0, 0, 255]).unwrap();
+    let (mut t, _rx) = open_console(Kind::Remote, true);
+    let board = rune::clipboard::memory();
+    t.runtime().use_clipboard(&board);
+    let png = red.png().to_vec();
+    t.act(move |a, _| {
+        let c = a.console.as_mut().unwrap();
+        c.feed.rfb().copied = Some(crate::vnc::Copied::Picture(png));
+        c.take_frame();
+    });
+    t.settle();
+    assert_eq!(board.read_format("image/png"), None, "not before the person asks");
+    t.click("keys");
+    t.click("keys-Copy the Guest's Clipboard");
+    t.settle();
+    assert_eq!(board.read_format("image/png"), Some(red.png().to_vec()));
+}
+
+fn open_console(kind: Kind, can_paste: bool) -> (Tester<Corral>, std::sync::mpsc::Receiver<Vec<u8>>) {
+    let mut t = tester(|a| open(a, Tab::Console));
+    let (out, rx) = crate::wire::Outgoing::test();
+    t.act(move |a, _| {
+        let c = a.console.as_mut().unwrap();
+        (c.kind, c.out, c.status, c.can_paste) = (kind, Some(out), Status::Open, can_paste);
+    });
+    t.settle();
+    rx.try_iter().for_each(drop);
+    (t, rx)
+}

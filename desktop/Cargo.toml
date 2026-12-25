@@ -21,6 +21,8 @@ flate2 = "1"
 ironrdp = { version = "0.19", default-features = false, features = ["core", "pdu", "connector", "session", "graphics", "input", "displaycontrol", "dvc", "svc", "cliprdr", "rdpsnd", "rdpdr"] }
 ironrdp-blocking = "0.14"
 ironrdp-egfx = "0.6"
+# Pictures on the clipboard. corral-display uses it too.
+ironrdp-cliprdr-format = "0.3.1"
 corral-h264 = { path = "h264" }
 # Plays a guest's sound. On Linux it needs the ALSA headers to build.
 ironrdp-rdpsnd-native = { version = "0.10", default-features = false, optional = true }

@@ -136,9 +136,13 @@ the guest, so the server never sees the password.
   sends the password only after a person accepts the certificate.
 - The settings file keeps the user name and the fingerprint. It never has the
   password, and an export has none of the three.
-- **Clipboard**: text only. What the guest copies waits here until a person
-  chooses *Copy the guest's clipboard*. The guest gets this computer's clipboard
-  only through *Send the clipboard*, once for each click.
+- **Clipboard**: text and pictures. What the guest copies waits here until a
+  person chooses *Copy the guest's clipboard*. The guest gets this computer's
+  clipboard only through *Send the clipboard*, once for each click. When there
+  is text and a picture, the text goes. A very large picture of the guest (more
+  than 64 MiB as a bitmap, about 16 megapixels, or 32 MiB as a PNG) does not
+  arrive, and then there is nothing to copy. Unit tests cover pictures; nobody
+  has tried them with a guest yet.
 - **Shared folder**: off unless a person types a path at sign-in, and never
   remembered. The guest can read, change and delete everything in it. The client
   refuses `/`, the home folder and the folders above it. Links that lead out of
@@ -178,8 +182,8 @@ The test types text into the guest, so use one that you can throw away.
   KubeVirt or an Incus server.
 - Remote Desktop: nobody has tried a Windows guest, only xrdp and FreeRDP on
   Linux. It signs in with NTLM or over plain TLS. `DOMAIN\user` is sent, but a
-  domain that allows only Kerberos refuses it. The clipboard carries no files
-  or pictures. A client on Windows cannot share a folder.
+  domain that allows only Kerberos refuses it. The clipboard carries no
+  files. A client on Windows cannot share a folder.
 - The client has no web version.
 - A display with a VNC password does not open.
 - On the VNC console, Paste as text assumes that the guest has a US keyboard.

@@ -1685,7 +1685,7 @@ impl Corral {
                 }
                 rdp::Event::CanResize => feed.rfb().can_resize = true,
                 rdp::Event::CanPaste => feed.rfb().can_paste = true,
-                rdp::Event::Text(t) => feed.rfb().guest_text = Some(t),
+                rdp::Event::Copied(c) => feed.rfb().copied = Some(c),
                 rdp::Event::Picture(image, rects) => rdp::copy(&mut feed.rfb().screen, image, rects)?,
                 rdp::Event::Ended(end) => {
                     handle.update(move |s, _| s.app.remote_ended(id, end));
@@ -1935,6 +1935,15 @@ pub fn paste(ev: &mut Event<'_>, id: u64) {
                 None => s.app.say("The clipboard has no text and no picture"),
             };
         }
+        // Only a Remote Desktop guest with a clipboard takes a picture.
+        let order = crate::console::for_guest(content);
+        let takes = |c: &Console| c.id == id && c.kind != Kind::Terminal && c.can_paste;
+        if s.app.console.as_ref().is_some_and(takes) {
+            return match order {
+                Some(order) => s.app.on_console(id, |c| c.send(order)),
+                None => s.app.say("The clipboard has no text and no picture"),
+            };
+        }
         let text = content.text().to_string();
         if text.is_empty() {
             return s.app.say("The clipboard has no text");
@@ -1944,7 +1953,6 @@ pub fn paste(ev: &mut Event<'_>, id: u64) {
                 let bytes = c.term.paste(&text);
                 c.type_bytes(bytes);
             }
-            _ if c.can_paste => c.send(crate::vnc::clipboard(&text)),
             _ => c.keys(|_, mut send| crate::input::type_text(&text, &mut send)),
         });
     });

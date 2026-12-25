@@ -770,3 +770,27 @@ fn with_resize_set_the_guest_follows_the_window() {
         }
     }
 }
+
+#[test]
+fn the_buttons_move_a_picture_between_the_two_clipboards() {
+    let (mut rt, _, _) = remote();
+    let (out, rx) = Outgoing::test();
+    let c = &mut rt.state.consoles[0];
+    (c.out, c.status, c.can_paste) = (Some(out), Status::Open, true);
+    let board = rune::clipboard::memory();
+    rt.use_clipboard(&board);
+    let red = rune::ClipboardImage::from_rgba(1, 1, &[255, 0, 0, 255]).unwrap();
+    settle(&mut rt);
+    assert!(rt.find("guest-copy").is_none(), "the guest has copied nothing");
+
+    board.set_content(rune::ClipboardContent::new("").with_image(red.clone()));
+    click(&mut rt, "send-clipboard");
+    assert_eq!(sent(&rx), crate::vnc::picture(red.png()));
+
+    rt.state.consoles[0].feed.rfb().copied = Some(crate::vnc::Copied::Picture(red.png().to_vec()));
+    rt.state.consoles[0].take_frame();
+    settle(&mut rt);
+    board.set_text("mine");
+    click(&mut rt, "guest-copy");
+    assert_eq!(board.read_format("image/png"), Some(red.png().to_vec()));
+}

@@ -476,7 +476,18 @@ images and Flight Control. All of it is on the Lease `corral-vdi-<member>`:
   Corral sets `corral.dev/vdi-update-now` to the same value, and the program may
   restart the desktop. A yes to an older version does not count.
 
-Both annotations end with the claim, so a yes never passes to the next person.
+- **A desktop whose person is away.** After Corral [stopped it](#sessions-and-reclaim),
+  the holder's Lease has `corral.dev/vdi-stopped-at`. The program can then borrow the
+  desktop: it sets `corral.dev/vdi-release` to `<until> <program> update`. The time is
+  RFC 3339, and the name of the program has no space. Until that time, the holder
+  cannot start, open or release the desktop, and Corral shows that it is updating.
+  The program updates the desktop, stops it, and removes the annotation. If it does
+  not come to that, Corral stops the desktop after `<until>` and removes the
+  annotation. A start that began before the mark can still finish after it, so the
+  program must look again before it starts the desktop, and remove the mark if
+  the desktop runs.
+
+The annotations end with the claim, so a yes never passes to the next person.
 A program must change a holder's Lease with a `resourceVersion`, because Corral
 writes to it too.
 

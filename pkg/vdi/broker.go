@@ -330,6 +330,9 @@ type Desktop struct {
 	// waits for the owner. UpdateAccepted is the owner's yes to it.
 	UpdateReady    string `json:"updateReady,omitempty"`
 	UpdateAccepted bool   `json:"updateAccepted,omitempty"`
+	// Updating reports that the update runs now, while the owner is away. Until it
+	// ends, they cannot start or open the desktop.
+	Updating bool `json:"updating,omitempty"`
 	// Home reports that the owner's files are on a home disk, which the owner
 	// gets again with the next desktop of the pool.
 	Home bool `json:"home,omitempty"`
@@ -713,5 +716,6 @@ func (b *Broker) desktopWithState(c MemberClaim, state MemberState) Desktop {
 	d.Waiting, d.waitReason = state.Unschedulable != "", state.Unschedulable
 	d.Home, d.OldRules = c.Home != "", state.OldRules
 	d.UpdateReady, d.UpdateAccepted = c.Update.Ready, c.Update.Accepted()
+	d.Updating = b.updating(c)
 	return d
 }
