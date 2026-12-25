@@ -37,6 +37,9 @@ pub struct Vm {
     pub running: bool,
     pub context: String,
     pub peer: String,
+    /// A local VM with no VNC: only QEMU's own display shows its screen.
+    #[serde(rename = "directDisplay")]
+    pub direct_display: bool,
     pub capabilities: Capabilities,
     #[serde(deserialize_with = "nullable")]
     pub endpoints: BTreeMap<String, String>,

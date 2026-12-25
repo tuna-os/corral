@@ -38,14 +38,17 @@ pub fn surface(app: &Corral, c: &Console, style: &Style) -> El {
             }
         })
         .on_layout(move |s: &mut S, [_, _, w, h]| {
-            let linked = s.app.console.as_ref().is_some_and(|c| s.app.is_linked(c));
+            let mut change = None;
             s.app.on_console(id, |c| {
                 let new = std::mem::replace(&mut c.area, (w, h)) != (w, h);
                 c.fit_terminal();
-                if new && linked && c.can_resize && !c.actual_size {
-                    c.ask_for_size();
+                if new {
+                    change = c.area_changed();
                 }
             });
+            if let Some(change) = change {
+                s.app.follow_later(id, change);
+            }
         });
     let area = if c.kind.is_picture() {
         picture(area, app, c)

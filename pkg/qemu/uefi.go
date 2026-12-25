@@ -145,6 +145,54 @@ func FindUEFIFirmwareForArch(arch types.GuestArch) (codePath, varsTemplate strin
 	return "", "", fmt.Errorf("UEFI firmware not found for %s guest (install edk2-ovmf/ovmf for amd64, or edk2-aarch64/AAVMF for arm64)", arch)
 }
 
+// candidateSecureBootFirmwares lists amd64 pairs of Secure Boot code and a
+// variable template with keys enrolled. An empty template such as
+// edk2-i386-vars.fd must never be listed: with it nothing is verified.
+func candidateSecureBootFirmwares() []firmwarePair {
+	code, vars := os.Getenv("CORRAL_OVMF_SECBOOT_CODE"), os.Getenv("CORRAL_OVMF_SECBOOT_VARS")
+	if code != "" || vars != "" {
+		return []firmwarePair{{code: code, vars: vars}}
+	}
+	return []firmwarePair{
+		// Fedora / RHEL / CentOS / Bluefin
+		{"/usr/share/edk2/ovmf/OVMF_CODE.secboot.fd", "/usr/share/edk2/ovmf/OVMF_VARS.secboot.fd"},
+		// Ubuntu / Debian
+		{"/usr/share/OVMF/OVMF_CODE_4M.ms.fd", "/usr/share/OVMF/OVMF_VARS_4M.ms.fd"},
+		{"/usr/share/OVMF/OVMF_CODE_4M.secboot.fd", "/usr/share/OVMF/OVMF_VARS_4M.ms.fd"},
+	}
+}
+
+// FindSecureBootFirmware searches for amd64 Secure Boot firmware. Both files of
+// a pair must exist; it never falls back to the firmware of an ordinary UEFI VM.
+func FindSecureBootFirmware() (codePath, varsTemplate string, err error) {
+	for _, cand := range candidateSecureBootFirmwares() {
+		if _, err := os.Stat(cand.code); err != nil {
+			continue
+		}
+		if _, err := os.Stat(cand.vars); err == nil {
+			return cand.code, cand.vars, nil
+		}
+	}
+	return "", "", fmt.Errorf("UEFI Secure Boot firmware was not found: it needs OVMF Secure Boot code and a variable template with enrolled keys (install edk2-ovmf/ovmf on the host, or set CORRAL_OVMF_SECBOOT_CODE and CORRAL_OVMF_SECBOOT_VARS)")
+}
+
+// CheckSecureBoot reports why a Secure Boot VM cannot be made here. arch ""
+// is the host architecture.
+func CheckSecureBoot(arch types.GuestArch, uefi bool) error {
+	arch, err := resolveGuestArch(arch)
+	if err != nil {
+		return err
+	}
+	if arch != types.ArchAMD64 {
+		return fmt.Errorf("UEFI Secure Boot is supported for amd64 guests only, not %s", arch)
+	}
+	if !uefi {
+		return fmt.Errorf("UEFI Secure Boot requires UEFI firmware; use --firmware uefi")
+	}
+	_, _, err = FindSecureBootFirmware()
+	return err
+}
+
 // UEFIAvailable reports whether UEFI firmware is present on the host.
 func UEFIAvailable() bool {
 	_, _, err := FindUEFIFirmware()

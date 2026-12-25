@@ -34,6 +34,7 @@ type createRequest struct {
 	Firmware      string `json:"firmware"`     // "uefi" or "bios"
 	UEFI          bool   `json:"uefi"`         // UEFI boot
 	TPM           bool   `json:"tpm"`          // a TPM 2.0 chip; local VMs only
+	SecureBoot    bool   `json:"secureBoot"`   // UEFI Secure Boot; local VMs only
 	// user is the caller's login, for the task log, and ctx the request, for
 	// the request ID of the task it starts. The handler sets both; neither is
 	// read from the request body.
@@ -108,6 +109,10 @@ func handleCreateVM(w http.ResponseWriter, r *http.Request) {
 	target, err := resolveCreateTarget(req.Target, req)
 	if err != nil {
 		errResp(w, http.StatusBadRequest, err)
+		return
+	}
+	if req.SecureBoot && target.Backend != "qemu" {
+		errResp(w, http.StatusBadRequest, fmt.Errorf("UEFI Secure Boot is supported only for local VMs, not backend %s", target.Backend))
 		return
 	}
 	if target.Backend == "qemu" {

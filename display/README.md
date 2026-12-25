@@ -69,6 +69,22 @@ Nobody signs in to it. For another RDP client:
 corral display listen desk     # then connect to 127.0.0.1:3390, any user name
 ```
 
+## KubeVirt versions
+
+No KubeVirt release has a launcher that works with the display as it is.
+`qemu-kvm-ui-dbus` is not in the package list of KubeVirt's launcher
+([`hack/rpm-deps.sh`](https://github.com/kubevirt/kubevirt/blob/v1.10.0/hack/rpm-deps.sh))
+in v1.8.2, v1.9.1, v1.10.0 or `main`, looked at on 2026-12-25.
+
+| KubeVirt | Launcher | State |
+|---|---|---|
+| v1.8.2 | Corral's, or one that you build, with the `Sidecar` feature gate | Tested, see [What works](#what-works) |
+| v1.8.2 | KubeVirt's own | Does not work: the VM would not start, and Corral refuses |
+| Any other | Any | Not tested. Corral publishes no images for it |
+
+The [proposal to KubeVirt](../docs/rfc/0005-kubevirt-proposal.md) asks for the
+package. The maintainer has not sent it yet.
+
 ## Clipboard, files and sound
 
 The clipboard, files and a [shared folder](#a-shared-folder) reach further into the

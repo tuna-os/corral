@@ -604,10 +604,17 @@ fn surface(s: &State, c: &Console, k: &Kit) -> El {
             tx.set_inhibit_shortcuts(on);
         })
         .on_layout(move |s: &mut State, [_, _, w, h]| {
+            let mut change = None;
             s.on_console(id, |c| {
-                c.area = (w, h);
+                let new = std::mem::replace(&mut c.area, (w, h)) != (w, h);
                 c.fit_terminal();
-            })
+                if new {
+                    change = c.area_changed();
+                }
+            });
+            if let Some(change) = change {
+                s.follow_later(id, change);
+            }
         })
         .on_drop_files(move |s: &mut State, files, _| s.send_files(id, files.to_vec()));
     if c.window != MAIN {

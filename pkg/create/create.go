@@ -116,6 +116,9 @@ func (r request) validateGuestOptions(backend string) error {
 	if r.Arch != "" && backend != "qemu" {
 		return fmt.Errorf("--arch is not supported on backend %s; use local QEMU create with a prepared disk or ISO", backend)
 	}
+	if r.SecureBoot && backend != "qemu" {
+		return fmt.Errorf("--secure-boot is supported only on local QEMU create")
+	}
 	if r.Loopback && backend != "qemu" {
 		return fmt.Errorf("--loopback is supported only on local QEMU create")
 	}

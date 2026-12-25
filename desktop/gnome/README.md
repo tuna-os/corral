@@ -55,6 +55,11 @@ flatpak run io.github.tuna_os.Corral
 QEMU, the UEFI firmware and the TPM are inside. You need KVM, which most
 computers have on. Machines run slowly without it.
 
+The **Secure Boot** switch of a new machine needs host firmware with enrolled
+keys (`edk2-ovmf` on Fedora, `ovmf` on Debian and Ubuntu). The Flatpak does not
+provide it yet, so there the create fails with "Secure Boot firmware was not
+found".
+
 ### In the Flatpak
 
 - Machines are in `~/.var/app/io.github.tuna_os.Corral`. They are not those of
@@ -92,6 +97,9 @@ shares the memory of the picture; QEMU 8.2 sends a copy.
 
 - The guest gets the size of the window. A Linux guest with `virtio` graphics
   follows it.
+- Other consoles do the same while *Match the Window's Size* is checked in the
+  **Send Keys** menu. It is off when a console opens. This display follows the
+  window whether it is checked or not.
 - Some guests have no tablet and need a mouse that moves. Click the console and
   the guest has the mouse. Left Ctrl and left Alt give it back.
 - A machine that the app starts sends its sound to the app. It can record from
@@ -104,6 +112,10 @@ VNC stays on beside it, for the dashboard and `corral vnc`. The app uses VNC
 itself when QEMU has no D-Bus display, and for a machine that was started
 before Corral had it. On Debian and Ubuntu, the display is in the package
 `qemu-system-modules-opengl`.
+
+A machine with 3D graphics (`CORRAL_QEMU_GPU=1`) has no VNC. Its console works
+only over this display, and it cannot show the picture that the guest draws on
+the GPU: use SSH or the serial terminal then. Not tried on a real QEMU or GPU.
 
 ### How fast it is
 
