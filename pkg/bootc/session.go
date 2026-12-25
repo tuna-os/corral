@@ -100,6 +100,8 @@ Before=systemd-user-sessions.service accounts-daemon.service display-manager.ser
 [Service]
 Type=oneshot
 RemainAfterExit=yes
+# GDM has the same, so it finds the key that the script puts there.
+KeyringMode=shared
 ExecStart=/bin/sh /etc/corral/session-disk.sh
 `
 
@@ -240,6 +242,26 @@ else
   mv -T "$fresh" "$home"
   if command -v restorecon >/dev/null 2>&1; then restorecon -R "$home" || true; fi
 fi
+
+# GNOME opens the keyring of the person with the password of the sign-in, and
+# there is none. GDM also takes the password that opened an encrypted disk, from
+# the key "cryptsetup" of root. So each home disk has a key of its own for that.
+# It is beside the folder of the person, who cannot read it. Without it the person
+# is signed in all the same, and the keyring asks for a password.
+open_keyring() {
+  key=$root/.corral-keyring
+  command -v keyctl >/dev/null 2>&1 || { say "this image has no keyctl"; return 1; }
+  if [ ! -e "$key" ] && [ ! -L "$key" ]; then
+    rm -f "$key.new"
+    (umask 077 && head -c 32 /dev/urandom | od -An -v -tx1 | tr -d ' \n' >"$key.new") || return 1
+    [ "$(wc -c <"$key.new")" -eq 64 ] || return 1
+    sync
+    mv -T "$key.new" "$key" || return 1
+  fi
+  [ ! -L "$key" ] && [ "$(stat -c '%F %u %a %s' "$key")" = "regular file 0 600 64" ] || { say "$key is not as it should be"; return 1; }
+  keyctl padd user cryptsetup @u <"$key" >/dev/null
+}
+open_keyring || say "programs will ask for a password for the keyring"
 
 signin "$login"
 say "this desktop is ready for $login"
