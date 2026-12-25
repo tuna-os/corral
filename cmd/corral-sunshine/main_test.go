@@ -4,6 +4,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -84,5 +85,67 @@ func TestAPIAddress(t *testing.T) {
 		if _, err := apiAddress(host); err == nil {
 			t.Errorf("apiAddress(%q) accepted it", host)
 		}
+	}
+}
+
+// setup runs ssh with no password in any argument, and stream then needs no
+// CORRAL_SUNSHINE_* variable.
+func TestSetupThenStreamUsesTheSavedSettings(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs a POSIX shell")
+	}
+	dir := t.TempDir()
+	record, stdin := filepath.Join(dir, "record"), filepath.Join(dir, "stdin")
+	write := func(name, script string) {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("virtctl", "exit 0\n")
+	write("ssh", "echo \"$@\" >>"+record+"\ncase \"$*\" in\n"+
+		"*os-release*) printf 'id=fedora\\ndnf=1\\nsudo=1\\n';;\n"+
+		"*--creds*) cat >"+stdin+";;\n"+
+		"*fingerprint=*) echo fingerprint="+fingerprint+";;\nesac\n")
+	write("moonlight", "echo \"$@\" >>"+record+"\n")
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("HOME", dir)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(dir, "config"))
+	t.Setenv("XDG_CACHE_HOME", filepath.Join(dir, "cache"))
+	t.Setenv("CORRAL_KUBE_CONTEXT", "lab")
+	for _, name := range []string{"CORRAL_SUNSHINE_USER", "CORRAL_SUNSHINE_PASSWORD", "CORRAL_SUNSHINE_FINGERPRINT"} {
+		t.Setenv(name, "")
+	}
+
+	var out strings.Builder
+	cmd := newRootCmd()
+	cmd.SetArgs([]string{"setup", "games", "--user", "player", "-n", "vms"})
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+	if err := cmd.Execute(); err != nil {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
+	if want := "corral sunshine stream <address of the VM> --vm games --namespace vms"; !strings.Contains(out.String(), want) {
+		t.Errorf("no next command:\n%s", out.String())
+	}
+	password, err := os.ReadFile(stdin)
+	if err != nil || len(strings.TrimSpace(string(password))) < 20 {
+		t.Fatalf("no password on stdin: %v", err)
+	}
+	if err := execute("stream", "vm.example", "--vm", "games", "-n", "vms", "--moonlight", filepath.Join(dir, "moonlight")); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(got), "stream vm.example Desktop\n") || !strings.Contains(string(got), "User=player") {
+		t.Errorf("commands:\n%s", got)
+	}
+	if strings.Contains(out.String()+string(got), strings.TrimSpace(string(password))) {
+		t.Error("the password is in an argument or in the output")
+	}
+	// Another VM of the same name elsewhere has no saved settings.
+	if err := execute("stream", "vm.example", "--vm", "games", "-n", "other"); err == nil {
+		t.Error("used the settings of another VM")
 	}
 }

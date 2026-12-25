@@ -2,11 +2,14 @@
 // pairs Moonlight with a Sunshine server in a VM and starts the stream, with no
 // PIN to type. Invoked as `corral sunshine`.
 //
-// Sunshine must already run in the guest. The PIN exchange is in pkg/sunshine.
+// The guest setup and the PIN exchange are in pkg/sunshine.
 package main
 
 import (
+	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -14,13 +17,18 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
+	"github.com/tuna-os/corral/pkg/config"
+	"github.com/tuna-os/corral/pkg/guestssh"
+	"github.com/tuna-os/corral/pkg/kubevirt"
 	"github.com/tuna-os/corral/pkg/plugin/sdk"
+	"github.com/tuna-os/corral/pkg/shell"
 	"github.com/tuna-os/corral/pkg/sunshine"
 	"github.com/tuna-os/corral/pkg/tlspin"
 )
@@ -87,9 +95,100 @@ func apiAddress(host string) (string, error) {
 	return net.JoinHostPort(name, strconv.Itoa(port+1)), nil
 }
 
-func stream(ctx context.Context, host, path string, log io.Writer) error {
-	user, password := os.Getenv("CORRAL_SUNSHINE_USER"), os.Getenv(passwordEnv)
-	fingerprint := os.Getenv("CORRAL_SUNSHINE_FINGERPRINT")
+// vm names one KubeVirt VM.
+type vm struct{ context, namespace, name string }
+
+// resolve fills in the kubeconfig context. contextName is a Corral context.
+func (v *vm) resolve(ctx context.Context, contextName string) error {
+	if contextName == "" {
+		v.context = config.KubeContext()
+	} else {
+		found, ok := config.FindContext(contextName)
+		if !ok || found.Backend != "kubevirt" {
+			return fmt.Errorf("%q is not a KubeVirt context (see corral context ls)", contextName)
+		}
+		v.context = found.Context
+	}
+	if v.context == "" {
+		out, err := exec.CommandContext(ctx, "kubectl", "config", "current-context").Output()
+		if err != nil {
+			return fmt.Errorf("finding the Kubernetes context: %w", err)
+		}
+		v.context = strings.TrimSpace(string(out))
+	}
+	return nil
+}
+
+// settingsPath is the file of the saved settings of one VM.
+func (v vm) settingsPath() (string, error) {
+	dir, err := config.LocateConfigDir()
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256([]byte(v.context + "\x00" + v.namespace + "\x00" + v.name))
+	return filepath.Join(dir, "sunshine", hex.EncodeToString(sum[:16])+".json"), nil
+}
+
+// sshGuest runs scripts in a VM over SSH, with a pinned host key.
+type sshGuest struct{ args []string }
+
+func newSSHGuest(v vm, user, identity string) (sshGuest, error) {
+	for _, tool := range []string{"ssh", "virtctl"} {
+		if _, err := exec.LookPath(tool); err != nil {
+			return sshGuest{}, fmt.Errorf("%s not found: %w", tool, err)
+		}
+	}
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		return sshGuest{}, err
+	}
+	args, err := guestssh.Options(guestssh.Target{
+		Context: v.context, Namespace: v.namespace, Name: v.name,
+		User: user, Identity: identity, CacheDir: filepath.Join(cache, "corral", "guest-ssh"),
+	})
+	return sshGuest{append(args, "-o", "LogLevel=ERROR", guestssh.Host)}, err
+}
+
+// Run gives the script to sh, whatever the user's login shell is.
+func (g sshGuest) Run(ctx context.Context, script, stdin string) ([]byte, error) {
+	command := "sh -c '" + strings.ReplaceAll(script, "'", `'"'"'`) + "'"
+	out, err := shell.Bind(ctx, shell.Real{}).RunStdin(stdin, "ssh", append(slices.Clone(g.args), command)...)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return out, nil
+}
+
+// settings are the CORRAL_SUNSHINE_* variables, and for those that are unset
+// what `setup` saved for the VM, if one is named.
+func settings(ctx context.Context, v vm, contextName string) (sunshine.Settings, error) {
+	s := sunshine.Settings{
+		User:        os.Getenv("CORRAL_SUNSHINE_USER"),
+		Password:    os.Getenv(passwordEnv),
+		Fingerprint: os.Getenv("CORRAL_SUNSHINE_FINGERPRINT"),
+	}
+	if v.name == "" || (s.User != "" && s.Password != "" && s.Fingerprint != "") {
+		return s, nil
+	}
+	if err := v.resolve(ctx, contextName); err != nil {
+		return s, err
+	}
+	path, err := v.settingsPath()
+	if err != nil {
+		return s, err
+	}
+	saved, err := sunshine.Load(path)
+	if err != nil {
+		return s, fmt.Errorf("reading %s: %w", path, err)
+	}
+	s.User = cmp.Or(s.User, saved.User)
+	s.Password = cmp.Or(s.Password, saved.Password)
+	s.Fingerprint = cmp.Or(s.Fingerprint, saved.Fingerprint)
+	return s, nil
+}
+
+func stream(ctx context.Context, host, path string, s sunshine.Settings, log io.Writer) error {
+	user, password, fingerprint := s.User, s.Password, s.Fingerprint
 	if user == "" || password == "" {
 		return errors.New("set CORRAL_SUNSHINE_USER and " + passwordEnv + " to Sunshine's admin account")
 	}
@@ -115,24 +214,82 @@ func stream(ctx context.Context, host, path string, log io.Writer) error {
 	}.Run(ctx)
 }
 
-func newRootCmd() *cobra.Command {
-	var path string
+func newStreamCmd() *cobra.Command {
+	var path, contextName string
+	var target vm
 	cmd := &cobra.Command{
 		Use:   "stream <host>",
 		Short: "Pair Moonlight with Sunshine on a host and stream its desktop (experimental)",
-		Long: `Experimental. Sunshine must already run on the host.
+		Long: `Experimental. Sunshine must run on the host (see "setup").
 
 The command reads Sunshine's admin account from CORRAL_SUNSHINE_USER and
 CORRAL_SUNSHINE_PASSWORD, and the SHA-256 fingerprint of its certificate from
-CORRAL_SUNSHINE_FINGERPRINT.`,
+CORRAL_SUNSHINE_FINGERPRINT. With --vm, it takes those that are unset from what
+"setup" saved for that VM.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return stream(cmd.Context(), args[0], path, cmd.ErrOrStderr())
+			s, err := settings(cmd.Context(), target, contextName)
+			if err != nil {
+				return err
+			}
+			return stream(cmd.Context(), args[0], path, s, cmd.ErrOrStderr())
 		},
 	}
 	cmd.Flags().StringVar(&path, "moonlight", "", "Moonlight program (default: moonlight or moonlight-qt from PATH)")
+	cmd.Flags().StringVar(&target.name, "vm", "", "Use the settings that setup saved for this VM")
+	cmd.Flags().StringVarP(&target.namespace, "namespace", "n", kubevirt.DefaultNamespace, "Namespace of the VM")
+	cmd.Flags().StringVar(&contextName, "context", "", "Corral context of the VM (default: the selected context)")
+	return cmd
+}
+
+func newSetupCmd() *cobra.Command {
+	var user, identity, contextName string
+	var target vm
+	var reset bool
+	cmd := &cobra.Command{
+		Use:   "setup <vm>",
+		Short: "Install Sunshine in a Fedora VM and save what stream needs (experimental)",
+		Long: `Experimental. Over SSH, installs Sunshine from the lizardbyte/stable COPR in a
+package-based Fedora KubeVirt VM, enables its user service, creates an admin
+account if there is none, and saves the account and the certificate's
+fingerprint on this computer. The SSH user is the user of the guest's desktop,
+with key authentication, and with sudo without a password to install.`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			target.name = args[0]
+			if err := target.resolve(cmd.Context(), contextName); err != nil {
+				return err
+			}
+			path, err := target.settingsPath()
+			if err != nil {
+				return err
+			}
+			guest, err := newSSHGuest(target, cmp.Or(user, os.Getenv("USER"), "fedora"), identity)
+			if err != nil {
+				return err
+			}
+			if err := (sunshine.Setup{Guest: guest, Path: path, Reset: reset, Log: cmd.ErrOrStderr()}).Run(cmd.Context()); err != nil {
+				return err
+			}
+			next := "corral sunshine stream <address of the VM> --vm " + target.name + " --namespace " + target.namespace
+			if contextName != "" {
+				next += " --context " + contextName
+			}
+			_, err = fmt.Fprintf(cmd.OutOrStdout(), "Sunshine is set up. Next:\n  %s\n", next)
+			return err
+		},
+	}
+	cmd.Flags().StringVarP(&user, "user", "u", "", "SSH username (default: $USER)")
+	cmd.Flags().StringVarP(&identity, "identity", "i", "", "Private SSH key (otherwise use only the existing SSH agent)")
+	cmd.Flags().StringVarP(&target.namespace, "namespace", "n", kubevirt.DefaultNamespace, "Namespace of the VM")
+	cmd.Flags().StringVar(&contextName, "context", "", "Corral context of the VM (default: the selected context)")
+	cmd.Flags().BoolVar(&reset, "reset-account", false, "Replace Sunshine's admin account if one exists")
+	return cmd
+}
+
+func newRootCmd() *cobra.Command {
 	root := &cobra.Command{Use: "corral-sunshine", Short: "Game streams with Sunshine and Moonlight (experimental)", SilenceUsage: true}
-	root.AddCommand(cmd)
+	root.AddCommand(newSetupCmd(), newStreamCmd())
 	return root
 }
 
@@ -140,9 +297,9 @@ func main() {
 	if sdk.HandleMetadata(sdk.Metadata{
 		Name:              "sunshine",
 		Version:           "0.1.0",
-		Description:       "Experimental: pair Moonlight with Sunshine in a VM and start the game stream",
+		Description:       "Experimental: set up Sunshine in a VM, pair Moonlight with it and start the game stream",
 		Capabilities:      []string{"cli-command"},
-		Permissions:       []string{"sign in to Sunshine's web API", "run Moonlight"},
+		Permissions:       []string{"install and configure Sunshine in a VM over SSH", "sign in to Sunshine's web API", "run Moonlight"},
 		SupportedBackends: []string{"all"},
 	}) {
 		return
