@@ -69,14 +69,15 @@ The claim does not start a marked desktop. The broker sets it up first:
 
 1. Stop the member if it runs, and wait until its VMI is gone. A clone is
    usually running, and has booted with the golden VM's config.
-2. Write a cloud-config to a Secret owned by the VM (create, or patch on a
-   retry).
+2. Write the Secret `<member>-vdi-account`, owned by the VM (create, or patch
+   the data and the owner). Its keys are `userdata` (the cloud-config),
+   `holder` (the holder's hash) and `account` (the account name).
 3. In one patch:
    - point `cloudInitNoCloud.secretRef` at the Secret. This replaces the golden
      VM's cloud-init volume and any password in it;
    - set `spec.template.spec.domain.firmware.uuid` to a new random UUID;
-   - record on the VM the holder's hash (`corral.dev/vdi-provisioned-for`) and
-     the account name (`corral.dev/vdi-account`).
+   - record on the VM the holder's hash (`corral.dev/vdi-provisioned-for`).
+     The account name is not written to the VM object.
 4. Check that no VMI from before step 3 exists (something else may have
    started the member), then record on the claim's Lease that setup succeeded
    (`corral.dev/vdi-setup-done`).
@@ -124,9 +125,10 @@ before each step that the claim is still the same.
 - The UID and the home directory (`/home/u-<hash>`) come from the hash alone.
   A new email or display name changes the account name of a later desktop, but
   not the owner or the path of the home disk of #925. A retry on the same member
-  takes the name from `corral.dev/vdi-account` if the holder's hash matches,
-  because the account may already exist. If another account of the guest uses
-  the UID, the account is not created.
+  keeps the name, because the account may already exist: it takes the `account`
+  key of the Secret if the Secret's `holder` matches. If the Secret is there but
+  cannot be read, setup fails. If another account of the guest uses the UID, the
+  account is not created.
 - The login comes from the trusted identity contract (ADR-0003, ADR-0006),
   and so do the email and name headers. Nothing comes from a request body. The
   config is built with a YAML encoder.
@@ -147,10 +149,25 @@ annotation `corral.dev/vdi-assigned-to` (on the `kubectl label` and
 task log. This design does not change that. The hash on the VM is not
 anonymous either.
 
-The account name is new, and the guest agent reports it. So
-`GET /api/vms/{ns}/{name}/guestinfo` leaves out `users` for a marked desktop,
-except for its holder and admins. It also leaves them out if the label cannot be
-read.
+The account name is new, and it can hold what the login does not: the email
+address or display name of a `corral-auth` login. So Corral does not publish
+it:
+
+- It is in no label or annotation. `GET /api/vms/{ns}/{name}` returns both to
+  every caller, and only strips cloud-init data. The name is in the Secret,
+  which no route returns.
+- No task log entry or server log line has the name or the cloud-config, also
+  not in an error. Every caller can read the task log.
+- The guest agent reports the name in several places: `users`, `os.userList`,
+  and mount points such as `/run/media/<name>`. So for a marked desktop,
+  `GET /api/vms/{ns}/{name}/guestinfo` returns only an allowlist, `os.os` and
+  `os.guestAgentVersion`: no `users`, no `filesystems`, no other `os` field.
+
+Only the holder and `CORRAL_ADMINS` logins get the whole `guestinfo`. A peer
+with the peer token gets the allowlist, because it may relay the answer to
+anybody. So does every caller when `CORRAL_ADMINS` is unset, and a caller whose
+claim cannot be checked. If the label cannot be read, the answer is the
+allowlist too, except in the cases that the gate counts as unmarked.
 
 ### Connect
 
@@ -210,8 +227,13 @@ design has no gate.
 2. The gate, with tests for each route and refusal. They also show that these
    consoles still open: a CT, a cluster without KubeVirt, `local`, libvirt,
    Incus, Talos and a peer.
-3. The pool label, the claim refusals and the broker setup, with tests on the
-   fake cluster. Nothing can mark a pool before the gate exists.
+3. The `guestinfo` allowlist, the pool label, the claim refusals and the broker
+   setup, with tests on the fake cluster. Nothing can mark a pool before the
+   gate and the allowlist exist. One test gives the guest agent the account
+   name in every field that can hold it. It shows that the name appears nowhere
+   in the answer to another user or a peer, directly or relayed. Another shows
+   that the name is not in the answer of `GET /api/vms/{ns}/{name}` or in the
+   task log, also after a failed setup, and that a retry keeps the name.
 4. An end-to-end check on a cluster, and `docs/vdi.md`. It must show that
    cloud-init runs the new config on a member that has booted since it was
    cloned: a new clone, a recycled member, and a retry after the member ran with
