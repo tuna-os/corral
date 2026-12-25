@@ -3,9 +3,8 @@
 `corral-sunshine` sets up [Sunshine](https://github.com/LizardByte/Sunshine) in
 a VM, and starts a game stream from it in
 [Moonlight](https://moonlight-stream.org), with no PIN to type. It is
-Experimental ([levels](enterprise-readiness.md)): it is tested with a fake
-guest, a fake Sunshine server and a fake Moonlight. **Nothing has run against a
-real guest or a GPU.**
+Experimental ([levels](enterprise-readiness.md)): **nothing has run against a
+real VM or a GPU.** See [what is tested](#what-is-tested).
 
 You need:
 
@@ -107,3 +106,27 @@ could use the 4-digit PIN's small range to try to get itself paired with the VM.
 If a pairing fails for no clear reason, check the paired clients in Sunshine's
 web page. Corral gives every request it answers the name `Corral`, so the name
 does not show that a client is yours: if in doubt, unpair all and pair again.
+
+## What is tested
+
+Unit tests use a fake guest, a fake Sunshine server and a fake Moonlight.
+
+The [Sunshine live](../.github/workflows/sunshine-live.yml) check runs when this
+feature changes. In a Fedora container, it installs the real Sunshine from the
+`lizardbyte/stable` COPR and a real Moonlight (the official AppImage, pinned by
+SHA-256), with a virtual X display and software encoding. It checks that:
+
+- setup's probe and account scripts work: the account is saved, a second one
+  replaces it, and an account that Sunshine cannot save is reported;
+- the fingerprint that setup reads is the one `stream` accepts;
+- `corral-sunshine stream` pairs Moonlight with no PIN typed, and
+  `moonlight list` then works;
+- the stream of the desktop starts a session in Sunshine.
+
+It does not check:
+
+- the installation by setup, the systemd user service, or `setup` over SSH on a
+  real VM;
+- a GPU, hardware encoding, or the Wayland or KMS capture of a real desktop;
+- the picture, the sound or the input of a stream;
+- a network between Moonlight and Sunshine.
