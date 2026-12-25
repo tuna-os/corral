@@ -199,27 +199,30 @@ func isNotFound(out []byte, err error) bool {
 // Only a release stops or recreates the member, so only a release (the
 // holder's, or an administrator's) ends the claim. CT pools have the same
 // rule.
-func acquireLease(namespace, pool, member, identity string) (bool, error) {
+//
+// homeSize is the size of the home disk that an older Lease records.
+func acquireLease(namespace, pool, member, identity string) (acquired bool, homeSize string, err error) {
 	now := time.Now().UTC()
 	ref := vmLeaseRef(namespace, pool, member)
 	created, current, err := createLease(ref, identity, claimDuration, now)
 	if err != nil || created {
-		return created, err
+		return created, "", err
 	}
 	if holder := current.Spec.HolderIdentity; holder != "" && holder != identity {
-		return false, nil
+		return false, "", nil
 	}
+	homeSize = current.Metadata.Annotations[annoHomeSize]
 	if !leaseExpired(current, now) {
-		return true, nil
+		return true, homeSize, nil
 	}
 	// A release that failed after it began to recreate the member left the
 	// golden VM on the Lease. Keep it, or the next release takes the new
 	// clone for a persistent member and keeps its disks.
 	if golden := current.Metadata.Annotations[annoGolden]; golden != "" {
 		ref.Annotations = map[string]string{annoGolden: golden}
-		if size := current.Metadata.Annotations[annoHomeSize]; size != "" {
-			ref.Annotations[annoHomeSize] = size
+		if homeSize != "" {
+			ref.Annotations[annoHomeSize] = homeSize
 		}
 	}
-	return replaceLease(ref, identity, claimDuration, now, current.Metadata.ResourceVersion), nil
+	return replaceLease(ref, identity, claimDuration, now, current.Metadata.ResourceVersion), homeSize, nil
 }

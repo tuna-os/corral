@@ -1,6 +1,7 @@
 package vdi
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -226,6 +227,9 @@ func (kubeBrokerCluster) MemberState(c MemberClaim) (MemberState, error) {
 		return MemberState{}, err
 	}
 	var v struct {
+		Metadata struct {
+			Annotations map[string]string `json:"annotations"`
+		} `json:"metadata"`
 		Spec struct {
 			Template struct {
 				Spec struct {
@@ -258,6 +262,7 @@ func (kubeBrokerCluster) MemberState(c MemberClaim) (MemberState, error) {
 	return MemberState{
 		Phase: phase, Running: running, Integrated: integrated,
 		VNC: devices.Graphics == nil || *devices.Graphics, Terminal: devices.Serial == nil || *devices.Serial,
+		Home: cmp.Or(v.Metadata.Annotations[annoHomeSize], c.HomeSize) != "",
 	}, nil
 }
 
@@ -274,7 +279,7 @@ func (kubeBrokerCluster) StartMember(c MemberClaim) error {
 		return fmt.Errorf("decode VM %s: %w", c.Member.Name, err)
 	}
 	return startWithHome(c.Member.Namespace, c.Pool, c.Member.Name, c.Holder,
-		vm.Metadata.Annotations[annoHomeSize], vm.Status.PrintableStatus == "Running")
+		cmp.Or(vm.Metadata.Annotations[annoHomeSize], c.HomeSize), vm.Status.PrintableStatus == "Running")
 }
 
 func (kubeBrokerCluster) UpdateClaim(c MemberClaim) (bool, error) {

@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -26,6 +27,7 @@ type homeCluster struct {
 	pvcs    map[string]obj
 	lingers bool // a stopped VM keeps its instance, as while it shuts down
 	calls   []string
+	fail    string // calls with this prefix fail
 }
 
 func newHomeCluster(t *testing.T) *homeCluster {
@@ -41,9 +43,12 @@ func newHomeCluster(t *testing.T) *homeCluster {
 	return c
 }
 
+// vmUIDs gives every new VM its own UID, as the API server does.
+var vmUIDs atomic.Int64
+
 func newVM(name string) obj {
 	return obj{
-		"metadata": obj{"name": name, "namespace": "vdi", "labels": obj{}, "annotations": obj{}},
+		"metadata": obj{"name": name, "namespace": "vdi", "uid": strconv.FormatInt(vmUIDs.Add(1), 10), "labels": obj{}, "annotations": obj{}},
 		"spec": obj{"template": obj{"spec": obj{
 			"domain":  obj{"devices": obj{"disks": []any{obj{"name": "root"}}}},
 			"volumes": []any{obj{"name": "root", "persistentVolumeClaim": obj{"claimName": name + "-disk"}}},
@@ -86,6 +91,9 @@ func (c *homeCluster) RunStdin(stdin, name string, args ...string) ([]byte, erro
 	defer c.mu.Unlock()
 	c.calls = append(c.calls, filepath.Base(name)+" "+strings.Join(args, " "))
 	out := func(v any) ([]byte, error) { return json.Marshal(v) }
+	if c.fail != "" && strings.HasPrefix(c.calls[len(c.calls)-1], c.fail) {
+		return nil, errors.New("injected failure")
+	}
 	if filepath.Base(name) == "virtctl" {
 		vm := c.vms[args[1]]
 		if args[0] == "start" {
@@ -121,7 +129,10 @@ func (c *homeCluster) RunStdin(stdin, name string, args ...string) ([]byte, erro
 		return out(obj{"items": items})
 	case "get vmi":
 		if named {
-			if _, ok := c.vmis[args[2]]; ok {
+			if v, ok := c.vmis[args[2]]; ok {
+				if slices.Contains(args, "json") {
+					return out(obj{"spec": obj{"volumes": v}})
+				}
 				return []byte("vmi/" + args[2]), nil
 			}
 			return nil, nil
@@ -378,4 +389,156 @@ func TestCreatePool_RejectsBadHomeSize(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "home size") {
 		t.Fatalf("got %v", err)
 	}
+}
+
+func (c *homeCluster) run(member string) {
+	c.vms[member]["status"] = obj{"printableStatus": "Running"}
+	c.vmis[member] = volumesOf(c.vms[member])
+}
+
+func (c *homeCluster) expire(member string) {
+	l := c.leases[leaseName(member)]
+	l.Spec.RenewTime = leaseTime(time.Now().Add(-2 * claimDuration))
+	c.leases[leaseName(member)] = l
+}
+
+// failRecycle releases member with a recycle that stops at the call prefix.
+func (c *homeCluster) failRecycle(t *testing.T, member, who, prefix string) {
+	t.Helper()
+	c.fail = prefix
+	if err := Release("vdi", member, who); err == nil {
+		t.Fatalf("release did not fail at %q", prefix)
+	}
+	c.fail = ""
+}
+
+func (c *homeCluster) wantHome(t *testing.T, member, who string) {
+	t.Helper()
+	if !slices.Contains(claimNames(c.vmis[member]), homeName("desk", who)) {
+		t.Errorf("%s runs with %v, want the home disk of %s", member, claimNames(c.vmis[member]), who)
+	}
+}
+
+func TestHome_ReleaseOfAMemberThatIsGone(t *testing.T) {
+	c := newHomeCluster(t)
+	c.pool(t, 1, true)
+	claimDesk(t, "alice")
+	c.failRecycle(t, "desk-1", "alice", "kubectl apply") // deleted, not cloned
+	release(t, "desk-1", "alice")
+	if got := dig(c.vms["desk-1"], "metadata", "annotations", annoHomeSize); got != "20Gi" {
+		t.Errorf("recreated member has home size %v", got)
+	}
+	if _, held := c.leases[homeName("desk", "alice")]; held {
+		t.Error("the home Lease outlives the claim")
+	}
+}
+
+// The claim Lease alone knows the home size of a clone that a recycle left.
+func TestHome_MemberLeftByAFailedRecycle(t *testing.T) {
+	c := newHomeCluster(t)
+	c.pool(t, 1, true)
+	claimDesk(t, "alice")
+	c.failRecycle(t, "desk-1", "alice", "kubectl annotate vm desk-1 -n vdi "+annoHomeSize)
+
+	c.expire("desk-1")
+	claimDesk(t, "alice") // renews the claim
+	c.wantHome(t, "desk-1", "alice")
+
+	c.vms["desk-1"] = newVM("desk-1") // the clone again, stopped and unmarked
+	delete(c.vmis, "desk-1")
+	claim, found, err := KubeCluster().GetClaim(MemberRef{Kind: PoolKindVM, Namespace: "vdi", Name: "desk-1"})
+	if err != nil || !found {
+		t.Fatal(found, err)
+	}
+	if err := KubeCluster().StartMember(claim); err != nil {
+		t.Fatal(err)
+	}
+	c.wantHome(t, "desk-1", "alice")
+
+	release(t, "desk-1", "alice")
+	if got := dig(c.vms["desk-1"], "metadata", "annotations", annoHomeSize); got != "20Gi" {
+		t.Errorf("recreated member has home size %v", got)
+	}
+}
+
+func TestHome_BrokerStartAttachesToARunningDesktop(t *testing.T) {
+	for _, marked := range []bool{true, false} {
+		c := newHomeCluster(t)
+		c.pool(t, 1, true)
+		c.run("desk-1")
+		c.fail = "kubectl create -f" // the claim Lease
+		if marked {
+			c.fail = "kubectl get pvc"
+		}
+		actor, ref := Actor{Identity: "alice"}, MemberRef{Kind: PoolKindVM, Namespace: "vdi", Name: "desk-1"}
+		if marked {
+			if _, err := Claim("vdi", "desk", "alice"); err == nil {
+				t.Fatal("claim did not fail")
+			}
+		} else { // a clone that a failed recycle left: only the Lease has the size
+			c.fail = ""
+			claimDesk(t, "alice")
+			c.failRecycle(t, "desk-1", "alice", "kubectl annotate vm desk-1 -n vdi "+annoHomeSize)
+			c.run("desk-1")
+		}
+		c.fail = ""
+		d, err := NewBroker(KubeCluster(), BrokerConfig{Namespaces: []string{"vdi"}}).Start(actor, ref)
+		if err != nil || d.StartError != "" || !d.Running {
+			t.Fatalf("marked=%v: %+v %v", marked, d, err)
+		}
+		c.wantHome(t, "desk-1", "alice")
+	}
+}
+
+// A home Lease can name a member that was deleted and made again.
+func TestHome_LeaseOfARecreatedMemberIsTakenOver(t *testing.T) {
+	for name, recreate := range map[string]func(*testing.T, *homeCluster){
+		"pool": func(t *testing.T, c *homeCluster) {
+			if err := DeletePool("vdi", "desk"); err != nil {
+				t.Fatal(err)
+			}
+			c.pool(t, 2, false)
+		},
+		"one VM": func(_ *testing.T, c *homeCluster) {
+			c.vms["desk-2"] = newVM("desk-2")
+			delete(c.vmis, "desk-2")
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newHomeCluster(t)
+			c.pool(t, 2, false)
+			claimDesk(t, "bob")
+			claimDesk(t, "alice") // desk-2
+			release(t, "desk-1", "bob")
+			recreate(t, c)
+			if got := claimDesk(t, "alice"); got != "desk-1" {
+				t.Fatalf("claimed %s", got)
+			}
+			c.wantHome(t, "desk-1", "alice")
+		})
+	}
+}
+
+// A release must end every home Lease that names the member.
+func TestHome_ReleaseEndsTheHoldersLeaseBesideAStaleDisk(t *testing.T) {
+	c := newHomeCluster(t)
+	c.pool(t, 1, false)
+	claimDesk(t, "alice")
+	if err := setHomeVolume("vdi", "desk-1", homeName("desk", "bob")); err != nil {
+		t.Fatal(err)
+	}
+	release(t, "desk-1", "alice")
+	if _, held := c.leases[homeName("desk", "alice")]; held {
+		t.Error("the home Lease of alice outlives the claim")
+	}
+}
+
+// A start between the stop and the patch leaves an instance without the disk.
+func TestHome_RestartsAnInstanceThatLacksTheAttachedDisk(t *testing.T) {
+	c := newHomeCluster(t)
+	c.pool(t, 1, false)
+	claimDesk(t, "alice")
+	c.vmis["desk-1"] = volumesOf(newVM("desk-1"))
+	claimDesk(t, "alice")
+	c.wantHome(t, "desk-1", "alice")
 }

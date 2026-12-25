@@ -4,6 +4,7 @@
 package vdi
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -20,6 +21,9 @@ const (
 	// home disks, and holds the size of a new disk.
 	annoHomeSize  = "corral.dev/vdi-home-size"
 	labelHomePool = "corral.dev/vdi-home-pool"
+	// annoHomeHolderUID is on the Lease of a home disk: the UID of the VM
+	// that holds it. A VM made again under the same name has another one.
+	annoHomeHolderUID = "corral.dev/vdi-home-holder-uid"
 	// homeVolume names the volume and disk on a member. It is also the disk
 	// serial, so a guest finds it at /dev/disk/by-id/virtio-corral-home.
 	homeVolume = "corral-home"
@@ -49,6 +53,18 @@ func startWithHome(namespace, pool, member, identity, size string, running bool)
 				return fmt.Errorf("attach home disk %s: %w", home, err)
 			}
 			running = false
+		} else if running {
+			// The instance can be older than the disk on the VM.
+			live, err := mountedClaims(namespace, "vmi", member)
+			if err != nil {
+				return err
+			}
+			if !slices.Equal(live[member], []string{home}) {
+				if err := stopAndWait(namespace, member); err != nil {
+					return err
+				}
+				running = false
+			}
 		}
 	}
 	if running {
@@ -117,6 +133,9 @@ func mountedClaims(namespace, kind, name string) (map[string][]string, error) {
 	var list struct {
 		Items []object `json:"items"`
 	}
+	if name != "" && len(bytes.TrimSpace(out)) == 0 {
+		return nil, nil // the object does not exist
+	}
 	if name != "" {
 		list.Items = make([]object, 1)
 		err = json.Unmarshal(out, &list.Items[0])
@@ -165,20 +184,41 @@ func ensureHomePVC(namespace, pool, name, identity, size string) error {
 }
 
 // acquireHomeLease gives member the right to mount the home disk. It takes
-// the right from another member only when that VM no longer exists.
+// the right from another member only when the VM that got it no longer
+// exists. A new VM with the same name, as in a new pool, is another VM.
 func acquireHomeLease(namespace, pool, name, member string) error {
-	now := time.Now().UTC()
-	ref := leaseRef{Namespace: namespace, Name: name, Labels: map[string]string{labelHomePool: pool}}
-	created, current, err := createLease(ref, member, claimDuration, now)
-	if err != nil || created || current.Spec.HolderIdentity == member {
-		return err
-	}
-	_, found, err := getVM(namespace, current.Spec.HolderIdentity)
+	vm, found, err := getVM(namespace, member)
 	if err != nil {
 		return err
 	}
-	if found || !replaceLease(ref, member, claimDuration, now, current.Metadata.ResourceVersion) {
-		return fmt.Errorf("the disk is in use by %s", current.Spec.HolderIdentity)
+	if !found {
+		return fmt.Errorf("VM %s not found", member)
+	}
+	now := time.Now().UTC()
+	ref := leaseRef{
+		Namespace: namespace, Name: name, Labels: map[string]string{labelHomePool: pool},
+		Annotations: map[string]string{annoHomeHolderUID: vm.Metadata.UID},
+	}
+	created, current, err := createLease(ref, member, claimDuration, now)
+	if err != nil || created {
+		return err
+	}
+	holder, uid := current.Spec.HolderIdentity, current.Metadata.Annotations[annoHomeHolderUID]
+	if holder == member {
+		if uid == vm.Metadata.UID {
+			return nil
+		}
+	} else {
+		other, found, err := getVM(namespace, holder)
+		if err != nil {
+			return err
+		}
+		if found && other.Metadata.UID == uid {
+			return fmt.Errorf("the disk is in use by %s", holder)
+		}
+	}
+	if !replaceLease(ref, member, claimDuration, now, current.Metadata.ResourceVersion) {
+		return fmt.Errorf("the disk is in use by %s", holder)
 	}
 	return nil
 }

@@ -9,6 +9,7 @@
 package vdi
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -557,6 +559,7 @@ type vmListItem struct {
 	Metadata struct {
 		Name            string            `json:"name"`
 		Namespace       string            `json:"namespace"`
+		UID             string            `json:"uid"`
 		ResourceVersion string            `json:"resourceVersion"`
 		Labels          map[string]string `json:"labels"`
 		Annotations     map[string]string `json:"annotations"`
@@ -689,7 +692,7 @@ func claimVM(namespace, pool, identity string) (string, bool, string, error) {
 			continue
 		}
 		name := v.Metadata.Name
-		acquired, claimErr := acquireLease(namespace, pool, name, identity)
+		acquired, leaseSize, claimErr := acquireLease(namespace, pool, name, identity)
 		if claimErr != nil {
 			return "", false, "", claimErr
 		}
@@ -699,7 +702,7 @@ func claimVM(namespace, pool, identity string) (string, bool, string, error) {
 		if err := labelMember(namespace, name, pool, identity); err != nil {
 			return "", false, "", fmt.Errorf("claimed %s but failed to update presentation labels; release lease %s: %w", name, leaseName(name), err)
 		}
-		return name, v.Status.PrintableStatus == "Running", v.Metadata.Annotations[annoHomeSize], nil
+		return name, v.Status.PrintableStatus == "Running", cmp.Or(v.Metadata.Annotations[annoHomeSize], leaseSize), nil
 	}
 	return "", false, "", fmt.Errorf("%w: %q in ns/%s (all %d members claimed or contended)", ErrPoolExhausted, pool, namespace, len(items))
 }
@@ -735,23 +738,22 @@ func Release(namespace, member, identity string) error {
 		pool = l.Metadata.Labels[labelPool]
 	}
 	golden, ephemeral := vm.Metadata.Annotations[annoGolden], vm.Metadata.Labels[labelMode] == PoolModeEphemeral
-	homeSize := vm.Metadata.Annotations[annoHomeSize]
-	if homeSize == "" {
-		homeSize = l.Metadata.Annotations[annoHomeSize] // a failed recycle
-	}
-	// The holder's home disk, or the one that the member still mounts.
-	home := ""
+	// The Lease has the size when a failed recycle left the VM without it.
+	homeSize := cmp.Or(vm.Metadata.Annotations[annoHomeSize], l.Metadata.Annotations[annoHomeSize])
+	// The home disks whose Leases can name this member: the holder's, and
+	// any that the member still mounts.
+	var homes []string
 	if homeSize != "" {
 		if held {
-			home = homeName(pool, l.Spec.HolderIdentity)
+			homes = []string{homeName(pool, l.Spec.HolderIdentity)}
 		}
 		mounted, err := mountedClaims(namespace, "vm", member)
 		if err != nil {
 			return fmt.Errorf("release %s: %w", member, err)
 		}
-		if claims := mounted[member]; len(claims) > 0 {
-			home = claims[0]
-		}
+		homes = append(homes, mounted[member]...)
+		slices.Sort(homes)
+		homes = slices.Compact(homes)
 	}
 	if g := l.Metadata.Annotations[annoGolden]; held && g != "" {
 		// An earlier recycle failed after it began. The clone that it left
@@ -781,7 +783,7 @@ func Release(namespace, member, identity string) error {
 		if err := kubevirt.NewClient(namespace).StopVM(member); err != nil && !isNotRunning(err) {
 			return fmt.Errorf("release %s: stop: %w (the claim is kept; retry the release)", member, err)
 		}
-		if home != "" {
+		if homeSize != "" {
 			if err := setHomeVolume(namespace, member, ""); err != nil {
 				return fmt.Errorf("release %s: detach home disk: %w (the claim is kept; retry the release)", member, err)
 			}
@@ -790,7 +792,7 @@ func Release(namespace, member, identity string) error {
 			return fmt.Errorf("release %s: clear presentation labels: %w", member, err)
 		}
 	}
-	if home != "" {
+	for _, home := range homes {
 		if err := releaseHomeLease(namespace, home, member); err != nil {
 			return fmt.Errorf("release %s: %w (the claim is kept; retry the release)", member, err)
 		}
