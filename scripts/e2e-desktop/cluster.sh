@@ -139,16 +139,19 @@ claim cluster-first alicetest@example.com
 person alicetest
 has '^session-disk .*TYPE=iso9660' "KubeVirt gave the desktop its session disk"
 has '^note $' "the home disk is new"
+key=$(answers | grep -E '^keyring-key [0-9a-f]{16}$' || echo "no key")
 release
 
 claim cluster-again alicetest@example.com
 person alicetest
 has '^note the desktop of alicetest$' "alicetest has her file in a fresh desktop"
+has "^$key\$" "a fresh desktop opens the same keyring"
 release
 
 claim cluster-other bob@example.com
 person bob
 has '^note $' "bob does not get the file of alicetest"
+hasnt "^$key\$" "bob has another keyring"
 hasnt '^person alicetest$|^found ' "nothing in the desktop of bob is about alicetest"
 release
 

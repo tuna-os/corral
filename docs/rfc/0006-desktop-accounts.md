@@ -244,7 +244,14 @@ never used twice, and option 5 has that.
   lock. An image can let the person set a password,
   but that would be on the desktop and gone with it.
 - **`sudo`.** Not possible, and in a pool that is a feature.
-- **Keyrings** that open with the sign-in password ask for one of their own.
+
+**Keyrings** work ([#937](https://github.com/tuna-os/corral/issues/937)). GNOME opens
+one with the password of the sign-in. GDM can also take the password of an encrypted
+disk for that, from the key `cryptsetup` in the kernel keyring of root. The unit makes
+a random key for each home disk, keeps it there for root only, and gives it to GDM at
+each boot. It does not protect the keyring from somebody who can read the home disk.
+A key in a Secret would, also for a backup of the disk, but a lost Secret would then
+lose the keyring.
 
 ## Steps
 

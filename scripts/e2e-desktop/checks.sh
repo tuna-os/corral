@@ -50,6 +50,7 @@ person() { # LOGIN
   has '^shadow !$' "$1 has no password"
   has '^groups 1000$' "$1 is in no other group"
   has '^sudo no$' "$1 cannot use sudo"
+  has '^keyring b false$' "the keyring of $1 is open"
   has '^home 1000:1000 700 .*:user_home_dir_t:' "the home folder is private and has its SELinux label"
   has '^home-mount /dev/.* ext4 .*nodev' "the home folder is on the home disk"
   has '^first-setup no$' "GNOME asks for no first setup"

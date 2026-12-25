@@ -495,7 +495,9 @@ users in GNOME, because nobody could come back without a password.
 - You cannot add accounts to a pool that exists. Make a new pool.
 - A clone or a snapshot of a desktop in use has the files of its person. While
   that person has the desktop, a clone signs in as them too.
-- Programs that keep secrets in a keyring ask for a password of their own.
+- The keyring is open, so online accounts and saved passwords are there on the
+  next desktop too. Its key is on the home disk, where only root reads it. Whoever
+  can read that disk can read the keyring, like all other files on it.
 - `corral vdi pool delete` waits until the desktops are gone, because their
   claims keep other people out while they stop.
 

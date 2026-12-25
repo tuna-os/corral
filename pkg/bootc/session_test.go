@@ -485,3 +485,57 @@ func TestSessionDiskProvisionScript_ProfileReadsTheLockSettings(t *testing.T) {
 		})
 	}
 }
+
+// A home disk has one key for the keyring, and each boot gives it to GDM.
+func TestSessionDiskScript_KeepsAKeyForTheKeyring(t *testing.T) {
+	g := newGuest(t)
+	bin := filepath.Join(g.dir, "bin")
+	got := filepath.Join(g.dir, "got")
+	g.write(filepath.Join(bin, "keyctl"), "#!/bin/sh\n[ \"$*\" = \"padd user cryptsetup @u\" ] || exit 1\ncat >"+got+"\necho 42\n")
+	g.sh("chmod", "0755", filepath.Join(bin, "keyctl"))
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	key := filepath.Join(g.home, ".corral-keyring")
+	boot := func(login string) string {
+		t.Helper()
+		if err := os.RemoveAll(got); err != nil {
+			t.Fatal(err)
+		}
+		out, err := g.boot(g.person(login))
+		if err != nil || g.signedIn() != login {
+			t.Fatalf("%v: %s", err, out)
+		}
+		data, err := os.ReadFile(got)
+		if err != nil {
+			return ""
+		}
+		return string(data)
+	}
+	first := boot("alice")
+	if !regexp.MustCompile("^[0-9a-f]{64}$").MatchString(first) {
+		t.Fatalf("the key is %q", first)
+	}
+	if info, err := os.Stat(key); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("%v, %v: only root may read the key", info, err)
+	}
+	g.reset()
+	if again := boot("alice"); again != first {
+		t.Fatalf("another desktop has the key %q, not %q", again, first)
+	}
+	// Somebody else has another home disk.
+	g.reset()
+	g.sh("rm", "-rf", g.home)
+	if err := os.Mkdir(g.home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if other := boot("bob"); len(other) != 64 || other == first {
+		t.Fatalf("the key of bob is %q", other)
+	}
+	// A key that others can read, or a link, is not used, and nobody is kept out.
+	for _, bad := range []string{"chmod 0644 " + key, "rm " + key + " && ln -s /etc/hostname " + key} {
+		g.reset()
+		g.sh("sh", "-c", bad)
+		if used := boot("bob"); used != "" {
+			t.Errorf("after %s, the key is %q", bad, used)
+		}
+	}
+}
