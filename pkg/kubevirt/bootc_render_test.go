@@ -57,6 +57,7 @@ func TestRenderBuilderVM(t *testing.T) {
 		"systemd.wants=sshd.service",            // sshd karg
 		"systemd.wants=ssh.service",             // Debian/Ubuntu sshd unit name
 		"CORRAL_BUILD_OK",                       // success marker
+		"grep '^CORRAL_BUILD_NOTE ' /root/provision.out > /dev/ttyS0", // what a desktop lacks
 	} {
 		if !strings.Contains(script, want) {
 			t.Errorf("builder cloud-init missing %q", want)
