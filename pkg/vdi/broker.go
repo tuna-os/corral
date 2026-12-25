@@ -164,6 +164,8 @@ type MemberState struct {
 	// OldRules says that the desktop started before a rule of its pool, and
 	// still allows what the rule turns off.
 	OldRules bool `json:"-"`
+	// Unschedulable is what the scheduler says when the member fits on no node.
+	Unschedulable string `json:"-"`
 }
 
 // Cluster is everything the broker needs from Kubernetes. KubeCluster is
@@ -282,6 +284,11 @@ type Desktop struct {
 	// AccessError says why the caller cannot start or open the desktop any
 	// more, although the claim is theirs. They can release it.
 	AccessError string `json:"accessError,omitempty"`
+	// Waiting is a desktop that was started and fits on no node yet. WaitReason
+	// is the scheduler's message, for admins only.
+	Waiting    bool   `json:"waiting,omitempty"`
+	WaitReason string `json:"waitReason,omitempty"`
+	waitReason string
 	// Connected reports an open console on this broker.
 	Connected      bool       `json:"connected"`
 	DisconnectedAt *time.Time `json:"disconnectedAt,omitempty"`
@@ -523,7 +530,7 @@ func (b *Broker) authorizeUse(a Actor, ref MemberRef) (MemberClaim, error) {
 // ownDesktop is a desktop in the list of a. It says so when the pool does not let
 // its person in any more.
 func (b *Broker) ownDesktop(a Actor, c MemberClaim) Desktop {
-	d := b.desktop(c)
+	d := b.desktop(c).forActor(a)
 	if !a.Admin || b.everyoneAdmin {
 		access, readErr := b.cluster.Access(c.poolRef())
 		if err := decideAccess(a, access, readErr, b.everyoneAdmin); err != nil {
@@ -642,6 +649,7 @@ func (b *Broker) desktopWithState(c MemberClaim, state MemberState) Desktop {
 		d.ReclaimAt, d.ReclaimReason = &at, reason
 	}
 	d.Phase, d.Running = state.Phase, state.Running
+	d.Waiting, d.waitReason = state.Unschedulable != "", state.Unschedulable
 	d.Home, d.OldRules = c.Home != "", state.OldRules
 	d.UpdateReady, d.UpdateAccepted = c.Update.Ready, c.Update.Accepted()
 	return d

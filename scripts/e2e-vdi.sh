@@ -10,6 +10,8 @@
 #   ownership   another user cannot inspect, connect to, or release the desktop
 #   connect     the broker resolves a protocol, or says to start the desktop first
 #   release     the explicit release ends the claim and stops the VM
+#   nodes       the pod of a desktop has the marks that keep autoscalers from its
+#               node, and one that fits on no node says that it waits, and why
 #   reclaim     the maximum session duration reclaims a claim, and the task log says so
 #   upgrade     an assignment that the previous release's `corral vdi assign`
 #               wrote stays with its user: another claim does not take it, and
@@ -65,6 +67,7 @@ OLD_REF=${VDI_E2E_OLD_REF:-v0.6.0}
 OLD=$(mktemp -d)
 LEGACY=legacy
 HOMEPOOL=e2ehome
+WAITPOOL=e2ewait
 UPPOOL=e2eupdate
 SCALEPOOL=e2escale
 AUTOPOOL=e2edemand
@@ -77,6 +80,8 @@ cleanup() {
   kubectl delete vm -n "$NS" -l "corral.dev/vdi-pool=$HOMEPOOL" --ignore-not-found --timeout=180s >/dev/null || true
   kubectl delete lease -n "$NS" -l "corral.dev/vdi-pool=$HOMEPOOL" --ignore-not-found >/dev/null || true
   kubectl delete pvc -n "$NS" -l "corral.dev/vdi-home-pool=$HOMEPOOL" --ignore-not-found --timeout=60s >/dev/null || true
+  kubectl delete vm -n "$NS" -l "corral.dev/vdi-pool=$WAITPOOL" --ignore-not-found --timeout=60s >/dev/null || true
+  kubectl delete lease -n "$NS" -l "corral.dev/vdi-pool=$WAITPOOL" --ignore-not-found >/dev/null || true
   kubectl delete vm -n "$NS" -l "corral.dev/vdi-pool=$UPPOOL" --ignore-not-found --timeout=180s >/dev/null || true
   # A member that an update was just making has no pool label.
   kubectl delete vm "$UPPOOL-1" "$UPPOOL-2" "$UPPOOL-old" "$UPPOOL-new" -n "$NS" --ignore-not-found --timeout=180s >/dev/null || true
@@ -222,6 +227,13 @@ case "$code" in
     ;;
   *) fail "connect: HTTP $code" ;;
 esac
+
+# ── marks for autoscalers (#956) ─────────────────────────────────
+# The VM was applied above without them, like a member of an older release.
+marks=$(kubectl get pods -n "$NS" -l "vm.kubevirt.io/name=$member" \
+  -o jsonpath='{range .items[*]}{.metadata.annotations.cluster-autoscaler\.kubernetes\.io/safe-to-evict}/{.metadata.annotations.karpenter\.sh/do-not-disrupt}{"\n"}{end}')
+[ "$marks" = false/true ] || fail "the pod of $member has the marks '$marks', want false/true"
+ok "KubeVirt copied both marks for autoscalers to the pod of $member"
 
 # ── explicit release ─────────────────────────────────────────────
 expect 202 "$(call "$ALICE" POST "/api/vdi/desktops/$desk/release")" "alice releases her desktop"
@@ -450,6 +462,39 @@ ok "bob gave the desktop back, and his home disk is still there"
 "$OLD/new-vdi" -n "$NS" pool set "$HOMEPOOL" --everybody || fail "pool set --everybody"
 [ "$(pools_of "$BOB")" = "$HOMEPOOL" ] || fail "an open pool is not open to bob"
 ok "an admin opened the pool again"
+
+# ── a desktop that fits on no node (#956) ────────────────────────
+kubectl apply -f - >/dev/null <<EOF
+apiVersion: kubevirt.io/v1
+kind: VirtualMachine
+metadata:
+  name: $WAITPOOL-1
+  namespace: $NS
+  labels: {corral.dev/vdi-pool: $WAITPOOL}
+spec:
+  runStrategy: Halted
+  template:
+    spec:
+      terminationGracePeriodSeconds: 0
+      domain:
+        devices:
+          disks: [{name: root, disk: {bus: virtio}}]
+        resources: {requests: {memory: 1Ti}}
+      volumes: [{name: root, containerDisk: {image: $IMAGE}}]
+EOF
+waitdesk=vm/$NS/$WAITPOOL-1
+expect 200 "$(call "$ALICE" POST "/api/vdi/pools/vm/$NS/$WAITPOOL/claim")" "alice claims a desktop that fits on no node"
+for _ in $(seq 1 30); do
+  call root@e2e GET "/api/vdi/desktops/$waitdesk" >/dev/null
+  jq -e .waiting "$BODY" >/dev/null && break
+  sleep 1
+done
+jq -e '.waiting and (.running | not) and (.waitReason | test("memory"))' "$BODY" >/dev/null ||
+  fail "the admin does not see that $waitdesk waits, and why"
+expect 200 "$(call "$ALICE" GET "/api/vdi/desktops/$waitdesk")" "alice inspects the desktop that waits"
+jq -e '.waiting and (has("waitReason") | not)' "$BODY" >/dev/null || fail "alice should see that it waits, and not why"
+ok "a desktop that fits on no node says that it waits, and an admin sees why"
+kubectl delete vm "$WAITPOOL-1" -n "$NS" --timeout=60s >/dev/null || fail "delete $WAITPOOL-1"
 
 # ── a new image for a pool, and accounts ─────────────────────────
 # From here on, no maximum session: it would end claims during the update.

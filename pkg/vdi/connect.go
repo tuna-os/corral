@@ -137,7 +137,7 @@ func (b *Broker) Connect(a Actor, ref MemberRef, probe RDPProbe) (ConnectTarget,
 		return ConnectTarget{}, fmt.Errorf("read the state of %s: %w", ref.ID(), err)
 	}
 	if !state.Running {
-		return ConnectTarget{}, fmt.Errorf("%w (%s is %s)", ErrNotRunning, ref.ID(), state.Phase)
+		return ConnectTarget{}, notRunning(ref, state)
 	}
 	t, err := ResolveConnect(c, state, probe)
 	t.Desktop = b.desktopWithState(c, state)

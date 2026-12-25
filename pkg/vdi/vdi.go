@@ -538,6 +538,7 @@ func stampMember(ns, member string, spec memberSpec, fresh bool) error {
 	if err := limitClone(ns, member, spec.pool, spec.rules); err != nil {
 		return err
 	}
+	holdNode(ns, member)
 	switch {
 	case spec.ephemeral:
 		if err := markEphemeral(ns, member, spec.golden); err != nil {
@@ -772,6 +773,7 @@ func Claim(namespace, pool, identity string) (string, error) {
 	if err != nil {
 		return m.Name, err
 	}
+	holdNode(namespace, m.Name) // a member of an older release has no marks
 	limitErr := limitClaimed(&m)
 	if limitErr != nil || m.Home != "" || m.Accounts != "" {
 		err := limitErr
@@ -805,6 +807,7 @@ func startClaimed(c MemberClaim) error {
 	if err := LimitMember(runner, ns, name); err != nil {
 		return err
 	}
+	holdNode(ns, name)
 	if c.Home == "" && c.Accounts == "" {
 		return kubevirt.NewClient(ns).StartVM(name)
 	}

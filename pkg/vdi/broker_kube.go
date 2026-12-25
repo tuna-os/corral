@@ -260,7 +260,7 @@ func (kubeBrokerCluster) MemberState(c MemberClaim) (MemberState, error) {
 		for _, m := range members {
 			if m.Name == c.Member.Name {
 				state := m.state()
-				return MemberState{Phase: string(state), Running: state == CTMemberReady, Terminal: true}, nil
+				return MemberState{Phase: string(state), Running: state == CTMemberReady, Terminal: true, Unschedulable: m.waits()}, nil
 			}
 		}
 		return MemberState{Phase: string(CTMemberMissing)}, nil
@@ -286,7 +286,8 @@ func (kubeBrokerCluster) MemberState(c MemberClaim) (MemberState, error) {
 			} `json:"template"`
 		} `json:"spec"`
 		Status struct {
-			PrintableStatus string `json:"printableStatus"`
+			PrintableStatus string        `json:"printableStatus"`
+			Conditions      []vmCondition `json:"conditions"`
 		} `json:"status"`
 	}
 	if err := json.Unmarshal(out, &v); err != nil {
@@ -306,7 +307,7 @@ func (kubeBrokerCluster) MemberState(c MemberClaim) (MemberState, error) {
 		oldRules = integrated && slices.ContainsFunc(held, d.Allowed)
 	}
 	return MemberState{
-		Phase: phase, Running: running, Integrated: integrated, OldRules: oldRules,
+		Phase: phase, Running: running, Integrated: integrated, OldRules: oldRules, Unschedulable: unschedulable(phase, v.Status.Conditions),
 		VNC: devices.Graphics == nil || *devices.Graphics, Terminal: devices.Serial == nil || *devices.Serial,
 	}, nil
 }

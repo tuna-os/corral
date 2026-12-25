@@ -502,7 +502,7 @@ export function desktopMenuItems(d, opts = {}) {
         if (typeof opts.onConnect === 'function') opts.onConnect(d.id);
       },
     });
-  } else {
+  } else if (!d.waiting) {
     items.push({
       icon: 'play',
       label: 'Start',
