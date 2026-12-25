@@ -273,6 +273,49 @@ func TestConsoleRoutes_AskThePool(t *testing.T) {
 	f.wantConsoles(t, "a server without admins, no rule", alice, "desk-1", false, through)
 }
 
+// A claim says who has a desktop in the cluster of the broker. The dashboard puts
+// the name of that cluster in the address when Corral has it configured, and
+// another name must not open a desktop of the same name somewhere else.
+func TestConsoleRoutes_ClusterInTheAddress(t *testing.T) {
+	const alice, bob = "alice@example.com", "bob@example.com"
+	for _, tc := range []struct{ what, configured, current string }{
+		{"a configured cluster", "ours", "elsewhere"},
+		{"the current one of kubectl", "", "ours"},
+	} {
+		t.Run(tc.what, func(t *testing.T) {
+			t.Setenv("CORRAL_USB", "1")
+			t.Setenv("CORRAL_KUBE_CONTEXT", tc.configured)
+			f := newVDIFixture(t)
+			f.Runner.AddResponse("kubectl config current-context", tc.current+"\n", nil)
+			// This cluster has no rules either: see newVDIFixture.
+			f.Runner.AddPrefixResponse("kubectl --context=ours get vm --ignore-not-found", "", nil)
+			f.Runner.AddPrefixResponse("kubectl --context=ours get configmap corral-vdi-pool-", "", nil)
+			f.Runner.AddPrefixResponse("kubectl --context=ours get lease -n vdi", `{"items":[]}`, nil)
+			f.Runner.AddPrefixResponse("kubectl --context=ours get vm -n vdi -o json -l corral.dev/vdi-pool=", `{"items":[]}`, nil)
+			f.Runner.AddPrefixResponse("kubectl --context=ours get pods -n vdi", "", nil)
+			f.claim(t, alice)
+			for pattern, paths := range consoleRoutes {
+				method, _, _ := strings.Cut(pattern, " ")
+				path := strings.Replace(paths[0], "%s", "", 1) + "desk-1"
+				for _, ask := range []struct {
+					login, query string
+					want         int
+				}{
+					{alice, "", http.StatusBadRequest}, // the handler wants more than the test sends
+					{alice, "?context=ours", http.StatusBadRequest},
+					{alice, "?context=elsewhere", http.StatusForbidden},
+					{bob, "?context=ours", http.StatusForbidden},
+					{"", "?context=ours", http.StatusForbidden},
+				} {
+					if got := f.do(t, method, path+ask.query, ask.login, nil, nil); got != ask.want {
+						t.Errorf("%q: %s %s%s = HTTP %d, want %d", ask.login, method, path, ask.query, got, ask.want)
+					}
+				}
+			}
+		})
+	}
+}
+
 // The desktop app of a person has its own VMs only.
 func TestConsoleRoutes_LocalOnesAreOff(t *testing.T) {
 	f := newVDIFixture(t)
