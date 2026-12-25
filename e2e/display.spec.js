@@ -30,6 +30,12 @@ async function openConsole(page, vm) {
   return screen;
 }
 
+/**
+ * The guest's picture in its own size. On the page it can be so small that a
+ * letter is a few points.
+ */
+const picture = (screen) => screen.locator('canvas').evaluate((c) => /** @type {HTMLCanvasElement} */ (c).toDataURL('image/png').split(',')[1]);
+
 /** How many points differ between two pictures of the same size. */
 const changed = (page, a, b) => page.evaluate(async (pictures) => {
   const [x, y] = await Promise.all(pictures.map(async (p) => {
@@ -39,7 +45,7 @@ const changed = (page, a, b) => page.evaluate(async (pictures) => {
     return new Uint32Array(context.getImageData(0, 0, image.width, image.height).data.buffer);
   }));
   return x.length === y.length ? x.reduce((n, v, i) => n + (v !== y[i]), 0) : -1;
-}, [a.toString('base64'), b.toString('base64')]);
+}, [a, b]);
 
 test('a start that fails can be tried again on the console', async ({ page }) => {
   await page.route('**/api/vms/*/screen/start*', (route) => route.fulfill({ status: 500, json: { error: 'no such luck' } }));
@@ -57,14 +63,14 @@ test('the dashboard shows the guest, and what is typed appears', async ({ page }
   // when they are erased: a message of the guest does not do that.
   await expect(async () => {
     await screen.click();
-    const before = await screen.screenshot();
+    const before = await picture(screen);
     await page.keyboard.type('hello from corral', { delay: 80 });
     await page.waitForTimeout(1500);
-    const typed = await screen.screenshot();
+    const typed = await picture(screen);
     for (let i = 0; i < 17; i++) await page.keyboard.press('Backspace', { delay: 50 });
     await page.waitForTimeout(1500);
     const letters = await changed(page, before, typed);
-    const left = await changed(page, before, await screen.screenshot());
+    const left = await changed(page, before, await picture(screen));
     expect(letters).toBeGreaterThan(200);
     expect(left).toBeGreaterThanOrEqual(0);
     expect(left).toBeLessThan(letters / 4);
