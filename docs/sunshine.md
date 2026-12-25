@@ -4,7 +4,7 @@
 a VM, and starts a game stream from it in
 [Moonlight](https://moonlight-stream.org), with no PIN to type. It is
 Experimental ([levels](enterprise-readiness.md)): **nothing has run against a
-real VM or a GPU.** See [what is tested](#what-is-tested).
+GPU.** See [what is tested](#what-is-tested).
 
 You need:
 
@@ -112,9 +112,11 @@ does not show that a client is yours: if in doubt, unpair all and pair again.
 Unit tests use a fake guest, a fake Sunshine server and a fake Moonlight.
 
 The [Sunshine live](../.github/workflows/sunshine-live.yml) check runs when this
-feature changes. In a Fedora container, it installs the real Sunshine from the
-`lizardbyte/stable` COPR and a real Moonlight (the official AppImage, pinned by
-SHA-256), with a virtual X display and software encoding. It checks that:
+feature changes. It has two jobs, both with the real Sunshine from the
+`lizardbyte/stable` COPR, a real Moonlight (the official AppImage, pinned by
+SHA-256), a virtual X display and software encoding.
+
+The first job runs in a Fedora container. It checks that:
 
 - setup's probe and account scripts work: the account is saved, a second one
   replaces it, and an account that Sunshine cannot save is reported;
@@ -123,10 +125,23 @@ SHA-256), with a virtual X display and software encoding. It checks that:
   `moonlight list` then works;
 - the stream of the desktop starts a session in Sunshine.
 
+The second job boots a Fedora 44 cloud VM in a KubeVirt cluster. The VM has a
+user with an SSH key, `sudo` and lingering, and Xvfb as its display. The job
+checks that:
+
+- `setup` over SSH installs Sunshine, creates its account and leaves the systemd
+  user service active;
+- only the owner can read the settings file, the saved fingerprint is that of
+  the certificate that the VM serves, and the saved account signs in to
+  Sunshine's API;
+- a second `setup` succeeds and keeps the same account;
+- `stream --vm`, from a Moonlight outside the VM, pairs with no PIN typed and
+  starts a session.
+
 It does not check:
 
-- the installation by setup, the systemd user service, or `setup` over SSH on a
-  real VM;
-- a GPU, hardware encoding, or the Wayland or KMS capture of a real desktop;
+- a GPU or hardware encoding;
+- the Wayland or KMS capture of a real desktop, or the start of the service when
+  a desktop session starts;
 - the picture, the sound or the input of a stream;
-- a network between Moonlight and Sunshine.
+- a real network: the cluster is on the same computer as Moonlight.

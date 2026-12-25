@@ -1,8 +1,9 @@
 name: Sunshine live
 
 # Tests pkg/sunshine and corral-sunshine (#923) against a real Sunshine and a
-# real Moonlight, with a virtual display and software encoding: no GPU. Not a
-# required check.
+# real Moonlight, with a virtual display and software encoding: no GPU. The
+# stream job runs them in a container; the vm job runs `setup` over SSH on a
+# real KubeVirt VM. Not a required check.
 
 on:
   pull_request:
@@ -10,6 +11,9 @@ on:
       - .github/workflows/sunshine-live.yml
       - cmd/corral-sunshine/**
       - e2e/sunshine-live.sh
+      - e2e/sunshine-moonlight.sh
+      - e2e/sunshine-vm.sh
+      - pkg/guestssh/**
       - pkg/sunshine/**
   workflow_dispatch:
 
@@ -41,6 +45,7 @@ jobs:
         run: |
           docker run --rm \
             -v "$GITHUB_WORKSPACE/e2e/sunshine-live.sh:/sunshine-live.sh:ro" \
+            -v "$GITHUB_WORKSPACE/e2e/sunshine-moonlight.sh:/sunshine-moonlight.sh:ro" \
             -v "$RUNNER_TEMP/live:/live:ro" \
             -v "$RUNNER_TEMP/logs:/logs" \
             registry.fedoraproject.org/fedora:44 bash /sunshine-live.sh
@@ -49,3 +54,75 @@ jobs:
         with:
           name: sunshine-live
           path: ${{ runner.temp }}/logs
+
+  vm:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    env:
+      # The same versions as kubevirt-usb.yml and kubevirt-display.yml.
+      KUBEVIRT_VERSION: v1.8.2
+      KIND_VERSION: v0.30.0
+      # The Kubernetes version of that kind's node image.
+      KUBECTL_VERSION: v1.34.0
+      # The SHA-256 of each download (linux-amd64), as its release publishes
+      # them. Change them together with the three versions.
+      KUBECTL_SHA256: cfda68cba5848bc3b6c6135ae2f20ba2c78de20059f68789c090166d6abc3e2c
+      KIND_SHA256: 517ab7fc89ddeed5fa65abf71530d90648d9638ef0c4cde22c2c11f8097b8889
+      VIRTCTL_SHA256: 745f3c58c6a77be65b828e67b6ad930e9039ab293ed5b2bef6d44c8681af5b75
+      KUBEVIRT_OPERATOR_SHA256: 57e0822062e6617964fd7e1731f9ace531f8ee34a0e48cf8dd0ccce72196e1d6
+      KUBEVIRT_CR_SHA256: 43106136dbce3312bdbfdeae612aacafc6c12da518d233f90645b4685d84a2af
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Open /dev/kvm
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo udevadm settle
+      - name: Build the plugin
+        run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/corral-sunshine" ./cmd/corral-sunshine
+      - name: Install kubectl
+        run: |
+          curl -fsSLo kubectl "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
+          echo "$KUBECTL_SHA256  kubectl" | sha256sum --check
+          sudo install kubectl /usr/local/bin/kubectl
+      - name: Create a cluster with KubeVirt
+        run: |
+          curl -fsSLo kind "https://kind.sigs.k8s.io/dl/${KIND_VERSION}/kind-linux-amd64"
+          echo "$KIND_SHA256  kind" | sha256sum --check
+          sudo install kind /usr/local/bin/kind
+          kind create cluster --wait 120s
+          from="https://github.com/kubevirt/kubevirt/releases/download/${KUBEVIRT_VERSION}"
+          curl -fsSLo kubevirt-operator.yaml "$from/kubevirt-operator.yaml"
+          echo "$KUBEVIRT_OPERATOR_SHA256  kubevirt-operator.yaml" | sha256sum --check
+          curl -fsSLo kubevirt-cr.yaml "$from/kubevirt-cr.yaml"
+          echo "$KUBEVIRT_CR_SHA256  kubevirt-cr.yaml" | sha256sum --check
+          kubectl create -f kubevirt-operator.yaml
+          kubectl create -f kubevirt-cr.yaml
+          kubectl -n kubevirt patch kubevirt kubevirt --type merge \
+            -p '{"spec":{"configuration":{"developerConfiguration":{"useEmulation":true}}}}'
+          kubectl -n kubevirt wait kv/kubevirt --for condition=Available --timeout=10m
+      - name: Install virtctl
+        run: |
+          curl -fsSLo virtctl "https://github.com/kubevirt/kubevirt/releases/download/${KUBEVIRT_VERSION}/virtctl-${KUBEVIRT_VERSION}-linux-amd64"
+          echo "$VIRTCTL_SHA256  virtctl" | sha256sum --check
+          sudo install virtctl /usr/local/bin/virtctl
+      - name: Set up Sunshine in a Fedora VM, and stream from it
+        run: e2e/sunshine-vm.sh "$RUNNER_TEMP/corral-sunshine"
+      - name: Say what the cluster did
+        if: failure()
+        run: |
+          kubectl -n kubevirt get pods -o wide
+          kubectl get vm,vmi,pods -A -o wide
+          kubectl describe vm,vmi,pods -n vms
+          kubectl logs -n vms -l vm.kubevirt.io/name=desk --all-containers --tail=200 --prefix
+          for app in virt-api virt-handler; do
+            kubectl logs -n kubevirt -l "kubevirt.io=$app" --tail=100 --prefix
+          done
