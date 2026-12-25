@@ -241,7 +241,7 @@ func (kubeBrokerCluster) MemberState(c MemberClaim) (MemberState, error) {
 		for _, m := range members {
 			if m.Name == c.Member.Name {
 				state := m.state()
-				return MemberState{Phase: string(state), Running: state == CTMemberReady, Terminal: true, Ephemeral: true}, nil
+				return MemberState{Phase: string(state), Running: state == CTMemberReady, Terminal: true, Ephemeral: true, Unschedulable: m.waits()}, nil
 			}
 		}
 		return MemberState{Phase: string(CTMemberMissing), Ephemeral: true}, nil
@@ -272,7 +272,8 @@ func (kubeBrokerCluster) MemberState(c MemberClaim) (MemberState, error) {
 			} `json:"template"`
 		} `json:"spec"`
 		Status struct {
-			PrintableStatus string `json:"printableStatus"`
+			PrintableStatus string        `json:"printableStatus"`
+			Conditions      []vmCondition `json:"conditions"`
 		} `json:"status"`
 	}
 	if err := json.Unmarshal(out, &v); err != nil {
@@ -290,8 +291,9 @@ func (kubeBrokerCluster) MemberState(c MemberClaim) (MemberState, error) {
 	}
 	return MemberState{
 		Phase: phase, Running: running, Integrated: integrated, Stopped: phase == "Stopped",
-		Ephemeral: v.Metadata.Labels[labelMode] == PoolModeEphemeral || c.Golden != "",
-		VNC:       devices.Graphics == nil || *devices.Graphics, Terminal: devices.Serial == nil || *devices.Serial,
+		Ephemeral:     v.Metadata.Labels[labelMode] == PoolModeEphemeral || c.Golden != "",
+		Unschedulable: unschedulable(phase, v.Status.Conditions),
+		VNC:           devices.Graphics == nil || *devices.Graphics, Terminal: devices.Serial == nil || *devices.Serial,
 	}, nil
 }
 

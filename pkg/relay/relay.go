@@ -73,7 +73,7 @@ const (
 	serverAnswer    = time.Minute // the server connects to the VM first
 )
 
-// Path is the address of a VM's port on a server. kind is usb or folder.
+// Path is the address of a VM's port on a server. kind is usb, folder or printer.
 func Path(kind, namespace, name, kubeContext string) string {
 	path := "/api/" + kind + "/" + url.PathEscape(namespace) + "/" + url.PathEscape(name)
 	if kubeContext != "" {

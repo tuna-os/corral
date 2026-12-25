@@ -348,6 +348,7 @@ the broker.
 | `the desktop is being released, try again when that is done` (409) | A release of your desktop waits or runs, or a restart stopped one | Wait and claim again. After a restart this can take 15 minutes; see [Sessions and reclaim](vdi.md#sessions-and-reclaim) |
 | `the desktop is being stopped, try again when that is done` (409) | Your session ended, and the broker stops the desktop now | Wait and select **Start**. The desktop and its files stay yours. After a restart of `corral web` this can take 15 minutes |
 | `the desktop is not running; start it, then connect` (409) | The member stopped | Select **Start**, or send `POST .../start` |
+| `the desktop is waiting for a machine; connect when it runs` (409) | The desktop fits on no node | Read the scheduler's message as an admin on the Desktops screen; see [Desktop pools and nodes](vdi-nodes.md) |
 | `the desktop offers no console Corral can open` (409) | The VM has no RDP, graphics device, or serial console | Enable a console in the golden VM |
 | `startError` in a claim | The member did not start; you keep the desktop | Fix the cause (often cluster capacity), then start it again |
 | A release task ends with `the claim is kept; retry the release` | The stop or the recreate failed | Release again after you fix the cause |

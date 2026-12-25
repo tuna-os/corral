@@ -30,8 +30,8 @@ images for exactly that version:
 
 | Image | What it is |
 |---|---|
-| `ghcr.io/tuna-os/corral-display:v1.8.2-0.2.0` | The container beside the VM |
-| `ghcr.io/tuna-os/corral-virt-launcher:v1.8.2-0.2.0` | KubeVirt's own launcher with the D-Bus modules that CentOS builds for the same QEMU |
+| `ghcr.io/tuna-os/corral-display:v1.8.2-0.3.0` | The container beside the VM |
+| `ghcr.io/tuna-os/corral-virt-launcher:v1.8.2-0.3.0` | KubeVirt's own launcher with the D-Bus modules that CentOS builds for the same QEMU |
 
 The tag is the version of KubeVirt and the version in `Cargo.toml`. For another
 KubeVirt, see [Build the images](#build-the-images).
@@ -40,7 +40,7 @@ KubeVirt, see [Build the images](#build-the-images).
    VM that starts afterwards:
 
    ```sh
-   kubectl -n kubevirt set env deployment/virt-operator VIRT_LAUNCHER_IMAGE=ghcr.io/tuna-os/corral-virt-launcher:v1.8.2-0.2.0
+   kubectl -n kubevirt set env deployment/virt-operator VIRT_LAUNCHER_IMAGE=ghcr.io/tuna-os/corral-virt-launcher:v1.8.2-0.3.0
    kubectl -n kubevirt patch kubevirt kubevirt --type merge \
      -p '{"spec":{"configuration":{"developerConfiguration":{"featureGates":["Sidecar"]}}}}'
    ```
@@ -134,6 +134,30 @@ Who may open the console may share a folder. A VM takes one at a time. Through a
 It is WebDAV over a port of the VM (`org.spice-space.webdav.0`), the same as in
 `virt-viewer`. The code is in `pkg/davshare`.
 
+## A printer
+
+The guest can print on a printer of your own computer, without a driver:
+
+```sh
+corral display on desk --printer                                  # once, then restart the VM
+corral display printer desk ipp://localhost/printers/office       # until you press Ctrl+C
+```
+
+In a Linux guest with `spice-webdavd` and CUPS, add it once:
+
+```sh
+lpadmin -p corral -E -v ipp://localhost:9843/ipp/print -m everywhere
+```
+
+The guest reaches this one printer. It cannot see your other printers, or the jobs
+of other people in the same queue, and it can cancel only its own. The jobs come
+from `corral-guest`. Everyone who is signed in to the guest can print.
+
+It uses the port of the shared folder, so a VM takes a folder or a printer at a time.
+The switches say what Corral sends through the port. They are not a wall between the
+two for somebody who writes a client of their own: allow neither if nothing may
+leave the VM. The code is in `pkg/ippshare`.
+
 ## Build the images
 
 ```sh
@@ -158,8 +182,9 @@ in `Cargo.toml` and in that file. A tag that is published does not change.
 | Text and picture clipboard, files | Tested with QEMU and `spice-vdagent` 0.22: FreeRDP, the dashboard, `corral display send`. Text also with our apps, which take no pictures yet. Not tested with a Windows guest |
 | Size of the window | Tested with QEMU, FreeRDP and a Linux text console. Not yet with GNOME, nor with a Windows guest |
 | A shared folder | `e2e/folder.sh`, with QEMU and `spice-webdavd` 3.0 on Linux: reading, writing with `--write`, a second one is refused, and it goes away with the command. Also the file client of GNOME (gvfs). The GNOME app has it on the Hardware page. Not yet in a cluster, with Windows, or in the dashboard and the other app |
+| A printer | `e2e/printer.sh`: a Linux guest prints through `spice-webdavd` on a queue of CUPS 2.4, sees only its own job, and cannot cancel the job of somebody else. It runs on a cluster in the same workflow. Not yet with a real printer, or with Windows |
 | Sound | Tested with QEMU 8.2 and 11.1: FreeRDP and the client of our apps. The dashboard plays none |
-| All of that in a cluster | `e2e/agent.sh` in the same workflow. Not run in a cluster yet |
+| All of that in a cluster | `e2e/agent.sh` in the same workflow. It passes on a cluster |
 | VNC of the same VM | Off: QEMU shows the VM in one place |
 | Live migration | Not tested |
 
