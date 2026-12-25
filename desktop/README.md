@@ -25,7 +25,8 @@ base, looks like a GNOME app, and also runs machines on your own computer.
 - Actions: create, start, stop, restart, pause, clone, move, tag and delete.
   Each one that stops or removes something asks first.
 - Consoles: the graphical display (VNC), the terminal, full screen, a window
-  for each guest, and all running displays on one page.
+  for each guest, and all running displays on one page. With *Resize the guest*
+  in Settings, the guest's screen follows the window, if the guest can resize.
 - Touch: a finger clicks where it is or moves a cursor, as on a trackpad. A
   bar has the keys that a tablet does not.
 - Server: nodes, storage and images, pools, host power, doctor, extensions and

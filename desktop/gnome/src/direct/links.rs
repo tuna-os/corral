@@ -220,7 +220,7 @@ impl Corral {
         let id = c.id;
         self.pointer.console = Some(id);
         // The guest's screen follows the window, as if it were a program here.
-        c.resize_at_start = true;
+        (c.resize_at_start, c.always_follow) = (true, true);
         c.out = Some(link.show(c.feed.clone(), move |seen| {
             handle.update(move |s, _| s.app.seen(id, seen));
         }));
