@@ -491,7 +491,9 @@ export function imageSourceMenuItems(img, opts = {}) {
 
 export function desktopMenuItems(d, opts = {}) {
   const items = [];
-  if (d.running) {
+  if (d.accessError) {
+    items.push({ icon: 'desktop', label: 'Connect', disabled: true, title: d.accessError });
+  } else if (d.running) {
     items.push({
       icon: 'desktop',
       label: 'Connect',
@@ -510,7 +512,7 @@ export function desktopMenuItems(d, opts = {}) {
     });
   }
 
-  if (d.updateReady && !d.updateAccepted) {
+  if (d.updateReady && !d.updateAccepted && !d.accessError) {
     items.push({
       icon: 'restart',
       label: 'Restart and update…',

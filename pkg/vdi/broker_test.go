@@ -309,7 +309,7 @@ func TestBroker_OnlyServesConfiguredNamespacesAndKinds(t *testing.T) {
 	if _, err := b.Desktop(alice, desk2); !errors.Is(err, vdi.ErrNotFound) {
 		t.Errorf("inspect of an unclaimed member: %v", err)
 	}
-	pools, err := b.Pools()
+	pools, err := b.Pools(admin)
 	if err != nil || len(pools) != 2 || pools[0].ID != "ct/vdi/lab" || pools[1].ID != "vm/vdi/desk" || pools[1].Free != 2 {
 		t.Fatalf("Pools = %+v, %v", pools, err)
 	}

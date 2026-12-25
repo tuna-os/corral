@@ -274,7 +274,7 @@ func (b *Broker) applyIdle(c MemberClaim, now time.Time) {
 	}
 	b.mu.Unlock()
 	if len(consoles) > 0 {
-		b.audit(AuditEvent{Action: "disconnect", Actor: ReclaimActor, Target: c.Member.ID(), Holder: c.Holder, Reason: DisconnectIdle})
+		b.record(c.poolRef(), AuditEvent{Action: "disconnect", Actor: ReclaimActor, Target: c.Member.ID(), Holder: c.Holder, Reason: DisconnectIdle})
 	}
 	for _, end := range consoles {
 		end()

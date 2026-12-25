@@ -71,6 +71,12 @@ type PoolStatus struct {
 	Home string `json:"home,omitempty"`
 	// Accounts says that a desktop of this pool signs its person in by itself.
 	Accounts bool `json:"accounts,omitempty"`
+	// Open says that everybody who signs in may use the pool.
+	Open bool `json:"open"`
+	// Allow lists who may use a pool that is not open. AccessError says why
+	// only admins, or nobody, can get in now. Only admins see the two.
+	Allow       []string `json:"allow,omitempty"`
+	AccessError string   `json:"accessError,omitempty"`
 }
 
 // MemberClaim is the cluster-visible claim on a member: its Lease.
@@ -96,6 +102,8 @@ type MemberClaim struct {
 	Home string
 	// Accounts is the mark of a pool whose desktops sign their person in.
 	Accounts string
+	// Settings is the mark of a pool that has settings.
+	Settings string
 	// Release is the mark of a release or a stop that a broker began.
 	Release ReleaseMark
 }
@@ -167,6 +175,11 @@ type Cluster interface {
 	Pools(namespace string) ([]PoolStatus, error)
 	// Claims lists the user claims on pool members in namespace.
 	Claims(namespace string) ([]MemberClaim, error)
+	// Access reads who may use pool. An error means that nobody can tell, and
+	// never that the pool is open.
+	Access(pool PoolRef) (PoolAccess, error)
+	// PoolOf is the pool of a VM, or empty if it has none.
+	PoolOf(ref MemberRef) (pool string, err error)
 	// GetClaim reads one member's claim; found is false when it has none.
 	GetClaim(ref MemberRef) (claim MemberClaim, found bool, err error)
 	// ClaimMember atomically claims a member of pool for identity and
@@ -211,7 +224,15 @@ var (
 type Actor struct {
 	Identity string
 	Admin    bool
-	Groups   []string // of an OIDC sign-in, by exact name; no rule reads them yet
+	// Email is the verified email of an OIDC sign-in. A pool can name it in
+	// place of the login, as CORRAL_ADMINS can.
+	Email string
+	// Groups are those of an OIDC sign-in, by exact name. A pool can name them
+	// (access.go).
+	Groups []string
+	// Service is another Corral server and not a person. It can have the
+	// rights of an admin, but not in a pool that is not for everybody.
+	Service bool
 }
 
 // AuditEvent records one broker decision.
@@ -222,6 +243,9 @@ type AuditEvent struct {
 	Holder string // the claim holder, when it differs from Actor
 	Reason string // why the policy acted, such as ReclaimDisconnected or DisconnectIdle
 	Err    error
+	// Restricted says that the pool is not for everybody. Only the actor and
+	// the admins may see the event.
+	Restricted bool
 }
 
 // BrokerConfig configures NewBroker.
@@ -267,6 +291,9 @@ type Desktop struct {
 	Phase        string    `json:"phase"`
 	Running      bool      `json:"running"`
 	StartError   string    `json:"startError,omitempty"`
+	// AccessError says why the caller cannot start or open the desktop any
+	// more, although the claim is theirs. They can release it.
+	AccessError string `json:"accessError,omitempty"`
 	// Waiting is a desktop that was started and fits on no node yet. WaitReason
 	// is the scheduler's message, for admins only.
 	Waiting    bool   `json:"waiting,omitempty"`
@@ -357,15 +384,35 @@ func checkActor(a Actor) error {
 	return nil
 }
 
-// Pools lists every pool the broker serves.
-func (b *Broker) Pools() ([]PoolStatus, error) {
+// Pools lists the pools that the actor may use. An admin sees all of them, and
+// who may use each.
+func (b *Broker) Pools(a Actor) ([]PoolStatus, error) {
 	var out []PoolStatus
 	for _, ns := range b.namespaces {
 		pools, err := b.cluster.Pools(ns)
 		if err != nil {
 			return nil, fmt.Errorf("list pools in ns/%s: %w", ns, err)
 		}
-		out = append(out, pools...)
+		for _, p := range pools {
+			access, readErr := b.cluster.Access(p.PoolRef)
+			err := decideAccess(a, access, readErr, b.everyoneAdmin)
+			if errors.Is(err, ErrNoAccess) {
+				if readErr != nil {
+					logRefusal(a, p.PoolRef, readErr)
+				}
+				continue
+			}
+			p.Open = readErr == nil && len(access.Allow) == 0
+			if a.Admin {
+				p.Allow = access.Allow
+				if err != nil {
+					p.AccessError = err.Error()
+				} else if readErr != nil {
+					p.AccessError = "only admins may use it now: " + readErr.Error()
+				}
+			}
+			out = append(out, p)
+		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out, nil
@@ -381,18 +428,29 @@ func (b *Broker) Claim(a Actor, pool PoolRef) (Desktop, error) {
 	if !validKind(pool.Kind) || !b.serves(pool.Namespace) || pool.Name == "" {
 		return Desktop{}, fmt.Errorf("%w: %s", ErrPoolNotFound, pool.ID())
 	}
-	if err := b.accountsAllowed(pool); err != nil {
-		b.audit(AuditEvent{Action: "claim", Actor: a.Identity, Target: pool.ID(), Err: err})
+	err := b.accountsAllowed(pool)
+	if err == nil {
+		err = b.mayUse(a, pool)
+	}
+	if errors.Is(err, ErrNoAccess) {
+		// The same answer as for a pool that is not there.
+		err = fmt.Errorf("%w: %s", ErrPoolNotFound, pool.ID())
+	}
+	if err != nil {
+		b.record(pool, AuditEvent{Action: "claim", Actor: a.Identity, Target: pool.ID(), Err: err})
 		return Desktop{}, err
 	}
 	member, err := b.cluster.ClaimMember(pool, a.Identity)
 	var startErr *StartError
 	if err != nil && !errors.As(err, &startErr) {
-		b.audit(AuditEvent{Action: "claim", Actor: a.Identity, Target: pool.ID(), Err: err})
+		if errors.Is(err, ErrPoolNotFound) && !a.Admin {
+			err = fmt.Errorf("%w: %s", ErrPoolNotFound, pool.ID())
+		}
+		b.record(pool, AuditEvent{Action: "claim", Actor: a.Identity, Target: pool.ID(), Err: err})
 		return Desktop{}, err
 	}
 	ref := MemberRef{Kind: pool.Kind, Namespace: pool.Namespace, Name: member}
-	b.audit(AuditEvent{Action: "claim", Actor: a.Identity, Target: ref.ID(), Err: err})
+	b.record(pool, AuditEvent{Action: "claim", Actor: a.Identity, Target: ref.ID(), Err: err})
 	c, found, getErr := b.cluster.GetClaim(ref)
 	if getErr != nil || !found || c.Holder != a.Identity {
 		// The claim succeeded; report it even if it cannot be read back.
@@ -447,7 +505,7 @@ func (b *Broker) Desktops(a Actor, all bool) ([]Desktop, error) {
 		}
 		for _, c := range claims {
 			if all || c.Holder == a.Identity {
-				out = append(out, b.desktop(c).forActor(a))
+				out = append(out, b.ownDesktop(a, c))
 			}
 		}
 	}
@@ -472,9 +530,35 @@ func (b *Broker) authorize(a Actor, ref MemberRef) (MemberClaim, error) {
 		return MemberClaim{}, fmt.Errorf("%w: %s", ErrNotFound, ref.ID())
 	}
 	if c.Holder != a.Identity && !a.Admin {
+		if err := b.mayUse(a, c.poolRef()); err != nil {
+			return MemberClaim{}, fmt.Errorf("%w: %s", ErrNotFound, ref.ID())
+		}
 		return MemberClaim{}, fmt.Errorf("%w: %s", ErrForbidden, ref.ID())
 	}
 	return c, nil
+}
+
+// authorizeUse is authorize for what a person does with a desktop: the pool must
+// let them in too. A release does not need that.
+func (b *Broker) authorizeUse(a Actor, ref MemberRef) (MemberClaim, error) {
+	c, err := b.authorize(a, ref)
+	if err != nil {
+		return c, err
+	}
+	return c, b.mayUse(a, c.poolRef())
+}
+
+// ownDesktop is a desktop in the list of a. It says so when the pool does not let
+// its person in any more.
+func (b *Broker) ownDesktop(a Actor, c MemberClaim) Desktop {
+	d := b.desktop(c).forActor(a)
+	if !a.Admin || b.everyoneAdmin {
+		access, readErr := b.cluster.Access(c.poolRef())
+		if err := decideAccess(a, access, readErr, b.everyoneAdmin); err != nil {
+			d.AccessError = err.Error()
+		}
+	}
+	return d
 }
 
 // Desktop inspects one desktop.
@@ -483,13 +567,13 @@ func (b *Broker) Desktop(a Actor, ref MemberRef) (Desktop, error) {
 	if err != nil {
 		return Desktop{}, err
 	}
-	return b.desktop(c).forActor(a), nil
+	return b.ownDesktop(a, c), nil
 }
 
 // Start starts a claimed desktop, e.g. after a failed start at claim time.
 // A running desktop is left alone.
 func (b *Broker) Start(a Actor, ref MemberRef) (Desktop, error) {
-	c, err := b.authorize(a, ref)
+	c, err := b.authorizeUse(a, ref)
 	if err != nil {
 		return Desktop{}, err
 	}
@@ -512,7 +596,7 @@ func (b *Broker) Start(a Actor, ref MemberRef) (Desktop, error) {
 	if err = b.cluster.StartMember(c); err == nil {
 		b.noteStart(c)
 	}
-	b.audit(AuditEvent{Action: "start", Actor: a.Identity, Target: ref.ID(), Holder: c.Holder, Err: err})
+	b.record(c.poolRef(), AuditEvent{Action: "start", Actor: a.Identity, Target: ref.ID(), Holder: c.Holder, Err: err})
 	d := b.desktop(c)
 	if err != nil {
 		d.StartError = err.Error()
@@ -524,7 +608,7 @@ func (b *Broker) Start(a Actor, ref MemberRef) (Desktop, error) {
 // offered it then restarts the desktop. A second yes changes nothing.
 func (b *Broker) Update(a Actor, ref MemberRef) (Desktop, error) {
 	for range 5 { // the update program and Reconcile write to the Lease too
-		c, err := b.authorize(a, ref)
+		c, err := b.authorizeUse(a, ref)
 		if err != nil {
 			return Desktop{}, err
 		}
@@ -540,7 +624,7 @@ func (b *Broker) Update(a Actor, ref MemberRef) (Desktop, error) {
 		c.Update.Now = c.Update.Ready
 		saved, err := b.cluster.UpdateClaim(c)
 		if err != nil || saved {
-			b.audit(AuditEvent{Action: "update", Actor: a.Identity, Target: ref.ID(), Holder: c.Holder, Reason: c.Update.Ready, Err: err})
+			b.record(c.poolRef(), AuditEvent{Action: "update", Actor: a.Identity, Target: ref.ID(), Holder: c.Holder, Reason: c.Update.Ready, Err: err})
 			return b.desktop(c), err
 		}
 	}
@@ -565,7 +649,7 @@ func (b *Broker) BeginRelease(a Actor, ref MemberRef) (func() error, error) {
 	}
 	return func() error {
 		err := b.releaseNow(c)
-		b.audit(AuditEvent{Action: action, Actor: a.Identity, Target: ref.ID(), Holder: holder, Err: err})
+		b.record(c.poolRef(), AuditEvent{Action: action, Actor: a.Identity, Target: ref.ID(), Holder: holder, Err: err})
 		return err
 	}, nil
 }

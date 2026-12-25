@@ -23,6 +23,9 @@
 #   home        a person gets the same home disk in another desktop, two people
 #               never share one, a release keeps it, and only the admin command
 #               deletes it, not while a desktop has it
+#   access      alice may use one pool and bob another: each sees and claims only
+#               their own; bob leaves the group, keeps the claim and the home disk,
+#               and can only release; a pool whose settings are gone is for admins
 #   update      `corral vdi pool update` makes a free desktop again from the new
 #               template at once, and one in use when its claim ends
 #   scale       `corral vdi pool scale` goes from 1 to 3 to 1 while alice has a
@@ -84,7 +87,7 @@ cleanup() {
   kubectl delete vm "$SCALEPOOL-1" "$SCALEPOOL-2" "$SCALEPOOL-3" -n "$NS" --ignore-not-found --timeout=180s >/dev/null || true
   kubectl delete lease -n "$NS" -l "corral.dev/vdi-pool=$SCALEPOOL" --ignore-not-found >/dev/null || true
   kubectl delete pvc -n "$NS" -l "corral.dev/vdi-home-pool=$SCALEPOOL" --ignore-not-found --timeout=60s >/dev/null || true
-  kubectl delete configmap "corral-vdi-pool-$POOL" "corral-vdi-pool-$UPPOOL" "corral-vdi-pool-$SCALEPOOL" -n "$NS" --ignore-not-found >/dev/null || true
+  kubectl delete configmap "corral-vdi-pool-$POOL" "corral-vdi-pool-$HOMEPOOL" "corral-vdi-pool-$UPPOOL" "corral-vdi-pool-$SCALEPOOL" corral-vdi-groups -n "$NS" --ignore-not-found >/dev/null || true
   git worktree remove --force "$OLD/src" 2>/dev/null || true
   rm -rf "$BODY" "$OLD"
 }
@@ -337,6 +340,8 @@ if "$OLD/new-vdi" -n "$NS" pool set "$POOL" --description x >"$BODY" 2>&1; then 
 [ "$(spec_of "$config" | jq -r .limit)" = 5 ] || fail "pool set lost a setting that it does not know"
 ok "settings that Corral does not know are an error that names the pool"
 kubectl delete configmap "$config" -n "$NS" >/dev/null
+expect 404 "$(call "$ALICE" POST "/api/vdi/pools/vm/$NS/$POOL/claim")" "a pool whose settings are gone is not open"
+"$OLD/new-vdi" -n "$NS" pool set "$POOL" --everybody || fail "pool set --everybody on a pool whose settings are gone"
 
 if "$OLD/new-vdi" -n "$NS" pool scale "$POOL" --size 1 >"$BODY" 2>&1; then fail "pool scale deleted a desktop of $OLD_REF without --delete-used"; fi
 grep -q -- --delete-used "$BODY" || fail "pool scale does not say how to delete desktops that somebody may have had"
@@ -462,6 +467,33 @@ jq -e '.waiting and (has("waitReason") | not)' "$BODY" >/dev/null || fail "alice
 ok "a desktop that fits on no node says that it waits, and an admin sees why"
 kubectl delete vm "$WAITPOOL-1" -n "$NS" --timeout=60s >/dev/null || fail "delete $WAITPOOL-1"
 
+# ── who may use a pool ───────────────────────────────────────────
+"$OLD/new-vdi" -n "$NS" group add e2e-staff "$BOB" || fail "group add"
+"$OLD/new-vdi" -n "$NS" pool set "$POOL" --allow "$ALICE" || fail "pool set --allow"
+"$OLD/new-vdi" -n "$NS" pool set "$HOMEPOOL" --allow group:e2e-staff || fail "pool set --allow group"
+# pools_of WHO: which of the two pools WHO sees.
+pools_of() {
+  call "$1" GET /api/vdi/pools >/dev/null
+  jq -r --arg a "$POOL" --arg b "$HOMEPOOL" '[.[].name | select(. == $a or . == $b)] | sort | join(" ")' "$BODY"
+}
+[ "$(pools_of "$ALICE")" = "$POOL" ] || fail "alice does not see only $POOL"
+[ "$(pools_of "$BOB")" = "$HOMEPOOL" ] || fail "bob does not see only $HOMEPOOL"
+[ "$(pools_of root@e2e)" = "$POOL $HOMEPOOL" ] || fail "the admin does not see both pools"
+ok "each person sees only the pool that they may use"
+expect 404 "$(call "$ALICE" POST "/api/vdi/pools/vm/$NS/$HOMEPOOL/claim")" "alice cannot claim from the pool of bob"
+expect 404 "$(call "$BOB" POST "/api/vdi/pools/vm/$NS/$POOL/claim")" "bob cannot claim from the pool of alice"
+
+claim_home "$BOB"
+"$OLD/new-vdi" -n "$NS" group remove e2e-staff "$BOB" || fail "group remove"
+expect 403 "$(call "$BOB" GET "/api/vdi/desktops/vm/$NS/$member/connect")" "bob left the group and cannot connect"
+expect 403 "$(call "$BOB" GET "/api/vnc/$NS/$member")" "bob left the group and cannot open the console"
+[ "$(holder "$member")" = "$BOB" ] || fail "bob lost his claim"
+release_home "$BOB" "$member" "$pvc"
+ok "bob gave the desktop back, and his home disk is still there"
+"$OLD/new-vdi" -n "$NS" pool set "$HOMEPOOL" --everybody || fail "pool set --everybody"
+[ "$(pools_of "$BOB")" = "$HOMEPOOL" ] || fail "an open pool is not open to bob"
+ok "an admin opened the pool again"
+
 # ── a new image for a pool, and accounts ─────────────────────────
 # From here on, no maximum session: it would end claims during the update.
 for t in old new; do
@@ -500,6 +532,7 @@ ok "pool create wrote the settings"
 start_web "" 0
 expect 409 "$(call "$ALICE" POST "/api/vdi/pools/vm/$NS/$UPPOOL/claim")" "a server without CORRAL_ADMINS refuses a pool with accounts"
 grep -q CORRAL_ADMINS "$BODY" || fail "the refusal does not say what to do"
+expect 409 "$(call "$ALICE" POST "/api/vdi/pools/vm/$NS/$POOL/claim")" "it also refuses a pool that is not for everybody"
 [ -z "$(holder "$UPPOOL-1")$(holder "$UPPOOL-2")" ] || fail "the refused claim left a Lease"
 start_web root@e2e 0
 
