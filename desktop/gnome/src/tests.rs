@@ -1,7 +1,7 @@
 use crate::console::{Console, Kind, Status};
 use crate::direct::{Link, Seen};
 use crate::hardware::{Hardware, Share, Stats, UsbPorts, UsbShare, bytes, gib, memory, tag};
-use crate::model::Vm;
+use crate::model::{VdiDesktop, VdiPool, Vm};
 use crate::scenes::{fill, open, vm};
 use crate::state::{Ask, Corral, HERE, NewMachine, NewServer, READY, Source, Tab, status};
 use crate::{api, config, rdp};
@@ -722,4 +722,146 @@ fn key_to_picture() {
             ms(t.len())
         );
     }
+}
+
+const LAB: &str = "https://lab.example:8006";
+const DESK: &str = "vm/default/desk-1";
+
+fn broker_off(status: u16) -> api::ApiError {
+    api::ApiError {
+        message: "no".into(),
+        status,
+    }
+}
+
+fn desktop(running: bool) -> VdiDesktop {
+    VdiDesktop {
+        id: DESK.into(),
+        member: "build-runner".into(),
+        namespace: "default".into(),
+        kind: "vm".into(),
+        running,
+        ..VdiDesktop::default()
+    }
+}
+
+/// The Desktops page of the lab, with one desktop.
+fn desktops(d: VdiDesktop) -> Tester<Corral> {
+    tester(|a| {
+        fill(a);
+        let pool = VdiPool {
+            id: "vm/default/office".into(),
+            free: 1,
+            members: 2,
+            ..VdiPool::default()
+        };
+        a.vdi_listed(LAB, Ok((vec![pool], vec![d])));
+        a.show_desktops(LAB);
+    })
+}
+
+#[test]
+fn a_server_without_a_broker_has_no_desktops_page() {
+    let mut t = desktops(desktop(false));
+    let nav = format!("nav-vdi:{LAB}");
+    assert!(t.has(&nav) && t.has("vdi-claim-vm/default/office"));
+    // One lost answer does not take the page away.
+    t.act(|a, _| a.vdi_listed(LAB, Err(broker_off(0))));
+    t.settle();
+    assert!(t.has(&nav));
+    for status in [404, 401] {
+        t.act(|a, _| a.vdi_listed(LAB, Ok((Vec::new(), Vec::new()))));
+        t.act(|a, _| a.show_desktops(LAB));
+        t.act(move |a, _| a.vdi_listed(LAB, Err(broker_off(status))));
+        t.settle();
+        assert!(!t.has(&nav) && t.app().desktops_of.is_none(), "{status}");
+    }
+}
+
+#[test]
+fn each_desktop_action_asks_the_broker() {
+    let mut t = desktops(VdiDesktop {
+        update_ready: "v2".into(),
+        ..desktop(false)
+    });
+    t.click("vdi-claim-vm/default/office");
+    t.click(&format!("vdi-start-{DESK}"));
+    for (button, asks) in [
+        ("update", "Update build-runner?"),
+        ("release", "Give back build-runner?"),
+    ] {
+        let before = t.app().sent.len();
+        t.click(&format!("vdi-{button}-{DESK}"));
+        assert!(t.reads(asks), "{asks}");
+        assert_eq!(t.app().sent.len(), before, "it asks first");
+        t.click("response-done");
+    }
+    t.act(|a, _| a.vdi_listed(LAB, Ok((Vec::new(), vec![desktop(true)]))));
+    t.settle();
+    t.click(&format!("vdi-open-{DESK}"));
+    assert_eq!(
+        t.app().sent,
+        [
+            "POST /api/vdi/pools/vm/default/office/claim",
+            "POST /api/vdi/desktops/vm/default/desk-1/start",
+            "POST /api/vdi/desktops/vm/default/desk-1/update",
+            "POST /api/vdi/desktops/vm/default/desk-1/release",
+            "GET /api/vdi/desktops/vm/default/desk-1/connect",
+        ]
+    );
+}
+
+#[test]
+fn a_desktop_opens_once_as_soon_as_it_runs() {
+    let mut t = desktops(desktop(false));
+    t.click("vdi-claim-vm/default/office");
+    let ticket = t.app().waiting.as_ref().unwrap().ticket;
+    t.act(move |a, _| a.claimed(ticket, Ok(desktop(false))));
+    assert!(t.app().sent.iter().all(|s| !s.ends_with("/connect")));
+    // It runs, but the server's list does not have it yet.
+    let all = t.app().server(LAB).unwrap().vms.clone();
+    t.act(|a, _| a.listed(LAB, Ok(Vec::new())));
+    t.act(|a, _| a.vdi_listed(LAB, Ok((Vec::new(), vec![desktop(true)]))));
+    assert!(t.app().sent.iter().all(|s| !s.ends_with("/connect")));
+    let again = all.clone();
+    t.act(move |a, _| a.listed(LAB, Ok(again)));
+    t.act(move |a, _| a.listed(LAB, Ok(all)));
+    let asked = t.app().sent.iter().filter(|s| s.ends_with("/connect")).count();
+    assert_eq!(asked, 1);
+    t.act(move |a, _| a.desktop_console(ticket, Ok(serde_json::json!({"protocol": "vnc"}))));
+    t.settle();
+    assert_eq!(t.app().vm().map(|v| &*v.name), Some("build-runner"));
+    assert!(t.app().console.is_some() && t.app().waiting.is_none());
+    // Back on the page, it stays there.
+    t.act(|a, _| a.show_desktops(LAB));
+    t.act(|a, _| a.vdi_listed(LAB, Ok((Vec::new(), vec![desktop(true)]))));
+    assert!(t.app().selected.is_none());
+}
+
+#[test]
+fn a_desktop_does_not_open_over_something_else() {
+    let moves: [fn(&mut Corral); 3] = [
+        |a| a.select(None),
+        |a| {
+            let other = (LAB.into(), a.server(LAB).unwrap().vms[1].key());
+            a.select(Some(other));
+        },
+        |a| a.ask = Some(Ask::Shortcuts),
+    ];
+    for go in moves {
+        let mut t = desktops(desktop(false));
+        t.click(&format!("vdi-start-{DESK}"));
+        t.act(move |a, _| go(a));
+        let at = t.app().selected.clone();
+        t.act(|a, _| a.vdi_listed(LAB, Ok((Vec::new(), vec![desktop(true)]))));
+        assert!(t.app().selected == at && t.app().waiting.is_none());
+        assert!(t.app().sent.iter().all(|s| !s.ends_with("/connect")));
+    }
+    // The person moved on while the broker chose the console.
+    let mut t = desktops(desktop(true));
+    t.click(&format!("vdi-open-{DESK}"));
+    let ticket = t.app().waiting.as_ref().unwrap().ticket;
+    t.act(|a, _| a.select(None));
+    t.act(move |a, _| a.desktop_console(ticket, Ok(serde_json::json!({"protocol": "vnc"}))));
+    assert!(t.app().selected.is_none());
 }

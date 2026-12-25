@@ -7,6 +7,7 @@ use crate::direct::{Direct, Pointer};
 use crate::engine::Engine;
 use crate::hardware::{Hardware, Logs, Stats, Usb, UsbPorts, UsbShare, tag};
 use crate::model::{Contexts, Image, Power, Sample, Snapshot, Vm};
+use crate::vdi::{Vdi, Waiting};
 use crate::{rdp, wire};
 use adw::{Event, Shell};
 use base64::prelude::{BASE64_STANDARD, Engine as _};
@@ -38,6 +39,9 @@ pub struct Server {
     pub loaded: bool,
     pub error: Option<String>,
     busy: bool,
+    /// What its VDI broker says, if it has one.
+    pub vdi: Option<Vdi>,
+    pub vdi_busy: bool,
 }
 
 impl Server {
@@ -50,6 +54,8 @@ impl Server {
             loaded: false,
             error: None,
             busy: false,
+            vdi: None,
+            vdi_busy: false,
         }
     }
 }
@@ -117,6 +123,9 @@ pub enum Ask {
     /// The account inside the guest, for Remote Desktop: user, password, sound.
     SignIn(String, String, bool),
     ForgetServer(String),
+    /// A desktop: its server, its id and its name.
+    UpdateDesktop(String, String, String),
+    ReleaseDesktop(String, String, String),
     /// Machines here still run, and end with the app.
     Quit,
     Shortcuts,
@@ -187,6 +196,13 @@ pub struct Corral {
     pub servers: Vec<Server>,
     /// The machine on screen: its server and its key there.
     pub selected: Option<(String, String)>,
+    /// The server whose Desktops page is on screen.
+    pub desktops_of: Option<String>,
+    /// The desktop that opens when it is ready.
+    pub waiting: Option<Waiting>,
+    /// What was asked of a broker.
+    #[cfg(test)]
+    pub sent: Vec<String>,
     pub tab: Tab,
     pub details: Details,
     pub console: Option<Console>,
@@ -220,6 +236,10 @@ impl Corral {
             config,
             servers,
             selected: None,
+            desktops_of: None,
+            waiting: None,
+            #[cfg(test)]
+            sent: Vec::new(),
             tab: Tab::default(),
             details: Details::default(),
             console: None,
@@ -285,6 +305,7 @@ impl Corral {
             s.client = Some(client);
         }
         self.refresh(id);
+        self.refresh_vdi(id);
     }
 
     pub fn say(&mut self, message: impl Into<String>) {
@@ -404,6 +425,7 @@ impl Corral {
             self.keep_links();
         }
         self.keep_console();
+        self.open_ready();
     }
 
     /// Puts the machines of each server in the order that the person chose.
@@ -437,6 +459,10 @@ impl Corral {
         }
         for id in self.servers.iter().map(|s| s.id.clone()).collect::<Vec<_>>() {
             self.refresh(&id);
+            // Pools and desktops change less often, unless somebody looks.
+            if self.desktops_of.is_some() || self.waiting.is_some() || self.turns.is_multiple_of(3) {
+                self.refresh_vdi(&id);
+            }
         }
         self.measure();
         if self.selected.is_none() && self.turns.is_multiple_of(3) {
@@ -456,6 +482,9 @@ impl Corral {
     }
 
     pub fn select(&mut self, machine: Option<(String, String)>) {
+        // The person goes somewhere: no desktop opens over that.
+        self.desktops_of = None;
+        self.waiting = None;
         if machine == self.selected {
             return;
         }
@@ -1146,6 +1175,12 @@ impl Corral {
     pub fn forget(&mut self, url: &str, with_token: bool) {
         if self.selected.as_ref().is_some_and(|(s, _)| s == url) {
             self.select(None);
+        }
+        if self.desktops_of.as_deref() == Some(url) {
+            self.desktops_of = None;
+        }
+        if self.waiting.as_ref().is_some_and(|w| w.server == url) {
+            self.waiting = None;
         }
         self.servers.retain(|s| s.id != url);
         self.config.servers.retain(|a| a.url != url);
