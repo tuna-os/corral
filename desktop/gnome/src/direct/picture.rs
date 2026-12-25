@@ -6,9 +6,17 @@ use qemu_display::{
     ConsoleListenerHandler, ConsoleListenerMapHandler, Cursor, MouseSet, Scanout, ScanoutDMABUF, ScanoutMap,
     Update, UpdateDMABUF, UpdateMap,
 };
+use rune::NativeSurface;
+#[cfg(target_os = "linux")]
+use rune::native_surface::{
+    Orient,
+    linux::{Dmabuf, DmabufBuffer, DmabufPlane},
+};
 use std::fs::File;
+#[cfg(target_os = "linux")]
+use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::FileExt;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// What a console learns beside the picture itself.
@@ -16,6 +24,9 @@ use std::sync::{Arc, Mutex};
 pub enum Seen {
     /// The feed has something new.
     Picture,
+    /// The guest's screen is now this buffer on the GPU. `None`: it is the
+    /// picture in the feed again.
+    Gpu(Option<Surface>),
     Shape(Shape),
     /// Where the corner of the guest's pointer is, and if it shows.
     Place {
@@ -24,6 +35,22 @@ pub enum Seen {
         on: bool,
     },
     Failed(String),
+}
+
+/// The window's side of a buffer on the GPU.
+#[derive(Clone)]
+pub struct Surface(pub NativeSurface);
+
+impl PartialEq for Surface {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.id() == other.0.id()
+    }
+}
+
+impl std::fmt::Debug for Surface {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Surface({:?})", self.0.id())
+    }
 }
 
 /// Takes what is seen, on any thread.
@@ -37,8 +64,20 @@ pub struct Shape {
     pub rgba: Vec<u8>,
 }
 
-const ON_GPU: &str = "This app cannot show the 3D picture of this machine yet. \
+const ON_GPU: &str = "This app cannot show the 3D picture of this machine here. \
     Use SSH or the serial terminal.";
+
+/// The buffer on the GPU that shows the guest's screen. The window samples it
+/// while the guest draws in it, so it can tear.
+#[derive(Default)]
+struct Gpu {
+    surface: NativeSurface,
+    #[cfg(target_os = "linux")]
+    buffer: Option<(Arc<DmabufBuffer>, Orient)>,
+    /// The size that the console was told about.
+    size: Option<(usize, usize)>,
+    frames: u64,
+}
 
 /// Memory that QEMU draws in.
 struct Shared {
@@ -56,6 +95,9 @@ pub struct Painter {
     shared: Arc<Mutex<Option<Shared>>>,
     /// The picture is on the GPU, where this app cannot read it.
     on_gpu: Arc<AtomicBool>,
+    gpu: Arc<Mutex<Gpu>>,
+    /// Tells a late error about a buffer from one about the screen of now.
+    era: Arc<AtomicU64>,
     size: Arc<Mutex<(usize, usize)>>,
 }
 
@@ -67,10 +109,12 @@ impl Painter {
             shared: Arc::default(),
             size: Arc::default(),
             on_gpu: Arc::default(),
+            gpu: Arc::default(),
+            era: Arc::default(),
         }
     }
 
-    /// No picture that this app can show will come.
+    /// The picture is on the GPU, so the feed gets none.
     pub fn is_on_gpu(&self) -> bool {
         self.on_gpu.load(Ordering::Acquire)
     }
@@ -88,7 +132,87 @@ impl Painter {
         if same {
             return;
         }
-        // One update can take many pictures. The next one waits for it.
+        self.redraw();
+    }
+
+    /// Forgets the buffer on the GPU, and closes its files.
+    pub fn clear(&self) {
+        let mut gpu = self.gpu.lock().unwrap_or_else(|e| e.into_inner());
+        self.era.fetch_add(1, Ordering::AcqRel);
+        #[cfg(target_os = "linux")]
+        {
+            gpu.buffer = None;
+        }
+        gpu.size = None;
+        gpu.surface.clear();
+    }
+
+    /// Goes back from the buffer to a picture, which is in the feed by now.
+    fn leave_gpu(&self) {
+        if self.on_gpu.swap(false, Ordering::AcqRel) {
+            self.clear();
+            (self.on)(Seen::Gpu(None));
+        }
+    }
+
+    fn not_shown(&self, why: String) {
+        self.clear();
+        (self.on)(Seen::Failed(format!("{ON_GPU} ({why})")));
+    }
+
+    #[cfg(target_os = "linux")]
+    fn show_buffer(&self, s: ScanoutDMABUF) -> Result<(), String> {
+        let size = (s.width as usize, s.height as usize);
+        let orient = if s.y0_top { Orient::FLIP_V } else { Orient::UP };
+        let buffer = Arc::new(buffer(s)?);
+        let mut gpu = self.gpu.lock().unwrap_or_else(|e| e.into_inner());
+        gpu.buffer = Some((buffer, orient));
+        self.push(&mut gpu)?;
+        // A guest that flips between buffers sends one of these for each picture.
+        if gpu.size == Some(size) {
+            drop(gpu);
+            self.redraw();
+            return Ok(());
+        }
+        // The console takes its size, and that it is open, from the feed. The
+        // picture there is not drawn while the buffer is.
+        {
+            let mut rfb = self.feed.rfb();
+            rfb.can_resize |= !rfb.ready();
+            rfb.open_as_picture();
+            rfb.screen.copy_from(size.0, size.1, &[], &[])?;
+            rfb.screen.dirty = vec![[0, 0, size.0 as u32, size.1 as u32]];
+        }
+        gpu.size = Some(size);
+        (self.on)(Seen::Gpu(Some(Surface(gpu.surface.clone()))));
+        Ok(())
+    }
+
+    /// Gives the window the buffer as a new frame. This does not wait until it
+    /// is read: a buffer that is sampled directly is read until the next one.
+    #[cfg(target_os = "linux")]
+    fn push(&self, gpu: &mut Gpu) -> Result<(), String> {
+        let Some((buffer, orient)) = gpu.buffer.clone() else {
+            return Ok(());
+        };
+        gpu.frames += 1;
+        let (now, era, on) = (
+            self.era.load(Ordering::Acquire),
+            self.era.clone(),
+            self.on.clone(),
+        );
+        let frame = Dmabuf::new(buffer).on_read(move |read| {
+            if let Err(e) = read
+                && era.load(Ordering::Acquire) == now
+            {
+                on(Seen::Failed(format!("{ON_GPU} ({e})")));
+            }
+        });
+        gpu.surface.push_dmabuf_oriented(frame, gpu.frames, orient)
+    }
+
+    /// Asks for the window to be drawn again. One request can take many pictures.
+    fn redraw(&self) {
         if !self.feed.queued.swap(true, Ordering::AcqRel) {
             (self.on)(Seen::Picture);
         }
@@ -119,6 +243,7 @@ impl ConsoleListenerHandler for Painter {
         *self.shared.lock().unwrap_or_else(|e| e.into_inner()) = None;
         *self.size.lock().unwrap_or_else(|e| e.into_inner()) = size;
         self.paint(size, [0, 0, size.0, size.1], &s.data, s.stride as usize, s.format);
+        self.leave_gpu();
     }
 
     async fn update(&mut self, u: Update) {
@@ -129,11 +254,37 @@ impl ConsoleListenerHandler for Painter {
     }
 
     // Only a QEMU with OpenGL sends these, for a guest that draws on the GPU.
-    async fn scanout_dmabuf(&mut self, _: ScanoutDMABUF) {
+    async fn scanout_dmabuf(&mut self, s: ScanoutDMABUF) {
         self.on_gpu.store(true, Ordering::Release);
-        (self.on)(Seen::Failed(ON_GPU.into()));
+        *self.shared.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        #[cfg(target_os = "linux")]
+        let shown = self.show_buffer(s);
+        #[cfg(not(target_os = "linux"))]
+        let shown = {
+            drop(s);
+            Err("only Linux has this kind of buffer".to_string())
+        };
+        if let Err(why) = shown {
+            self.not_shown(why);
+        }
     }
-    async fn update_dmabuf(&mut self, _: UpdateDMABUF) {}
+
+    // QEMU waits for the answer, so nothing here waits for the window.
+    async fn update_dmabuf(&mut self, _: UpdateDMABUF) {
+        #[cfg(target_os = "linux")]
+        {
+            let mut gpu = self.gpu.lock().unwrap_or_else(|e| e.into_inner());
+            if gpu.buffer.is_none() {
+                return;
+            }
+            let pushed = self.push(&mut gpu);
+            drop(gpu);
+            match pushed {
+                Ok(()) => self.redraw(),
+                Err(why) => self.not_shown(why),
+            }
+        }
+    }
 
     async fn disable(&mut self) {
         *self.shared.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -142,6 +293,7 @@ impl ConsoleListenerHandler for Painter {
             (rfb.screen.w.max(640), rfb.screen.h.max(480))
         };
         self.paint((w, h), [0, 0, w, h], &vec![0; w * h * 4], w * 4, X8R8G8B8);
+        self.leave_gpu();
     }
 
     async fn mouse_set(&mut self, set: MouseSet) {
@@ -177,6 +329,7 @@ impl ConsoleListenerMapHandler for Painter {
             format: s.format,
         });
         self.paint_shared([0, 0, size.0, size.1]);
+        self.leave_gpu();
     }
 
     async fn update_map(&mut self, u: UpdateMap) {
@@ -184,6 +337,39 @@ impl ConsoleListenerMapHandler for Painter {
             self.paint_shared(rect);
         }
     }
+}
+
+/// The buffer that QEMU named, with its files. Those that no plane uses, and
+/// all of them after an error, are closed here.
+#[cfg(target_os = "linux")]
+fn buffer(s: ScanoutDMABUF) -> Result<DmabufBuffer, String> {
+    let size = [s.width, s.height];
+    let (offset, stride, fourcc, modifier) = (s.offset, s.stride, s.fourcc, s.modifier);
+    let count = s.num_planes as usize;
+    let files = s.into_raw_fds().map(owned);
+    if !(1..=files.len()).contains(&count) {
+        return Err(format!("QEMU sent a buffer with {count} planes"));
+    }
+    let planes = files.into_iter().zip(offset).zip(stride).take(count);
+    let planes = planes.map(|((fd, offset), stride)| {
+        let fd = fd.ok_or("QEMU sent a buffer without its file")?;
+        Ok::<_, String>(DmabufPlane {
+            fd,
+            offset,
+            stride,
+            modifier,
+        })
+    });
+    DmabufBuffer::from_planes(planes.collect::<Result<_, _>>()?, size, fourcc)
+}
+
+/// Takes a file that `ScanoutDMABUF::into_raw_fds` gave up.
+#[cfg(target_os = "linux")]
+#[allow(unsafe_code)]
+fn owned(fd: RawFd) -> Option<OwnedFd> {
+    // SAFETY: qemu-display duplicated the descriptor for the scanout, and
+    // `into_raw_fds` made us its only owner. A negative one is an empty place.
+    (fd >= 0).then(|| unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
 fn rect(x: i32, y: i32, w: i32, h: i32) -> Option<[usize; 4]> {
@@ -358,27 +544,123 @@ mod tests {
         }
     }
 
-    #[test]
-    fn a_picture_on_the_gpu_is_said_and_not_left_stale() {
-        let (tx, rx) = std::sync::mpsc::channel();
-        let tell: Tell = Arc::new(move |seen| tx.send(seen).unwrap());
-        let mut painter = Painter::new(Arc::default(), tell);
-        let dmabuf = ScanoutDMABUF {
-            fd: [-1; 4],
-            width: 1,
-            height: 1,
+    /// A file stands in for a dmabuf: nothing here asks the GPU.
+    fn dmabuf(fourcc: u32) -> ScanoutDMABUF {
+        use std::os::fd::IntoRawFd;
+        static FILES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = FILES.fetch_add(1, Ordering::Relaxed);
+        let path = std::env::temp_dir().join(format!("corral-dmabuf-{}-{n}", std::process::id()));
+        let file = File::create_new(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        file.set_len(16).unwrap();
+        ScanoutDMABUF {
+            fd: [file.into_raw_fd(), -1, -1, -1],
+            width: 2,
+            height: 2,
             offset: [0; 4],
-            stride: [4; 4],
-            fourcc: 0,
+            stride: [8, 0, 0, 0],
+            fourcc,
             modifier: 0,
             y0_top: false,
             num_planes: 1,
+        }
+    }
+
+    /// "XR24", four bytes in the order blue, green, red, nothing.
+    const XR24: u32 = 0x3432_5258;
+
+    fn painter() -> (Painter, std::sync::mpsc::Receiver<Seen>) {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let tell: Tell = Arc::new(move |seen| tx.send(seen).unwrap());
+        (Painter::new(Arc::default(), tell), rx)
+    }
+
+    #[test]
+    fn a_picture_on_the_gpu_that_cannot_be_shown_is_said_and_not_left_stale() {
+        // Not with `..dmabuf()`: the value that it takes from closes the file.
+        let changed = |change: fn(&mut ScanoutDMABUF)| {
+            let mut d = dmabuf(XR24);
+            change(&mut d);
+            d
         };
-        qemu_display::zbus::block_on(painter.scanout_dmabuf(dmabuf));
-        let Ok(Seen::Failed(why)) = rx.try_recv() else {
-            panic!("nothing was said");
+        let no_file = changed(|d| drop(owned(std::mem::replace(&mut d.fd[0], -1))));
+        let none = changed(|d| d.num_planes = 0);
+        let five = changed(|d| d.num_planes = 5);
+        let implicit = changed(|d| d.modifier = 0x00ff_ffff_ffff_ffff);
+        for bad in [no_file, none, five, implicit, dmabuf(0)] {
+            let (mut painter, rx) = painter();
+            qemu_display::zbus::block_on(painter.scanout_dmabuf(bad));
+            let seen: Vec<Seen> = rx.try_iter().collect();
+            let [Seen::Failed(why)] = &seen[..] else {
+                panic!("{seen:?}");
+            };
+            assert!(why.contains("3D") && why.contains("SSH"), "{why}");
+        }
+    }
+
+    fn surface_of(seen: &std::sync::mpsc::Receiver<Seen>) -> NativeSurface {
+        let seen: Vec<Seen> = seen.try_iter().collect();
+        match &seen[..] {
+            [Seen::Gpu(Some(surface))] => surface.0.clone(),
+            _ => panic!("{seen:?}"),
+        }
+    }
+
+    #[test]
+    fn a_picture_on_the_gpu_is_handed_to_the_window() {
+        let (mut painter, rx) = painter();
+        let mut flipped = dmabuf(XR24);
+        flipped.y0_top = true;
+        qemu_display::zbus::block_on(painter.scanout_dmabuf(flipped));
+        let surface = surface_of(&rx);
+        let first = surface.latest().unwrap();
+        assert_eq!((first.size, first.orient), ([2, 2], Orient::FLIP_V));
+        assert!(painter.is_on_gpu() && painter.feed.rfb().ready());
+        let size = |s: &Screen| (s.w, s.h);
+        assert_eq!(size(&painter.feed.rfb().screen), (2, 2));
+        // What the app does with it.
+        painter.feed.queued.store(false, Ordering::Release);
+        let all = UpdateDMABUF {
+            x: 0,
+            y: 0,
+            w: 2,
+            h: 2,
         };
-        assert!(why.contains("3D") && why.contains("SSH"), "{why}");
+        qemu_display::zbus::block_on(painter.update_dmabuf(all));
+        assert!(surface.latest().unwrap().id > first.id, "a new frame");
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), [Seen::Picture]);
+        // The next buffer of a guest that flips between them.
+        painter.feed.queued.store(false, Ordering::Release);
+        qemu_display::zbus::block_on(painter.scanout_dmabuf(dmabuf(XR24)));
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), [Seen::Picture]);
+        assert_eq!(surface.latest().unwrap().orient, Orient::UP);
+    }
+
+    #[test]
+    fn a_picture_in_memory_takes_the_place_of_the_one_on_the_gpu() {
+        let (mut painter, rx) = painter();
+        qemu_display::zbus::block_on(painter.scanout_dmabuf(dmabuf(XR24)));
+        let surface = surface_of(&rx);
+        painter.feed.queued.store(false, Ordering::Release);
+        let plain = Scanout {
+            width: 1,
+            height: 1,
+            stride: 4,
+            format: X8R8G8B8,
+            data: vec![0, 0, 200, 0],
+        };
+        qemu_display::zbus::block_on(painter.scanout(plain));
+        let seen: Vec<Seen> = rx.try_iter().collect();
+        assert_eq!(seen, [Seen::Picture, Seen::Gpu(None)]);
+        assert!(surface.latest().is_none() && !painter.is_on_gpu());
+        let all = UpdateDMABUF {
+            x: 0,
+            y: 0,
+            w: 1,
+            h: 1,
+        };
+        qemu_display::zbus::block_on(painter.update_dmabuf(all));
+        assert!(surface.latest().is_none(), "the old buffer is gone");
     }
 
     #[test]
