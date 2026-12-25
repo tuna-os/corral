@@ -510,8 +510,13 @@ impl VdiPool {
         format!("{} of {} free{updating}, {}", self.free, self.members, self.mode)
     }
 
-    /// What each person gets besides a desktop.
-    pub fn gives(&self) -> Vec<String> {
+    /// How many are free, and what each person gets besides a desktop.
+    pub fn about(&self) -> String {
+        let all: Vec<String> = [self.free_text()].into_iter().chain(self.gives()).collect();
+        all.join(" · ")
+    }
+
+    fn gives(&self) -> Vec<String> {
         let home = (!self.home.is_empty()).then(|| format!("{} for your files", self.home));
         let account = self.accounts.then(|| "signs you in".to_string());
         home.into_iter().chain(account).collect()
@@ -537,6 +542,16 @@ pub struct VdiDesktop {
 }
 
 impl VdiDesktop {
+    /// What happens when the person gives it back.
+    pub fn release_text(&self) -> &'static str {
+        match self.home {
+            true => {
+                "The next person gets this desktop. Your home folder stays, and your next desktop has it."
+            }
+            false => "You lose this desktop. The pool can reset it and what you saved on it.",
+        }
+    }
+
     pub fn asks_to_update(&self) -> bool {
         !self.update_ready.is_empty() && !self.update_accepted
     }
@@ -577,6 +592,13 @@ mod tests {
         assert!(pool.gives().is_empty());
         let pool: VdiPool = serde_json::from_str(r#"{"home":"20Gi","accounts":true}"#).unwrap();
         assert_eq!(pool.gives(), ["20Gi for your files", "signs you in"]);
+        let desktop: VdiDesktop = serde_json::from_str(r#"{"home":true}"#).unwrap();
+        assert!(desktop.release_text().contains("Your home folder stays"));
+        assert!(
+            VdiDesktop::default()
+                .release_text()
+                .contains("You lose this desktop")
+        );
     }
 
     fn vm(json: &str) -> Vm {

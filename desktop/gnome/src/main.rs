@@ -26,7 +26,6 @@ shared!(
 
 mod asks;
 mod config;
-mod desktops;
 mod direct;
 mod display;
 mod engine;
@@ -38,6 +37,7 @@ mod state;
 #[cfg(test)]
 mod tests;
 mod ui;
+mod vdi;
 
 use adw::{App as _, Shell, style::HEADER_HEIGHT};
 use rune::{App, AppSpec, CloseResponse, Titlebar};

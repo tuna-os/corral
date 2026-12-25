@@ -7,9 +7,12 @@ evidence=${EVIDENCE:-evidence}
 ns=corral-display
 mkdir -p "$evidence"
 kubectl apply -f "$(dirname "$0")/vm.yaml"
-corral display on screen --image localhost/corral-display:test
+corral display on screen 2>"$evidence/on.txt" || { cat "$evidence/on.txt"; exit 1; }
+cat "$evidence/on.txt"
+# Corral could read which launcher the cluster uses.
+if grep -q "cannot check" "$evidence/on.txt"; then exit 1; fi
 corral display off screen
-corral display on screen --image localhost/corral-display:test
+corral display on screen
 kubectl patch vm screen -n $ns --type merge -p '{"spec":{"runStrategy":"Always"}}'
 kubectl wait vmi/screen -n $ns --for=condition=Ready --timeout=5m ||
 	kubectl wait vmi/screen -n $ns --for=condition=Ready --timeout=2m
@@ -64,7 +67,7 @@ if corral display send screen "$evidence/status.txt" 2>"$evidence/refused.txt"; 
 grep -q "does not take files" "$evidence/refused.txt"
 kubectl patch vm screen -n $ns --type merge -p '{"spec":{"runStrategy":"Halted"}}'
 
-corral display on agent --image localhost/corral-display:test --clipboard --files
+corral display on agent --clipboard --files
 kubectl patch vm agent -n $ns --type merge -p '{"spec":{"runStrategy":"Always"}}'
 kubectl wait vmi/agent -n $ns --for=condition=Ready --timeout=5m
 sh "$(dirname "$0")/agent.sh"

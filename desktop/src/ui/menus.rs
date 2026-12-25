@@ -302,7 +302,7 @@ impl State {
                 s.submit("Give back desktop", "POST", path.clone(), None);
                 Ok(())
             })
-            .text("You lose this desktop. The pool can reset it and what you saved on it.")
+            .text(d.release_text())
             .danger(),
         );
     }

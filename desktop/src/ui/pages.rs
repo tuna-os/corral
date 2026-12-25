@@ -759,8 +759,7 @@ pub fn desktops(s: &State, k: &Kit) -> El {
             vdi_path("pools", &p.id, "claim"),
             format!("Desktop from {}", p.name),
         );
-        let about: Vec<String> = [p.free_text()].into_iter().chain(p.gives()).collect();
-        let l = line(k, &p.name, about.join(" · "), vec![b]);
+        let l = line(k, &p.name, p.about(), vec![b]);
         from = from.child(target_handler(l, Target::VdiPool(p.id.clone())));
     }
     if pools.is_empty() {

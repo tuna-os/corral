@@ -26,6 +26,7 @@ quick-xml = "0.38"
 rcgen = "0.14"
 rustix = { version = "1", features = ["net", "process", "rand"] }
 serde_bytes = "0.11"
+serde_json = "1"
 sha1 = "0.11"
 tokio = { version = "1", features = ["full"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs"] }

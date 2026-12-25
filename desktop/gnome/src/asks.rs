@@ -218,6 +218,28 @@ impl Corral {
                     move |a, _| a.snapshot("DELETE", &format!("/{}", crate::api::escape(&name)), None),
                 )
             }
+            Ask::UpdateDesktop(server, id, member) => {
+                let (server, id, member) = (server.clone(), id.clone(), member.clone());
+                question(
+                    format!("Update {member}?"),
+                    "The desktop restarts. Save your work first. If you do nothing, it updates after you give it back.",
+                    "Restart and Update",
+                    Suggested,
+                    move |a, _| a.update_desktop(&server, &id, &member),
+                )
+            }
+            Ask::ReleaseDesktop(server, id, member) => {
+                let vdi = self.server(server).and_then(|s| s.vdi.as_ref());
+                let desktop = vdi.and_then(|v| v.desktops.iter().find(|d| d.id == *id).cloned());
+                let (server, id, member) = (server.clone(), id.clone(), member.clone());
+                question(
+                    format!("Give back {member}?"),
+                    desktop.unwrap_or_default().release_text(),
+                    "Give Back",
+                    Destructive,
+                    move |a, _| a.release_desktop(&server, &id, &member),
+                )
+            }
             Ask::ForgetServer(url) => {
                 let (id, name) = (url.clone(), self.server(url).map_or(url.as_str(), |s| &s.name));
                 question(
@@ -226,31 +248,6 @@ impl Corral {
                     "Remove",
                     Destructive,
                     move |a, _| a.forget(&id, true),
-                )
-            }
-            Ask::ReleaseDesktop(at) => {
-                let (d, at) = (self.vdi_desktop(at).cloned().unwrap_or_default(), at.clone());
-                let body = if d.home {
-                    "The desktop stops, and what you changed outside your files can be lost. Your files stay for the next one."
-                } else {
-                    "The desktop stops, and what you saved on it can be lost."
-                };
-                question(
-                    format!("Give {} back?", d.member),
-                    body,
-                    "Give Back",
-                    Destructive,
-                    move |a, _| a.release_desktop(&at),
-                )
-            }
-            Ask::UpdateDesktop(at) => {
-                let (d, at) = (self.vdi_desktop(at).cloned().unwrap_or_default(), at.clone());
-                question(
-                    format!("Restart and update {}?", d.member),
-                    "Save your work first. If you do nothing, it updates after you give it back.",
-                    "Restart and Update",
-                    Suggested,
-                    move |a, _| a.update_desktop(&at),
                 )
             }
             Ask::Quit => {

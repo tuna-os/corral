@@ -12,7 +12,8 @@ use adw::{Build, Raw, Shell};
 use rune::{Color, El, SurfaceFit, col, el, row, text};
 
 const ALL: &str = "all";
-const DESKTOPS: &str = "desktops";
+/// Before a server's id in the list: its Desktops page.
+const DESKTOPS: &str = "vdi:";
 
 /// In a window narrower than this, the pages of a machine move to the bottom.
 const NARROW: f32 = 1080.0;
@@ -33,8 +34,13 @@ impl App for Corral {
             _ => {
                 let page = match (&self.selected, self.vm()) {
                     (Some((server, _)), Some(vm)) => self.machine(server, vm, cx),
-                    _ if self.on_desktops() => self.desktops_page(),
-                    _ => self.overview(cx),
+                    _ => match &self.desktops_of {
+                        Some(server) => match &self.container {
+                            Some(ct) => self.container_page(server, ct, cx),
+                            None => self.desktops_page(server),
+                        },
+                        None => self.overview(cx),
+                    },
                 };
                 let page = match &self.toast {
                     Some((words, _)) => page.top_bar(Toast(words.clone())),
@@ -112,8 +118,14 @@ impl Corral {
                     .then(|| SidebarItem::new(ALL, "All Machines").icon("view-grid-symbolic"))
                     .into_iter()
                     .chain(
-                        (wanted.is_empty() && self.vdi_servers().next().is_some())
-                            .then(|| SidebarItem::new(DESKTOPS, "Desktops").icon("video-display-symbolic")),
+                        self.servers
+                            .iter()
+                            .filter(|s| wanted.is_empty() && s.vdi.is_some())
+                            .map(|s| {
+                                SidebarItem::new(format!("{DESKTOPS}{}", s.id), "Desktops")
+                                    .icon("computer-symbolic")
+                                    .subtitle(&s.name)
+                            }),
                     ),
             );
         for s in &self.servers {
@@ -129,15 +141,14 @@ impl Corral {
                     .subtitle(format!("{} · {place}", status(v, v.is_paused())))
             }));
         }
+        let desktops = self.desktops_of.as_ref().map(|s| format!("{DESKTOPS}{s}"));
         let selected = self.selected.as_ref().map(|(s, k)| format!("{s}\n{k}"));
+        let selected = selected.or(desktops);
         sidebar
-            .selected(selected.unwrap_or_else(|| if self.desktops { DESKTOPS } else { ALL }.into()))
-            .on_select(|a: &mut Self, id, _| {
-                if id == DESKTOPS {
-                    return a.show_desktops();
-                }
-                a.desktops = false;
-                a.select(id.split_once('\n').map(|(s, k)| (s.into(), k.into())));
+            .selected(selected.unwrap_or_else(|| ALL.into()))
+            .on_select(|a: &mut Self, id, _| match id.strip_prefix(DESKTOPS) {
+                Some(server) => a.show_desktops(server),
+                None => a.select(id.split_once('\n').map(|(s, k)| (s.into(), k.into()))),
             })
     }
 
@@ -446,6 +457,19 @@ impl Corral {
             });
         }
         MenuButton::icon("machine-menu", "view-more-symbolic", "Machine Menu", menu)
+    }
+
+    /// The terminal of a container desktop, and the way back to the desktops.
+    fn container_page(&self, server: &str, ct: &Vm, cx: &ViewCx) -> Page<Self> {
+        let at = server.to_string();
+        let place = self.server(server).map_or("", |s| &s.name);
+        let back = icon(
+            "desktops-back",
+            "go-previous-symbolic",
+            "Back to Desktops",
+            move |a, _| a.show_desktops(&at),
+        );
+        self.console_page(ct, cx).subtitle(place).header_start(back)
     }
 
     fn console_page(&self, vm: &Vm, cx: &ViewCx) -> Page<Self> {

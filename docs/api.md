@@ -520,7 +520,8 @@ When the broker is on, the console websockets (`/api/vnc`, `/api/tty`,
 ### `GET /api/vms/{ns}/{name}/guestinfo`
 
 Guest-agent info (OS, hostname, users, filesystems). Returns `503` if the
-agent isn't reachable.
+agent isn't reachable. For a VDI desktop with [accounts](vdi.md#accounts), only its
+holder and the admins get all of it. Others get `os.os` and `os.guestAgentVersion`.
 
 ### `GET /api/vms/{ns}/{name}/events`
 

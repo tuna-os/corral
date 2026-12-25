@@ -27,10 +27,10 @@ has the plan for desktop clients.
 - **Logs** of the hypervisor and of the guest's serial port, and screenshots.
 - **Servers**: add any `corral web` server. Its machines are in the same list,
   with their console (VNC, terminal or RDP), power and snapshots.
-- **Desktops**: a server with a [desktop broker](../../docs/vdi.md#self-service-broker)
-  adds a page with your desktops and the pools. Get a desktop, and its console
-  opens as soon as it runs. Update it or give it back there too. The server must
-  know who you are, for example through `tailscale serve`.
+- **Desktops**: a server with a [VDI broker](../../docs/vdi.md#self-service-broker) has a Desktops
+  page. Get a desktop from a pool, start it, connect to it, update it and give it
+  back. After Get or Start, its console opens as soon as it runs, unless you went
+  to something else. A container desktop opens its terminal.
 - **USB devices for servers**: a KubeVirt machine on a server can use a USB
   device of this computer. The server must allow it, see
   [USB devices](../../docs/usb.md).
@@ -65,6 +65,18 @@ computers have on. Machines run slowly without it.
 
 USB devices need write access to `/dev/bus/usb`, which is usually for root
 only. A udev rule can give it to you. Machines keep running after you quit.
+
+## The serial port of a local machine
+
+This is a prototype and it is off by default. Start the app with
+`CORRAL_QEMU_SERIAL=1` (in the Flatpak:
+`flatpak run --env=CORRAL_QEMU_SERIAL=1 io.github.tuna_os.Corral`). A machine
+that you make then has **Terminal** in its menu, on its serial port. The log of
+the serial port stays as it is. Machines that you made before do not change.
+
+- The guest needs a login on the port. On Linux, the kernel argument
+  `console=ttyS0` gives one.
+- One terminal at a time gets the port.
 
 ## The console of a local machine
 
@@ -140,6 +152,7 @@ cargo run -- --snap hardware.png --settle --scene hardware   # a picture of a pa
 | `engine.rs` | The app's own `corral web` |
 | `ui.rs`, `asks.rs`, `graph.rs` | Pages, dialogs and graphs |
 | `display.rs` | The console, its keys and full screen |
+| `vdi.rs` | Desktops from a server's VDI broker |
 | `direct.rs`, `direct/` | QEMU's D-Bus display: picture, input and sound |
 | `hardware.rs` | Types of the [local hardware API](../../docs/api.md) |
 | `scenes.rs` | Pages with made-up machines, for pictures and tests |

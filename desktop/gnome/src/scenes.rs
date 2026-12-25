@@ -2,9 +2,8 @@
 //! looking at a change: `cargo run -- --snap out.png --scene hardware`.
 
 use crate::console::Status;
-use crate::desktops::Vdi;
 use crate::hardware::{Forward, Hardware, Logs, Share, Usb, UsbPorts, UsbShare};
-use crate::model::{Capabilities, Snapshot, Vm};
+use crate::model::{Capabilities, Snapshot, VdiDesktop, VdiPool, Vm};
 use crate::state::{Ask, Corral, HERE, Server, Tab, Use};
 use adw::Shell;
 
@@ -153,32 +152,47 @@ pub fn open_remote_usb(a: &mut Corral) {
     }));
 }
 
-/// A server that gives out desktops, one of them to this person.
-pub fn desktops(a: &mut Corral) {
+/// The Desktops page of a server, with an update that waits.
+pub fn open_desktops(a: &mut Corral) {
     fill(a);
-    let lab = &mut a.servers[1];
-    lab.vms.push(vm("office-2", true, "kubevirt"));
-    fn read<T: serde::de::DeserializeOwned>(json: &str) -> Vec<T> {
-        serde_json::from_str(json).unwrap_or_default()
-    }
-    lab.vdi = Some(Vdi {
-        pools: read(
-            r#"[{"id":"vm/default/office","name":"office","free":3,"members":5,"reserved":1,"mode":"ephemeral","home":"20Gi","accounts":true},
-                {"id":"vm/default/build","name":"build","free":0,"members":2,"mode":"persistent"}]"#,
-        ),
-        mine: read(
-            r#"[{"id":"vm/default/office-2","member":"office-2","pool":"office","namespace":"default","kind":"vm","phase":"Running","running":true,"home":true,"updateReady":"v2"},
-                {"id":"vm/default/build-1","member":"build-1","pool":"build","namespace":"default","kind":"vm","phase":"Stopped"}]"#,
-        ),
-    });
-    a.show_desktops();
+    let server = a.servers[1].id.clone();
+    let pool = |name: &str, free| VdiPool {
+        id: format!("vm/default/{name}"),
+        name: name.into(),
+        namespace: "default".into(),
+        kind: "vm".into(),
+        mode: "persistent".into(),
+        free,
+        members: 5,
+        home: if name == "office" {
+            "20Gi".into()
+        } else {
+            String::new()
+        },
+        ..VdiPool::default()
+    };
+    let desktop = VdiDesktop {
+        id: "vm/default/build-runner".into(),
+        member: "build-runner".into(),
+        pool: "office".into(),
+        namespace: "default".into(),
+        kind: "vm".into(),
+        phase: "Running".into(),
+        running: true,
+        update_ready: "2".into(),
+        ..VdiDesktop::default()
+    };
+    a.vdi_listed(
+        &server,
+        Ok((vec![pool("office", 3), pool("lab", 0)], vec![desktop])),
+    );
+    a.show_desktops(&server);
 }
 
 type Scene = fn(&mut Shell<Corral>);
 
 pub const ALL: &[(&str, Scene)] = &[
     ("machines", |s| fill(&mut s.app)),
-    ("desktops", |s| desktops(&mut s.app)),
     ("empty", |s| {
         if let Some(here) = s.app.server_mut(HERE) {
             here.loaded = true;
@@ -188,6 +202,7 @@ pub const ALL: &[(&str, Scene)] = &[
     ("usage", |s| open(&mut s.app, Tab::Usage)),
     ("hardware", |s| open(&mut s.app, Tab::Hardware)),
     ("remote-usb", |s| open_remote_usb(&mut s.app)),
+    ("desktops", |s| open_desktops(&mut s.app)),
     ("snapshots", |s| open(&mut s.app, Tab::Snapshots)),
     ("logs", |s| open(&mut s.app, Tab::Logs)),
     ("create", |s| {

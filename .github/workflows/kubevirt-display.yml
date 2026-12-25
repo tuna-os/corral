@@ -8,6 +8,8 @@ on:
     paths:
       - .github/workflows/kubevirt-display.yml
       - cmd/display.go
+      - desktop/h264/**
+      - desktop/src/rdp*
       - display/**
       - e2e/display.spec.js
       - e2e/web.js
@@ -48,10 +50,13 @@ jobs:
 
   cluster:
     runs-on: ubuntu-26.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       # The same versions as e2e-kind in ci.yml.
       KUBEVIRT_VERSION: v1.8.2
+      # Built here under the names that Corral uses by itself, and not pulled.
+      DISPLAY_IMAGE: ghcr.io/tuna-os/corral-display:v1.8.2-0.1.0
+      LAUNCHER_IMAGE: ghcr.io/tuna-os/corral-virt-launcher:v1.8.2-0.1.0
       KIND_VERSION: v0.30.0
     steps:
       - uses: actions/checkout@v7.0.1
@@ -63,10 +68,10 @@ jobs:
           cache: false
       - name: Build the images and Corral
         run: |
-          docker build --build-arg KUBEVIRT_VERSION -t localhost/corral-display:test -f display/Containerfile display &
+          docker build -t "$DISPLAY_IMAGE" -f display/Containerfile display &
           display=$!
-          docker build --build-arg KUBEVIRT_VERSION -t localhost/virt-launcher:dbus -f display/Containerfile.launcher display
-          docker build -t localhost/corral-display-guest:test -f display/e2e/guest/Containerfile display/e2e/guest
+          docker build -t "$LAUNCHER_IMAGE" -f display/Containerfile.launcher display
+          docker build -t localhost/corral-display-guest:test -f display/e2e/guest/Containerfile display/e2e
           wait "$display"
           CGO_ENABLED=0 go build -o "$RUNNER_TEMP/corral" .
       - name: Create a cluster with KubeVirt
@@ -74,10 +79,10 @@ jobs:
           curl -fsSLo kind "https://kind.sigs.k8s.io/dl/${KIND_VERSION}/kind-linux-amd64"
           sudo install kind /usr/local/bin/kind
           kind create cluster --wait 120s
-          kind load docker-image localhost/corral-display:test localhost/corral-display-guest:test localhost/virt-launcher:dbus
+          kind load docker-image "$DISPLAY_IMAGE" localhost/corral-display-guest:test "$LAUNCHER_IMAGE"
           from="https://github.com/kubevirt/kubevirt/releases/download/${KUBEVIRT_VERSION}"
           kubectl create -f "$from/kubevirt-operator.yaml"
-          kubectl -n kubevirt set env deployment/virt-operator VIRT_LAUNCHER_IMAGE=localhost/virt-launcher:dbus
+          kubectl -n kubevirt set env deployment/virt-operator VIRT_LAUNCHER_IMAGE="$LAUNCHER_IMAGE"
           kubectl create -f "$from/kubevirt-cr.yaml"
           kubectl -n kubevirt patch kubevirt kubevirt --type merge \
             -p '{"spec":{"configuration":{"developerConfiguration":{"useEmulation":true,"featureGates":["Sidecar"]}}}}'
@@ -95,6 +100,14 @@ jobs:
           CORRAL_DEFAULT_BACKEND: kubevirt
           EVIDENCE: ${{ runner.temp }}/evidence
         run: PATH="$RUNNER_TEMP:$PATH" sh display/e2e/run.sh
+      # The desktop app's own client, with the libavcodec of the runner.
+      - name: See a film in the desktop app
+        env:
+          CORRAL_DEFAULT_BACKEND: kubevirt
+          EVIDENCE: ${{ runner.temp }}/evidence
+        run: |
+          sudo apt-get install -y --no-install-recommends libasound2-dev libfontconfig-dev ffmpeg socat
+          PATH="$RUNNER_TEMP:$PATH" sh display/e2e/film-cluster.sh
       # With the Node of the runner.
       - name: Use it in the dashboard
         working-directory: e2e
@@ -111,7 +124,7 @@ jobs:
           kubectl -n kubevirt get pods -o wide
           kubectl get vm,vmi,pods -A
           kubectl describe vmi,pods -n corral-display
-          for vm in screen agent; do
+          for vm in screen agent film; do
             kubectl logs -n corral-display -l vm.kubevirt.io/name=$vm --all-containers --tail=200 --prefix
           done
       - uses: actions/upload-artifact@v7.0.2

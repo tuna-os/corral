@@ -229,6 +229,8 @@ never used twice, and option 5 has that.
 |---|---|
 | Somebody else opens the console of a desktop that signs in by itself | Corral lets only the holder and admins in, and closes the consoles at release. Kubernetes users who may open `virtualmachineinstances/vnc` get in too. **They get the open session of a person, not a sign-in screen as today.** Keep that right for admins. |
 | `corral web` without `CORRAL_ADMINS` | Everybody is an admin there and can open each console. The broker refuses these pools, and the consoles of desktops that were claimed before. |
+| `corral web` with the broker off, or another Corral server with the peer token | Neither can tell who may see the desktop. The consoles stay closed. |
+| The name of the account shows in the guest info | Only the holder and the admins get the users, the mount points and the host name. |
 | The person disconnects and the desktop stays open | It is claimed until the grace period ends, and nobody else gets the console. Then the desktop goes away. |
 | A person becomes root in the guest | They can read their own disks only. The desktop is made again. The home disk stays theirs, so a bad program on it comes back with them, and only to them. |
 | A person changes files on the home disk to attack the next boot | The unit runs as root and touches that disk. It runs nothing from it and does not follow links: the folder of the person is in one that only root can write to, and the unit touches nothing in it after it made it. The disk is `nodev`. |
