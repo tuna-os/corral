@@ -12,6 +12,15 @@ programs in place of kubectl and virtctl, because there is no cluster.
 Needs Debian or Ubuntu with qemu-system-x86, kmod, cpio and zstd. It downloads
 a kernel and busybox with apt-get, and installs nothing. KVM is used if it is
 there; it takes about a minute without.
+
+    scripts/e2e-usb.py --cluster ./corral
+
+With --cluster the VM is a real KubeVirt VM, and "person" runs the real corral,
+kubectl and virtctl against it. This needs a kind cluster with KubeVirt as the
+current kubectl context, and kubectl, virtctl, kind and docker. kubectl and
+virtctl go into "person", so take the static ones of their releases: one that
+loads OpenSSL does not start there. The cluster's API server
+must listen on 127.0.0.1, which kind does. See .github/workflows/kubevirt-usb.yml.
 """
 
 import base64
@@ -28,6 +37,9 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
+import urllib.parse
+import zlib
 
 MODULES = "xhci-pci usb-storage usbhid hid-generic evdev"
 STICK, KEYBOARD = "46f4:0001", "0627:0001"
@@ -75,8 +87,66 @@ sh -i
 """ % MODULES
 
 
+# The KubeVirt VM of --cluster. It has no disk, so /dev/sda is the USB device. It
+# says on its serial console what it sees, which the test reads in the pod's log.
+CLUSTER_GUEST = """#!/bin/sh
+export PATH=/bin
+mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev
+exec >/dev/ttyS0 2>&1
+for m in %s; do modprobe $m; done
+echo "=== ready"
+until [ -b /dev/sda ]; do sleep 1; done
+echo "=== disk $(md5sum /dev/sda)"
+echo written in the guest >/dev/sda && sync && echo "=== written"
+while [ -b /dev/sda ]; do sleep 1; done
+echo "=== gone"
+while true; do sleep 1000; done
+""" % MODULES
+
+GUEST_IMAGE = "localhost/corral-usb-guest:test"
+NAMESPACE = "vms"
+
+MANIFEST = f"""
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {NAMESPACE}
+---
+apiVersion: kubevirt.io/v1
+kind: VirtualMachine
+metadata:
+  name: desk
+  namespace: {NAMESPACE}
+spec:
+  runStrategy: Always
+  template:
+    metadata:
+      labels:
+        vm.kubevirt.io/name: desk
+    spec:
+      terminationGracePeriodSeconds: 0
+      domain:
+        devices:
+          autoattachPodInterface: false
+          logSerialConsole: true
+        firmware:
+          kernelBoot:
+            kernelArgs: console=ttyS0 loglevel=4 panic=1
+            container:
+              image: {GUEST_IMAGE}
+              imagePullPolicy: Never
+              kernelPath: /boot/vmlinuz
+              initrdPath: /boot/initrd.gz
+        memory:
+          guest: 512Mi
+"""
+
+
 def sh(*args, **kwargs):
-    return subprocess.run(args, check=True, stdout=subprocess.PIPE, text=True, **kwargs).stdout
+    done = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, **kwargs)
+    if done.returncode:
+        raise SystemExit(f"FAILED: {' '.join(args)} ended with {done.returncode}:\n{done.stdout}{done.stderr}")
+    return done.stdout
 
 
 def fetch(work):
@@ -100,6 +170,9 @@ def fetch(work):
 
     for d in ("bin", "proc", "sys", "dev", "tmp", "root", "etc"):
         os.makedirs(os.path.join(root, d))
+    # virtctl usbredir listens on localhost, which no DNS server here knows.
+    with open(f"{root}/etc/hosts", "w") as f:
+        f.write("127.0.0.1 localhost\n")
     busybox = next(p for p in (f"{tree}/bin/busybox", f"{tree}/usr/bin/busybox") if os.path.exists(p))
     shutil.copy(busybox, f"{root}/bin/busybox")
     for applet in sh(busybox, "--list").split():
@@ -131,12 +204,12 @@ def pack(root, target):
 
 
 class VM:
-    def __init__(self, name, kernel, initrd, args):
+    def __init__(self, name, kernel, initrd, args, memory=1024):
         self.name, self.text, self.count = name, "", 0
         accel = ["-accel", "kvm", "-cpu", "host"] if os.access("/dev/kvm", os.W_OK) else []
         self.process = subprocess.Popen(
             ["qemu-system-x86_64", *accel, "-machine", "pc,i8042=off", "-display", "none",
-             "-m", "1024",  # Linux gives half of it to the files, and corral is large.
+             "-m", str(memory),  # Linux gives half of it to the files, and corral is large.
              "-no-reboot", "-serial", "stdio", "-kernel", kernel, "-initrd", initrd,
              "-append", "console=ttyS0 loglevel=4 panic=1", *args],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
@@ -192,9 +265,9 @@ def monitor(path, command, **arguments):
             assert "return" in answer, answer
 
 
-def check(what, ok):
+def check(what, ok, found=""):
     if not ok:
-        raise SystemExit(f"FAILED: {what}")
+        raise SystemExit(f"FAILED: {what}\n{found}")
     print(f"ok: {what}", flush=True)
 
 
@@ -208,8 +281,10 @@ def scenario(person, guest, disk, qmp):
     # A stick, with the command.
     person.run(f"(corral usb attach lab/desk {STICK} >/tmp/log 2>&1 &)")
     guest.until("ls /dev/sda", "^/dev/sda\n")
-    check("the person's computer does not have the stick", "/dev/sda\n" not in person.run("ls /dev/sd* 2>/dev/null"))
-    check("the guest reads what is on the stick", hashlib.md5(disk).hexdigest() in guest.run("md5sum /dev/sda", 200))
+    found = person.run("ls /dev/sd* 2>/dev/null")
+    check("the person's computer does not have the stick", "/dev/sda\n" not in found, found)
+    found = guest.run("md5sum /dev/sda", 200)
+    check("the guest reads what is on the stick", hashlib.md5(disk).hexdigest() in found, found)
     guest.run("echo written in the guest >/dev/sda; sync")
     person.run("killall -INT corral")
     person.until("cat /dev/sda | head -c 20", "written in the guest")
@@ -222,8 +297,8 @@ def scenario(person, guest, disk, qmp):
     share = {"server": f"http://10.0.2.2:{PORT}", "token": "secret", "namespace": "vms", "name": "desk",
              "context": "prod", "device": {"vendor": 0x0627, "product": 0x0001, "name": "Keyboard"}}
     url = "http://127.0.0.1:8006/api/local/usb/remote"
-    check("the app's server shares the keyboard",
-          '"active":true' in person.run(f"wget -qO- --post-data '{json.dumps(share)}' {url}"))
+    found = person.run(f"wget -qO- --post-data '{json.dumps(share)}' {url}")
+    check("the app's server shares the keyboard", '"active":true' in found, found)
     guest.until("grep -c 'USB Keyboard' /proc/bus/input/devices", "1")
     guest.until("ls -d /sys/bus/usb/devices/*/*/input/input*/event*", "event[0-9]+\n")
     guest.run("for e in /sys/bus/usb/devices/*/*/input/input*/event*; do (cat /dev/input/${e##*/} >/tmp/keys &); done")
@@ -236,24 +311,206 @@ def scenario(person, guest, disk, qmp):
     # key, with the value 1 when it goes down.
     keys = [code for kind, code, value in struct.iter_unpack("<16xHHi", events) if (kind, value) == (1, 1)]
     print("keys that went down:", keys, "(u is 22, s is 31, b is 48)")
-    check("the guest sees the keys", keys == [22, 31, 48])
+    check("the guest sees the keys", keys == [22, 31, 48], keys)
     monitor(qmp, "device_del", id="keyboard")
     person.until(f"wget -qO- {url}", '"active":false,"error":"the USB device was unplugged"')
     guest.until("grep -c 'USB Keyboard' /proc/bus/input/devices", "0")
     check("a device that is pulled out leaves the guest", True)
 
 
+def person_vm(work, kernel, initrd, qmp, memory=1024):
+    """The computer of a person, with a USB stick and a keyboard."""
+    return VM("person", kernel, initrd,
+              ["-nic", "user,model=virtio-net-pci", "-device", "qemu-xhci",
+               "-qmp", f"unix:{qmp},server=on,wait=off",
+               "-drive", f"if=none,id=stick,file={work}/stick.img,format=raw",
+               "-device", "usb-storage,drive=stick,serial=S1", "-device", "usb-kbd,id=keyboard"], memory)
+
+
+def stick(work):
+    disk = os.urandom(1 << 20) * 16
+    with open(f"{work}/stick.img", "wb") as f:
+        f.write(disk)
+    return disk
+
+
+def install(binary, root):
+    """Copies a program of this computer into root, with its libraries."""
+    path = shutil.which(binary)
+    if not path:
+        raise SystemExit(f"{binary} is not in PATH")
+    shutil.copy(path, f"{root}/bin/{os.path.basename(binary)}")
+    # A static program has none, and ldd fails for it.
+    libraries = subprocess.run(["ldd", path], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True).stdout
+    for library in re.findall(r"(/\S+) \(0x", libraries):
+        os.makedirs(os.path.dirname(root + library), exist_ok=True)
+        shutil.copy(library, root + library)
+
+
+def kubeconfig(target):
+    """Writes the current context for a QEMU VM, which reaches this computer at 10.0.2.2."""
+    config = json.loads(sh("kubectl", "config", "view", "--minify", "--raw", "--flatten", "-o", "json"))
+    cluster = config["clusters"][0]["cluster"]
+    cluster["server"] = f"https://10.0.2.2:{urllib.parse.urlsplit(cluster['server']).port}"
+    cluster["tls-server-name"] = "localhost"  # The certificate of kind has this name.
+    with open(target, "w") as f:
+        json.dump(config, f)  # JSON is YAML.
+
+
+def guest_says(pattern, seconds):
+    """Waits for the KubeVirt guest to print the pattern on its console."""
+    end = time.time() + seconds
+    while True:
+        log = subprocess.run(["kubectl", "logs", "-n", NAMESPACE, "-l", "vm.kubevirt.io/name=desk",
+                              "-c", "guest-console-log", "--tail=-1"],
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True).stdout
+        if match := re.search(pattern, log):
+            print(f"--- guest: {match[0]}", flush=True)
+            return match
+        if time.time() > end:
+            raise SystemExit(f"FAILED: the guest never says {pattern!r}, but\n{log[-4000:]}")
+        time.sleep(2)
+
+
+def cluster_scenario(person, disk):
+    person.wait("=== ready", 240)
+    # A program that cannot start in the VM would only show as a VM that is not there.
+    for program in ("kubectl", "virtctl"):
+        found = person.run(f"{program} version --client 2>&1; echo exit=$?", 180)
+        check(f"{program} starts in the person's computer", "exit=0\n" in found, found)
+    person.until("corral usb list", STICK)
+    person.until("ls /dev/sda", "^/dev/sda\n")
+
+    person.until("corral usb on desk", "USB ports of desk are on", 180)
+    person.until("corral usb status desk", "gets its USB ports when it starts again", 120)
+    check("the VM has the setting, and waits for a restart", True)
+    found = person.run("corral restart desk; echo exit=$?", 180)
+    check("corral restart works", "exit=0\n" in found, found)
+    person.until("corral usb status desk", "desk can take USB devices now", 600)
+    check("the VM has USB ports after the restart", True)
+    guest_says("=== ready", 600)
+
+    person.run(f"(corral usb attach desk {STICK} >/tmp/log 2>&1 &)")
+    md5 = guest_says(r"=== disk ([0-9a-f]{32})", 600)[1]
+    check("the guest reads what is on the stick", md5 == hashlib.md5(disk).hexdigest(), md5)
+    found = person.run("ls /dev/sd* 2>/dev/null")
+    check("the person's computer does not have the stick", "/dev/sda\n" not in found, found)
+    guest_says("=== written", 120)
+    person.run("killall -INT corral")
+    person.until("cat /dev/sda | head -c 20", "written in the guest", 60)
+    check("the stick is back, with what the guest wrote", True)
+    guest_says("=== gone", 120)
+    check("the guest does not have the stick anymore", True)
+
+
+def fit_int32(path):
+    """Adds zeros to a file until its CRC-32 is below 2^31.
+
+    KubeVirt v1.8.2 stores that checksum of a kernel and an initrd as a uint32,
+    and its CRD allows an int32. With a larger one, virt-handler cannot write the
+    status of the VMI, which then never shows the phase Running, and virt-api
+    gives no USB port to such a VM. Linux and QEMU ignore the zeros.
+    """
+    with open(path, "rb") as f:
+        checksum = zlib.crc32(f.read())
+    with open(path, "ab") as f:
+        while checksum >= 1 << 31:
+            f.write(b"\0")
+            checksum = zlib.crc32(b"\0", checksum)
+
+
+def annotation(text):
+    """The line that makes GitHub show text on the check, which anyone may read."""
+    if len(text) > 4000:
+        text = f"{text[:1000]}\n...\n{text[-3000:]}"
+    text = text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+    return f"::error title=e2e-usb::{text}"
+
+
+def vmi_state():
+    """The phase and the conditions of the KubeVirt VM, or why there are none."""
+    done = subprocess.run(["kubectl", "get", "vmi", "desk", "-n", NAMESPACE, "-o",
+                           "jsonpath={.status.phase} {.status.conditions}"],
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    return f"VMI: {done.stdout}"
+
+
+def report(person):
+    """What the person VM sees, for a failure at any step."""
+    found = []
+    # corral attach writes the log, so an earlier step has none.
+    for command in ("[ ! -f /tmp/log ] || cat /tmp/log", "corral list", "kubectl get vms -n vms"):
+        try:
+            found.append(f"$ {command}\n{person.run(f'{command} 2>&1', quiet=True)}")
+        except (OSError, SystemExit):
+            found.append(f"$ {command}\n(the person VM does not answer)")
+    return "\n".join(found)
+
+
+def cluster(corral):
+    with tempfile.TemporaryDirectory(prefix="corral-usb-") as work:
+        kernel, root = fetch(work)
+
+        image = f"{work}/image"
+        os.mkdir(image)
+        with open(f"{root}/init", "w") as f:
+            f.write(CLUSTER_GUEST)
+        pack(root, f"{image}/initrd.gz")
+        shutil.copyfile(kernel, f"{image}/vmlinuz")  # Not its mode: QEMU in the pod reads it.
+        for name in ("vmlinuz", "initrd.gz"):
+            fit_int32(f"{image}/{name}")
+        with open(f"{image}/Dockerfile", "w") as f:
+            f.write("FROM scratch\nCOPY vmlinuz initrd.gz /boot/\n")
+        sh("docker", "build", "-t", GUEST_IMAGE, image)
+        sh("kind", "load", "docker-image", GUEST_IMAGE)
+        sh("kubectl", "apply", "-f", "-", input=MANIFEST)
+        sh("kubectl", "wait", "vmi/desk", "-n", NAMESPACE, "--for=create", "--timeout=2m")
+        sh("kubectl", "wait", "vmi/desk", "-n", NAMESPACE, "--for=condition=Ready", "--timeout=10m")
+        # Ready comes from the pod. `corral usb` and virt-api need the phase.
+        sh("kubectl", "wait", "vmi/desk", "-n", NAMESPACE, "--for=jsonpath={.status.phase}=Running", "--timeout=2m")
+
+        with open(f"{root}/init", "w") as f:
+            f.write(INIT.replace("sh -i\n", "export KUBECONFIG=/etc/kubeconfig CORRAL_DEFAULT_BACKEND=kubevirt\nsh -i\n"))
+        for binary in (corral, "kubectl", "virtctl"):
+            install(binary, root)
+        kubeconfig(f"{root}/etc/kubeconfig")
+        pack(root, f"{work}/person.gz")
+        disk = stick(work)
+        # The three programs are some hundred MB.
+        person = person_vm(work, kernel, f"{work}/person.gz", f"{work}/qmp.sock", memory=2048)
+        try:
+            cluster_scenario(person, disk)
+        except SystemExit as error:
+            raise SystemExit(f"{error}\n{report(person)}") from error
+        finally:
+            person.process.kill()
+            person.process.wait()
+
+
 def main():
-    corral = os.path.abspath(sys.argv[1])
+    args = sys.argv[1:]
+    in_cluster = "--cluster" in args
+    corral = os.path.abspath(next(a for a in args if a != "--cluster"))
+    try:
+        cluster(corral) if in_cluster else no_cluster(corral)
+    except (Exception, SystemExit) as error:
+        # The log of a job needs more rights to read than its annotations.
+        if os.environ.get("GITHUB_ACTIONS"):
+            text = str(error) if isinstance(error, SystemExit) else traceback.format_exc()
+            if in_cluster:
+                text = f"{vmi_state()}\n{text}"
+            print(annotation(text), flush=True)
+        raise
+
+
+def no_cluster(corral):
     processes = []
     with tempfile.TemporaryDirectory(prefix="corral-usb-") as work:
         kernel, root = fetch(work)
         pack(root, f"{work}/guest.gz")
         shutil.copy(corral, f"{root}/bin/corral")
         pack(root, f"{work}/person.gz")
-        disk = os.urandom(1 << 20) * 16
-        with open(f"{work}/stick.img", "wb") as f:
-            f.write(disk)
+        disk = stick(work)
         usb, qmp, fakes = f"{work}/usb.sock", f"{work}/qmp.sock", f"{work}/fakes"
         os.mkdir(fakes)
         for name, text in (("kubectl", KUBECTL), ("virtctl", VIRTCTL.replace("SOCKET)", repr(usb) + ")"))):
@@ -272,11 +529,7 @@ def main():
                        ["-nic", "none", "-device", "qemu-xhci", "-chardev", f"socket,id=usb,path={usb},server=on,wait=off",
                         "-device", "usb-redir,chardev=usb"])
             processes.append(guest.process)
-            person = VM("person", kernel, f"{work}/person.gz",
-                        ["-nic", "user,model=virtio-net-pci", "-device", "qemu-xhci",
-                         "-qmp", f"unix:{qmp},server=on,wait=off",
-                         "-drive", f"if=none,id=stick,file={work}/stick.img,format=raw",
-                         "-device", "usb-storage,drive=stick,serial=S1", "-device", "usb-kbd,id=keyboard"])
+            person = person_vm(work, kernel, f"{work}/person.gz", qmp)
             processes.append(person.process)
             scenario(person, guest, disk, qmp)
         finally:
