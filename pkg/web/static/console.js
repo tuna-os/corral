@@ -2,9 +2,10 @@
 // connections themselves are transports in console/ (VNC, serial TTY, RDP),
 // each opened into a screen element and closed by disconnectConsoles().
 
-import { findVM, vmKey } from './api.js';
+import { api, findVM, vmKey, vmURL } from './api.js';
 import { markRendered, renderContent } from './router.js';
 import { droppedFiles, sendFiles, takesFiles } from './console/files.js';
+import { displayMoved } from './console/moved.js';
 import { openRDP } from './console/rdp.js';
 import { openTTY } from './console/tty.js';
 import { bindChords, RELEASE } from './console/chords.js';
@@ -431,19 +432,26 @@ export async function connectRDP(vm, body, { username = '' } = {}) {
   if (!answer) { again('Not connected.'); return; }
   username = answer.username;
   screen.innerHTML = '<p class="console-msg">Connecting…</p>';
+  // The display's pod, to tell a migration from another end of the session.
+  const where = () => api(vmURL(vm, '/rdp'));
+  let pod = '';
   try {
     const slash = username.indexOf('\\');
     const session = await openRDP(screen, vm, {
       username: username.slice(slash + 1),
       domain: slash > 0 ? username.slice(0, slash) : '',
       password: answer.password,
-      onEnd: (reason) => {
+      onEnd: async (reason) => {
         if (gone()) return;
         connected = false;
         rdp = null;
         const now = findVM(vmKey(vm)) || vm;
         if (!now.running) { connectRDP(now, body); return; } // it has stopped
         again(`The session has ended${reason ? `: ${reason}` : '.'}`);
+        const button = $('#rdp-retry');
+        // Not after the operator went elsewhere or pressed the button.
+        const stale = () => gone() || !button.isConnected;
+        if (await displayMoved(pod, { ask: where }) && !stale()) button.onclick();
       },
     });
     if (gone()) { session.close(); return; } // the operator went elsewhere
@@ -451,6 +459,8 @@ export async function connectRDP(vm, body, { username = '' } = {}) {
     connected = true;
     screen.setAttribute('aria-label', `${vm.name} RDP session`);
     session.focus();
+    // Asked now: at the end of the session it may have moved already.
+    if (vm.integratedDisplay) pod = (await where().catch(() => ({}))).pod || '';
   } catch (e) {
     if (!gone()) again(`The connection failed: ${e.message || String(e)}`);
   }
