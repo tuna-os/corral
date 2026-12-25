@@ -67,7 +67,9 @@ xdotool key a
 key=$(sh "$IDLE" screen)
 sleep 20
 again=$(sh "$IDLE" screen)
+# Twice, because FreeRDP keeps the last movement until the next event.
 xdotool mousemove 320 220
+xdotool mousemove 330 240
 mouse=$(sh "$IDLE" screen)
 kill -0 "$client"
 echo "seconds since the last use: $unused, after a key $key, later $again, after the mouse $mouse"
