@@ -573,7 +573,7 @@ jobs:
     if: needs.changes.outputs.vdi == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
     # Not 26.04: there `bootc install` fails for some of these images ("root
     # partition 3 has type <none>"), as Bootables found.
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-26.04
     timeout-minutes: 90
     strategy:
       fail-fast: false
