@@ -18,7 +18,7 @@ import { confirmAction } from '../ui/ask.js';
 import { registerCapability } from '../ui/capabilities.js';
 import { $, esc, toast } from '../ui/dom.js';
 import { attachContextMenu } from '../ui/menu.js';
-import { consoleSelection, desktopState, freeText, noAccess, othersDesktops, poolFor, poolGives, sessionText, updateState, vdiClaimURL, vdiDesktopURL, vdiDesktopsURL, vdiPoolsURL } from '../vdi.js';
+import { consoleSelection, desktopState, freeText, noAccess, oldRules, othersDesktops, poolFor, poolGives, poolRules, sessionText, updateState, vdiClaimURL, vdiDesktopURL, vdiDesktopsURL, vdiPoolsURL } from '../vdi.js';
 
 // The caller's desktops, from the last poll. Null while the broker is off.
 let desktops = null;
@@ -54,7 +54,7 @@ function desktopRows(list) {
     ${list.map((d) => `<tr>
       <td><strong>${esc(d.member)}</strong>${state.me.login && d.owner !== state.me.login ? ` <span class="muted">${esc(d.owner)}</span>` : ''}</td>
       <td>${esc(d.pool)} <span class="muted">${esc(d.kind)}</span></td>
-      <td>${esc(desktopState(d))}${d.waitReason ? `<div class="muted">${esc(d.waitReason)}</div>` : ''}${d.startError ? ` <span class="doc-broken" title="${esc(d.startError)}">start failed</span>` : ''}${updateState(d) === 'accepted' ? ' <span class="muted">updating, it restarts by itself</span>' : ''}</td>
+      <td>${esc(desktopState(d))}${d.waitReason ? `<div class="muted">${esc(d.waitReason)}</div>` : ''}${d.startError ? ` <span class="doc-broken" title="${esc(d.startError)}">start failed</span>` : ''}${updateState(d) === 'accepted' ? ' <span class="muted">updating, it restarts by itself</span>' : ''}${oldRules(d) ? `<div class="muted">${esc(oldRules(d))}</div>` : ''}</td>
       <td class="muted">${esc(sessionText(d))}</td>
       <td style="white-space:nowrap">
         ${noAccess(d) ? `<span class="doc-broken" title="${esc(noAccess(d))}">no access</span>` : d.running ? `<button class="btn sm primary" data-vdi-connect="${esc(d.id)}">${icon('desktop')} Connect</button>`
@@ -72,7 +72,7 @@ function poolRows(pools) {
     ${pools.map((p) => `<tr>
       <td><strong>${esc(p.name)}</strong> <span class="muted">${esc(p.namespace)}</span></td>
       <td>${esc(p.kind)}</td>
-      <td>${esc(p.mode)}${poolGives(p) ? `<div class="muted">${esc(poolGives(p))}</div>` : ''}</td>
+      <td>${esc(p.mode)}${poolGives(p) ? `<div class="muted">${esc(poolGives(p))}</div>` : ''}${poolRules(p) ? `<div class="muted">${esc(poolRules(p))}</div>` : ''}</td>
       <td class="muted">${esc(poolFor(p))}</td>
       <td>${esc(freeText(p))}</td>
       <td><button class="btn sm" data-vdi-claim="${esc(p.id)}" ${p.free ? '' : 'disabled title="No free desktop"'}>${icon('plus')} Get a desktop</button></td>

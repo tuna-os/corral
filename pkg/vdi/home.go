@@ -757,6 +757,9 @@ type heldMember struct {
 	Home string
 	// Accounts is the mark of a pool that signs people in by itself.
 	Accounts string
+	// Rules are those of the pool, and vm is the member as the claim saw it.
+	Rules Rules
+	vm    vmListItem
 	// Phase is the printableStatus of the VM.
 	Phase string
 	// Fresh says that the claim was made just now.

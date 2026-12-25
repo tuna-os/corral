@@ -51,7 +51,7 @@ func vncBridge(ws *websocket.Conn) {
 	if err != nil {
 		return
 	}
-	bridgeConsoleConn(ws, conn, measured(ws, consoleinput.NewRFB))
+	bridgeConsoleConn(ws, conn, vncInput(ws.Request(), measured(ws, consoleinput.NewRFB)))
 }
 
 // copyConsole copies until one side ends. The end of a console is often an

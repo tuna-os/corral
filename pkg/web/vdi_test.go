@@ -49,6 +49,11 @@ func newVDIFixture(t *testing.T) *vdiFixture {
 	orig := vdiCluster
 	vdiCluster = c
 	f := NewTestFixture()
+	// The cluster itself has nothing, so no pool has rules.
+	f.Runner.AddPrefixResponse("kubectl get vm --ignore-not-found", "", nil)
+	f.Runner.AddPrefixResponse("kubectl get configmap corral-vdi-pool-", "", nil)
+	f.Runner.AddPrefixResponse("kubectl get vm -n vdi -o json -l corral.dev/vdi-pool=", `{"items":[]}`, nil)
+	f.Runner.AddPrefixResponse("kubectl get lease -n vdi", `{"items":[]}`, nil)
 	t.Cleanup(func() {
 		f.Close()
 		vdiCluster, vdiBroker = orig, nil

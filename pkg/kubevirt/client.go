@@ -376,6 +376,9 @@ func parseVMList(out []byte, vmis map[string]vmiStatus, vendors map[string]strin
 			Ephemeral:  vm.Metadata.Labels["corral.dev/ephemeral"] == "true",
 			ExpiresAt:  vm.Metadata.Annotations["corral.dev/expires-at"],
 			StoppedAt:  vm.Metadata.Annotations["corral.dev/gc-stopped-at"],
+			// pkg/vdi writes both.
+			Pool:      vm.Metadata.Labels["corral.dev/vdi-pool"],
+			PoolRules: vm.Metadata.Annotations["corral.dev/vdi-rules"],
 		}
 		// Overlay live VMI facts (actual node, IP, migratability, agent).
 		// LiveMigratable reflects REAL viability: KubeVirt's condition AND a

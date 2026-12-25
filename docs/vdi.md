@@ -163,6 +163,8 @@ namespace. `deploy/corral-web.yaml` grants the VM and Lease rules.
   `delete`. One Lease per member is the claim.
 - `kubevirt.io` `virtualmachines`: `get`, `list`, `patch`, and the `start`
   and `stop` subresources, for VM pools.
+- For the [rules](#rules-for-the-clipboard-files-and-devices) of VM pools:
+  `configmaps` `get`, `list`, and `virtualmachineinstances` `get`.
 - For VM pools with [home disks](#home-disks): `persistentvolumeclaims`
   `get`, `create`, `patch`, and `virtualmachineinstances` `get`, `list`.
 - For VM pools with [accounts](#accounts): `secrets` `get`, `create`, `delete`.
@@ -229,6 +231,9 @@ released another user's desktop).
   terminal, and RDP websockets of a claimed desktop. The
   consoles of other VMs keep their rules: any user who can read the web UI
   can open them.
+- **The [rules](#rules-for-the-clipboard-files-and-devices) of a pool hold for
+  everybody** who comes through `corral web`: the holder, the admins and other
+  Corral servers.
 
 ### Sessions and reclaim
 
@@ -487,7 +492,7 @@ namespace. It has the label `corral.dev/vdi-pool=<pool>` and two keys:
 
 | Key | Who writes it | What it holds |
 |---|---|---|
-| `spec` | an admin, with `pool create`, `pool update` and `pool set` | The version of the format, the description, and `source`: the template VM, the mode, the home disks, and whether the pool has accounts |
+| `spec` | an admin, with `pool create`, `pool update` and `pool set` | The version of the format, the description, the rules, and `source`: the template VM, the mode, the home disks, and whether the pool has accounts |
 | `status` | Corral, after it changed the pool | What it did (`create`, `update` or `scale`), when, the count of the desktops at that moment, and the errors |
 
 `pool set` accepts only settings that something acts on, or that are for people,
@@ -513,6 +518,67 @@ and `--idle` is the [idle time](#idle-time). Later versions add more.
 An admin needs `get`, `list`, `create`, `patch` and `delete` of `configmaps` in the
 namespace. `corral web` needs `get` and `list`. If it cannot read the settings of a
 pool, no desktop of that pool counts as idle, and its log says why.
+
+## Rules for the clipboard, files and devices
+
+```bash
+corral vdi pool set devpool --rule clipboard=off --rule usb=off
+corral vdi pool set devpool --rule usb=on      # takes this rule away
+corral vdi pool set devpool --rule ""          # takes all rules away
+```
+
+A rule turns something off for all desktops of a VM pool. The names are
+`clipboard`, `files`, `folders`, `usb` and `printers`. A pool without rules works
+as before.
+
+- **A rule is an upper limit.** The switches of a VM (`corral display on`,
+  `corral usb on`) can turn a thing off that the pool allows, and never on
+  against the pool. When you take the rule away, the VM has its own switches
+  again.
+- **The rules hold for admins too**, because they are about data that leaves the
+  desktop. An admin who needs the thing takes the rule away, and that is in the
+  settings of the pool.
+- **A rule for files, folders, USB devices and printers holds at once** for each
+  new connection. A connection that is open stays open. **The clipboard changes
+  when the desktop starts next.** `pool set` names the desktops that run with the
+  old rule, and the dashboard says so beside them. A new claim never gets such a
+  desktop: Corral stops it and starts it again first.
+- **When Corral cannot read the settings of the pool, everything that a rule can
+  turn off is off.** This is also so when the ConfigMap of a pool with rules is
+  gone: the annotation `corral.dev/vdi-rules` on the desktops keeps that. To
+  repair it, run `pool set` with `--allow` or `--everybody`. It makes the settings
+  again, with the rules of the annotation.
+- `pool set` writes the rules on the desktops. If you change the ConfigMap with
+  another program, the routes obey at once, and the display when Corral starts
+  the desktop next. To write them now, run `pool set` with one of the rules.
+- A server whose account may not read ConfigMaps still serves pools that never
+  had rules, and says so in its log. Apply the current `deploy/corral-web.yaml`.
+
+What keeps each rule:
+
+| Way to the desktop | What keeps the rules |
+|---|---|
+| Corral's integrated display (`/api/rdp`, `corral display listen`) | The display beside the VM. Corral writes the rules into its definition. It passes no drives, printers or USB devices over RDP. |
+| VNC (`/api/vnc`, `/console/…`) | `corral web` takes the clipboard out of what the client sends. QEMU then shares none. |
+| RDP to a server in the guest (`/api/rdp`) | **Closed while the pool has any rule.** The session is encrypted up to the guest and carries the clipboard, drives, printers and USB devices, so Corral cannot see them. |
+| Files (`/api/files`) | `corral web`, and the display |
+| Folder and printer (`/api/folder`, `/api/printer`) | `corral web`, and the display |
+| USB devices (`/api/usb`) | `corral web` |
+| Another Corral server | The server that has the desktop. A server never connects to the guest directly when the desktop has rules. |
+
+What the rules do **not** keep:
+
+- **Typing, reading and pictures of the screen.** The terminal is text, so
+  somebody can select it there, and paste text as if it was typed.
+- **A way over the network.** Who can reach the address of the guest can use SSH, or
+  RDP with their own program. Use a NetworkPolicy, and turn the servers in the
+  template off. The guest can also send data to the internet.
+- **Somebody with their own rights in the cluster.** `virtctl vnc`, `virtctl
+  usbredir` and `virtctl port-forward` do not ask Corral. The commands of
+  `corral` do, but on such an account that is a help and not a limit.
+- **The disk.** An admin can export or clone it.
+
+CT pools have no rules: they have only a terminal.
 
 ## Who may use a pool
 

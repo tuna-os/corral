@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
 import {
-  consoleSelection, freeText, noAccess, othersDesktops, poolFor, poolGives, sessionText, updateState, vdiClaimURL, vdiDesktopsURL, vdiDesktopURL, vdiPoolsURL,
+  consoleSelection, freeText, noAccess, oldRules, othersDesktops, poolFor, poolGives, poolRules, sessionText, updateState, vdiClaimURL, vdiDesktopsURL, vdiDesktopURL, vdiPoolsURL, vmRules,
 } from '../static/vdi.js';
 
 const vm = (over = {}) => ({ namespace: 'vdi', name: 'desk-1', ...over });
@@ -112,6 +112,25 @@ describe('poolGives', () => {
     assert.equal(poolGives({ home: '20Gi' }), '20Gi home disk');
     assert.equal(poolGives({ accounts: true }), 'own account, signed in without a password');
     assert.equal(poolGives({ home: '20Gi', accounts: true }), '20Gi home disk · own account, signed in without a password');
+  });
+});
+
+describe('rules', () => {
+  test('say what a pool turns off, and nothing for a pool without rules', () => {
+    assert.equal(poolRules({}), '');
+    assert.equal(poolRules({ rules: ['clipboard', 'usb'] }), 'Off in this pool: clipboard, USB devices');
+    assert.match(poolRules({ rules: ['files'], rulesUnread: true }), /cannot read the settings.*files/);
+    assert.equal(poolRules({ rules: ['new'] }), 'Off in this pool: new');
+  });
+
+  test('say when a running desktop still has the old ones', () => {
+    assert.equal(oldRules({}), '');
+    assert.match(oldRules({ oldRules: true }), /after the next start/);
+  });
+
+  test('are in the summary of a VM', () => {
+    assert.equal(vmRules({}), '');
+    assert.equal(vmRules({ rulesOff: ['printers', 'folders'] }), 'printers, shared folders');
   });
 });
 

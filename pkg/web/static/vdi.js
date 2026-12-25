@@ -61,6 +61,26 @@ export function poolGives(p) {
   return gives.join(' · ');
 }
 
+// ruleNames is how the dashboard writes what the rules of a pool turn off.
+const ruleNames = { clipboard: 'clipboard', files: 'files', folders: 'shared folders', usb: 'USB devices', printers: 'printers' };
+
+const ruleList = (off) => off.map((r) => ruleNames[r] || r).join(', ');
+
+// poolRules says what a pool turns off for its desktops. Empty: nothing.
+export function poolRules(p) {
+  if (!p.rules?.length) return '';
+  if (p.rulesUnread) return `Off, because Corral cannot read the settings of the pool: ${ruleList(p.rules)}`;
+  return `Off in this pool: ${ruleList(p.rules)}`;
+}
+
+// oldRules says that a desktop started before a rule of its pool.
+export function oldRules(d) {
+  return d.oldRules ? 'the rules of the pool changed, and hold fully after the next start' : '';
+}
+
+// vmRules says what the pool of a VM turns off, for the summary of the VM.
+export const vmRules = (vm) => (vm.rulesOff?.length ? ruleList(vm.rulesOff) : '');
+
 // poolFor says who may use a pool. The server tells only admins who is on the
 // list, and why only admins or nobody can get in now.
 export function poolFor(p) {

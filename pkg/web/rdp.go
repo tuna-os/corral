@@ -36,6 +36,10 @@ func handleRDPCheck(w http.ResponseWriter, r *http.Request) {
 		jsonResp(w, http.StatusOK, map[string]any{"open": false, "reason": "VM is not running or has no IP"})
 		return
 	}
+	if err := desktopRules(r, ns, name).GuestRDP(); err != nil {
+		jsonResp(w, http.StatusOK, map[string]any{"open": false, "reason": err.Error()})
+		return
+	}
 	conn, err := rdpDial(net.JoinHostPort(info.IP, "3389"))
 	if conn != nil {
 		conn.Close()
@@ -76,6 +80,9 @@ func dialRDP(ws *websocket.Conn) (net.Conn, error) {
 			return nil, errors.New("the peer did not answer")
 		}
 		return conn, nil
+	}
+	if gatedRules(ws.Request()).Any() {
+		return displayDial(rURLContext(ws.Request()), ns, name)
 	}
 	if context := rURLContext(ws.Request()); context != "" {
 		return kubevirt.RealConsoleDialer{Context: context}.Dial(ns, name, kubevirt.RDP)

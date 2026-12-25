@@ -153,7 +153,8 @@ func ScalePool(namespace, pool string, opts ScaleOpts) (PoolScale, error) {
 	if err != nil {
 		return PoolScale{}, fmt.Errorf("pool %q: %w", pool, err)
 	}
-	sc := scaler{namespace: namespace, pool: pool, opts: opts, source: source, recorded: config.Settings.Source.From, hasSettings: config.Found}
+	sc := scaler{namespace: namespace, pool: pool, opts: opts, source: source, recorded: config.Settings.Source.From, hasSettings: config.Found,
+		rules: either(Rules{off: config.Settings.RulesOff()}.mark(), rulesMark(items))}
 	switch have := countSlots(slots, ""); {
 	case have < opts.Size:
 		err = sc.grow(slots, opts.Size-have)
@@ -193,6 +194,7 @@ type scaler struct {
 	source          PoolSource
 	recorded        string // the template in the settings
 	hasSettings     bool
+	rules           string // annoRules
 	done            PoolScale
 }
 
@@ -200,7 +202,7 @@ type scaler struct {
 // an ephemeral pool: a release takes a member with that mark for an ephemeral
 // one.
 func (sc *scaler) spec() memberSpec {
-	s := memberSpec{pool: sc.pool, home: sc.source.homeMark(), ephemeral: sc.source.Mode == PoolModeEphemeral}
+	s := memberSpec{pool: sc.pool, rules: sc.rules, home: sc.source.homeMark(), ephemeral: sc.source.Mode == PoolModeEphemeral}
 	if s.ephemeral {
 		s.golden = sc.source.From
 	}
