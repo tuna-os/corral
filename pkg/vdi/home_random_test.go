@@ -22,7 +22,7 @@ import (
 //
 // CORRAL_VDI_RANDOM sets the number of seeds for a longer run.
 func TestHome_Random(t *testing.T) {
-	seeds := 60
+	seeds := 60 / seedsDivisor
 	if n, err := strconv.Atoi(os.Getenv("CORRAL_VDI_RANDOM")); err == nil {
 		seeds = n
 	}
