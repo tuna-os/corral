@@ -64,3 +64,45 @@ func TestRegisterMembers(t *testing.T) {
 		}
 	}
 }
+
+func TestPoolScale_ByItself(t *testing.T) {
+	fake, _ := vdiFake(t)
+	scaling := `{"metadata":{"name":"corral-vdi-pool-desk","resourceVersion":"7","labels":{"corral.dev/vdi-pool":"desk"}},"data":{"spec":"{\"version\":1,\"source\":{\"mode\":\"persistent\",\"from\":\"golden\"},\"scale\":{\"min\":2,\"max\":9,\"ready\":1}}"}}`
+	fake.AddPrefixResponse("kubectl get configmap corral-vdi-pool-desk", scaling, nil)
+	fake.AddPrefixResponse("kubectl get lease -n ns1", `{"items":[]}`, nil)
+	fake.AddPrefixResponse("kubectl get vm -n ns1 -o json -l", `{"items":[{"metadata":{"name":"desk-1","labels":{"corral.dev/vdi-pool":"desk"}}}]}`, nil)
+	fake.AddPrefixResponse("kubectl patch configmap", "", nil)
+	for _, c := range []struct{ args, want string }{
+		{"--size 3", "--fixed --size 3"},
+		{"--max 5 --size 3", "do not go with"},
+		{"--max 5 --fixed", "do not go with"},
+		{"--max 1", "min"},
+		{"--ready -1", "ready"},
+	} {
+		_, err := runVDI("", append([]string{"pool", "scale", "desk"}, strings.Fields(c.args)...)...)
+		if err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("scale %s = %v, want %q", c.args, err, c.want)
+		}
+	}
+	if called(fake, "kubectl patch") || called(fake, "kubectl delete") {
+		t.Fatal("a refused scale changed something")
+	}
+	for _, c := range []struct{ args, out, spec string }{
+		{"--max 40 --ready 3", "changes its size by itself", `"scale":{"min":2,"max":40,"ready":3}`},
+		{"--fixed", "keeps the desktops", ""},
+	} {
+		out, err := runVDI("", append([]string{"pool", "scale", "desk"}, strings.Fields(c.args)...)...)
+		if err != nil || !strings.Contains(out, c.out) {
+			t.Errorf("scale %s = %q, %v", c.args, out, err)
+		}
+		wrote := ""
+		for _, call := range fake.Calls() {
+			if call.Name == "kubectl" && call.Args[0] == "patch" {
+				wrote = strings.ReplaceAll(strings.Join(call.Args, " "), `\"`, `"`)
+			}
+		}
+		if !strings.Contains(wrote, `"spec"`) || !strings.Contains(wrote, c.spec) || c.spec == "" && strings.Contains(wrote, "scale") {
+			t.Errorf("scale %s wrote %s", c.args, wrote)
+		}
+	}
+}
