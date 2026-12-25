@@ -9,6 +9,7 @@ import (
 
 	"github.com/tuna-os/corral/pkg/kubevirt"
 	"github.com/tuna-os/corral/pkg/proxmox"
+	"github.com/tuna-os/corral/pkg/vdi"
 )
 
 // newMux builds the HTTP router wrapped in the request pipeline. Split out
@@ -131,6 +132,7 @@ func routes(useDemoConsole bool) (*http.ServeMux, error) {
 	mux.HandleFunc("POST /api/vms/{ns}/{name}/options", noLocal(handleSetOptions))
 	mux.HandleFunc("GET /api/vms/{ns}/{name}/guestinfo", handleGuestInfo)
 	mux.HandleFunc("GET /api/vms/{ns}/{name}/rdp", handleRDPCheck)
+	mux.HandleFunc("GET /api/vms/{ns}/{name}/rules", handleRules)
 	mux.HandleFunc("POST /api/vms/{ns}/{name}/bootc/rebuild", noLocal(handleBootcRebuild))
 	mux.HandleFunc("GET /api/vms/{ns}/{name}/events", handleEvents)
 	mux.HandleFunc("GET /api/vms/{ns}/{name}/metrics", handleMetrics)
@@ -156,10 +158,10 @@ func routes(useDemoConsole bool) (*http.ServeMux, error) {
 			serveDemoVNC(ws)
 		}
 	}
-	mux.Handle("GET /api/vnc/{ns}/{name}", requireConsole(vdiConsoleGate(consoleWebSocket(trackConsole(vncHandler)))))
+	mux.Handle("GET /api/vnc/{ns}/{name}", requireConsole(vdiConsoleGate(ruleGate(routeScreen, consoleWebSocket(trackConsole(vncHandler))))))
 	mux.Handle("GET /api/tty/{ns}/{name}", requireConsole(vdiConsoleGate(consoleWebSocket(trackConsole(ttyBridge)))))
-	mux.Handle("GET /api/rdp/{ns}/{name}", requireConsole(vdiConsoleGate(consoleWebSocket(trackConsole(rdpBridge)))))
-	mux.Handle("POST /api/files/{ns}/{name}", requireConsole(vdiConsoleGate(noLocal(handleGuestFile))))
+	mux.Handle("GET /api/rdp/{ns}/{name}", requireConsole(vdiConsoleGate(ruleGate(routeRDP, consoleWebSocket(trackConsole(rdpBridge))))))
+	mux.Handle("POST /api/files/{ns}/{name}", requireConsole(vdiConsoleGate(ruleGate(vdi.RuleFiles, noLocal(handleGuestFile)))))
 
 	return mux, nil
 }

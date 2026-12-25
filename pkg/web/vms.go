@@ -201,6 +201,11 @@ func handleVMAction(w http.ResponseWriter, r *http.Request) {
 	c := kubeClient(r, ns)
 	var err error
 	done := taskBegin(requestUser(r), action, ns+"/"+name)
+	if err := limitBeforeStart(r, action, ns, name); err != nil {
+		done(err)
+		errResp(w, http.StatusInternalServerError, err)
+		return
+	}
 	switch action {
 	case "start":
 		err = c.StartVM(name)

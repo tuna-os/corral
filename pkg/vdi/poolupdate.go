@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/tuna-os/corral/pkg/shell"
 )
 
 // A new image for a pool (#928). An ephemeral member is made again from the VM
@@ -187,7 +189,7 @@ func updateMembers(namespace, pool, golden string) (PoolUpdate, error) {
 	if err != nil {
 		return PoolUpdate{}, err
 	}
-	spec := memberSpec{pool: pool, golden: golden, home: homeMark(items), accounts: accountsMark(items), settings: settingsMark(items), ephemeral: true}
+	spec := memberSpec{pool: pool, golden: golden, home: homeMark(items), accounts: accountsMark(items), settings: settingsMark(items), rules: rulesMark(items), ephemeral: true}
 	var done PoolUpdate
 	var errs []error
 	for _, v := range items {
@@ -251,7 +253,11 @@ func markPoolGolden(namespace, pool, golden string) error {
 
 // poolLeases lists the claims and reservations on the members of a VM pool.
 func poolLeases(namespace, pool string) ([]lease, error) {
-	out, err := run("kubectl", "get", "lease", "-n", namespace, "-l", labelPool+"="+pool, "-o", "json")
+	return leasesOfPool(runner, namespace, pool)
+}
+
+func leasesOfPool(r shell.Runner, namespace, pool string) ([]lease, error) {
+	out, err := r.Run("kubectl", "get", "lease", "-n", namespace, "-l", labelPool+"="+pool, "-o", "json")
 	if err != nil {
 		return nil, fmt.Errorf("list the claims of pool %q: %w", pool, err)
 	}

@@ -34,12 +34,18 @@ func InContext(context string) Kube {
 	}
 }
 
+// KubeWith returns a Kube that runs its commands with runner.
+func KubeWith(runner shell.Runner) Kube { return Kube{pkg: runner, apply: runner} }
+
 // WithContext runs fn with a Kube bound to context. It does not change the
 // package runners, so unrelated goroutines keep using the default context.
 // Callers that need only one operation can call the Kube method directly.
 func WithContext(context string, fn func(Kube) error) error {
 	return fn(InContext(context))
 }
+
+// Runner runs commands in the cluster of k.
+func (k Kube) Runner() shell.Runner { return k.packageRunner() }
 
 func (k Kube) packageRunner() shell.Runner {
 	if k.pkg != nil {

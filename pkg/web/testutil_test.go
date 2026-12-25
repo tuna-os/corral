@@ -32,6 +32,9 @@ func NewTestFixture() *TestFixture {
 
 	// No VM exists yet, so a create may go ahead.
 	runner.AddPrefixResponse("kubectl get vm --ignore-not-found", "", nil)
+	runner.AddPrefixResponse("kubectl --context=prod get vm --ignore-not-found", "", nil)
+	// Nor has a desktop pool settings.
+	runner.AddPrefixResponse("kubectl get configmap corral-vdi-pool-", "", nil)
 
 	// Wire into the kubevirt package's apply runner (for CreateVM)
 	kubevirt.SetApplyRunner(runner)
