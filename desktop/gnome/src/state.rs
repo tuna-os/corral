@@ -1294,7 +1294,7 @@ impl Corral {
             return Some(Kind::Terminal);
         }
         let vm = self.vm().filter(|v| v.running)?;
-        let offered = |k: &Kind| k.offered(vm);
+        let offered = |k: &Kind| self.offers(*k, vm);
         self.kind.filter(offered).or_else(|| {
             [Kind::Display, Kind::Terminal, Kind::Remote]
                 .into_iter()

@@ -220,3 +220,22 @@ func TestCreateForce_ReplacesTheBaseOfTheSettings(t *testing.T) {
 		}
 	}
 }
+
+func TestList_SaysWhichVMHasOnlyTheDirectDisplay(t *testing.T) {
+	for _, gpu := range []bool{true, false} {
+		fakeHost(t)
+		stubOffers(t, "-display dbus")
+		t.Setenv("CORRAL_QEMU_GPU", map[bool]string{true: "1"}[gpu])
+		if err := Create(types.CreateOpts{Name: "vm", Arch: types.ArchAMD64}); err != nil {
+			t.Fatal(err)
+		}
+		vms, err := List()
+		if err != nil || len(vms) != 1 {
+			t.Fatal(vms, err)
+		}
+		vm := vms[0]
+		if vm.DirectDisplay != gpu || vm.Capabilities.VNC == gpu || (vm.VNC == "") != gpu {
+			t.Errorf("gpu=%v: direct display %v, VNC %v %q", gpu, vm.DirectDisplay, vm.Capabilities.VNC, vm.VNC)
+		}
+	}
+}

@@ -155,7 +155,9 @@ func List() ([]types.VM, error) {
 			Mem:     meta.Memory,
 			Disk:    meta.Disk,
 			VNC:     vnc,
-			IP:      meta.Tailscale,
+			// Without VNC, QEMU's own display is the only one (see gpuEnabled).
+			DirectDisplay: meta.GPU,
+			IP:            meta.Tailscale,
 
 			Capabilities: caps,
 		})
