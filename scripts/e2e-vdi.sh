@@ -16,6 +16,9 @@
 #   upgrade     an assignment that the previous release's `corral vdi assign`
 #               wrote stays with its user: another claim does not take it, and
 #               the user's claim adopts it as a Lease
+#   settings    a pool of the previous release has no ConfigMap and works; `corral
+#               vdi pool set` makes one, and settings that cannot be read are an
+#               error with the name of the pool
 #   home        a person gets the same home disk in another desktop, two people
 #               never share one, a release keeps it, and only the admin command
 #               deletes it, not while a desktop has it
@@ -71,6 +74,7 @@ cleanup() {
   # A member that an update was just making has no pool label.
   kubectl delete vm "$UPPOOL-1" "$UPPOOL-2" "$UPPOOL-old" "$UPPOOL-new" -n "$NS" --ignore-not-found --timeout=180s >/dev/null || true
   kubectl delete lease -n "$NS" -l "corral.dev/vdi-pool=$UPPOOL" --ignore-not-found >/dev/null || true
+  kubectl delete configmap "corral-vdi-pool-$POOL" "corral-vdi-pool-$UPPOOL" -n "$NS" --ignore-not-found >/dev/null || true
   git worktree remove --force "$OLD/src" 2>/dev/null || true
   rm -rf "$BODY" "$OLD"
 }
@@ -281,8 +285,28 @@ done
   fail "the release left the $OLD_REF assignment label on $legacymember"
 ok "the release ends the adopted claim and clears the $OLD_REF label"
 
-# ── home disks ───────────────────────────────────────────────────
+# ── settings of a pool that the previous release used ────────────
 go build -o "$OLD/new-vdi" ./cmd/corral-vdi
+config=corral-vdi-pool-$POOL
+spec_of() { kubectl get configmap "$1" -n "$NS" --ignore-not-found -o jsonpath='{.data.spec}'; }
+[ -z "$(spec_of "$config")" ] || fail "$POOL has settings that nobody made"
+"$OLD/new-vdi" -n "$NS" pool show "$POOL" >"$BODY" || fail "pool show of a pool without settings"
+grep -q "An older Corral" "$BODY" || fail "pool show does not say that $POOL has no settings"
+[ -z "$(spec_of "$config")" ] || fail "pool show made settings"
+"$OLD/new-vdi" -n "$NS" pool set "$POOL" --description "made by $OLD_REF" || fail "pool set on a pool without settings"
+[ "$(spec_of "$config" | jq -r .description)" = "made by $OLD_REF" ] || fail "pool set wrote '$(spec_of "$config")'"
+[ "$(spec_of "$config" | jq -r .source.mode)" = persistent ] || fail "the settings do not say what $POOL is: '$(spec_of "$config")'"
+ok "pool show and pool set work on a pool of $OLD_REF"
+
+kubectl patch configmap "$config" -n "$NS" --type merge -p '{"data":{"spec":"{\"version\":1,\"limit\":5}"}}' >/dev/null
+if "$OLD/new-vdi" -n "$NS" pool show "$POOL" >"$BODY" 2>&1; then fail "pool show ignores a setting that it does not know"; fi
+grep -q "\"$POOL\"" "$BODY" || fail "the error does not name the pool"
+if "$OLD/new-vdi" -n "$NS" pool set "$POOL" --description x >"$BODY" 2>&1; then fail "pool set writes over a setting that it does not know"; fi
+[ "$(spec_of "$config" | jq -r .limit)" = 5 ] || fail "pool set lost a setting that it does not know"
+ok "settings that Corral does not know are an error that names the pool"
+kubectl delete configmap "$config" -n "$NS" >/dev/null
+
+# ── home disks ───────────────────────────────────────────────────
 for i in 1 2; do
   kubectl apply -f - >/dev/null <<EOF
 apiVersion: kubevirt.io/v1
@@ -431,6 +455,9 @@ session_of() {
 
 "$OLD/new-vdi" -n "$NS" pool create "$UPPOOL" --from "$UPPOOL-old" --size 2 --ephemeral --accounts || fail "pool create --accounts"
 ok "a pool with accounts is cloned from a template"
+[ "$(spec_of "corral-vdi-pool-$UPPOOL" | jq -r '.source | .from + " " + .mode')" = "$UPPOOL-old ephemeral" ] ||
+  fail "pool create wrote '$(spec_of "corral-vdi-pool-$UPPOOL")'"
+ok "pool create wrote the settings"
 
 start_web "" 0
 expect 409 "$(call "$ALICE" POST "/api/vdi/pools/vm/$NS/$UPPOOL/claim")" "a server without CORRAL_ADMINS refuses a pool with accounts"
@@ -463,6 +490,7 @@ ok "the update made the free desktop $unused again from the new template"
 [ "$(uid_of "$used")" = "$useduid" ] && [ "$(holder "$used")" = "$ALICE" ] && [ "$(session_of vmi "$used")" = "$secret" ] ||
   fail "the update touched $used, which alice has"
 ok "the update left the desktop of alice alone"
+[ "$(spec_of "corral-vdi-pool-$UPPOOL" | jq -r .source.from)" = "$UPPOOL-new" ] || fail "the settings name the old template"
 
 expect 202 "$(call "$ALICE" POST "/api/vdi/desktops/vm/$NS/$used/release")" "alice releases $used"
 task=$(jq -r .task "$BODY")
@@ -485,6 +513,7 @@ bobmember=$(jq -r .member "$BODY")
 bobsecret=$(session_of vm "$bobmember")
 [ -n "$bobsecret" ] && [ "$bobsecret" != "$secret" ] || fail "bob's session disk is '$bobsecret'"
 "$OLD/new-vdi" -n "$NS" pool delete "$UPPOOL" || fail "pool delete"
+[ -z "$(spec_of "corral-vdi-pool-$UPPOOL")" ] || fail "the deleted pool left its settings"
 for _ in $(seq 1 60); do # Kubernetes deletes it, because the claim is gone
   [ -z "$(kubectl get secret "$bobsecret" -n "$NS" --ignore-not-found -o name)" ] && break
   sleep 2

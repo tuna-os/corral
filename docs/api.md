@@ -247,7 +247,7 @@ With `CORRAL_DESKTOP=1` the server also ends when its standard input closes.
 | Route | Does |
 |-------|------|
 | `GET /api/local/usb` | The USB devices of this computer: `vendor`, `product`, `name`. |
-| `GET /api/local/vms/{name}/hardware` | Processors, memory, disc, sound, microphone (off by default), clipboard, shared folders, ports and USB devices, with `running`, `paused`, and `pending` when a change waits for the next start. |
+| `GET /api/local/vms/{name}/hardware` | Processors, memory, disc, sound, microphone (off by default), clipboard, printers (off by default), shared folders, ports and USB devices, with `running`, `paused`, and `pending` when a change waits for the next start. |
 | `PUT /api/local/vms/{name}/hardware` | Changes them. Send what GET gave. |
 | `POST /api/local/vms/{name}/usb` | Gives a device to the VM, now and at each start: `{"vendor": 1921, "product": 21891, "name": "Stick"}`. |
 | `DELETE /api/local/vms/{name}/usb/{id}` | Takes it back. `id` is vendor and product, 8 hexadecimal digits. |
@@ -721,6 +721,12 @@ the number of a connection (8 bytes), a length (2 bytes), both little-endian, an
 that many bytes of HTTP.
 
 A VM that takes a folder has `"displayFolder": true` in `/api/vms`.
+
+### `GET /api/printer/{ns}/{name}` (WebSocket)
+
+The same for a printer, with a permission of its own (`corral display on --printer`).
+The HTTP is IPP, and the client answers as the printer. The guest's port is the same as
+for a folder, so a VM takes one of them at a time.
 
 The desktop app asks its own server to share, because the folder is there. These
 routes exist only for the app:

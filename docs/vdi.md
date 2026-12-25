@@ -15,7 +15,7 @@ create a pool, hand a member to a user, connect, release it, delete the pool.
 | Surface | Backend | Level | Evidence |
 |---|---|---|---|
 | The [self-service broker](#self-service-broker) on persistent VM pools (members by the `corral.dev/vdi-pool` label): claim, ownership, connect, release, reclaim | KubeVirt | Stable | `scripts/e2e-vdi.sh` in the `e2e-kind` job of [ci.yml](../.github/workflows/ci.yml); the [upgrade test](#upgrade-from-v060); [troubleshooting](troubleshooting.md#vdi-desktops) |
-| The `corral vdi` CLI (`pool create` clones, `assign`, `unassign`, `connect`), ephemeral VM pools (`--ephemeral`), [`pool update`](#a-new-image-for-a-pool), [home disks](#home-disks), [CT-backed pools](vdi-ct-pools.md), [USB redirection](#native-usb-redirection), [device capacity checks](#gpu--host-device-capacity-validation) | KubeVirt | Preview | Unit tests. `scripts/e2e-vdi.sh` has checks for home disks. CI has no end-to-end test of the others yet. |
+| The `corral vdi` CLI (`pool create` clones, `assign`, `unassign`, `connect`), ephemeral VM pools (`--ephemeral`), [`pool show` and `pool set`](#settings-of-a-pool), [`pool update`](#a-new-image-for-a-pool), [home disks](#home-disks), [CT-backed pools](vdi-ct-pools.md), [USB redirection](#native-usb-redirection), [device capacity checks](#gpu--host-device-capacity-validation) | KubeVirt | Preview | Unit tests. `scripts/e2e-vdi.sh` has checks for home disks and settings. CI has no end-to-end test of the others yet. |
 
 This page is about pools of VMs. For pools of ephemeral Linux desktops that
 Corral builds from a container image, see [CT-backed pools](vdi-ct-pools.md).
@@ -42,7 +42,8 @@ watches anything, and no reconciliation loop. `corral vdi pool create` clones
 N VMs and labels them; `corral vdi pool list` reads the labels back;
 `corral vdi pool delete` deletes the labeled VMs. If you are ever unsure
 what a command did, `kubectl get vm -n <ns> -l corral.dev/vdi-pool` shows you
-the truth directly. There is no other state to go stale.
+the truth directly. What an admin wants of a pool is in a ConfigMap beside the
+VMs: see [Settings of a pool](#settings-of-a-pool).
 
 A Kubernetes `coordination.k8s.io/v1` Lease named `corral-vdi-<member>` holds
 the assignment ownership. Lease creation is first-writer-wins. Corral replaces
@@ -347,6 +348,40 @@ Both annotations end with the claim, so a yes never passes to the next person.
 A program must change a holder's Lease with a `resourceVersion`, because Corral
 writes to it too.
 
+## Settings of a pool
+
+```bash
+corral vdi pool set devpool --description "Desktops of the design team"
+corral vdi pool show devpool        # --json for programs
+```
+
+`pool create` writes a ConfigMap for the pool, `corral-vdi-pool-<pool>`, in its
+namespace. It has the label `corral.dev/vdi-pool=<pool>` and two keys:
+
+| Key | Who writes it | What it holds |
+|---|---|---|
+| `spec` | an admin, with `pool create`, `pool update` and `pool set` | The version of the format, the description, and `source`: the template VM, the mode, the home disks, and whether the pool has accounts |
+| `status` | Corral, after it changed the pool | What it did, when, the count of the desktops at that moment, and the errors |
+
+`pool set` accepts only settings that something acts on, or that are for people,
+such as the description. Later versions add more.
+
+- **The marks on the VMs win.** A claim and a release go by them, and `pool show`
+  prints what they say. `source` is for what they do not say, for example the
+  template of a persistent pool.
+- **A pool that an older Corral made has no ConfigMap** and works as before. The
+  first `pool set` makes it.
+- **Settings that Corral cannot read are an error** that names the pool, and never
+  "no limits". This is so for a field that Corral does not know, too: a newer
+  Corral wrote it, or it is a typing error. `pool set` and `pool update` then
+  change nothing. `pool delete` works.
+- A `pool create` that stopped half way can run again. It keeps the settings. It
+  refuses a name that has settings for another kind of desktop.
+- A CT pool with the same name has a ConfigMap of its own.
+
+An admin needs `get`, `list`, `create`, `patch` and `delete` of `configmaps` in the
+namespace. `corral web` does not read these settings yet.
+
 ## A new image for a pool
 
 ```bash
@@ -479,6 +514,8 @@ session of the person, not a sign-in screen.
 - In `corral web`, only the holder and the admins can open it. Another Corral
   server with the [peer token](user-guide.md#backends-contexts-and-peers) cannot,
   because that server may let everybody in.
+- An admin can open a person's signed-in desktop at any time, and this gate does
+  not ask or tell the person, so tell your users.
 - Only the holder and the admins see the whole guest info. Everybody else gets the
   OS and the version of the guest agent, without the name of the account.
 - The broker needs `CORRAL_ADMINS`. Without it, everybody may open every console.
@@ -511,6 +548,11 @@ unknown version or a login that is not allowed; the system has an account with
 the login; somebody else has the ID 1000; the home disk does not mount; or the
 home folder belongs to somebody else. The reason is in
 `journalctl -u corral-session`.
+
+**Shared folders and printers.** The desktop opens a
+[shared folder](../display/README.md#a-shared-folder) or a printer only if the
+image has `spice-webdavd`. The build says when it does not. Fedora Silverblue has
+it. AlmaLinux 10 has no package for it, also not in EPEL.
 
 **The image.** `--image` passes `--session-disk` to `corral bootc create`. A VM for
 `--from` must be built with that flag. The image must have GDM, and no account and

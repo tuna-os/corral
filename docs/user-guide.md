@@ -1003,6 +1003,30 @@ See [USB devices for KubeVirt VMs](usb.md).
 
 ---
 
+#### Printers of this computer (local VMs)
+
+A local QEMU VM can print on the printers of this computer. This is off by
+default. Turn on **Printers** on the Hardware page of the GNOME app, or set
+`printers` in the [hardware API](api.md#hardware-of-local-vms), and start the VM
+again.
+
+`lpstat -p` on this computer lists the names of the printers. In a Linux guest
+with CUPS, add one once:
+
+```sh
+sudo lpadmin -p office -E -v ipp://10.0.2.100:631/printers/office -m everywhere
+```
+
+On Windows, add a printer by its address,
+`http://10.0.2.100:631/printers/office`.
+
+The guest needs no driver. It can print on each of your CUPS queues, see and
+cancel its own jobs, and do no administration of CUPS. It does not see the jobs
+of other people. Everyone who is signed in to the guest can print.
+
+This is tested against a stand-in for CUPS. It is **not yet tested with a real
+Linux or Windows guest**.
+
 ### 3. Bootable Container Images (`bootc`)
 
 Boot containers directly as VMs using the `bootc` plugin:
