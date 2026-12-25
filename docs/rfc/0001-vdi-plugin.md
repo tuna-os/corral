@@ -201,7 +201,9 @@ The broker counts the open consoles of each desktop and records them on the
 Lease, so a restart keeps the disconnect times. The defaults are a 15-minute
 disconnect grace and no maximum duration. `corral vdi pool create
 --ephemeral` makes VM pools whose members Corral clones again from the
-golden VM after each claim. Rule 5 stays unimplemented. See
+golden VM after each claim. Rule 5 stays unimplemented. Since then, a
+persistent desktop only stops at the end of a session and stays with its
+person, because the next one would get the files. See
 [docs/vdi.md](../vdi.md#sessions-and-reclaim).
 
 One-click connect has shipped (#229). The broker chooses RDP in the browser when
