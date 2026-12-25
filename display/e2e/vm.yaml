@@ -69,3 +69,34 @@ spec:
       networks:
         - name: default
           pod: {}
+---
+# The film of display/e2e/film, for film-cluster.sh. It is a kernel of its own.
+apiVersion: kubevirt.io/v1
+kind: VirtualMachine
+metadata:
+  name: film
+  namespace: corral-display
+spec:
+  runStrategy: Halted
+  template:
+    metadata:
+      labels:
+        vm.kubevirt.io/name: film
+    spec:
+      terminationGracePeriodSeconds: 0
+      domain:
+        devices:
+          interfaces:
+            - name: default
+              masquerade: {}
+        firmware:
+          kernelBoot:
+            container:
+              image: localhost/corral-display-guest:test
+              imagePullPolicy: Never
+              kernelPath: /boot/film
+        memory:
+          guest: 128Mi
+      networks:
+        - name: default
+          pod: {}

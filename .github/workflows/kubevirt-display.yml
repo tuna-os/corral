@@ -8,6 +8,8 @@ on:
     paths:
       - .github/workflows/kubevirt-display.yml
       - cmd/display.go
+      - desktop/h264/**
+      - desktop/src/rdp*
       - display/**
       - e2e/display.spec.js
       - e2e/web.js
@@ -48,7 +50,7 @@ jobs:
 
   cluster:
     runs-on: ubuntu-26.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     env:
       # The same versions as e2e-kind in ci.yml.
       KUBEVIRT_VERSION: v1.8.2
@@ -69,7 +71,7 @@ jobs:
           docker build -t "$DISPLAY_IMAGE" -f display/Containerfile display &
           display=$!
           docker build -t "$LAUNCHER_IMAGE" -f display/Containerfile.launcher display
-          docker build -t localhost/corral-display-guest:test -f display/e2e/guest/Containerfile display/e2e/guest
+          docker build -t localhost/corral-display-guest:test -f display/e2e/guest/Containerfile display/e2e
           wait "$display"
           CGO_ENABLED=0 go build -o "$RUNNER_TEMP/corral" .
       - name: Create a cluster with KubeVirt
@@ -98,6 +100,14 @@ jobs:
           CORRAL_DEFAULT_BACKEND: kubevirt
           EVIDENCE: ${{ runner.temp }}/evidence
         run: PATH="$RUNNER_TEMP:$PATH" sh display/e2e/run.sh
+      # The desktop app's own client, with the libavcodec of the runner.
+      - name: See a film in the desktop app
+        env:
+          CORRAL_DEFAULT_BACKEND: kubevirt
+          EVIDENCE: ${{ runner.temp }}/evidence
+        run: |
+          sudo apt-get install -y --no-install-recommends libasound2-dev libfontconfig-dev ffmpeg socat
+          PATH="$RUNNER_TEMP:$PATH" sh display/e2e/film-cluster.sh
       # With the Node of the runner.
       - name: Use it in the dashboard
         working-directory: e2e
@@ -114,7 +124,7 @@ jobs:
           kubectl -n kubevirt get pods -o wide
           kubectl get vm,vmi,pods -A
           kubectl describe vmi,pods -n corral-display
-          for vm in screen agent; do
+          for vm in screen agent film; do
             kubectl logs -n corral-display -l vm.kubevirt.io/name=$vm --all-containers --tail=200 --prefix
           done
       - uses: actions/upload-artifact@v7.0.2
