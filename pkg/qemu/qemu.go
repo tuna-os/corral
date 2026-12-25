@@ -449,8 +449,12 @@ func create(opts types.CreateOpts, gpu bool) error {
 
 	// Recorded next to the VM's state, so it can be started without a systemd
 	// user session — a CI runner has none (see direct.go).
-	if err := writeLaunchCommand(vmDir, qemuPath, qemuArgs(unitOpts)); err != nil {
+	command := launchCommand{Binary: qemuPath, Args: qemuArgs(unitOpts)}
+	if err := writeLaunchCommand(vmDir, command.Binary, command.Args); err != nil {
 		return fmt.Errorf("recording the QEMU command: %w", err)
+	}
+	if err := rebaseHardware(name, command, cpu, mem); err != nil {
+		return fmt.Errorf("updating the settings of the VM that was there: %w", err)
 	}
 
 	unitPath := filepath.Join(systemdUserDir(), "corral-"+name+".service")

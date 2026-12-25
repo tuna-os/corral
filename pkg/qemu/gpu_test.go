@@ -171,3 +171,52 @@ func TestCreate_Refuses3DBeforeItWrites(t *testing.T) {
 		t.Errorf("the disk was written: %q, %v", got, err)
 	}
 }
+
+// A VM whose settings were changed once starts from the base in hardware.json.
+// create --force must not leave the old command there.
+func TestCreateForce_ReplacesTheBaseOfTheSettings(t *testing.T) {
+	for _, gpu := range []bool{true, false} {
+		fakeHost(t)
+		stubOffers(t, "-display dbus")
+		t.Setenv("CORRAL_QEMU_GPU", map[bool]string{false: "1"}[gpu])
+		opts := types.CreateOpts{Name: "vm", Arch: types.ArchAMD64}
+		if err := Create(opts); err != nil {
+			t.Fatal(err)
+		}
+		hw, _, err := GetHardware("vm")
+		if err != nil {
+			t.Fatal(err)
+		}
+		hw.Forwards = []Forward{{Protocol: "tcp", Host: 18080, Guest: 80}}
+		if err := SetHardware("vm", hw); err != nil {
+			t.Fatal(err)
+		}
+
+		t.Setenv("CORRAL_QEMU_GPU", map[bool]string{true: "1"}[gpu])
+		opts.Force, opts.CPU, opts.Mem = true, 3, "8G"
+		if err := Create(opts); err != nil {
+			t.Fatal(err)
+		}
+		if err := applyHardware("vm"); err != nil {
+			t.Fatal(err)
+		}
+		meta, err := readMetadata("vm")
+		if err != nil {
+			t.Fatal(err)
+		}
+		cmd, err := readLaunchCommand("vm")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if meta.GPU != gpu || hasGPU(cmd.Args) != gpu || slices.Contains(cmd.Args, "-vnc") == gpu {
+			t.Errorf("recreated with gpu=%v: metadata says %v, and it runs %v", gpu, meta.GPU, cmd.Args)
+		}
+		got := strings.Join(cmd.Args, " ")
+		if meta.CPU != 3 || meta.Memory != "8G" || !strings.Contains(got, "-smp 3 ") || !strings.Contains(got, "-m 8G ") {
+			t.Errorf("gpu=%v: the new size is lost: %d, %s, %s", gpu, meta.CPU, meta.Memory, got)
+		}
+		if !strings.Contains(got, "hostfwd=tcp:127.0.0.1:18080-:80") {
+			t.Errorf("gpu=%v: the port forward is lost: %s", gpu, got)
+		}
+	}
+}

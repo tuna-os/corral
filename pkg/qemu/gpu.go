@@ -21,7 +21,7 @@ import (
 func gpuEnabled() bool { return os.Getenv("CORRAL_QEMU_GPU") == "1" }
 
 // CheckGPU says why a new VM cannot have the 3D graphics that were asked for,
-// for a caller that writes a disk before it calls Create.
+// for a caller that does slow or destructive work before it calls Create.
 func CheckGPU(arch types.GuestArch) error {
 	if !gpuEnabled() {
 		return nil

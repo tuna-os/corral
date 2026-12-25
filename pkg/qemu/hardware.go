@@ -273,6 +273,27 @@ func writeHardware(name string, state hardwareState) error {
 	return replaceFile(filepath.Join(VMHome(), name, hardwareFile), append(data, '\n'))
 }
 
+// rebaseHardware gives the settings of a VM that is made again its new command,
+// so that the next start does not bring the old one back. What a person added
+// stays. The size and the disc are those of the new VM.
+func rebaseHardware(name string, base launchCommand, cpu int, memory string) error {
+	path := filepath.Join(VMHome(), name, hardwareFile)
+	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	hardwareMu.Lock()
+	defer hardwareMu.Unlock()
+	state, err := readHardware(name)
+	if err != nil {
+		// Settings that nobody can read do not outlive the VM.
+		return os.Remove(path)
+	}
+	state.Base = base
+	state.Hardware.CPU, state.Hardware.Memory = cpu, memory
+	state.Hardware.ISO, state.Hardware.BootDisc = discOf(base.Args), false
+	return writeHardware(name, state)
+}
+
 // replaceFile writes a file whole or not at all.
 func replaceFile(path string, data []byte) error {
 	tmp, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*")

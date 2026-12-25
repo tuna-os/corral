@@ -577,6 +577,10 @@ func (QEMUTarget) Import(ref types.InstanceRef, disk string, opts CreateOpts) (e
 	if err := qemu.ValidateVMName(ref.Name); err != nil {
 		return err
 	}
+	// The conversion takes long, so a refusal of 3D graphics comes first.
+	if err := qemu.CheckGPU(""); err != nil {
+		return err
+	}
 	vmDir := filepath.Join(vmHome(), ref.Name)
 	// The Force below would let this replace another VM's disk without a word.
 	// A caller that means to replace a VM deletes it first.
