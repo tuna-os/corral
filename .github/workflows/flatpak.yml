@@ -78,7 +78,7 @@ jobs:
           name: flatpak
       - uses: sigstore/cosign-installer@v4.1.4
         with:
-          cosign-release: v3.1.6
+          cosign-release: v3.1.7
       - name: Sign and attach to the GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}

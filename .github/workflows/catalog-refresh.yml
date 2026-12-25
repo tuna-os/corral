@@ -59,7 +59,7 @@ jobs:
       - name: Install cosign
         env:
           # renovate: datasource=go depName=github.com/sigstore/cosign/v3
-          COSIGN_VERSION: v3.1.6
+          COSIGN_VERSION: v3.1.7
         run: |
           mkdir -p "$RUNNER_TEMP/bin"
           GOBIN="$RUNNER_TEMP/bin" go install "github.com/sigstore/cosign/v3/cmd/cosign@$COSIGN_VERSION"
