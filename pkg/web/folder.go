@@ -22,6 +22,7 @@ import (
 
 func registerFolder(mux *http.ServeMux) {
 	mux.Handle("GET /api/folder/{ns}/{name}", requireConsole(vdiConsoleGate(consoleWebSocket(folderBridge))))
+	mux.Handle("GET /api/printer/{ns}/{name}", requireConsole(vdiConsoleGate(consoleWebSocket(printerBridge))))
 }
 
 // folderDial connects to the VM. Tests change it.
@@ -31,6 +32,25 @@ var folderDial = func(ctx context.Context, kubeContext, ns, name string) (io.Rea
 		return nil, err // Not a nil pointer inside of an interface.
 	}
 	return conn, nil
+}
+
+// printerDial is folderDial for a printer (package ippshare). It has the same
+// port and a permission of its own.
+var printerDial = func(ctx context.Context, kubeContext, ns, name string) (io.ReadWriteCloser, error) {
+	conn, err := kubevirt.InContext(kubeContext).DialPrinter(ctx, ns, name)
+	if err != nil {
+		return nil, err
+	}
+	return conn, nil
+}
+
+func printerBridge(ws *websocket.Conn) {
+	r := ws.Request()
+	done := taskBegin(requestUser(r), "share printer", r.PathValue("ns")+"/"+r.PathValue("name"))
+	done(relayPort(ws, "printer", func() (io.ReadWriteCloser, error) {
+		return printerDial(r.Context(), requestKubeContext(r), r.PathValue("ns"), r.PathValue("name"))
+	}))
+	logging.Close(ws)
 }
 
 func folderBridge(ws *websocket.Conn) {
