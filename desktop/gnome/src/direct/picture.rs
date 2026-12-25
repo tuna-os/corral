@@ -8,7 +8,7 @@ use qemu_display::{
 };
 use std::fs::File;
 use std::os::unix::fs::FileExt;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// What a console learns beside the picture itself.
@@ -37,6 +37,9 @@ pub struct Shape {
     pub rgba: Vec<u8>,
 }
 
+const ON_GPU: &str = "This app cannot show the 3D picture of this machine yet. \
+    Use SSH or the serial terminal.";
+
 /// Memory that QEMU draws in.
 struct Shared {
     memory: File,
@@ -51,6 +54,8 @@ pub struct Painter {
     feed: Arc<Feed>,
     on: Tell,
     shared: Arc<Mutex<Option<Shared>>>,
+    /// The picture is on the GPU, where this app cannot read it.
+    on_gpu: Arc<AtomicBool>,
     size: Arc<Mutex<(usize, usize)>>,
 }
 
@@ -61,7 +66,13 @@ impl Painter {
             on,
             shared: Arc::default(),
             size: Arc::default(),
+            on_gpu: Arc::default(),
         }
+    }
+
+    /// No picture that this app can show will come.
+    pub fn is_on_gpu(&self) -> bool {
+        self.on_gpu.load(Ordering::Acquire)
     }
 
     fn paint(&self, size: (usize, usize), rect: [usize; 4], data: &[u8], stride: usize, format: u32) {
@@ -117,8 +128,11 @@ impl ConsoleListenerHandler for Painter {
         }
     }
 
-    // A QEMU without OpenGL never sends these.
-    async fn scanout_dmabuf(&mut self, _: ScanoutDMABUF) {}
+    // Only a QEMU with OpenGL sends these, for a guest that draws on the GPU.
+    async fn scanout_dmabuf(&mut self, _: ScanoutDMABUF) {
+        self.on_gpu.store(true, Ordering::Release);
+        (self.on)(Seen::Failed(ON_GPU.into()));
+    }
     async fn update_dmabuf(&mut self, _: UpdateDMABUF) {}
 
     async fn disable(&mut self) {
@@ -342,6 +356,29 @@ mod tests {
             paint(&mut s, (1, 1), [0, 0, 1, 1], data, 4, format).unwrap();
             assert_eq!(s.rgba, [255, 0, 0, 255], "{format:x}");
         }
+    }
+
+    #[test]
+    fn a_picture_on_the_gpu_is_said_and_not_left_stale() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let tell: Tell = Arc::new(move |seen| tx.send(seen).unwrap());
+        let mut painter = Painter::new(Arc::default(), tell);
+        let dmabuf = ScanoutDMABUF {
+            fd: [-1; 4],
+            width: 1,
+            height: 1,
+            offset: [0; 4],
+            stride: [4; 4],
+            fourcc: 0,
+            modifier: 0,
+            y0_top: false,
+            num_planes: 1,
+        };
+        qemu_display::zbus::block_on(painter.scanout_dmabuf(dmabuf));
+        let Ok(Seen::Failed(why)) = rx.try_recv() else {
+            panic!("nothing was said");
+        };
+        assert!(why.contains("3D") && why.contains("SSH"), "{why}");
     }
 
     #[test]
