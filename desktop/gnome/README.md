@@ -16,6 +16,8 @@ has the plan for desktop clients.
   it, also while it runs. It gets it again at each start.
 - **Hardware**: processors, memory, disk size, CD/DVD, sound, shared folders and
   forwarded ports.
+- **Printers**: off by default. The guest prints on the printers of this
+  computer. See [printers of this computer](../../docs/user-guide.md#printers-of-this-computer-local-vms).
 - **Clipboard and files**: copy text and pictures both ways, and drop files on
   the console. The guest needs `spice-vdagent`, or the SPICE guest tools on
   Windows. The guest gets the clipboard only when you paste. A KubeVirt VM with

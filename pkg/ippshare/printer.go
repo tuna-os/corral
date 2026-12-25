@@ -21,7 +21,9 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -72,6 +74,12 @@ type Printer struct {
 	url    string // where to send the requests
 	client *http.Client
 
+	// host and path are the address of the printer in the guest. An empty host
+	// is a loopback address of the guest.
+	host, path string
+	// dir keeps the numbers of the guest's jobs for the next process, if not empty.
+	dir string
+
 	mu   sync.Mutex
 	jobs map[uint32]bool // that the guest sent
 }
@@ -98,7 +106,7 @@ func Open(uri string) (*Printer, error) {
 		target.Host = net.JoinHostPort(u.Hostname(), "631")
 	}
 	return &Printer{
-		uri: uri, url: target.String(), jobs: map[uint32]bool{},
+		uri: uri, url: target.String(), path: Path, jobs: map[uint32]bool{},
 		client: &http.Client{
 			Transport: &http.Transport{ResponseHeaderTimeout: 2 * time.Minute, ExpectContinueTimeout: 2 * time.Second},
 			// Another address is not the printer that the person chose.
@@ -110,16 +118,51 @@ func Open(uri string) (*Printer, error) {
 func (p *Printer) mine(job uint32) bool {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	return p.jobs[job]
+	if p.dir == "" {
+		return p.jobs[job]
+	}
+	_, err := os.Stat(p.jobFile(job))
+	return err == nil
+}
+
+func (p *Printer) jobFile(job uint32) string {
+	return filepath.Join(p.dir, strconv.FormatUint(uint64(job), 10))
+}
+
+// learn keeps the number of a job that the guest made.
+func (p *Printer) learn(job uint32) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.jobs[job] = true
+	if p.dir == "" {
+		return
+	}
+	// Without the file the guest cannot ask about its job, which is the safe side.
+	err := os.MkdirAll(p.dir, 0o700)
+	if err == nil {
+		err = os.WriteFile(p.jobFile(job), nil, 0o600)
+	}
+	if err != nil {
+		slog.Warn("shared printer", "error", err)
+	}
+}
+
+// at reports whether a request names the address of the printer in the guest.
+func (p *Printer) at(host string) bool {
+	if p.host == "" {
+		return loopback(host)
+	}
+	name, _, _ := net.SplitHostPort(p.host)
+	return host == p.host || host == name
 }
 
 // ServeHTTP answers the guest.
 func (p *Printer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if !loopback(r.Host) {
-		http.Error(w, "use localhost", http.StatusForbidden)
+	if !p.at(r.Host) {
+		http.Error(w, "use the address of the printer", http.StatusForbidden)
 		return
 	}
-	if at := path.Clean(r.URL.Path); at != Path && path.Dir(at) != Path {
+	if at := path.Clean(r.URL.Path); at != p.path && path.Dir(at) != p.path {
 		http.NotFound(w, r)
 		return
 	}
@@ -134,7 +177,7 @@ func (p *Printer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// The guest gets its own address of the printer back.
-	guestURI := "ipp://" + r.Host + Path
+	guestURI := "ipp://" + r.Host + p.path
 	answer := p.answer(r, asked, body, guestURI)
 	answer.version, answer.id = asked.version, asked.id
 	w.Header().Set("Content-Type", "application/ipp")
@@ -255,9 +298,7 @@ func (p *Printer) clean(op uint16, m *message, guestURI string) {
 		if g.tag == groupJob {
 			id, ok := g.integer("job-id")
 			if ok && m.code < firstStatusOfError && (op == opPrintJob || op == opCreateJob) {
-				p.mu.Lock()
-				p.jobs[id] = true
-				p.mu.Unlock()
+				p.learn(id)
 			}
 			if !ok && op != opGetJobAttributes || ok && !p.mine(id) {
 				continue

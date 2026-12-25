@@ -22,7 +22,7 @@ const (
 // It is for images with GDM and without an account of their own: the person
 // always gets the user ID 1000, so that a home disk fits in each desktop.
 func SessionDiskProvisionScript() string {
-	return strings.NewReplacer("@SCRIPT@", sessionDiskScript, "@UNIT@", sessionDiskUnit).Replace(sessionDiskProvision)
+	return strings.NewReplacer("@SCRIPT@", sessionDiskScript, "@UNIT@", sessionDiskUnit).Replace(sessionDiskProvision) + sharedFolderCheck
 }
 
 const sessionDiskProvision = `#!/usr/bin/env bash
