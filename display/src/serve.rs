@@ -254,7 +254,9 @@ mod tests {
             let mut said = String::new();
             let mut ask = tokio::net::UnixStream::connect(&socket).await.unwrap();
             ask.read_to_string(&mut said).await.unwrap();
-            let time = said.strip_prefix("idle-v1 ").and_then(|s| s.strip_suffix('\n'));
+            let time = said
+                .strip_prefix("idle-v1 ")
+                .and_then(|s| s.strip_suffix('\n'));
             assert!(time.unwrap().parse::<u64>().unwrap() < 60_000, "{said:?}");
         }
         let _ = std::fs::remove_file(socket);
