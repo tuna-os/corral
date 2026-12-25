@@ -55,8 +55,8 @@ jobs:
       # The same versions as e2e-kind in ci.yml.
       KUBEVIRT_VERSION: v1.8.2
       # Built here under the names that Corral uses by itself, and not pulled.
-      DISPLAY_IMAGE: ghcr.io/tuna-os/corral-display:v1.8.2-0.1.0
-      LAUNCHER_IMAGE: ghcr.io/tuna-os/corral-virt-launcher:v1.8.2-0.1.0
+      DISPLAY_IMAGE: ghcr.io/tuna-os/corral-display:v1.8.2-0.3.0
+      LAUNCHER_IMAGE: ghcr.io/tuna-os/corral-virt-launcher:v1.8.2-0.3.0
       KIND_VERSION: v0.30.0
     steps:
       - uses: actions/checkout@v7.0.1

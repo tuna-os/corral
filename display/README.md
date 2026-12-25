@@ -30,8 +30,8 @@ images for exactly that version:
 
 | Image | What it is |
 |---|---|
-| `ghcr.io/tuna-os/corral-display:v1.8.2-0.1.0` | The container beside the VM |
-| `ghcr.io/tuna-os/corral-virt-launcher:v1.8.2-0.1.0` | KubeVirt's own launcher with the D-Bus modules that CentOS builds for the same QEMU |
+| `ghcr.io/tuna-os/corral-display:v1.8.2-0.3.0` | The container beside the VM |
+| `ghcr.io/tuna-os/corral-virt-launcher:v1.8.2-0.3.0` | KubeVirt's own launcher with the D-Bus modules that CentOS builds for the same QEMU |
 
 The tag is the version of KubeVirt and the version in `Cargo.toml`. For another
 KubeVirt, see [Build the images](#build-the-images).
@@ -40,7 +40,7 @@ KubeVirt, see [Build the images](#build-the-images).
    VM that starts afterwards:
 
    ```sh
-   kubectl -n kubevirt set env deployment/virt-operator VIRT_LAUNCHER_IMAGE=ghcr.io/tuna-os/corral-virt-launcher:v1.8.2-0.1.0
+   kubectl -n kubevirt set env deployment/virt-operator VIRT_LAUNCHER_IMAGE=ghcr.io/tuna-os/corral-virt-launcher:v1.8.2-0.3.0
    kubectl -n kubevirt patch kubevirt kubevirt --type merge \
      -p '{"spec":{"configuration":{"developerConfiguration":{"featureGates":["Sidecar"]}}}}'
    ```

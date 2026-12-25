@@ -1,6 +1,7 @@
 package vdi
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"sort"
@@ -67,6 +68,7 @@ func claimOf(namespace string, l lease) MemberClaim {
 	c.Session.ConnectedAt, _ = time.Parse(time.RFC3339Nano, l.Metadata.Annotations[annoConnectedAt])
 	c.Session.DisconnectedAt, _ = time.Parse(time.RFC3339Nano, l.Metadata.Annotations[annoDisconnectedAt])
 	c.Golden = l.Metadata.Annotations[annoGolden]
+	c.HomeSize = l.Metadata.Annotations[annoHomeSize]
 	c.Update = UpdateMarks{Ready: l.Metadata.Annotations[annoUpdateReady], Now: l.Metadata.Annotations[annoUpdateNow]}
 	return c
 }
@@ -90,7 +92,7 @@ func claimLease(c MemberClaim) lease {
 	if !c.Session.DisconnectedAt.IsZero() {
 		marks[annoDisconnectedAt] = c.Session.DisconnectedAt.UTC().Format(time.RFC3339Nano)
 	}
-	for key, value := range map[string]string{annoGolden: c.Golden, annoUpdateReady: c.Update.Ready, annoUpdateNow: c.Update.Now} {
+	for key, value := range map[string]string{annoGolden: c.Golden, annoHomeSize: c.HomeSize, annoUpdateReady: c.Update.Ready, annoUpdateNow: c.Update.Now} {
 		if value != "" {
 			marks[key] = value
 		}
@@ -225,6 +227,9 @@ func (kubeBrokerCluster) MemberState(c MemberClaim) (MemberState, error) {
 		return MemberState{}, err
 	}
 	var v struct {
+		Metadata struct {
+			Annotations map[string]string `json:"annotations"`
+		} `json:"metadata"`
 		Spec struct {
 			Template struct {
 				Spec struct {
@@ -257,6 +262,7 @@ func (kubeBrokerCluster) MemberState(c MemberClaim) (MemberState, error) {
 	return MemberState{
 		Phase: phase, Running: running, Integrated: integrated,
 		VNC: devices.Graphics == nil || *devices.Graphics, Terminal: devices.Serial == nil || *devices.Serial,
+		Home: cmp.Or(v.Metadata.Annotations[annoHomeSize], c.HomeSize) != "",
 	}, nil
 }
 
@@ -264,7 +270,16 @@ func (kubeBrokerCluster) StartMember(c MemberClaim) error {
 	if c.Member.Kind == PoolKindCT {
 		return ctc.StartMember(c.Member.Namespace, c.Member.Name)
 	}
-	return kubevirt.NewClient(c.Member.Namespace).StartVM(c.Member.Name)
+	out, err := run("kubectl", "get", "vm", c.Member.Name, "-n", c.Member.Namespace, "-o", "json")
+	if err != nil {
+		return err
+	}
+	var vm vmListItem
+	if err := json.Unmarshal(out, &vm); err != nil {
+		return fmt.Errorf("decode VM %s: %w", c.Member.Name, err)
+	}
+	return startWithHome(c.Member.Namespace, c.Pool, c.Member.Name, c.Holder,
+		cmp.Or(vm.Metadata.Annotations[annoHomeSize], c.HomeSize), vm.Status.PrintableStatus == "Running")
 }
 
 func (kubeBrokerCluster) UpdateClaim(c MemberClaim) (bool, error) {

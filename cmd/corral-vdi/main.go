@@ -71,6 +71,7 @@ func poolCreateCmd() *cobra.Command {
 	var from string
 	var size int
 	var ephemeral bool
+	var homeSize string
 	var golden goldenImage
 	c := &cobra.Command{
 		Use:   "create <name>",
@@ -97,7 +98,7 @@ members again from it. This needs the bootc plugin.`,
 				}
 			}
 			fmt.Fprintf(os.Stderr, "cloning %q → %d pool members in ns/%s...\n", from, size, ns)
-			p, err := vdi.CreatePool(vdi.CreateOpts{Name: name, Namespace: ns, From: from, Size: size, Ephemeral: ephemeral})
+			p, err := vdi.CreatePool(vdi.CreateOpts{Name: name, Namespace: ns, From: from, Size: size, Ephemeral: ephemeral, HomeSize: homeSize})
 			if err != nil {
 				return err
 			}
@@ -127,6 +128,7 @@ members again from it. This needs the bootc plugin.`,
 	c.Flags().StringVar(&golden.sshKey, "ssh-key", "", "With --image: SSH public key (default: ~/.ssh/*.pub)")
 	c.Flags().IntVar(&size, "size", 1, "Number of pool members")
 	c.Flags().BoolVar(&ephemeral, "ephemeral", false, "Recreate each member from its template when its claim ends (default: keep the member's disks)")
+	c.Flags().StringVar(&homeSize, "home-size", "", "Preview: give each person a home disk of this size (such as 20Gi) that follows them between members")
 	c.MarkFlagsOneRequired("from", "image")
 	c.MarkFlagsMutuallyExclusive("from", "image")
 	return c

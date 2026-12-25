@@ -15,7 +15,7 @@ create a pool, hand a member to a user, connect, release it, delete the pool.
 | Surface | Backend | Level | Evidence |
 |---|---|---|---|
 | The [self-service broker](#self-service-broker) on persistent VM pools (members by the `corral.dev/vdi-pool` label): claim, ownership, connect, release, reclaim | KubeVirt | Stable | `scripts/e2e-vdi.sh` in the `e2e-kind` job of [ci.yml](../.github/workflows/ci.yml); the [upgrade test](#upgrade-from-v060); [troubleshooting](troubleshooting.md#vdi-desktops) |
-| The `corral vdi` CLI (`pool create` clones, `assign`, `unassign`, `connect`), ephemeral VM pools (`--ephemeral`), [CT-backed pools](vdi-ct-pools.md), [USB redirection](#native-usb-redirection), [device capacity checks](#gpu--host-device-capacity-validation) | KubeVirt | Preview | Unit tests. CI has no end-to-end test of these yet. |
+| The `corral vdi` CLI (`pool create` clones, `assign`, `unassign`, `connect`), ephemeral VM pools (`--ephemeral`), [CT-backed pools](vdi-ct-pools.md), [USB redirection](#native-usb-redirection), [device capacity checks](#gpu--host-device-capacity-validation), [home disks](#home-disks-preview) | KubeVirt | Preview | Unit tests. CI has no end-to-end test of these yet. |
 
 This page is about pools of VMs. For pools of ephemeral Linux desktops that
 Corral builds from a container image, see [CT-backed pools](vdi-ct-pools.md).
@@ -128,6 +128,37 @@ corral vdi unassign devpool-1
 corral vdi pool delete devpool
 ```
 
+## Home disks (Preview)
+
+```bash
+corral vdi pool create devpool --from golden-desktop --size 3 --home-size 20Gi
+```
+
+With `--home-size`, each person gets one disk for each pool, which follows them
+from desktop to desktop. **The guest does not mount it as the home folder
+yet.** The desktop sees a blank disk at
+`/dev/disk/by-id/virtio-corral-home`.
+
+- A claim makes the PVC the first time, and attaches it before the desktop
+  starts. A desktop that runs without the disk is restarted.
+- A release detaches it. A second Lease, with the name of the PVC, lets only
+  one desktop attach it. While the old desktop is still stopping, a claim on
+  another one fails to start; start it again after a moment.
+- Release, ephemeral recycle, `pool delete` and `corral gc` never delete it. A
+  new pool with the same name and namespace gives each person their disk again.
+- The PVC uses the default StorageClass of the cluster. With a node-local
+  class, a desktop with that disk can only run on the node that has it.
+- Start a claimed desktop through `assign` or the broker. `corral start` does
+  not attach the disk.
+
+There are no commands to list or delete home disks yet. Use `kubectl`; the
+`corral.dev/vdi-assigned-to` annotation names the owner:
+
+```bash
+kubectl get pvc -n corral-vms -l corral.dev/vdi-home-pool=devpool -o yaml
+kubectl delete pvc <name> -n corral-vms   # deletes that person's files
+```
+
 ## Self-service broker
 
 `corral web` serves an optional self-service API on `/api/vdi/`
@@ -156,6 +187,8 @@ namespace. `deploy/corral-web.yaml` grants the VM and Lease rules.
   `delete`. One Lease per member is the claim.
 - `kubevirt.io` `virtualmachines`: `get`, `list`, `patch`, and the `start`
   and `stop` subresources, for VM pools.
+- For pools with [home disks](#home-disks-preview): `persistentvolumeclaims`
+  `get` and `create`, and `virtualmachineinstances` `get` and `list`.
 - For CT pools: `configmaps` `get`/`list`, and the `pods`, `services`, and
   `persistentvolumeclaims` permissions that `corral vdi ct-pool reconcile`
   uses, because a CT release destroys and recreates the member.

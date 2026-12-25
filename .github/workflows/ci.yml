@@ -747,7 +747,9 @@ jobs:
             if [ "$name" = corral-virt-launcher ]; then file=display/Containerfile.launcher; fi
             docker build --label "org.opencontainers.image.source=$SOURCE" \
               --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$OWNER/$name:unsigned" -f "$file" display
-            docker push "$OWNER/$name:unsigned"
+            # The registry refused the first push of each new package, after all
+            # layers, and took the next one.
+            docker push "$OWNER/$name:unsigned" || { sleep 30; docker push "$OWNER/$name:unsigned"; }
             ref=$(docker inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$OWNER/$name:unsigned" | grep "^$OWNER/$name@")
             cosign sign "$ref"
             "$SYFT" scan "registry:$ref" -o "spdx-json=$name.spdx.json"

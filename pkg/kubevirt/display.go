@@ -119,7 +119,7 @@ func (k Kube) FindDisplay(namespace, name string) (d Display, ok bool) {
 const (
 	displayImage    = "ghcr.io/tuna-os/corral-display"
 	launcherImage   = "ghcr.io/tuna-os/corral-virt-launcher"
-	displayVersion  = "0.1.0"
+	displayVersion  = "0.3.0"
 	displayKubeVirt = "v1.8.2"
 )
 
