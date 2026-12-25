@@ -22,8 +22,13 @@ dbus-run-session spice-vdagent -x >/dev/ttyS0 2>&1 &
 sleep 2
 echo GUEST-READY
 last=
+screen=
 while true; do
 	sleep 1
+	# The size that the viewer's window asks for, as a desktop here would see it.
+	now=$(cat /sys/class/drm/card*-Virtual-1/modes 2>/dev/null | head -n 1)
+	[ "$now" = "$screen" ] || echo "GUEST-SCREEN $now"
+	screen=$now
 	for f in /root/Downloads/*; do
 		[ -f "$f" ] || continue
 		sum=$(sha256sum <"$f")

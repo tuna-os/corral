@@ -799,3 +799,21 @@ func TestClaimLease_KeepsTheNewTemplate(t *testing.T) {
 		t.Errorf("%s = %q, want golden-2", annoNextGolden, got)
 	}
 }
+
+// A failed recreate deletes the VM that had the home disk size, so the Lease
+// of the update must keep it.
+func TestRepointPool_SecondRunKeepsHomeDisks(t *testing.T) {
+	s := newSim(t, "devpool-1")
+	s.vms["devpool-1"].annotations[annoHomeSize] = "20Gi"
+	s.failClone["devpool-1"] = true
+	if err := repoint(t); err == nil {
+		t.Fatal("want an error for the failed clone")
+	}
+	delete(s.failClone, "devpool-1")
+	if err := repoint(t); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.vms["devpool-1"].annotations[annoHomeSize]; got != "20Gi" {
+		t.Errorf("home size = %q, want 20Gi", got)
+	}
+}

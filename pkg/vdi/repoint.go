@@ -233,7 +233,7 @@ func sameClaim(a, b lease) bool {
 // endRecycledClaim deletes the Lease l of a member that was just recreated
 // from golden. A pool update can change the golden VM during the clone; the
 // member is then recreated again.
-func endRecycledClaim(namespace, member, pool, golden string, l lease, timeout time.Duration) error {
+func endRecycledClaim(namespace, member, pool, golden, homeSize string, l lease, timeout time.Duration) error {
 	var err error
 	for range 3 {
 		current, readErr := readLease(namespace, l.Metadata.Name)
@@ -248,7 +248,7 @@ func endRecycledClaim(namespace, member, pool, golden string, l lease, timeout t
 		if next := current.Metadata.Annotations[annoNextGolden]; next != "" && next != golden {
 			golden, err = next, fmt.Errorf("the golden VM keeps changing")
 			exists := kubevirt.NewClient(namespace).VMExists(member)
-			if err := recycleVM(namespace, member, pool, golden, exists, timeout); err != nil {
+			if err := recycleVM(namespace, member, pool, golden, homeSize, exists, timeout); err != nil {
 				return fmt.Errorf("recreate from %q: %w", golden, err)
 			}
 			continue
