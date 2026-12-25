@@ -110,6 +110,15 @@ describe('a late reply for another VM', () => {
   });
 });
 
+// A refresh stores the new list first and then waits for the rest of the fleet.
+test('a tab opened during a refresh shows the VM as it is now', async () => {
+  state.vms = [a, { ...b, status: 'Starting', running: false }];
+  await show(state.vms[1], 'events');
+  state.vms = [a, b];
+  $('#content').querySelector('[data-tab="summary"]').onclick();
+  assert.match($('#content').querySelector('.pill').textContent, /Running/);
+});
+
 describe('options', () => {
   const open = async (reply) => {
     await show(b, 'options');

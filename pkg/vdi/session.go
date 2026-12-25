@@ -26,6 +26,9 @@ import (
 const (
 	ReclaimDisconnected = "disconnect-grace"
 	ReclaimMaxDuration  = "max-duration"
+	// ReclaimUnfinished takes up a release that a broker process began and
+	// did not end.
+	ReclaimUnfinished = "unfinished-release"
 )
 
 // ReclaimActor is the AuditEvent.Actor of a reclaim.
@@ -133,12 +136,23 @@ func (b *Broker) reclaimAt(c MemberClaim, marks SessionMarks, connected bool) (t
 	return at, reason
 }
 
-// Reconcile applies the reclaim policy to every claim once. It reclaims
-// claims whose disconnect grace or maximum duration has run out, records
-// console presence on the remaining claims, and renews their Leases so that
-// they do not expire while the broker runs. A reclaim that fails keeps the
-// claim and is retried by the next Reconcile.
+// Reconcile applies the reclaim policy to every claim once, and waits for the
+// releases that it started. It reclaims claims whose disconnect grace or maximum
+// duration has run out, takes up releases that stopped half way, records console
+// presence on the remaining claims, and renews their Leases so that they do not
+// expire while the broker runs. A reclaim that fails keeps the claim and is
+// retried by the next Reconcile.
 func (b *Broker) Reconcile() error {
+	started, err := b.pass()
+	errs := []error{err}
+	for _, j := range started {
+		errs = append(errs, reclaimError(j.wait()))
+	}
+	return errors.Join(errs...)
+}
+
+// pass is Reconcile without the wait. It returns the jobs that it started.
+func (b *Broker) pass() (started []*job, err error) {
 	b.reconcileMu.Lock()
 	defer b.reconcileMu.Unlock()
 	now := b.now().UTC()
@@ -156,8 +170,21 @@ func (b *Broker) Reconcile() error {
 		}
 		for _, c := range claims {
 			seen[presenceKey(ns, c.Member.Name)] = true
-			if err := b.reconcileClaim(c, now); err != nil {
+			j, err := b.reconcileClaim(c, now)
+			if err != nil {
 				errs = append(errs, err)
+			}
+			if j != nil {
+				started = append(started, j)
+			}
+		}
+		unfinished, err := b.cluster.UnfinishedReleases(ns)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("list unfinished releases in ns/%s: %w", ns, err))
+		}
+		for _, c := range unfinished {
+			if j, mine := b.startUnfinished(c); mine {
+				started = append(started, j)
 			}
 		}
 	}
@@ -168,7 +195,7 @@ func (b *Broker) Reconcile() error {
 		}
 	}
 	b.mu.Unlock()
-	return errors.Join(errs...)
+	return started, errors.Join(errs...)
 }
 
 func (b *Broker) presenceSnapshot() map[string]bool {
@@ -181,52 +208,59 @@ func (b *Broker) presenceSnapshot() map[string]bool {
 	return keys
 }
 
-func (b *Broker) connected(c MemberClaim) bool {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	p := b.presence[presenceKey(c.Member.Namespace, c.Member.Name)]
-	return p != nil && p.conns > 0
-}
-
-func (b *Broker) reconcileClaim(c MemberClaim, now time.Time) error {
-	marks, connected := b.sessionMarks(c)
-	var releaseErr error
-	if at, reason := b.reclaimAt(c, marks, connected); reason != "" && !now.Before(at) {
-		// A console that opened since the marks were read cancels a
-		// disconnect reclaim; the maximum duration applies regardless.
-		if reason == ReclaimMaxDuration || !b.connected(c) {
-			releaseErr = b.cluster.ReleaseMember(c)
-			b.audit(AuditEvent{Action: "reclaim", Actor: ReclaimActor, Target: c.Member.ID(), Holder: c.Holder, Reason: reason, Err: releaseErr})
-			if releaseErr == nil {
-				return nil
-			}
-			releaseErr = fmt.Errorf("reclaim %s (%s): %w", c.Member.ID(), reason, releaseErr)
-		}
+// reconcileClaim starts the release of a claim that is due, or renews it. It
+// does not touch a claim whose release runs, here or in another process.
+func (b *Broker) reconcileClaim(c MemberClaim, now time.Time) (*job, error) {
+	state := b.jobs.state(c.Member.ID())
+	if state == jobRunning || b.elsewhere(c) {
+		return nil, nil
 	}
+	if state == jobNone && b.due(c) != "" {
+		if j, mine := b.startReclaim(c); mine {
+			return j, nil
+		}
+		return nil, nil
+	}
+	marks, _ := b.sessionMarks(c)
 	if !sameMarks(marks, c.Session) || c.Duration <= 0 || now.Sub(c.RenewedAt) >= c.Duration/2 {
 		c.Session, c.RenewedAt = marks, now
 		if c.Duration <= 0 {
 			c.Duration = claimDuration
 		}
 		if _, err := b.cluster.UpdateClaim(c); err != nil {
-			return errors.Join(releaseErr, fmt.Errorf("renew %s: %w", c.Member.ID(), err))
+			return nil, fmt.Errorf("renew %s: %w", c.Member.ID(), err)
 		}
 	}
-	return releaseErr
+	return nil, nil
 }
 
 func sameMarks(a, b SessionMarks) bool {
 	return a.ConnectedAt.Equal(b.ConnectedAt) && a.DisconnectedAt.Equal(b.DisconnectedAt)
 }
 
-// Run calls Reconcile every interval until ctx ends, and passes each error
-// to onError.
+// Run applies the policy every interval until ctx ends, and passes each error to
+// onError, one at a time. It does not wait for a release before the next pass.
+// When ctx ends, Run starts no other release, and returns when the running ones
+// are done. A process that ends earlier leaves them to the next broker.
 func (b *Broker) Run(ctx context.Context, interval time.Duration, onError func(error)) {
+	var mu sync.Mutex
+	report := func(err error) {
+		if err != nil && onError != nil {
+			mu.Lock()
+			defer mu.Unlock()
+			onError(err)
+		}
+	}
+	var reports sync.WaitGroup
+	defer reports.Wait()
+	defer b.jobs.stop()
 	t := time.NewTicker(interval)
 	defer t.Stop()
 	for {
-		if err := b.Reconcile(); err != nil && onError != nil {
-			onError(err)
+		started, err := b.pass()
+		report(err)
+		for _, j := range started {
+			reports.Go(func() { report(reclaimError(j.wait())) })
 		}
 		select {
 		case <-ctx.Done():

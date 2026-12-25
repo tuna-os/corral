@@ -530,8 +530,11 @@ func ClaimCTMember(namespace, pool, identity string) (string, error) {
 		if row.ClaimedBy != identity || row.State == CTMemberMissing {
 			continue
 		}
+		claim := claims[row.Name]
+		if claim.Metadata.Annotations[annoRelease] != "" {
+			return "", fmt.Errorf("%s: %w", row.Name, ErrReleasing)
+		}
 		if row.ClaimExpired {
-			claim := claims[row.Name]
 			if !ctc.ReplaceClaim(ctLeaseRef(namespace, pool, row.Name), identity, claimDuration, claim.Metadata.ResourceVersion) {
 				continue
 			}
