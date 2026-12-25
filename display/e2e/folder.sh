@@ -10,8 +10,7 @@ dir=$(mktemp -d)
 share=
 trap 'kill $share 2>/dev/null || true; rm -rf "$dir"' EXIT
 corral display on folder --folder --printer # printer.sh goes on with this VM
-kubectl patch vm folder -n $ns --type merge -p '{"spec":{"runStrategy":"Always"}}'
-kubectl wait vmi/folder -n $ns --for=condition=Ready --timeout=5m
+sh "$(dirname "$0")/start.sh" folder
 
 # Waits until the guest said a line this many times.
 says() {
