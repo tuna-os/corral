@@ -162,7 +162,7 @@ jobs:
       - name: Install an RDP client
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends freerdp3-x11 xvfb xauth xdotool xclip imagemagick
+          sudo apt-get install -y --no-install-recommends freerdp3-x11 xvfb xauth xdotool xclip imagemagick pulseaudio pulseaudio-utils
       - name: Show a VM over RDP
         env:
           CORRAL_DEFAULT_BACKEND: kubevirt
