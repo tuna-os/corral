@@ -213,7 +213,8 @@ func failed(status uint16) *message {
 // job-originating-user-name in the attributes of the job.
 var notPassedOn = []string{
 	"attributes-charset", "attributes-natural-language", "printer-uri", "job-uri", "job-id",
-	"requesting-user-name", "requesting-user-uri", "job-originating-user-name", "job-originating-host-name",
+	"requesting-user-name", "requesting-user-uri", "job-originating-user-name", "job-originating-user-uri",
+	"job-originating-host-name", "job-accounting-user-id",
 	"document-uri", "limit", "my-jobs", "job-ids", "first-index",
 }
 
@@ -321,7 +322,7 @@ func (p *Printer) clean(op uint16, m *message, guestURI string) {
 }
 
 // hidden names people and other printers.
-var hidden = []string{"requesting-user-name-allowed", "requesting-user-name-denied", "member-names", "job-originating-user-name", "job-originating-host-name"}
+var hidden = []string{"requesting-user-name-allowed", "requesting-user-name-denied", "member-names", "job-originating-user-name", "job-originating-user-uri", "job-originating-host-name", "job-accounting-user-id"}
 
 func cleanAttributes(attrs []attribute, guestURI string) []attribute {
 	var out []attribute

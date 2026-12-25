@@ -2,6 +2,7 @@ package ippshare
 
 import (
 	"bufio"
+	"bytes"
 	"encoding/binary"
 	"errors"
 	"io"
@@ -17,13 +18,16 @@ const (
 	groupDocument  = 0x09
 	lastGroup      = 0x0f // above are values
 
-	tagInteger  = 0x21
-	tagEnum     = 0x23
-	tagName     = 0x42
-	tagKeyword  = 0x44
-	tagURI      = 0x45
-	tagCharset  = 0x47
-	tagLanguage = 0x48
+	tagInteger         = 0x21
+	tagEnum            = 0x23
+	tagBeginCollection = 0x34
+	tagEndCollection   = 0x37
+	tagName            = 0x42
+	tagKeyword         = 0x44
+	tagURI             = 0x45
+	tagCharset         = 0x47
+	tagLanguage        = 0x48
+	tagMemberName      = 0x4a
 )
 
 var errMessage = errors.New("not an IPP message")
@@ -55,6 +59,10 @@ type message struct {
 
 // readMessage reads up to the end of the attributes, and no byte of the
 // document.
+//
+// This package judges an attribute by its name, so it refuses what CUPS would
+// read as another name or another end of the attributes: a NUL byte in a name,
+// and collections that are not whole.
 func readMessage(in *bufio.Reader, limit int) (*message, error) {
 	left := limit
 	read := func(n int) ([]byte, error) {
@@ -77,10 +85,14 @@ func readMessage(in *bufio.Reader, limit int) (*message, error) {
 		return nil, err
 	}
 	m := &message{version: [2]byte{head[0], head[1]}, code: binary.BigEndian.Uint16(head[2:]), id: binary.BigEndian.Uint32(head[4:])}
+	depth := 0 // of collections
 	for {
 		tag, err := read(1)
 		if err != nil {
 			return nil, err
+		}
+		if tag[0] <= lastGroup && depth > 0 {
+			return nil, errMessage
 		}
 		if tag[0] == groupEnd {
 			return m, nil
@@ -97,8 +109,19 @@ func readMessage(in *bufio.Reader, limit int) (*message, error) {
 		if err != nil {
 			return nil, err
 		}
-		if len(m.groups) == 0 {
+		if len(m.groups) == 0 || bytes.IndexByte(name, 0) >= 0 || len(name) > 0 && depth > 0 {
 			return nil, errMessage
+		}
+		switch tag[0] {
+		case tagBeginCollection:
+			depth++
+		case tagEndCollection, tagMemberName:
+			if depth == 0 {
+				return nil, errMessage
+			}
+			if tag[0] == tagEndCollection {
+				depth--
+			}
 		}
 		g := &m.groups[len(m.groups)-1]
 		if len(name) > 0 {

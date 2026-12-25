@@ -122,6 +122,7 @@ func TestGuestCannotNameTheOwner(t *testing.T) {
 			text(tagName, "job-originating-user-name", "mallory"), text(tagName, "Job-Originating-User-Name", "mallory"),
 			text(tagName, "job-originating-host-name", "mallory"), text(tagName, "requesting-user-name", "mallory"),
 			text(tagName, "Requesting-User-Name", "mallory"), text(tagURI, "requesting-user-uri", "mailto:mallory@example.com"),
+			text(tagURI, "job-originating-user-uri", "mailto:mallory@example.com"), text(tagName, "job-accounting-user-id", "mallory"),
 		}
 		m := operation(op, append([]attribute{integer("job-id", 8)}, claimed...)...)
 		m.groups = append(m.groups,
@@ -135,6 +136,42 @@ func TestGuestCannotNameTheOwner(t *testing.T) {
 		if len(sent.groups) != 3 || sent.groups[1].find("copies") == nil || sent.groups[2].find("document-name") == nil {
 			t.Errorf("operation %#x: the rest of the job is lost: %+v", op, sent.groups)
 		}
+	}
+}
+
+// CUPS ends a name at a NUL byte, and it reads on after an end tag in a
+// collection. A request that it reads in another way than this package does
+// would go past the filter, so it is refused.
+func TestRefusesWhatCUPSReadsOtherwise(t *testing.T) {
+	q := &queue{answer: func(*message) *message { return ok(job(8)) }}
+	p := newGuest(t, q).printer
+	start := value{tagBeginCollection, nil}
+	end := value{tagEndCollection, nil}
+	member := value{tagMemberName, []byte("x")}
+	for what, attrs := range map[string][]attribute{
+		"a NUL in a name":                   {text(tagName, "job-originating-user-name\x00x", "mallory")},
+		"an end tag in a collection":        {{"media-col", []value{start}}},
+		"a named attribute in a collection": {{"media-col", []value{start}}, {"job-id", []value{end}}},
+		"the end of no collection":          {{"media-col", []value{end}}},
+		"a member of no collection":         {{"copies", []value{member, {tagName, []byte("mallory")}}}},
+	} {
+		m := operation(opPrintJob)
+		m.groups = append(m.groups, group{groupJob, attrs})
+		for where, body := range map[string][]byte{
+			"at the end":           m.bytes(),
+			"before another group": (&message{code: m.code, groups: append(m.groups, group{groupDocument, nil})}).bytes(),
+		} {
+			r := httptest.NewRequest("POST", "http://localhost:9843/ipp/print", bytes.NewReader(body))
+			r.Header.Set("Content-Type", "application/ipp")
+			w := httptest.NewRecorder()
+			p.ServeHTTP(w, r)
+			if w.Code != http.StatusBadRequest {
+				t.Errorf("%s, %s: HTTP %d", what, where, w.Code)
+			}
+		}
+	}
+	if len(q.asked) != 0 {
+		t.Errorf("%d requests reached the printer", len(q.asked))
 	}
 }
 
@@ -207,7 +244,7 @@ func TestOtherOperationsAreRefused(t *testing.T) {
 
 func TestPrinterAttributes(t *testing.T) {
 	enum := func(n byte) value { return value{tagEnum, []byte{0, 0, 0, n}} }
-	collection := attribute{"media-col-default", []value{{0x34, nil}, {0x4a, []byte("x-dimension")}, {tagInteger, []byte{0, 0, 1, 2}}, {0x37, nil}}}
+	collection := attribute{"media-col-default", []value{{tagBeginCollection, nil}, {tagMemberName, []byte("x-dimension")}, {tagInteger, []byte{0, 0, 1, 2}}, {tagEndCollection, nil}}}
 	g := newGuest(t, &queue{answer: func(*message) *message {
 		return ok(group{groupPrinter, []attribute{
 			{"printer-uri-supported", []value{{tagURI, []byte("ipp://office/a")}, {tagURI, []byte("ipps://office/a")}}},
