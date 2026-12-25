@@ -124,6 +124,62 @@ func TestIdle_NoticeInputAndClose(t *testing.T) {
 	}
 }
 
+// displayEnd is a console on Corral's display, which the desktop apps use.
+type displayEnd struct {
+	net.Conn
+	ago func() (time.Duration, error)
+}
+
+func (d displayEnd) SinceInput(context.Context) (time.Duration, error) { return d.ago() }
+
+func TestIdle_TheDisplayOfAnApp(t *testing.T) {
+	clk := withIdleTime(t, 30*time.Minute, vdi.PoolRef{Kind: vdi.PoolKindVM, Namespace: "vdi", Name: "desk"})
+	f := newVDIFixture(t)
+	f.claim(t, alice)
+	var mu sync.Mutex
+	used, asked := clk.now(), 0
+	f.displayOf = func(c net.Conn) net.Conn {
+		return displayEnd{c, func() (time.Duration, error) {
+			mu.Lock()
+			defer mu.Unlock()
+			asked++
+			return clk.now().Sub(used), nil
+		}}
+	}
+	ws, guest := f.consoleTo(t, "/api/rdp/vdi/desk-1", alice, nil)
+	send(t, ws, x224OffersTLS)
+	guest.expect(t, x224OffersTLS) // the console is there now
+	pass := func(d time.Duration) vdi.IdleStatus {
+		t.Helper()
+		clk.advance(d)
+		if err := vdiBroker.Reconcile(); err != nil {
+			t.Fatal(err)
+		}
+		return f.idle(t, "GET", alice)
+	}
+	if s := pass(29 * time.Minute); s.NoticeIn == nil || asked != 0 {
+		t.Fatalf("%+v, asked %d times", s, asked)
+	}
+	mu.Lock()
+	used = clk.now()
+	mu.Unlock()
+	if s := pass(2 * time.Minute); s.ClosesIn != nil || asked != 1 {
+		t.Fatalf("used in the app: %+v, asked %d times", s, asked)
+	}
+	if s := pass(30 * time.Minute); s.ClosesIn == nil {
+		t.Fatalf("unused: %+v", s)
+	}
+	if s := f.idle(t, "POST", alice); s.ClosesIn != nil {
+		t.Fatalf("the app says that somebody is there: %+v", s)
+	}
+	pass(31 * time.Minute)
+	pass(vdi.IdleNotice)
+	f.waitDesktop(t, alice, func(d vdi.Desktop) bool { return !d.Connected })
+	if s := f.idle(t, "GET", alice); !s.Closed {
+		t.Fatalf("closed: %+v", s)
+	}
+}
+
 // A guest that is no desktop of the broker is no error: a page asks about each
 // console that it opens.
 func TestIdle_NoDesktop(t *testing.T) {

@@ -1,13 +1,15 @@
 //! The console: the guest's screen or terminal, and the keys on their way there.
 
 use crate::console::{Console, Kind, Status};
+use crate::idle::Notice;
 use crate::input::{ALT, CTRL, DELETE, Reserved, press_together, terminal_bytes};
 use crate::state::{Corral, paste};
 use crate::term;
 use adw::{Shell, Style};
 use rune::{
-    Color, Cursor, El, Key, KeyEvent, Phase, PointerButton, Span, SurfaceFit, TextStyle, Tx, el, text,
+    Color, Cursor, El, Key, KeyEvent, Phase, PointerButton, Span, SurfaceFit, TextStyle, Tx, col, el, text,
 };
+use std::time::Instant;
 
 type S = Shell<Corral>;
 
@@ -60,11 +62,73 @@ pub fn surface(app: &Corral, c: &Console, style: &Style) -> El {
     } else {
         area
     };
-    if c.focused && c.status == Status::Open {
+    let area = if c.focused && c.status == Status::Open {
         let frame = el().pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0));
-        return area.child(frame.border(2.0, style.accent_bg).inert());
+        area.child(frame.border(2.0, style.accent_bg).inert())
+    } else {
+        area
+    };
+    area.children(idle_notice(c, style))
+}
+
+/// The notice of a desktop that nobody uses. It takes the pointer until somebody
+/// is there: a click on the way to it must not land on what is under it.
+fn idle_notice(c: &Console, style: &Style) -> Option<El> {
+    let id = c.id;
+    let words = |t: String, font| text(t).font(font).color(Color::WHITE).wrap().max_w(460.0);
+    let (title, more) = match c.idle.notice(Instant::now())? {
+        Notice::Soon { title, text } => (title, Some(text)),
+        Notice::Here => ("You stay connected".into(), None),
+    };
+    let soon = more.is_some();
+    let stay = soon.then(|| {
+        text("Stay connected")
+            .font(style.heading())
+            .color(style.accent_fg)
+            .px(14.0)
+            .py(8.0)
+            .radius(9.0)
+            .fill(style.accent_bg)
+            .key("idle-stay")
+            .role("button")
+            .on_press(move |s: &mut S, tx: &mut Tx| {
+                tx.focus(KEY, false);
+                s.app.idle_here(id)
+            })
+    });
+    let card = col()
+        .key("idle-notice")
+        .gap(8.0)
+        .padding(16.0)
+        .radius(12.0)
+        .items_center()
+        .fill(style.toast_bg)
+        .role("status")
+        .live_region(rune::LiveRegion::Polite)
+        .child(words(title, style.heading()))
+        .children(more.map(|t| words(t, style.body())))
+        .children(stay);
+    let lane = col()
+        .key("idle-lane")
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .items_center()
+        .pt(24.0)
+        .child(card);
+    if !soon {
+        return Some(lane.inert());
     }
-    area
+    Some(
+        lane.pointer_buttons([PointerButton::Secondary, PointerButton::Middle])
+            .on_drag(move |s: &mut S, _, tx| {
+                tx.focus(KEY, false);
+                s.app.idle_here(id);
+            })
+            .on_pointer_move_local(move |s: &mut S, e, _| s.app.idle_moved(id, (e.x, e.y)))
+            .on_wheel(move |s: &mut S, _, _| {
+                s.app.idle_here(id);
+                true
+            }),
+    )
 }
 
 fn picture(area: El, app: &Corral, c: &Console) -> El {
@@ -278,6 +342,10 @@ fn terminal(area: El, c: &Console) -> El {
 /// Sees each key before anything else. With the focus in the console, every
 /// key goes to the guest except the reserved ones.
 pub fn capture(s: &mut S, e: &KeyEvent, tx: &mut Tx) -> bool {
+    // A key anywhere in the window says that somebody is there.
+    if let Some(id) = s.app.console.as_ref().map(|c| c.id) {
+        s.app.idle_here(id);
+    }
     let Some(c) = s.app.console.as_mut().filter(|c| c.focused) else {
         return false;
     };

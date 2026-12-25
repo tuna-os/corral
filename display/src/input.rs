@@ -1,4 +1,5 @@
 use crate::agent::Agent;
+use crate::idle::{LastInput, Watch};
 use qemu_display::{Console, Display, MouseButton};
 
 use ironrdp_server::{
@@ -13,6 +14,7 @@ use tokio::{
 pub struct InputHandler {
     /// Without a limit: a lost event would leave a key down in the guest.
     tx: UnboundedSender<InputEvent>,
+    watch: Watch,
     _task: task::JoinHandle<()>,
 }
 
@@ -25,6 +27,7 @@ enum InputEvent {
 impl RdpServerInputHandler for InputHandler {
     fn keyboard(&mut self, event: KeyboardEvent) {
         tracing::debug!(?event);
+        self.watch.keyboard(&event);
         if let Err(e) = self.tx.send(InputEvent::Keyboard(event)) {
             eprintln!("keyboard error: {e:?}");
         }
@@ -32,6 +35,7 @@ impl RdpServerInputHandler for InputHandler {
 
     fn mouse(&mut self, event: MouseEvent) {
         tracing::trace!(?event);
+        self.watch.mouse(&event);
         if let Err(e) = self.tx.send(InputEvent::Mouse(event)) {
             eprintln!("mouse error: {e:?}");
         }
@@ -190,12 +194,17 @@ impl InputHandler {
     pub async fn connect(
         display: &Display<'_>,
         agent: Option<Agent>,
+        last: LastInput,
     ) -> anyhow::Result<InputHandler> {
         let console = display.console(0).await?;
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let _task = task::spawn(async move { input_receive_task(rx, console, agent).await });
 
-        Ok(Self { _task, tx })
+        Ok(Self {
+            tx,
+            watch: Watch::new(last),
+            _task,
+        })
     }
 }
 

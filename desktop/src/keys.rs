@@ -13,6 +13,10 @@ use rune::{Key, KeyEvent, Tx};
 /// goes to the guest except the reserved chords (C2).
 pub fn capture(s: &mut State, e: &KeyEvent, tx: &mut Tx) -> bool {
     let window = window_of(tx);
+    // A key anywhere in the window says that somebody is there.
+    for id in s.consoles_in(&window) {
+        s.idle_here(id);
+    }
     let Some(c) = s.focused(&window) else {
         // The sidebar finds a row by its first letter. A shortcut comes before that.
         return window == MAIN
