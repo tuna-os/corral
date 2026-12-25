@@ -108,6 +108,7 @@ func List() ([]types.VM, error) {
 			VncPort   int    `json:"vnc_port"`
 			Tailscale string `json:"tailscale_ip"`
 			Status    string `json:"status"`
+			Serial    bool   `json:"serial_console"`
 		}
 		if json.Unmarshal(data, &meta) != nil {
 			continue
@@ -134,6 +135,10 @@ func List() ([]types.VM, error) {
 			status = "● Running"
 		}
 
+		// A terminal is offered only by a VM that was made with one.
+		caps := types.CapabilitiesForBackend("qemu")
+		caps.TTY = meta.Serial
+
 		vms = append(vms, types.VM{
 			Name:    meta.Name,
 			Backend: "qemu",
@@ -145,6 +150,8 @@ func List() ([]types.VM, error) {
 			Disk:    meta.Disk,
 			VNC:     fmt.Sprintf("%d", meta.VncPort),
 			IP:      meta.Tailscale,
+
+			Capabilities: caps,
 		})
 	}
 	return vms, nil
@@ -334,6 +341,11 @@ func Create(opts types.CreateOpts) error {
 	// pkg/vmtest passes one at install time.
 	serialLog := filepath.Join(vmDir, "serial.log")
 
+	var serialSocket string
+	if serialConsoleEnabled() {
+		serialSocket = serialSocketPath(name)
+	}
+
 	var uefiCode, uefiVars string
 	firmware := "bios"
 	if opts.UEFI {
@@ -406,6 +418,7 @@ func Create(opts types.CreateOpts) error {
 		SSHPort:      sshPort,
 		QMPSocket:    qmpSocket,
 		SerialLog:    serialLog,
+		SerialSocket: serialSocket,
 		UEFICode:     uefiCode,
 		UEFIVars:     uefiVars,
 		VsockCID:     vsockCID,
@@ -453,6 +466,8 @@ func Create(opts types.CreateOpts) error {
 		"vsock":        opts.Vsock,
 		"vsock_cid":    vsockCID,
 		"tpm":          opts.TPM,
+
+		"serial_console": serialSocket != "",
 	}
 	data, _ := json.MarshalIndent(meta, "", "  ")
 	os.WriteFile(filepath.Join(vmDir, "metadata.json"), data, 0644)
@@ -730,6 +745,8 @@ type vmMetadata struct {
 	VsockCID     uint32          `json:"vsock_cid,omitempty"`
 	Vsock        bool            `json:"vsock,omitempty"`
 	TPM          bool            `json:"tpm,omitempty"`
+
+	SerialConsole bool `json:"serial_console,omitempty"`
 }
 
 // readMetadata parses the VM metadata.json file.
@@ -971,6 +988,7 @@ type generateUnitOpts struct {
 	SSHPort                                             int
 	QMPSocket                                           string
 	SerialLog                                           string
+	SerialSocket                                        string
 	UEFICode                                            string
 	UEFIVars                                            string
 	VsockCID                                            uint32
@@ -1047,10 +1065,13 @@ func qemuArgs(opts generateUnitOpts) []string {
 	if opts.SerialLog != "" {
 		// append=on: a restart adds to the log rather than truncating it, so
 		// the record of a failed first boot survives the retry that follows.
-		args = append(args,
-			"-chardev", fmt.Sprintf("file,id=serial0,path=%s,append=on", opts.SerialLog),
-			"-serial", "chardev:serial0",
-		)
+		chardev := fmt.Sprintf("file,id=serial0,path=%s,append=on", opts.SerialLog)
+		if opts.SerialSocket != "" {
+			// The same log, also while nothing is connected to the socket.
+			chardev = fmt.Sprintf("socket,id=serial0,path=%s,server=on,wait=off,logfile=%s,logappend=on",
+				opts.SerialSocket, opts.SerialLog)
+		}
+		args = append(args, "-chardev", chardev, "-serial", "chardev:serial0")
 	}
 	if len(opts.VsockArgs) > 0 {
 		args = append(args, opts.VsockArgs...)

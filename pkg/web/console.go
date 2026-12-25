@@ -11,6 +11,7 @@ import (
 	"github.com/tuna-os/corral/pkg/ct"
 	"github.com/tuna-os/corral/pkg/kubevirt"
 	"github.com/tuna-os/corral/pkg/libvirt"
+	"github.com/tuna-os/corral/pkg/qemu"
 	"github.com/tuna-os/corral/pkg/shell"
 	"github.com/tuna-os/corral/pkg/talos"
 )
@@ -48,6 +49,12 @@ func vncBridge(ws *websocket.Conn) {
 	if err != nil {
 		return
 	}
+	bridgeConsoleConn(ws, conn)
+}
+
+// bridgeConsoleConn copies between ws and conn until one of them ends, and
+// closes conn.
+func bridgeConsoleConn(ws *websocket.Conn, conn io.ReadWriteCloser) {
 	defer func() { _ = conn.Close() }()
 
 	ws.PayloadType = websocket.BinaryFrame
@@ -57,8 +64,8 @@ func vncBridge(ws *websocket.Conn) {
 	<-done
 }
 
-// ttyBridge proxies a binary websocket (xterm.js) to a terminal — `virtctl
-// console` for a VM, or `kubectl exec` for a CT (#50: CTs have no
+// ttyBridge proxies a binary websocket (xterm.js) to a terminal — the serial
+// port of a local QEMU VM, `virtctl console` for a VM, or `kubectl exec` for a CT (#50: CTs have no
 // framebuffer/serial console, only exec/attach). Tries the VM path first
 // since that's the common case; falls back to CT only when no VM by that
 // name exists.
@@ -69,6 +76,12 @@ func ttyBridge(ws *websocket.Conn) {
 		return
 	}
 	if bridgePeerConsole(ws, "tty") {
+		return
+	}
+	if ns == localNS {
+		if conn, err := qemu.DialSerial(name); err == nil {
+			bridgeConsoleConn(ws, conn)
+		}
 		return
 	}
 	if ns == "incus" {
