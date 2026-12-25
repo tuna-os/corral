@@ -229,11 +229,11 @@ func plainSize(size string) string {
 }
 
 // Create creates a new QEMU VM.
-func Create(opts types.CreateOpts) error { return create(opts, gpuEnabled()) }
+func Create(opts types.CreateOpts) error { return create(opts, gpuEnabled(), twoMonitors()) }
 
-// create is Create with the choice of 3D graphics, for a caller that has it
-// from another VM.
-func create(opts types.CreateOpts, gpu bool) error {
+// create is Create with the choice of 3D graphics and of monitors, for a caller
+// that has them from another VM.
+func create(opts types.CreateOpts, gpu, twoMonitors bool) error {
 	name := opts.Name
 	if err := ValidateVMName(name); err != nil {
 		return err
@@ -456,6 +456,7 @@ func create(opts types.CreateOpts, gpu bool) error {
 		VsockArgs:    vsockArgs,
 		TPMArgs:      tpmArgs,
 		GPU:          gpu,
+		TwoMonitors:  twoMonitors,
 	}
 	unit, err := generateUnit(unitOpts)
 	if err != nil {
@@ -506,6 +507,7 @@ func create(opts types.CreateOpts, gpu bool) error {
 
 		"serial_console": serialSocket != "",
 		"gpu":            gpu,
+		"two_monitors":   twoMonitors,
 	}
 	data, _ := json.MarshalIndent(meta, "", "  ")
 	os.WriteFile(filepath.Join(vmDir, "metadata.json"), data, 0644)
@@ -789,6 +791,7 @@ type vmMetadata struct {
 
 	SerialConsole bool `json:"serial_console,omitempty"`
 	GPU           bool `json:"gpu,omitempty"`
+	TwoMonitors   bool `json:"two_monitors,omitempty"`
 }
 
 // readMetadata parses the VM metadata.json file.
@@ -1042,6 +1045,7 @@ type generateUnitOpts struct {
 	VsockArgs                                           []string
 	TPMArgs                                             []string
 	GPU                                                 bool
+	TwoMonitors                                         bool
 }
 
 // qemuArgs is the VM's argv, one place. The systemd unit renders it into
@@ -1081,11 +1085,16 @@ func qemuArgs(opts generateUnitOpts) []string {
 		card := "virtio-gpu-pci"
 		if opts.GPU {
 			card = gpuPCI + gpuOptions
+		} else if opts.TwoMonitors {
+			card += secondOutput
 		}
 		args = append(args, "-device", card,
 			"-device", "qemu-xhci,id=usb,p2=8,p3=8", "-device", "usb-kbd", "-device", "usb-tablet")
 	case opts.GPU:
 		args = append(args, "-vga", "none", "-device", gpuVGA+gpuOptions)
+	case opts.TwoMonitors:
+		// -vga cannot say how many monitors the card has.
+		args = append(args, "-vga", "none", "-device", "virtio-vga"+secondOutput)
 	default:
 		args = append(args, "-vga", "virtio")
 	}

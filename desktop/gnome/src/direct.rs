@@ -8,17 +8,20 @@
 
 mod input;
 mod links;
+mod monitor;
 mod picture;
 #[cfg(feature = "sound")]
 mod sound;
 
 pub use links::{Direct, Pointer};
+pub use monitor::{SECOND_WINDOW, Second};
 pub use picture::{Seen, Shape};
 
 use crate::console::Feed;
 use crate::wire::Outgoing;
 use futures_util::{StreamExt, future::Either, future::select};
 use qemu_display::{Console, Display, zbus};
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, IoSlice};
 use std::net::Shutdown;
 use std::os::fd::AsFd;
@@ -27,6 +30,7 @@ use std::path::Path;
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use zbus::OwnedVariant;
 
 /// QEMU answers in milliseconds. The engine can use the same socket for a
 /// moment, and it takes one program at a time.
@@ -38,10 +42,10 @@ pub struct Link(Arc<Inner>);
 
 struct Inner {
     display: Display<'static>,
-    /// The number of the machine's first screen.
-    screen: u32,
-    /// The console that shows it now.
-    turn: Mutex<()>,
+    /// The number of the machine's first screen, and of its second.
+    screens: (u32, Option<u32>),
+    /// The console that shows each screen now.
+    turns: [Mutex<()>; 2],
     #[cfg(feature = "sound")]
     _audio: Option<qemu_display::Audio>,
 }
@@ -78,8 +82,8 @@ impl Link {
     async fn start(ours: UnixStream) -> qemu_display::Result<Self> {
         let conn = zbus::connection::Builder::unix_stream(ours).p2p().build().await?;
         let display = Display::new(&conn, None::<String>).await?;
-        let screen = display.consoles().first().map(|c| c.id);
-        let screen = screen.ok_or(qemu_display::Error::Failed("The machine has no screen".into()))?;
+        let screens = heads(&screens(&display));
+        let screens = screens.ok_or(qemu_display::Error::Failed("The machine has no screen".into()))?;
         #[cfg(feature = "sound")]
         let audio = match display.audio().await? {
             Some(mut audio) => {
@@ -91,21 +95,31 @@ impl Link {
         };
         Ok(Self(Arc::new(Inner {
             display,
-            screen,
-            turn: Mutex::default(),
+            screens,
+            turns: Default::default(),
             #[cfg(feature = "sound")]
             _audio: audio,
         })))
     }
 
-    fn console(&self) -> qemu_display::Result<Console> {
-        zbus::block_on(self.0.display.console(self.0.screen))
+    /// The machine's graphics card has a second monitor.
+    pub fn has_second(&self) -> bool {
+        self.0.screens.1.is_some()
+    }
+
+    fn console(&self, monitor: usize) -> qemu_display::Result<Console> {
+        let id = match monitor {
+            0 => Some(self.0.screens.0),
+            _ => self.0.screens.1,
+        };
+        let id = id.ok_or(qemu_display::Error::Failed("The machine has one monitor".into()))?;
+        zbus::block_on(self.0.display.console(id))
     }
 
     /// Tells `on` what changes, until the link is lost.
     pub fn watch(&self, on: impl Fn(Change) + Send + 'static) {
         let conn = self.0.display.inner_proxy().connection().clone();
-        let console = self.console();
+        let console = self.console(0);
         // Not the link itself: this thread must not keep it open.
         std::thread::spawn(move || {
             zbus::block_on(async {
@@ -125,17 +139,27 @@ impl Link {
         });
     }
 
-    /// Shows the machine's screen in `feed` and takes what a person does. It
-    /// ends when the result is dropped. `on` runs on other threads.
-    pub fn show(&self, feed: Arc<Feed>, on: impl Fn(Seen) + Send + Sync + 'static) -> Outgoing {
+    /// Shows the machine's first monitor (0) or its second (1) in `feed` and
+    /// takes what a person does. It ends when the result is dropped. `on` runs
+    /// on other threads.
+    pub fn show(
+        &self,
+        monitor: usize,
+        feed: Arc<Feed>,
+        on: impl Fn(Seen) + Send + Sync + 'static,
+    ) -> Outgoing {
         let (out, rx) = Outgoing::new();
         let (link, on) = (self.clone(), Arc::new(on) as picture::Tell);
         std::thread::spawn(move || {
             // One at a time: QEMU 8.2 forgets the new listener when the old one goes.
-            let turn = link.0.turn.lock();
-            match link.listen(&feed, &on) {
+            let turn = link.0.turns[monitor].lock();
+            match link.listen(monitor, &feed, &on) {
                 Ok((console, painter)) => {
                     zbus::block_on(input::run(&console, rx, &feed, &*on));
+                    if monitor > 0 {
+                        // No size turns the monitor off in the guest.
+                        let _ = zbus::block_on(console.proxy.set_ui_info(0, 0, 0, 0, 0, 0));
+                    }
                     console.unregister_listener();
                     painter.clear();
                     std::thread::sleep(Duration::from_millis(20));
@@ -150,11 +174,12 @@ impl Link {
     /// Asks for the picture, until it comes. QEMU sends all of it at once.
     fn listen(
         &self,
+        monitor: usize,
         feed: &Arc<Feed>,
         on: &picture::Tell,
     ) -> qemu_display::Result<(Console, picture::Painter)> {
         for _ in 0..3 {
-            let console = self.console()?;
+            let console = self.console(monitor)?;
             let painter = picture::Painter::new(feed.clone(), on.clone());
             let drawn = painter.clone();
             zbus::block_on(async {
@@ -171,6 +196,61 @@ impl Link {
         }
         Err(qemu_display::Error::Failed("it sends no picture".into()))
     }
+}
+
+/// What QEMU tells about one of its consoles.
+#[derive(Default)]
+struct Screen {
+    id: u32,
+    graphic: bool,
+    head: u32,
+    /// The graphics card that it belongs to.
+    device: String,
+}
+
+/// The consoles of a display, in the order of their numbers.
+fn screens(display: &Display<'_>) -> Vec<Screen> {
+    let objects = display.managed_objects();
+    let found = |id| {
+        let path = format!("/org/qemu/Display1/Console_{id}");
+        let properties = objects
+            .iter()
+            .find(|(p, _)| p.as_str() == path)
+            .and_then(|(_, i)| i.iter().find(|(n, _)| n.as_str() == "org.qemu.Display1.Console"))
+            .map(|(_, p)| p);
+        screen(id, properties)
+    };
+    display.consoles().iter().map(|c| found(c.id)).collect()
+}
+
+/// One console, from its D-Bus properties.
+fn screen(id: u32, properties: Option<&HashMap<String, OwnedVariant>>) -> Screen {
+    let get = |name| properties.and_then(|p| p.get(name));
+    let text = |name| {
+        get(name)
+            .and_then(|v| <&str>::try_from(v).ok())
+            .unwrap_or_default()
+    };
+    let head = get("Head").and_then(|v| u32::try_from(v).ok()).unwrap_or(0);
+    // On a card with more than one head, QEMU ends each label with the head.
+    let label = text("Label");
+    let card = label.strip_suffix(&format!(".{head}")).unwrap_or(label);
+    Screen {
+        id,
+        graphic: text("Type") == "Graphic",
+        head,
+        device: format!("{} {card}", text("DeviceAddress")),
+    }
+}
+
+/// The first screen, and the second monitor of the same card. Text consoles can
+/// be listed between them.
+fn heads(screens: &[Screen]) -> Option<(u32, Option<u32>)> {
+    let first = screens.first()?;
+    let second = screens
+        .iter()
+        .find(|s| s.graphic && first.graphic && s.head == 1 && s.device == first.device);
+    Some((first.id, second.map(|s| s.id)))
 }
 
 /// Gives QEMU one end of a socket for its display.
@@ -223,4 +303,40 @@ fn give(qmp: &Path, end: &UnixStream) -> Result<(), String> {
         "{\"execute\":\"add_client\",\"arguments\":{\"protocol\":\"@dbus-display\",\"fdname\":\"corral-display\"}}\n",
         None,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use zbus::Str;
+
+    /// A console as QEMU reports it.
+    fn console(id: u32, kind: &str, head: u32, label: &str) -> Screen {
+        let text = |v: &str| OwnedVariant::from(Str::from(v));
+        let properties = HashMap::from([
+            ("Type".to_string(), text(kind)),
+            ("Head".to_string(), OwnedVariant::from(head)),
+            ("Label".to_string(), text(label)),
+            // QEMU gives an address to PCI devices only, and virtio-gpu is not one.
+            ("DeviceAddress".to_string(), text("")),
+        ]);
+        screen(id, Some(&properties))
+    }
+
+    #[test]
+    fn the_second_monitor_is_head_1_of_the_first_card() {
+        // A card with more than one head has the head at the end of its label.
+        let list = [
+            console(0, "Graphic", 0, "virtio-gpu-device.0"),
+            console(1, "Text", 0, "vc1"),
+            console(2, "Graphic", 1, "other-gpu.1"),
+            console(3, "Graphic", 1, "virtio-gpu-device.1"),
+        ];
+        assert_eq!(heads(&list), Some((0, Some(3))));
+        assert_eq!(heads(&list[..3]), Some((0, None)));
+        let one = [console(0, "Graphic", 0, "virtio-gpu-device")];
+        assert_eq!(heads(&one), Some((0, None)));
+        assert_eq!(heads(&[]), None);
+    }
 }

@@ -421,6 +421,9 @@ impl Corral {
                     display::full_screen(a, true, ev.tx)
                 });
             }
+            if self.offers_second_monitor() {
+                menu = menu.item("Second Monitor", |a: &mut Self, ev| a.open_second_monitor(ev.tx));
+            }
             if here {
                 let name = vm.name.clone();
                 menu = menu.item("Save Screenshot…", move |_: &mut Self, ev| {
