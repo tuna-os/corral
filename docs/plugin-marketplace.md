@@ -193,6 +193,18 @@ the user cache directory. A host without access to the internet can use a
 local copy: set `CORRAL_SIGSTORE_TRUSTED_ROOT` to the path of a
 `trusted_root.json` file.
 
+### The tuna-os marketplace
+
+Corral knows the address and the signer of the `tuna-os` marketplace, which has
+the [bootc-vdi](https://github.com/tuna-os/bootc-vdi) plugin. It reads that
+marketplace only after you add it by its name:
+
+```sh
+corral marketplace add tuna-os
+corral plugin info bootc-vdi
+corral plugin install bootc-vdi --accept-permissions
+```
+
 ### Signatures from your own marketplace
 
 To make Corral need signatures from a different marketplace, give the

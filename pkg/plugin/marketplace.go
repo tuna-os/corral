@@ -582,6 +582,9 @@ func (e *Entry) Compatible() error {
 	if v.Major() == 0 && v.Minor() == 0 && v.Patch() == 0 {
 		return nil
 	}
+	// A build of a commit after a release (v0.9.2-0.<time>-<commit>) counts as
+	// the version it leads to. A constraint without a prerelease would refuse it.
+	v = semver.New(v.Major(), v.Minor(), v.Patch(), "", "")
 	c, _ := semver.NewConstraint(e.Corral)
 	if !c.Check(v) {
 		return fmt.Errorf("%s %s requires corral %s (running %s)", e.Name, e.Version, e.Corral, CurrentVersion)
