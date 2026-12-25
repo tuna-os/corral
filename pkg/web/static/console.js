@@ -392,7 +392,8 @@ export function disconnectConsoles() {
 
 // Corral's integrated display uses it too. That is not a server in the guest, so
 // nobody signs in: Corral has checked who asks.
-export async function connectRDP(vm, body, { username = '' } = {}) {
+// `open` is openRDP, or a fake in the tests, and `wait` is displayMoved's.
+export async function connectRDP(vm, body, { username = '', open = openRDP, wait } = {}) {
   if (!vm.running) {
     stoppedNotice(body, { status: vm.status, start: () => vmAction(vm, 'start') });
     return;
@@ -412,7 +413,7 @@ export async function connectRDP(vm, body, { username = '' } = {}) {
   const again = (text) => {
     screen.innerHTML = `<div class="console-msg"><p>${esc(text)}</p>
       <button class="btn sm" id="rdp-retry">${vm.integratedDisplay ? 'Reconnect' : 'Sign in…'}</button></div>`;
-    $('#rdp-retry').onclick = () => { rdp?.close(); rdp = null; connectRDP(vm, body, { username }); };
+    $('#rdp-retry').onclick = () => { rdp?.close(); rdp = null; connectRDP(vm, body, { username, open, wait }); };
   };
 
   if (!vm.integratedDisplay) screen.innerHTML = '<p class="console-msg">Waiting for you to sign in…</p>';
@@ -434,10 +435,10 @@ export async function connectRDP(vm, body, { username = '' } = {}) {
   screen.innerHTML = '<p class="console-msg">Connecting…</p>';
   // The display's pod, to tell a migration from another end of the session.
   const where = () => api(vmURL(vm, '/rdp'));
-  let pod = '';
+  let pod = Promise.resolve('');
   try {
     const slash = username.indexOf('\\');
-    const session = await openRDP(screen, vm, {
+    const session = await open(screen, vm, {
       username: username.slice(slash + 1),
       domain: slash > 0 ? username.slice(0, slash) : '',
       password: answer.password,
@@ -446,12 +447,12 @@ export async function connectRDP(vm, body, { username = '' } = {}) {
         connected = false;
         rdp = null;
         const now = findVM(vmKey(vm)) || vm;
-        if (!now.running) { connectRDP(now, body); return; } // it has stopped
+        if (!now.running) { connectRDP(now, body, { open, wait }); return; } // it has stopped
         again(`The session has ended${reason ? `: ${reason}` : '.'}`);
         const button = $('#rdp-retry');
-        // Not after the operator went elsewhere or pressed the button.
-        const stale = () => gone() || !button.isConnected;
-        if (await displayMoved(pod, { ask: where }) && !stale()) button.onclick();
+        // Not after the operator went elsewhere or pressed the button: both
+        // draw the page anew, and this screen is gone.
+        if (await displayMoved(await pod, { ask: where, wait }) && !gone()) button.onclick();
       },
     });
     if (gone()) { session.close(); return; } // the operator went elsewhere
@@ -459,8 +460,9 @@ export async function connectRDP(vm, body, { username = '' } = {}) {
     connected = true;
     screen.setAttribute('aria-label', `${vm.name} RDP session`);
     session.focus();
-    // Asked now: at the end of the session it may have moved already.
-    if (vm.integratedDisplay) pod = (await where().catch(() => ({}))).pod || '';
+    // Asked now: at the end of the session it may have moved already. A session
+    // can end before the answer is here, so its end waits for it.
+    if (vm.integratedDisplay) pod = where().then((r) => r.pod, () => '');
   } catch (e) {
     if (!gone()) again(`The connection failed: ${e.message || String(e)}`);
   }
