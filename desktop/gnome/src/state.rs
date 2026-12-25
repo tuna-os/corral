@@ -1071,6 +1071,8 @@ impl Corral {
         }
         let old = self.folder_share().map(|s| s.id);
         let visit = self.visit;
+        #[cfg(test)]
+        self.sent.push("POST /api/local/folders/remote".into());
         let body = json!({
             "server": server, "token": client.token().unwrap_or_default(), "namespace": vm.namespace,
             "name": vm.name, "context": vm.context, "folder": folder, "write": write,
@@ -1085,6 +1087,14 @@ impl Corral {
             },
             move |app, answer| app.folder_shared(visit, answer),
         );
+    }
+
+    /// The folder that the person chose in the dialog of visit `visit`.
+    pub fn folder_chosen(&mut self, visit: u64, folder: String) {
+        // Not for the machine that is on screen now, if the person left since.
+        if visit == self.visit {
+            self.share_folder(folder, false);
+        }
     }
 
     /// The answer to the folder that visit `visit` asked for.

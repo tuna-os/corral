@@ -1047,6 +1047,57 @@ fn a_shared_folder_ends_when_the_person_leaves_the_machine() {
 }
 
 #[test]
+fn back_in_a_narrow_window_ends_the_shared_folder() {
+    let mut a = app();
+    crate::scenes::open_remote_folder(&mut a);
+    let (server, key) = a.selected.clone().unwrap();
+    a.select(None);
+    let row = format!("nav-{server}\n{key}");
+    let mut t = Tester::new(a, (420.0, 720.0));
+    t.click(&row);
+    t.act(|a, _| a.folder_shared(a.visit, Ok(serde_json::json!({ "id": 1 }))));
+    t.click("back");
+    assert_eq!(t.app().sent, ["DELETE /api/local/folders/remote/1"]);
+    assert_eq!(t.app().selected, None);
+    assert!(t.has(&row), "the list is on screen");
+    t.click(&row);
+    assert!(t.has("back"), "the machine opens again");
+    // A wide window has the list beside the machine.
+    t.runtime().set_viewport(SIZE, 1.0);
+    t.settle();
+    assert!(!t.has("back"));
+}
+
+#[test]
+fn a_machine_with_a_shared_folder_stays_on_screen_in_a_narrowed_window() {
+    let mut t = tester(crate::scenes::open_remote_folder);
+    // The share of the scene is off, so the page offers one.
+    t.act(|a, _| a.details.folder_shares.clear());
+    t.click("share-folder");
+    t.runtime().set_viewport((420.0, 720.0), 1.0);
+    t.settle();
+    assert!(t.has("back") && t.has("share-folder"), "not the list");
+}
+
+#[test]
+fn a_folder_chosen_after_the_person_left_is_not_shared() {
+    let mut a = app();
+    crate::scenes::open_remote_folder(&mut a);
+    let machine = a.selected.clone();
+    let server = machine.clone().unwrap().0;
+    a.server_mut(&server).unwrap().client = Some(api::Client::new(server.clone(), None));
+    let visit = a.visit;
+    a.folder_chosen(visit, "/home/me/Report".into());
+    assert_eq!(a.sent, ["POST /api/local/folders/remote"]);
+    // Another machine, and then the same one again.
+    for next in [here(&a, 0), machine] {
+        a.select(next);
+        a.folder_chosen(visit, "/home/me/Report".into());
+    }
+    assert_eq!(a.sent.len(), 1, "{:?}", a.sent);
+}
+
+#[test]
 fn full_screen_says_why_the_picture_ended() {
     let t = tester(|a| {
         fill(a);
