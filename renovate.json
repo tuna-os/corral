@@ -46,6 +46,12 @@
       "matchDatasources": ["golang-version"],
       "matchUpdateTypes": ["minor"],
       "automerge": false
+    },
+    {
+      "description": "The display test guest is built by build.sh, which is written for Ubuntu 24.04; moving it to a newer Ubuntu means porting build.sh and passing the kubevirt-display cluster job",
+      "matchFileNames": ["display/e2e/guest/Containerfile"],
+      "matchPackageNames": ["docker.io/library/ubuntu"],
+      "allowedVersions": "/^24\\.04$/"
     }
   ]
 }
