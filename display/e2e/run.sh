@@ -13,9 +13,7 @@ cat "$evidence/on.txt"
 if grep -q "cannot check" "$evidence/on.txt"; then exit 1; fi
 corral display off screen
 corral display on screen
-kubectl patch vm screen -n $ns --type merge -p '{"spec":{"runStrategy":"Always"}}'
-kubectl wait vmi/screen -n $ns --for=condition=Ready --timeout=5m ||
-	kubectl wait vmi/screen -n $ns --for=condition=Ready --timeout=2m
+sh "$(dirname "$0")/start.sh" screen
 corral display status screen | tee "$evidence/status.txt"
 grep -q "runs with the integrated display" "$evidence/status.txt"
 
@@ -68,6 +66,5 @@ grep -q "does not take files" "$evidence/refused.txt"
 kubectl patch vm screen -n $ns --type merge -p '{"spec":{"runStrategy":"Halted"}}'
 
 corral display on agent --clipboard --files
-kubectl patch vm agent -n $ns --type merge -p '{"spec":{"runStrategy":"Always"}}'
-kubectl wait vmi/agent -n $ns --for=condition=Ready --timeout=5m
+sh "$(dirname "$0")/start.sh" agent
 sh "$(dirname "$0")/agent.sh"
