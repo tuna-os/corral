@@ -21,6 +21,9 @@ on:
       - pkg/qemu/printers.go
       - pkg/qemu/printers_guest_test.go
       - pkg/vdagent/**
+      - pkg/web/rdp.go
+      - pkg/web/static/console.js
+      - pkg/web/static/console/moved.js
   workflow_dispatch:
 
 permissions:
@@ -212,4 +215,108 @@ jobs:
         if: always()
         with:
           name: kubevirt-display
+          path: ${{ runner.temp }}/evidence
+
+  # A live migration between two nodes, with the display on and the dashboard
+  # open. It uses the images that Corral published, as a user gets them.
+  migration:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    env:
+      KUBEVIRT_VERSION: v1.8.2
+      KIND_VERSION: v0.30.0
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build Corral
+        run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/corral" .
+      - name: Create a cluster with two workers
+        run: |
+          # Three nodes on one host need more than the default.
+          sudo sysctl fs.inotify.max_user_watches=524288 fs.inotify.max_user_instances=512
+          curl -fsSLo kind "https://kind.sigs.k8s.io/dl/${KIND_VERSION}/kind-linux-amd64"
+          sudo install kind /usr/local/bin/kind
+          printf '%s\n' 'kind: Cluster' 'apiVersion: kind.x-k8s.io/v1alpha4' \
+            'nodes: [{role: control-plane}, {role: worker}, {role: worker}]' |
+            kind create cluster --wait 120s --config -
+      # The nodes pull the published images themselves. Only a change that raises
+      # the version has no image yet, and gets one built here.
+      - name: Find the published images
+        run: |
+          go_string() { sed -n "s/.*$1 *= *\"\(.*\)\"$/\1/p" pkg/kubevirt/display.go; }
+          tag=$(go_string displayKubeVirt)-$(go_string displayVersion)
+          [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "strange tag: $tag"; exit 1; }
+          for name in corral-display corral-virt-launcher; do
+            image=ghcr.io/tuna-os/$name:$tag
+            if answer=$(docker manifest inspect "$image" 2>&1 >/dev/null); then
+              echo "$image is published: the nodes pull it"
+            elif grep -qiE 'manifest unknown|no such manifest' <<<"$answer"; then
+              echo "::warning::$image is NOT PUBLISHED yet: building it here and loading it into the nodes"
+              file=display/Containerfile
+              if [ "$name" = corral-virt-launcher ]; then file=display/Containerfile.launcher; fi
+              docker build -t "$image" -f "$file" display
+              kind load docker-image "$image"
+            else
+              echo "$answer"; exit 1
+            fi
+          done
+          echo "LAUNCHER_IMAGE=ghcr.io/tuna-os/corral-virt-launcher:$tag" >> "$GITHUB_ENV"
+      - name: Install KubeVirt and virtctl
+        run: |
+          from="https://github.com/kubevirt/kubevirt/releases/download/${KUBEVIRT_VERSION}"
+          kubectl create -f "$from/kubevirt-operator.yaml"
+          kubectl -n kubevirt set env deployment/virt-operator VIRT_LAUNCHER_IMAGE="$LAUNCHER_IMAGE"
+          kubectl create -f "$from/kubevirt-cr.yaml"
+          kubectl -n kubevirt patch kubevirt kubevirt --type merge \
+            -p '{"spec":{"configuration":{"developerConfiguration":{"useEmulation":true,"featureGates":["Sidecar"]}}}}'
+          kubectl -n kubevirt wait kv/kubevirt --for condition=Available --timeout=10m
+          curl -fsSLo virtctl "$from/virtctl-${KUBEVIRT_VERSION}-linux-amd64"
+          sudo install virtctl /usr/local/bin/virtctl
+          kubectl get nodes --show-labels
+      - name: Turn the display on without --image
+        env:
+          CORRAL_DEFAULT_BACKEND: kubevirt
+        run: |
+          PATH="$RUNNER_TEMP:$PATH"
+          mkdir -p "$RUNNER_TEMP/evidence"
+          kubectl apply -f display/e2e/vm.yaml
+          corral display on screen 2>"$RUNNER_TEMP/evidence/on.txt" || { cat "$RUNNER_TEMP/evidence/on.txt"; exit 1; }
+          cat "$RUNNER_TEMP/evidence/on.txt"
+          # Corral could read which launcher the cluster uses.
+          if grep -q "cannot check" "$RUNNER_TEMP/evidence/on.txt"; then exit 1; fi
+          sh display/e2e/start.sh screen
+          corral display status screen | tee "$RUNNER_TEMP/evidence/status.txt"
+          grep -q "runs with the integrated display" "$RUNNER_TEMP/evidence/status.txt"
+      - name: Migrate the VM under an open console
+        working-directory: e2e
+        env:
+          CORRAL_BIN: ${{ runner.temp }}/corral
+          CORRAL_E2E: display
+          CORRAL_E2E_MIGRATION: "1"
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+          npx playwright test -g "live migration" --reporter=line --output="$RUNNER_TEMP/evidence/dashboard"
+      - name: Say what the cluster did
+        if: failure()
+        run: |
+          set +e
+          mkdir -p "$RUNNER_TEMP/evidence"
+          {
+            kubectl get nodes --show-labels
+            kubectl get pods -A -o wide
+            kubectl get vmi,vmim -n corral-display -o yaml
+            kubectl describe vmi,vmim,pods -n corral-display
+            kubectl logs -n corral-display -l vm.kubevirt.io/name=screen --all-containers --tail=500 --prefix
+            kubectl logs -n kubevirt -l kubevirt.io=virt-handler --tail=300 --prefix
+          } 2>&1 | tee "$RUNNER_TEMP/evidence/cluster.txt"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: kubevirt-display-migration
           path: ${{ runner.temp }}/evidence

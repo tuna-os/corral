@@ -4,9 +4,12 @@
 // display on. The guest `agent` says on its serial console what arrives.
 //
 //   CORRAL_E2E=display npx playwright test
+//
+// The live migration needs two nodes, so it runs only with CORRAL_E2E_MIGRATION.
 const { test, expect } = require('@playwright/test');
 const crypto = require('crypto');
-const { kubectl, startWeb } = require('./web');
+const { execFileSync } = require('child_process');
+const { CORRAL, kubectl, startWeb } = require('./web');
 
 const NS = 'corral-display';
 let web;
@@ -47,18 +50,8 @@ const changed = (page, a, b) => page.evaluate(async (pictures) => {
   return x.length === y.length ? x.reduce((n, v, i) => n + (v !== y[i]), 0) : -1;
 }, [a, b]);
 
-test('a start that fails can be tried again on the console', async ({ page }) => {
-  await page.route('**/api/vms/*/screen/start*', (route) => route.fulfill({ status: 500, json: { error: 'no such luck' } }));
-  await page.goto(web.url);
-  await page.locator('#tree [data-guest="screen"]').first().click();
-  await page.click('[data-tab="console"]');
-  await page.locator('#console-start').click();
-  await expect(page.locator('.toast')).toContainText('no such luck');
-  await expect(page.locator('#console-start')).toBeEnabled();
-});
-
-test('the dashboard shows the guest, and what is typed appears', async ({ page }) => {
-  const screen = await openConsole(page, 'screen');
+/** Types into the guest of a text console, until letters show and go again. */
+async function typingShows(page, screen) {
   // Nobody hears the keys while the guest starts. Letters must come, and go
   // when they are erased: a message of the guest does not do that.
   await expect(async () => {
@@ -75,6 +68,21 @@ test('the dashboard shows the guest, and what is typed appears', async ({ page }
     expect(left).toBeGreaterThanOrEqual(0);
     expect(left).toBeLessThan(letters / 4);
   }).toPass({ timeout: 240_000 });
+}
+
+test('a start that fails can be tried again on the console', async ({ page }) => {
+  await page.route('**/api/vms/*/screen/start*', (route) => route.fulfill({ status: 500, json: { error: 'no such luck' } }));
+  await page.goto(web.url);
+  await page.locator('#tree [data-guest="screen"]').first().click();
+  await page.click('[data-tab="console"]');
+  await page.locator('#console-start').click();
+  await expect(page.locator('.toast')).toContainText('no such luck');
+  await expect(page.locator('#console-start')).toBeEnabled();
+});
+
+test('the dashboard shows the guest, and what is typed appears', async ({ page }) => {
+  const screen = await openConsole(page, 'screen');
+  await typingShows(page, screen);
   await expect(page.locator('#rdp-files'), 'nobody allowed files for this VM').toHaveCount(0);
 });
 
@@ -113,4 +121,25 @@ test('files get into the guest, dropped or chosen', async ({ page }) => {
   const chosen = crypto.randomBytes(2_000_000);
   await page.setInputFiles('#rdp-files-input', { name: 'chosen.bin', mimeType: 'application/octet-stream', buffer: chosen });
   await arrived('chosen.bin', chosen);
+});
+
+test('the console follows the guest through a live migration', async ({ page }) => {
+  test.skip(!process.env.CORRAL_E2E_MIGRATION, 'needs a cluster with two nodes');
+  test.setTimeout(1_200_000);
+  const vmi = (path) => kubectl(['get', 'vmi', 'screen', '-n', NS, '-o', `jsonpath={${path}}`]);
+  const screen = await openConsole(page, 'screen');
+  await typingShows(page, screen);
+  // A new session draws a new element, without this mark.
+  await screen.evaluate((e) => { e.dataset.beforeMigration = 'true'; });
+  const from = vmi('.status.nodeName');
+
+  execFileSync(CORRAL, ['migrate', 'screen'], { env: { ...process.env, CORRAL_NS: NS }, stdio: 'inherit', timeout: 180_000 });
+  await expect.poll(() => vmi('.status.migrationState.completed'), { timeout: 600_000 })
+    .toBe('true');
+  expect(vmi('.status.migrationState.failed'), 'the migration failed').not.toBe('true');
+  await expect.poll(() => vmi('.status.nodeName'), { timeout: 60_000 }).not.toBe(from);
+
+  // Nobody clicks Reconnect.
+  await expect(page.locator('#rdp-screen iron-remote-desktop:not([data-before-migration])')).toBeVisible({ timeout: 120_000 });
+  await typingShows(page, screen);
 });
