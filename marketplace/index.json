@@ -109,6 +109,18 @@
       }
     },
     {
+      "name": "sunshine",
+	  "supportedBackends": ["all"],
+      "description": "Experimental: set up Sunshine in a VM, pair Moonlight with it and start the game stream. `setup` works only on package-based Fedora KubeVirt VMs. Run `corral sunshine setup <vm>`, then `corral sunshine stream <address> --vm <vm>`.",
+      "version": "0.1.0",
+      "permissions": ["install and configure Sunshine in a VM over SSH", "sign in to Sunshine's web API", "run Moonlight"],
+      "homepage": "https://github.com/tuna-os/corral/tree/main/cmd/corral-sunshine",
+      "platforms": {
+        "linux/amd64": { "url": "https://github.com/tuna-os/corral/releases/download/plugins/corral-sunshine-linux-amd64" },
+        "linux/arm64": { "url": "https://github.com/tuna-os/corral/releases/download/plugins/corral-sunshine-linux-arm64" }
+      }
+    },
+    {
       "name": "incus",
 	  "supportedBackends": ["incus"],
       "description": "Incus backend plugin — manage Incus containers and virtual machines on the local host. Run `corral incus create <name>`, `corral incus list`.",
