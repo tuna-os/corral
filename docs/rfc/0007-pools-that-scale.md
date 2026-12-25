@@ -1,6 +1,6 @@
 # RFC-0007: Desktop pools that scale with demand, and who may use them
 
-**Status:** Proposed. The five [decisions](#decisions) were made on 2026-12-24.
+**Status:** Proposed. The [decisions](#decisions) were made on 2026-12-24 and 25.
 The [open questions](#open-questions) wait for the maintainer.
 **Date:** 2026-12-25
 **Tracks:** [#951](https://github.com/tuna-os/corral/issues/951), for #952 to #962
@@ -21,7 +21,7 @@ All of it is off until an admin turns it on. A pool without settings works as to
 
 ## Decisions
 
-The maintainer decided on 2026-12-24:
+The maintainer decided 1 to 5 on 2026-12-24, and 6 on 2026-12-25:
 
 1. **An idle desktop of a persistent pool stops and stays with its person.** One of
    an ephemeral pool is released, as today.
@@ -32,19 +32,22 @@ The maintainer decided on 2026-12-24:
    Tailscale sends no groups.
 5. **The settings of a VM pool live in a ConfigMap**, as those of a CT pool do.
    There is no new CRD.
+6. **Each desktop of a persistent pool stays with its person** until they or an admin
+   give it back, also in a pool without settings. Before, the broker released it when
+   the time to come back was over, and the next person could get it with the files of
+   the one before.
 
 ## What changes in the model
 
 [docs/vdi.md](../vdi.md#mental-model) says that a pool is a set of labelled VMs, that
 nothing watches it, that no loop repairs it, and that there is no other state. That
-stays true for a pool without settings. For one with settings:
+stays true for a pool without settings, except for decision 6. For one with settings:
 
 | Today | With settings |
 |---|---|
 | The labels of the VMs are the whole pool | A ConfigMap has what the admin wants. The labels still say what exists |
 | Nothing makes or deletes a member by itself | The broker does, between a minimum and a maximum |
 | The broker does not detect idle input | It does, where it can see keys and the mouse |
-| A desktop that a person left is released | An idle desktop of a persistent pool stops, and the claim stays |
 | Any user can claim from any pool | Only those whom the pool allows |
 
 The Lease still says who has a desktop, and it is the only thing that does. The
@@ -134,11 +137,10 @@ Then:
 3. After that, an ephemeral desktop is released. A persistent one stops, and the claim
    stays. The person gets the same desktop when they come back.
 
-**Step 3 differs from today for persistent pools.** Today the broker *releases* the
-desktop when the time to come back is over. It keeps its disks, but the claim ends, and
-the next person can get that desktop. With an idle time set, it stays with its person,
-also after they close the tab themselves. Without one, nothing changes. See
-[question 1](#open-questions).
+**A persistent desktop is never released by itself.** This holds for each persistent pool,
+also without an idle time, and also after the maximum session: the desktop stops, and
+the claim stays. So a pool can fill up with desktops of people who will not come back.
+An admin sees them in the dashboard and gives them back.
 
 ### What a person loses
 
@@ -175,8 +177,8 @@ The docs and the notice must say so. A pool for long jobs should have no idle ti
 | Home disk | Yes | – | Stays, for an admin to delete |
 
 A person who left a group keeps their claim until they release it, or the time to come
-back is over, or an admin takes it. In a persistent pool with an idle time it stays
-until an admin takes it.
+back is over, or an admin takes it. In a persistent pool it stays until they release it
+or an admin takes it.
 
 **A change of groups is slow.** The groups are from the moment of the sign-in, and a
 session lasts up to 8 hours. To shut somebody out at once, an admin takes them off
@@ -229,7 +231,7 @@ desktops of a pool with `allow`, as it does for pools with accounts.
 
 Each is useful alone, and each is off until somebody turns it on.
 
-1. #953: several jobs at a time. #959: groups of the sign-in.
+1. #953: several jobs at a time. #959: groups of the sign-in. Decision 6.
 2. #952: the settings. #954: resize by hand.
 3. #955: the size by itself. #957: idle in the browser. #960: who may use a pool.
 4. #956: marks for autoscalers. #958: idle in the apps. #961: rules.
@@ -238,11 +240,7 @@ Each is useful alone, and each is off until somebody turns it on.
 
 ## Open questions
 
-1. **Should a persistent desktop always stay with its person?** Today it is released when
-   the time to come back is over, also without an idle time, and the next person can get
-   it with the files of the one before. This RFC changes that only for pools with an idle
-   time. Recommended: change it for all persistent pools, in an own release note.
-2. **Is a missing ConfigMap of a pool that once had settings an error?** This RFC says yes,
+1. **Is a missing ConfigMap of a pool that once had settings an error?** This RFC says yes,
    so that a deleted one does not open the pool.
-3. **Is 10 minutes the right wait before a pool shrinks?** It is a guess. A clone that takes
+2. **Is 10 minutes the right wait before a pool shrinks?** It is a guess. A clone that takes
    longer than that speaks for more.
