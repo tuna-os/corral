@@ -153,6 +153,9 @@ func ScalePool(namespace, pool string, opts ScaleOpts) (PoolScale, error) {
 	if err != nil {
 		return PoolScale{}, fmt.Errorf("pool %q: %w", pool, err)
 	}
+	if rule := config.Settings.Scale; rule != nil {
+		return PoolScale{}, fmt.Errorf("pool %q: %w: %s desktops", pool, ErrPoolScales, rule)
+	}
 	sc := scaler{namespace: namespace, pool: pool, opts: opts, source: source, recorded: config.Settings.Source.From}
 	switch have := countSlots(slots, ""); {
 	case have < opts.Size:
@@ -192,6 +195,8 @@ type scaler struct {
 	opts            ScaleOpts
 	source          PoolSource
 	recorded        string // the template in the settings
+	rule            *ScaleRule
+	slots           []poolSlot // only from readScaling
 	done            PoolScale
 }
 
@@ -287,7 +292,10 @@ func (sc *scaler) checkDevices(slots []poolSlot, from string, add int) error {
 			off++
 		}
 	}
-	if _, err := checkDeviceCapacity(reqs, add+off); err != nil {
+	if reports, err := checkDeviceCapacity(reqs, add+off); err != nil {
+		if reports != nil {
+			err = &deviceLimit{err}
+		}
 		return fmt.Errorf("pool %q cannot get %d more desktops (%d that are off need devices too): %w", sc.pool, add, off, err)
 	}
 	return nil
@@ -317,6 +325,9 @@ func (sc *scaler) addMember(name, from string) (added, enough bool, err error) {
 	}
 	if countSlots(slots, name) >= sc.opts.Size {
 		return false, true, giveBack()
+	}
+	if err := sc.ruleStands(); err != nil {
+		return false, false, errors.Join(err, giveBack())
 	}
 	if _, found, err := getVM(sc.namespace, name); err != nil || found {
 		return false, false, errors.Join(err, giveBack())
@@ -421,6 +432,9 @@ func (sc *scaler) deleteMember(name string) (deleted, enough bool, err error) {
 	}
 	if countVMs(slots, name) < sc.opts.Size {
 		return false, true, giveBack()
+	}
+	if err := sc.ruleStands(); err != nil {
+		return false, false, errors.Join(err, giveBack())
 	}
 	var now poolSlot
 	for _, s := range slots {

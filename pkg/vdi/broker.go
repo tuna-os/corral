@@ -71,6 +71,8 @@ type PoolStatus struct {
 	Home string `json:"home,omitempty"`
 	// Accounts says that a desktop of this pool signs its person in by itself.
 	Accounts bool `json:"accounts,omitempty"`
+	// Scale is set for a pool that grows and shrinks by itself.
+	Scale *PoolScaling `json:"scale,omitempty"`
 }
 
 // MemberClaim is the cluster-visible claim on a member: its Lease.
@@ -278,12 +280,14 @@ type Broker struct {
 
 	id   string // tells this process apart from others, on a ReleaseMark
 	jobs *jobRunner
+
+	scaled *scaledPools
 }
 
 // NewBroker returns a broker that serves the pools in cfg.Namespaces.
 func NewBroker(c Cluster, cfg BrokerConfig) *Broker {
 	b := &Broker{cluster: c, now: cfg.Now, audit: cfg.Audit, grace: cfg.DisconnectGrace, maxSession: cfg.MaxSession, everyoneAdmin: cfg.EveryoneAdmin, presence: map[string]*presence{},
-		id: rand.Text(), jobs: newJobRunner(cfg.MaxJobs)}
+		id: rand.Text(), jobs: newJobRunner(cfg.MaxJobs), scaled: newScaledPools()}
 	for _, ns := range cfg.Namespaces {
 		if ns = strings.TrimSpace(ns); ns != "" && !slices.Contains(b.namespaces, ns) {
 			b.namespaces = append(b.namespaces, ns)
@@ -324,7 +328,7 @@ func (b *Broker) Pools() ([]PoolStatus, error) {
 		if err != nil {
 			return nil, fmt.Errorf("list pools in ns/%s: %w", ns, err)
 		}
-		out = append(out, pools...)
+		out = append(out, b.withScaling(ns, pools)...)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out, nil
@@ -345,6 +349,10 @@ func (b *Broker) Claim(a Actor, pool PoolRef) (Desktop, error) {
 		return Desktop{}, err
 	}
 	member, err := b.cluster.ClaimMember(pool, a.Identity)
+	err = b.afterClaim(a, pool, err)
+	if errors.As(err, new(*MakingError)) { // afterClaim wrote the audit
+		return Desktop{}, err
+	}
 	var startErr *StartError
 	if err != nil && !errors.As(err, &startErr) {
 		b.audit(AuditEvent{Action: "claim", Actor: a.Identity, Target: pool.ID(), Err: err})

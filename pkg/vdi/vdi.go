@@ -550,6 +550,11 @@ func stampMember(ns, member string, spec memberSpec, fresh bool) error {
 // waitForVM polls until the clone controller has actually created the
 // target VM object, the clone fails, or timeout elapses.
 func waitForVM(ns, name string, timeout time.Duration) error {
+	return waitForVMWhile(ns, name, timeout, func() error { return nil })
+}
+
+// waitForVMWhile is waitForVM that ends when goOn has an error.
+func waitForVMWhile(ns, name string, timeout time.Duration, goOn func() error) error {
 	deadline := time.Now().Add(timeout)
 	client := kubevirt.NewClient(ns)
 	for {
@@ -561,6 +566,9 @@ func waitForVM(ns, name string, timeout time.Duration) error {
 		}
 		if time.Now().After(deadline) {
 			return fmt.Errorf("timed out after %s waiting for the clone to produce VM %q", timeout, name)
+		}
+		if err := goOn(); err != nil {
+			return err
 		}
 		time.Sleep(clonePollInterval)
 	}
@@ -1151,6 +1159,9 @@ func poolOf(namespace, member string) string {
 // DeletePool deletes every member of pool, and its settings last: when it fails
 // before, it can run again. Home disks stay.
 func DeletePool(namespace, pool string) error {
+	if err := stopScaling(namespace, pool); err != nil {
+		return err
+	}
 	items, err := listPoolVMs(namespace, pool)
 	if err != nil {
 		return err
