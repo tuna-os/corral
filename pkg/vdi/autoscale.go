@@ -692,11 +692,22 @@ func (b *Broker) reportScaling(cluster PoolScaler) error {
 	return errors.Join(errs...)
 }
 
+// claimed notes that somebody got a member. So the next person hears whether the
+// pool is full, without waiting for the next look at it.
+func (v *PoolView) claimed(name string) {
+	at := slices.IndexFunc(v.Members, func(m ViewMember) bool { return m.Name == name })
+	if at < 0 { // made since the last look
+		at = len(v.Members)
+		v.Members = append(v.Members, ViewMember{Name: name})
+	}
+	v.Members[at] = ViewMember{Name: name, Use: MemberClaimed}
+}
+
 // afterClaim takes in how a claim of a pool that scales ended. When no desktop is
 // free and one can be made for the person, the answer is a MakingError. It
 // returns the error of the others as it is, with a word on why the pool does not
 // grow.
-func (b *Broker) afterClaim(a Actor, pool PoolRef, err error) error {
+func (b *Broker) afterClaim(a Actor, pool PoolRef, member string, err error) error {
 	none := errors.Is(err, ErrPoolExhausted) || errors.Is(err, ErrPoolNotFound)
 	if err != nil && !none && !errors.As(err, new(*StartError)) {
 		return err
@@ -706,6 +717,9 @@ func (b *Broker) afterClaim(a Actor, pool PoolRef, err error) error {
 	if p == nil {
 		b.scaled.mu.Unlock()
 		return err
+	}
+	if !none {
+		p.view.claimed(member)
 	}
 	answer, first := p.claimEnded(a.Identity, err, none, b.id, b.now())
 	b.scaled.mu.Unlock()

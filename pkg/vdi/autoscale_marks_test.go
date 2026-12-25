@@ -60,3 +60,24 @@ func TestScaling_OnlyForPeopleOfThePool(t *testing.T) {
 		}
 	})
 }
+
+// The last desktop of a pool is taken, and the next person hears at once that
+// the pool is full. The broker does not look at the pool in between.
+func TestScaling_FullAfterTheLastClaim(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := scalingPool(t, 1, CreateOpts{Size: 2}, ScaleRule{Min: 1, Max: 2, Ready: 1}, time.Millisecond)
+		b := simBroker(0)
+		if err := b.Reconcile(); err != nil {
+			t.Fatal(err)
+		}
+		for _, who := range []string{"alice", "bob"} {
+			if _, err := b.Claim(Actor{Identity: who}, deskPool); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if _, err := b.Claim(Actor{Identity: "carol"}, deskPool); !errors.Is(err, ErrPoolExhausted) || errors.As(err, new(*MakingError)) {
+			t.Errorf("claim of a full pool = %v", err)
+		}
+		s.has("desk-1 desk-2")
+	})
+}

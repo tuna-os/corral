@@ -423,7 +423,7 @@ func (b *Broker) Claim(a Actor, pool PoolRef) (Desktop, error) {
 		return Desktop{}, err
 	}
 	member, err := b.cluster.ClaimMember(pool, a.Identity)
-	err = b.afterClaim(a, pool, err)
+	err = b.afterClaim(a, pool, member, err)
 	if errors.As(err, new(*MakingError)) { // afterClaim wrote the audit
 		return Desktop{}, err
 	}
