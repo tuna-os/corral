@@ -36,7 +36,7 @@ says 120 1 "GUEST-BIG $sum"
 [ ! -e "$dir/guest.txt" ]
 # A VM takes one folder at a time.
 if corral display share folder "$dir" 2>"$evidence/folder-second.txt"; then exit 1; fi
-grep -q "shares a folder with this VM already" "$evidence/folder-second.txt"
+grep -q "shares a folder or a printer with this VM already" "$evidence/folder-second.txt"
 
 # The folder is gone with the command. Before it came, there was none either.
 gone=$(grep -cF "GUEST-FOLDER (nothing)" "$evidence/folder-console.txt" || true)

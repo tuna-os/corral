@@ -30,12 +30,14 @@ const (
 	// copies it from the VM to the pod.
 	displayAnnotation = "corral.dev/display"
 	// displayAllowsAnnotation lists what a viewer may do besides seeing and
-	// typing: AllowClipboard, AllowFiles and AllowFolder.
+	// typing: AllowClipboard, AllowFiles, AllowFolder and
+	// AllowPrinter.
 	displayAllowsAnnotation = "corral.dev/display-allows"
 	hooksAnnotation         = "hooks.kubevirt.io/hookSidecars"
 	displaySocket           = "/var/run/kubevirt-hooks/display/rdp.sock"
 	filesSocket             = "/var/run/kubevirt-hooks/display/files.sock"
-	folderSocket            = "/var/run/kubevirt-hooks/display/folder.sock"
+	// shareSocket carries HTTP from the guest, for a folder or a printer.
+	shareSocket = "/var/run/kubevirt-hooks/display/folder.sock"
 )
 
 // What SetDisplay can allow. Nothing of it is on by itself: more than one
@@ -44,6 +46,7 @@ const (
 	AllowClipboard = "clipboard"
 	AllowFiles     = "files"
 	AllowFolder    = "folder"
+	AllowPrinter   = "printer"
 )
 
 // MaxGuestFile is the largest file that Corral sends into a guest.
@@ -59,6 +62,8 @@ var (
 	ErrFilesOff = errors.New("this VM does not take files: turn it on with `corral display on --files`")
 	// ErrFolderOff means that nobody allowed a shared folder for the VM.
 	ErrFolderOff = errors.New("this VM takes no shared folder: turn it on with `corral display on --folder`")
+	// ErrPrinterOff means that nobody allowed a printer for the VM.
+	ErrPrinterOff = errors.New("this VM takes no printer: turn it on with `corral display on --printer`")
 	// ErrFileTooLarge means that a file is larger than MaxGuestFile.
 	ErrFileTooLarge = fmt.Errorf("the file is larger than %d GiB", MaxGuestFile>>30)
 )
@@ -332,14 +337,23 @@ const ready = "ready\n"
 // DialFolder connects to the port of a running VM that takes a shared folder.
 // See package davshare. A VM takes one folder at a time.
 func (k Kube) DialFolder(ctx context.Context, namespace, name string) (net.Conn, error) {
+	return k.dialShare(ctx, namespace, name, AllowFolder, ErrFolderOff)
+}
+
+// DialPrinter connects to the same port for a printer. See package ippshare.
+func (k Kube) DialPrinter(ctx context.Context, namespace, name string) (net.Conn, error) {
+	return k.dialShare(ctx, namespace, name, AllowPrinter, ErrPrinterOff)
+}
+
+func (k Kube) dialShare(ctx context.Context, namespace, name, what string, off error) (net.Conn, error) {
 	display, ok := k.FindDisplay(namespace, name)
 	if !ok {
 		return nil, ErrNoDisplay
 	}
-	if !display.Allowed(AllowFolder) {
-		return nil, ErrFolderOff
+	if !display.Allowed(what) {
+		return nil, off
 	}
-	conn, err := RealConsoleDialer{Context: k.context}.dialSocket(namespace, display, folderSocket, "--exclusive")
+	conn, err := RealConsoleDialer{Context: k.context}.dialSocket(namespace, display, shareSocket, "--exclusive")
 	if err != nil {
 		return nil, err
 	}
@@ -358,7 +372,7 @@ func waitReady(ctx context.Context, conn net.Conn) error {
 	word := make([]byte, len(ready))
 	_, err := io.ReadFull(conn, word)
 	if err == nil && string(word) != ready {
-		err = errors.New("the VM's display is too old for shared folders")
+		err = errors.New("the VM's display is too old for shared folders and printers")
 	}
 	if !stop() {
 		err = errors.New("the VM's display does not answer")

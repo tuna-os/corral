@@ -717,6 +717,12 @@ that many bytes of HTTP.
 
 A VM that takes a folder has `"displayFolder": true` in `/api/vms`.
 
+### `GET /api/printer/{ns}/{name}` (WebSocket)
+
+The same for a printer, with a permission of its own (`corral display on --printer`).
+The HTTP is IPP, and the client answers as the printer. The guest's port is the same as
+for a folder, so a VM takes one of them at a time.
+
 The desktop app asks its own server to share, because the folder is there. These
 routes exist only for the app:
 
