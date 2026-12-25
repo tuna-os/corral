@@ -83,10 +83,10 @@ function desktopRows(list) {
     ${list.map((d) => `<tr>
       <td><strong>${esc(d.member)}</strong>${state.me.login && d.owner !== state.me.login ? ` <span class="muted">${esc(d.owner)}</span>` : ''}</td>
       <td>${esc(d.pool)} <span class="muted">${esc(d.kind)}</span></td>
-      <td>${esc(desktopState(d))}${d.waitReason ? `<div class="muted">${esc(d.waitReason)}</div>` : ''}${d.startError ? ` <span class="doc-broken" title="${esc(d.startError)}">start failed</span>` : ''}${updateState(d) === 'accepted' ? ' <span class="muted">updating, it restarts by itself</span>' : ''}${oldRules(d) ? `<div class="muted">${esc(oldRules(d))}</div>` : ''}</td>
+      <td>${esc(desktopState(d))}${d.waitReason ? `<div class="muted">${esc(d.waitReason)}</div>` : ''}${d.startError ? ` <span class="doc-broken" title="${esc(d.startError)}">start failed</span>` : ''}${updateState(d) === 'accepted' ? ' <span class="muted">updating, it restarts by itself</span>' : ''}${updateState(d) === 'running' ? '<div class="muted">updating while nobody uses it, for some minutes</div>' : ''}${oldRules(d) ? `<div class="muted">${esc(oldRules(d))}</div>` : ''}</td>
       <td class="muted">${esc(sessionText(d))}</td>
       <td style="white-space:nowrap">
-        ${noAccess(d) ? `<span class="doc-broken" title="${esc(noAccess(d))}">no access</span>` : d.running ? `<button class="btn sm primary" data-vdi-connect="${esc(d.id)}">${icon('desktop')} Connect</button>`
+        ${noAccess(d) ? `<span class="doc-broken" title="${esc(noAccess(d))}">no access</span>` : updateState(d) === 'running' ? '' : d.running ? `<button class="btn sm primary" data-vdi-connect="${esc(d.id)}">${icon('desktop')} Connect</button>`
     : d.waiting ? '' : `<button class="btn sm" data-vdi-start="${esc(d.id)}">${icon('play')} Start</button>`}
         ${updateState(d) === 'ready' && !noAccess(d) ? `<button class="btn sm" data-vdi-update="${esc(d.id)}" title="An update is ready. It needs a restart.">${icon('restart')} Update</button>` : ''}
         <button class="btn sm" data-vdi-release="${esc(d.id)}">Release</button>

@@ -30,10 +30,12 @@ const releaseJobLimit = 15 * time.Minute
 const markPatience = time.Minute
 
 // ErrReleasing refuses a desktop whose release was asked for or runs, and
-// ErrStopping one that the policy is stopping.
+// ErrStopping one that the policy is stopping. ErrUpdating refuses one that
+// another program updates.
 var (
 	ErrReleasing = errors.New("the desktop is being released, try again when that is done")
 	ErrStopping  = errors.New("the desktop is being stopped, try again when that is done")
+	ErrUpdating  = errors.New("the desktop is being updated, try again in some minutes")
 )
 
 var (
@@ -46,7 +48,7 @@ var (
 type ReleaseMark struct {
 	By    string    // the broker process
 	Until time.Time // when another process may take the work up
-	// Action is ActionRelease or ActionStop. Empty if the mark does not say it.
+	// Action is ActionRelease, ActionStop or ActionUpdate. Empty if the mark does not say it.
 	Action string
 }
 
@@ -55,8 +57,11 @@ func (m ReleaseMark) Asked() bool { return m.By != "" }
 
 // Busy is the error for a person who wants the desktop now.
 func (m ReleaseMark) Busy() error {
-	if m.Action == ActionStop {
+	switch m.Action {
+	case ActionStop:
 		return ErrStopping
+	case ActionUpdate:
+		return ErrUpdating
 	}
 	return ErrReleasing
 }
@@ -77,7 +82,7 @@ func parseReleaseMark(s string) ReleaseMark {
 		return ReleaseMark{By: s}
 	}
 	by, action, _ := strings.Cut(by, " ")
-	if action != ActionRelease && action != ActionStop {
+	if action != ActionRelease && action != ActionStop && action != ActionUpdate {
 		action = ""
 	}
 	return ReleaseMark{By: by, Until: at, Action: action}
@@ -86,6 +91,12 @@ func parseReleaseMark(s string) ReleaseMark {
 // elsewhere reports a release or a stop that another process may still be running.
 func (b *Broker) elsewhere(c MemberClaim) bool {
 	return c.Release.Asked() && c.Release.By != b.id && b.now().Before(c.Release.Until)
+}
+
+// updating reports that another program updates the desktop. It runs then, and
+// restarts without a warning, so its holder must not open it.
+func (b *Broker) updating(c MemberClaim) bool {
+	return c.Release.Action == ActionUpdate && b.elsewhere(c)
 }
 
 // markRelease writes the mark on the claim c and returns the claim as it is
@@ -280,7 +291,7 @@ func (b *Broker) decide(c MemberClaim) (r reclaim, action string, err error) {
 	if action != ActionRelease {
 		r.state, r.stateErr = b.cluster.MemberState(c)
 	}
-	if action == "" {
+	if action == "" || action == ActionUpdate { // the program that updated it is gone
 		action = ActionStop
 		if c.Member.Kind == PoolKindCT || r.stateErr == nil && r.state.Ephemeral {
 			action = ActionRelease

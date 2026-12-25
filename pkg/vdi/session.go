@@ -41,6 +41,10 @@ const (
 const (
 	ActionStop    = "stop"
 	ActionRelease = "release"
+	// ActionUpdate is in the mark of a program that updates the desktop while its
+	// holder is away (docs/vdi.md). The policy never does it. When the program
+	// died, the broker stops the desktop.
+	ActionUpdate = "update"
 )
 
 // ReclaimActor is the AuditEvent.Actor of a reclaim.

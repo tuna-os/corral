@@ -35,8 +35,10 @@ export function consoleSelection(target, vms, cts) {
 }
 
 // updateState is what a desktop's row says about an update that waits: null,
-// 'ready' for a question to the owner, or 'accepted' after the yes.
+// 'ready' for a question to the owner, 'accepted' after the yes, or 'running' for
+// one that began while the owner was away.
 export function updateState(d) {
+  if (d.updating) return 'running';
   if (!d.updateReady) return null;
   return d.updateAccepted ? 'accepted' : 'ready';
 }
