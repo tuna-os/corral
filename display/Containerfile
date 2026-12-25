@@ -1,8 +1,7 @@
 # The container beside the VM: D-Bus for QEMU, and RDP on a private socket.
-ARG KUBEVIRT_VERSION=v1.8.2
-FROM quay.io/kubevirt/sidecar-shim:${KUBEVIRT_VERSION} AS shim
+FROM quay.io/kubevirt/sidecar-shim:v1.8.2@sha256:64f51e1b43c813addb3e251855445e628e8b7714701f1a4b17efe5d82135c294 AS shim
 
-FROM docker.io/library/rust:1.100-bookworm AS build
+FROM docker.io/library/rust:1.100-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d AS build
 RUN apt-get update && apt-get install -y --no-install-recommends cmake libclang-dev libopus-dev libpixman-1-dev nasm pkg-config
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
@@ -11,7 +10,7 @@ COPY src src
 ARG BUILD_FLAGS=""
 RUN cargo build --release --locked $BUILD_FLAGS
 
-FROM docker.io/library/debian:bookworm-slim
+FROM docker.io/library/debian:bookworm-slim@sha256:8fc23199a66929a35c183c2592c022cd5a99f07fd512fc0e1b9cee4b7329fe2c
 RUN apt-get update \
  && apt-get install -y --no-install-recommends dbus-daemon libopus0 libpixman-1-0 \
  && rm -rf /var/lib/apt/lists/*
