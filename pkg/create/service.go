@@ -49,6 +49,7 @@ type Options struct {
 	Vsock             bool
 	VsockCID          uint32
 	TPM               bool
+	SecureBoot        bool
 	DedicatedCPUs     bool
 	IsolateEmulator   bool
 	Tags              []string

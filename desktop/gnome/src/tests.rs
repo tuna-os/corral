@@ -242,6 +242,19 @@ fn new() -> NewMachine {
 }
 
 #[test]
+fn secure_boot_is_asked_only_for_a_local_uefi_machine() {
+    let mut n = new();
+    assert!(n.body().unwrap().get("secureBoot").is_none());
+    n.secure_boot = true;
+    assert_eq!(n.body().unwrap()["secureBoot"], true);
+    n.uefi = false;
+    assert!(n.body().unwrap().get("secureBoot").is_none());
+    n.uefi = true;
+    n.server = "https://lab.example:8006".into();
+    assert!(n.body().unwrap().get("secureBoot").is_none());
+}
+
+#[test]
 fn a_new_machine_becomes_a_request() {
     let mut n = new();
     n.source = Source::File("/run/user/1000/doc/ab/Some System.ISO".into());
@@ -997,4 +1010,37 @@ fn full_screen_says_why_the_picture_ended() {
         a.console.as_mut().unwrap().status = Status::Closed("No picture.".into());
     });
     assert!(t.has("reconnect"));
+}
+
+#[test]
+fn match_the_windows_size_stays_on_until_it_is_unchecked() {
+    let mut t = tester(|a| open(a, Tab::Console));
+    let (out, rx) = crate::wire::Outgoing::test();
+    t.act(|a, _| {
+        let c = a.console.as_mut().unwrap();
+        (c.out, c.status, c.can_resize) = (Some(out), Status::Open, true);
+    });
+    t.settle();
+    let asked = || rx.try_iter().filter(|m| m.first() == Some(&251)).count();
+    let full_screen = |t: &mut Tester<Corral>, on| {
+        t.act(move |a, _| a.full_screen = on);
+        t.settle();
+    };
+    full_screen(&mut t, true);
+    assert_eq!(asked(), 0, "it is off by default");
+    full_screen(&mut t, false);
+    let item = "keys-Match the Window's Size";
+    t.click("keys");
+    t.click(item);
+    t.settle();
+    assert_eq!(asked(), 1, "it asks at once");
+    full_screen(&mut t, true);
+    assert_eq!(asked(), 1, "and again when the area changes");
+    full_screen(&mut t, false);
+    asked();
+    t.click("keys");
+    t.click(item);
+    t.settle();
+    full_screen(&mut t, true);
+    assert_eq!(asked(), 0, "unchecked");
 }

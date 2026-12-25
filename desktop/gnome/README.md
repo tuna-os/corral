@@ -54,6 +54,11 @@ flatpak run io.github.tuna_os.Corral
 QEMU, the UEFI firmware and the TPM are inside. You need KVM, which most
 computers have on. Machines run slowly without it.
 
+The **Secure Boot** switch of a new machine needs host firmware with enrolled
+keys (`edk2-ovmf` on Fedora, `ovmf` on Debian and Ubuntu). The Flatpak does not
+provide it yet, so there the create fails with "Secure Boot firmware was not
+found".
+
 ### In the Flatpak
 
 - Machines are in `~/.var/app/io.github.tuna_os.Corral`. They are not those of
@@ -91,6 +96,9 @@ shares the memory of the picture; QEMU 8.2 sends a copy.
 
 - The guest gets the size of the window. A Linux guest with `virtio` graphics
   follows it.
+- Other consoles do the same while *Match the Window's Size* is checked in the
+  **Send Keys** menu. It is off when a console opens. This display follows the
+  window whether it is checked or not.
 - Some guests have no tablet and need a mouse that moves. Click the console and
   the guest has the mouse. Left Ctrl and left Alt give it back.
 - A machine that the app starts sends its sound to the app. It can record from

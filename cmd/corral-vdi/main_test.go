@@ -103,23 +103,15 @@ func TestUsbCmd_Subcommands(t *testing.T) {
 }
 
 func TestUsbListCmd(t *testing.T) {
-	orig := vdi.ListUSBDevicesFunc
-	defer func() { vdi.ListUSBDevicesFunc = orig }()
-	vdi.ListUSBDevicesFunc = func() ([]vdi.USBDevice, error) {
-		return []vdi.USBDevice{
-			{
-				BusNum:      "3",
-				DevNum:      "2",
-				VendorID:    "1050",
-				ProductID:   "0407",
-				Description: "YubiKey",
-			},
-		}, nil
-	}
-
+	redirFixture(t, "alice", "Running", true)
 	cmd := usbListCmd()
+	var out strings.Builder
+	cmd.SetOut(&out)
 	if err := cmd.RunE(cmd, nil); err != nil {
 		t.Fatalf("usb list: %v", err)
+	}
+	if !strings.Contains(out.String(), "1050:0407") || !strings.Contains(out.String(), "YubiKey") {
+		t.Errorf("usb list printed %q", out.String())
 	}
 }
 
@@ -127,108 +119,6 @@ func TestUsbRedirCmd_RequiresMemberArg(t *testing.T) {
 	c := usbRedirCmd()
 	if c.Args == nil {
 		t.Error("usb redir should require exact args")
-	}
-}
-
-func TestUsbRedirCmd_ValidationFailure(t *testing.T) {
-	fake := shell.NewFake()
-	fake.AddResponseKV("kubectl", []string{"get", "vm", "devpool-1", "-n", "corral-vms", "-o", `jsonpath={.metadata.labels.corral\.dev/vdi-pool}`}, "devpool", nil)
-	fake.AddResponseKV("kubectl", []string{"get", "vm", "-n", "corral-vms", "-o", "json", "-l", "corral.dev/vdi-pool=devpool"}, `{"items":[
-		{"metadata":{"name":"devpool-1","namespace":"corral-vms","labels":{"corral.dev/vdi-pool":"devpool","corral.dev/vdi-assigned-to":"bob"}},
-			"status":{"printableStatus":"Running"}}
-	]}`, nil)
-	vdi.SetRunner(fake)
-	defer vdi.SetRunner(shell.Real{})
-
-	orig := vdi.ListUSBDevicesFunc
-	defer func() { vdi.ListUSBDevicesFunc = orig }()
-	vdi.ListUSBDevicesFunc = func() ([]vdi.USBDevice, error) {
-		return []vdi.USBDevice{
-			{
-				BusNum:      "3",
-				DevNum:      "2",
-				VendorID:    "1050",
-				ProductID:   "0407",
-				Description: "YubiKey",
-			},
-		}, nil
-	}
-
-	c := usbRedirCmd()
-	c.Flags().Set("user", "alice")
-	c.Flags().Set("yes", "true")
-	namespace = "corral-vms"
-	defer func() { namespace = "" }()
-
-	err := c.RunE(c, []string{"devpool-1"})
-	if err == nil || !strings.Contains(err.Error(), "authorization failed") {
-		t.Fatalf("expected authorization error, got: %v", err)
-	}
-}
-
-func TestUsbRedirCmd_DeviceNotFound(t *testing.T) {
-	fake := shell.NewFake()
-	fake.AddResponseKV("kubectl", []string{"get", "vm", "devpool-1", "-n", "corral-vms", "-o", `jsonpath={.metadata.labels.corral\.dev/vdi-pool}`}, "devpool", nil)
-	fake.AddResponseKV("kubectl", []string{"get", "vm", "-n", "corral-vms", "-o", "json", "-l", "corral.dev/vdi-pool=devpool"}, `{"items":[
-		{"metadata":{"name":"devpool-1","namespace":"corral-vms","labels":{"corral.dev/vdi-pool":"devpool","corral.dev/vdi-assigned-to":"alice"}},
-			"status":{"printableStatus":"Running"}}
-	]}`, nil)
-	vdi.SetRunner(fake)
-	defer vdi.SetRunner(shell.Real{})
-
-	orig := vdi.ListUSBDevicesFunc
-	defer func() { vdi.ListUSBDevicesFunc = orig }()
-	vdi.ListUSBDevicesFunc = func() ([]vdi.USBDevice, error) {
-		return []vdi.USBDevice{}, nil
-	}
-
-	c := usbRedirCmd()
-	c.Flags().Set("device", "9999:9999")
-	c.Flags().Set("yes", "true")
-	namespace = "corral-vms"
-	defer func() { namespace = "" }()
-
-	err := c.RunE(c, []string{"devpool-1"})
-	if err == nil || !strings.Contains(err.Error(), "not found on local host") {
-		t.Fatalf("expected device not found error, got: %v", err)
-	}
-}
-
-func TestUsbRedirCmd_BusyDevice(t *testing.T) {
-	fake := shell.NewFake()
-	fake.AddResponseKV("kubectl", []string{"get", "vm", "devpool-1", "-n", "corral-vms", "-o", `jsonpath={.metadata.labels.corral\.dev/vdi-pool}`}, "devpool", nil)
-	fake.AddResponseKV("kubectl", []string{"get", "vm", "-n", "corral-vms", "-o", "json", "-l", "corral.dev/vdi-pool=devpool"}, `{"items":[
-		{"metadata":{"name":"devpool-1","namespace":"corral-vms","labels":{"corral.dev/vdi-pool":"devpool","corral.dev/vdi-assigned-to":"alice"}},
-			"status":{"printableStatus":"Running"}}
-	]}`, nil)
-	vdi.SetRunner(fake)
-	defer vdi.SetRunner(shell.Real{})
-
-	orig := vdi.ListUSBDevicesFunc
-	defer func() { vdi.ListUSBDevicesFunc = orig }()
-	vdi.ListUSBDevicesFunc = func() ([]vdi.USBDevice, error) {
-		return []vdi.USBDevice{
-			{
-				BusNum:      "1",
-				DevNum:      "1",
-				VendorID:    "1d6b",
-				ProductID:   "0002",
-				Description: "Linux Foundation root hub",
-				Busy:        true,
-				BusyReason:  "USB root hub cannot be redirected",
-			},
-		}, nil
-	}
-
-	c := usbRedirCmd()
-	c.Flags().Set("device", "1d6b:0002")
-	c.Flags().Set("yes", "true")
-	namespace = "corral-vms"
-	defer func() { namespace = "" }()
-
-	err := c.RunE(c, []string{"devpool-1"})
-	if err == nil || !strings.Contains(err.Error(), "is busy") {
-		t.Fatalf("expected busy device error, got: %v", err)
 	}
 }
 

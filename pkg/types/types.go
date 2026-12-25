@@ -357,6 +357,10 @@ type CreateOpts struct {
 	// that cannot express this must refuse rather than create something that
 	// looks fine until it is started (ADR-0010).
 	UEFI bool
+	// SecureBoot boots a local QEMU amd64 guest under UEFI firmware that
+	// verifies signatures against the keys enrolled in its variables. It needs
+	// UEFI. A backend that cannot express it must refuse it.
+	SecureBoot bool
 	// Vsock enables AF_VSOCK on the guest via vhost-vsock-pci. When true the
 	// guest gets an additional SSH transport that does not depend on TCP
 	// hostfwd or on sshd being enabled on the host network — it is the
