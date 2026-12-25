@@ -17,6 +17,7 @@ func TestPoolSetAndShow(t *testing.T) {
 	fake.AddPrefixResponse("kubectl get lease -n ns1 -l corral.dev/vdi-pool=desk", `{"items":[]}`, nil)
 	fake.AddPrefixResponse("kubectl get lease -n ns1 -l corral.dev/vdi-reserved", "", nil)
 	fake.AddPrefixResponse("kubectl patch configmap corral-vdi-pool-desk", "", nil)
+	fake.AddResponse("kubectl annotate vm desk-1 -n ns1 corral.dev/vdi-settings=true --overwrite", "", nil)
 	noPoolSettings(fake)
 
 	out, err := runVDI("", "pool", "show", "desk")
@@ -63,5 +64,63 @@ func TestPoolList_HasPoolsWithoutMembers(t *testing.T) {
 	}
 	if err == nil || !strings.Contains(err.Error(), `"lab"`) {
 		t.Errorf("the pool with broken settings is not named: %v", err)
+	}
+}
+
+func TestPoolSet_Allow(t *testing.T) {
+	const deskGroups = `{"metadata":{"name":"corral-vdi-groups","namespace":"ns1","resourceVersion":"3"},"data":{"spec":"{\"version\":1,\"groups\":{\"design\":[\"alice\"],\"ops\":[]}}"}}`
+	fake, _ := vdiFake(t)
+	noPoolSettings(fake)
+	fake.AddPrefixResponse("kubectl get vm -n ns1 -o json -l", fmt.Sprintf(poolVM, `,"corral.dev/vdi-mode":"ephemeral"`), nil)
+	fake.AddPrefixResponse("kubectl get lease -n ns1 -l corral.dev/vdi-reserved", "", nil)
+	fake.AddPrefixResponse("kubectl annotate vm desk-1 -n ns1 corral.dev/vdi-settings=true", "", nil)
+	fake.AddPrefixResponse("kubectl patch configmap", "", nil)
+	fake.AddPrefixResponse("kubectl get configmap corral-vdi-groups", deskGroups, nil)
+	spec := `{"version":1,"allow":["alice","group:design"],"source":{"from":"desk-golden","mode":"ephemeral"}}`
+	fake.AddPrefixResponse("kubectl get configmap corral-vdi-pool-desk", fmt.Sprintf(deskSettings, spec), nil)
+	last := func() string { return strings.Join(fake.LastCall().Args, " ") }
+
+	if out, err := runVDI("", "pool", "show", "desk"); err != nil || !strings.Contains(out, "alice\n") || !strings.Contains(out, "group:design\n") || strings.Contains(out, "everybody") {
+		t.Errorf("show = %v\n%s", err, out)
+	}
+	out, err := runVDI("", "pool", "set", "desk", "--allow", "group:design", "--allow", "group:staff", "--allow", "bob")
+	if err != nil || !strings.Contains(out, `"staff" is not on Corral's list`) || strings.Contains(out, `"design" is not`) {
+		t.Errorf("set = %v\n%s", err, out)
+	}
+	wrote := false
+	for _, c := range fake.Calls() {
+		wrote = wrote || strings.Contains(strings.Join(c.Args, " "), `\"allow\":[\"group:design\",\"group:staff\",\"bob\"]`)
+	}
+	if !wrote {
+		t.Error("the new list was not written")
+	}
+	if _, err := runVDI("", "pool", "set", "desk", "--everybody"); err != nil || !strings.HasPrefix(last(), "patch configmap corral-vdi-pool-desk") || strings.Contains(last(), "allow") {
+		t.Errorf("--everybody = %v, %s", err, last())
+	}
+	before := len(fake.Calls())
+	for _, args := range [][]string{{"--allow", ""}, {"--allow="}, {"--allow", "a,b"}, {"--allow", "Group:design"}, {"--allow", "alice", "--everybody"}} {
+		if _, err := runVDI("", append([]string{"pool", "set", "desk"}, args...)...); err == nil {
+			t.Errorf("%v is accepted", args)
+		}
+	}
+	if len(fake.Calls()) != before {
+		t.Error("a wrong entry reached the cluster")
+	}
+
+	if out, err := runVDI("", "group", "list"); err != nil || out != "design: alice\nops: nobody\n" {
+		t.Errorf("group list = %q, %v", out, err)
+	}
+	if _, err := runVDI("", "group", "add", "new", "bob"); err != nil || !strings.Contains(last(), `\"new\":[\"bob\"]`) || !strings.Contains(last(), `"resourceVersion":"3"`) {
+		t.Errorf("group add = %v, %s", err, last())
+	}
+	if _, err := runVDI("", "group", "remove", "design", "alice"); err != nil || !strings.Contains(last(), `\"design\":[]`) {
+		t.Errorf("group remove = %v, %s", err, last())
+	}
+	fake.AddPrefixResponse("kubectl get configmap -n ns1 -l", `{"items":[`+fmt.Sprintf(deskSettings, spec)+`]}`, nil)
+	if _, err := runVDI("", "group", "delete", "design"); err == nil {
+		t.Error("deleted a group that a pool uses")
+	}
+	if _, err := runVDI("", "group", "delete", "ops"); err != nil || strings.Contains(last(), "ops") {
+		t.Errorf("group delete = %v, %s", err, last())
 	}
 }

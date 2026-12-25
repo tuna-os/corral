@@ -125,7 +125,7 @@ func ResolveConnect(c MemberClaim, state MemberState, probe RDPProbe) (ConnectTa
 // holder or an admin may connect. A claim that ended is ErrNotFound, an
 // expired one ErrClaimExpired, and a stopped member ErrNotRunning.
 func (b *Broker) Connect(a Actor, ref MemberRef, probe RDPProbe) (ConnectTarget, error) {
-	c, err := b.authorize(a, ref)
+	c, err := b.authorizeUse(a, ref)
 	if err != nil {
 		return ConnectTarget{}, err
 	}
@@ -146,7 +146,12 @@ func (b *Broker) Connect(a Actor, ref MemberRef, probe RDPProbe) (ConnectTarget,
 
 // AuthorizeConsole decides whether the actor may open a console on
 // namespace/member. A member that a user claimed is open only to that user
-// and to admins. Any other VM or CT is left to the existing gates.
+// and to admins, and to that user only while the pool lets them in. Any other VM
+// or CT is left to the existing gates.
+//
+// Another Corral server, and anybody on a server where everybody is an admin,
+// gets no console of a pool that is not for everybody, also when nobody has the
+// desktop.
 //
 // Nobody gets the console of a desktop that signs its person in on a server
 // where everybody is an admin.
@@ -166,12 +171,23 @@ func (b *Broker) AuthorizeConsole(a Actor, namespace, member string) error {
 		if b.everyoneAdmin && c.Accounts != "" {
 			return ErrAccountsNeedAdmins
 		}
-		if a.Admin || (a.Identity != "" && a.Identity == c.Holder) {
-			return nil
+		if !a.Admin && (a.Identity == "" || a.Identity != c.Holder) {
+			return fmt.Errorf("%w: %s", ErrForbidden, ref.ID())
 		}
-		return fmt.Errorf("%w: %s", ErrForbidden, ref.ID())
+		return b.mayUse(a, c.poolRef())
 	}
-	return nil
+	if !b.everyoneAdmin && !a.Service {
+		return nil
+	}
+	ref := MemberRef{Kind: PoolKindVM, Namespace: namespace, Name: member}
+	pool, err := b.cluster.PoolOf(ref)
+	if err != nil {
+		return fmt.Errorf("read the pool of %s: %w", ref.ID(), err)
+	}
+	if pool == "" {
+		return nil
+	}
+	return b.mayUse(a, PoolRef{Kind: PoolKindVM, Namespace: namespace, Name: pool})
 }
 
 // HoldsMember reports whether identity holds a claim on namespace/member.

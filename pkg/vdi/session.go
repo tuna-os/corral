@@ -196,7 +196,7 @@ func (b *Broker) reconcileClaim(c MemberClaim, now time.Time) error {
 		// disconnect reclaim; the maximum duration applies regardless.
 		if reason == ReclaimMaxDuration || !b.connected(c) {
 			releaseErr = b.cluster.ReleaseMember(c)
-			b.audit(AuditEvent{Action: "reclaim", Actor: ReclaimActor, Target: c.Member.ID(), Holder: c.Holder, Reason: reason, Err: releaseErr})
+			b.record(c.poolRef(), AuditEvent{Action: "reclaim", Actor: ReclaimActor, Target: c.Member.ID(), Holder: c.Holder, Reason: reason, Err: releaseErr})
 			if releaseErr == nil {
 				return nil
 			}

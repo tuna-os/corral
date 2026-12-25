@@ -54,7 +54,7 @@ docs/vdi-ct-pools.md).`,
 	}
 	root.PersistentFlags().StringVarP(&namespace, "namespace", "n", "", "Namespace (default: corral's default)")
 	root.PersistentFlags().StringVar(&contextName, "context", "", "Corral context to act on (default: the selected context)")
-	root.AddCommand(poolCmd(), assignCmd(), unassignCmd(), connectCmd(), usbCmd(), homeCmd(), ctPoolCmd())
+	root.AddCommand(poolCmd(), assignCmd(), unassignCmd(), connectCmd(), usbCmd(), homeCmd(), groupCmd(), ctPoolCmd())
 	return root
 }
 
