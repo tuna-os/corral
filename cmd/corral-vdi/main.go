@@ -143,8 +143,9 @@ func poolUpdateCmd() *cobra.Command {
 		Use:   "update <name> --image <image>",
 		Short: "Change the image of an ephemeral pool",
 		Long: `Build a new template VM named <name>-golden-<n> beside the old one. When the
-build succeeds, free stopped members are made again from it at once. Claimed and
-running members are not touched: they change at their next release.
+build succeeds, every free member is made again from it at once. Claimed members
+are not touched: they change at their next release. The command fails, and names
+the member, when a free member keeps the old image.
 
 The template takes its disk, memory and vCPUs from the flags, not from the old
 template. A persistent pool cannot be updated.`,

@@ -279,7 +279,7 @@ func checkActor(a Actor) error {
 	switch id := strings.TrimSpace(a.Identity); {
 	case id == "":
 		return ErrUnauthenticated
-	case id == CTReconcilerHolder:
+	case reservedIdentity(id):
 		return fmt.Errorf("%w: identity %q is reserved", ErrForbidden, id)
 	}
 	return nil

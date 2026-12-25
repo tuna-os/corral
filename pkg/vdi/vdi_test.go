@@ -250,6 +250,7 @@ func TestDeletePool_DeletesAllMembers(t *testing.T) {
 		{"metadata":{"name":"devpool-1","namespace":"corral-vms"},"status":{"printableStatus":"Running"}},
 		{"metadata":{"name":"devpool-2","namespace":"corral-vms"},"status":{"printableStatus":"Stopped"}}
 	]}`, nil)
+	fake.AddPrefixResponse("kubectl get lease -n corral-vms", `{"items":[]}`, nil)
 	fake.AddPrefixResponse("kubectl delete", "", nil) // DeleteVM's delete per object kind
 	fake.AddPrefixResponse("kubectl get pvc -n corral-vms -l corral.dev/vm=", "", nil)
 	fake.AddPrefixResponse("kubectl get datavolume -n corral-vms -l corral.dev/vm=", "", nil)
