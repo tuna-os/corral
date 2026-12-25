@@ -273,8 +273,9 @@ func requireConsole(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
-		// A desktop holder is authorized for the broker's own context only.
-		if r.URL.Query().Get("context") != "" {
+		// A desktop holder is authorized for the broker's own cluster only. The
+		// dashboard names that one too when it is a configured context.
+		if !brokersCluster(r) {
 			errResp(w, http.StatusForbidden, errReadOnly(callerOrAnonymous(r)))
 			return
 		}
