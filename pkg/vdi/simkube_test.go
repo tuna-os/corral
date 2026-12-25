@@ -411,7 +411,7 @@ func (s *simKube) do(stdin, cmd string, args []string) ([]byte, error) {
 		case a == "--raw":
 			flags[a] = args[i+1]
 			i++
-		case strings.HasPrefix(a, "--"):
+		case a == "-A" || strings.HasPrefix(a, "--"):
 			flags[a] = "true"
 		default:
 			names = append(names, a)
@@ -596,7 +596,7 @@ func (s *simKube) write(verb, stdin string) error {
 	if err := json.Unmarshal([]byte(stdin), &o); err != nil {
 		return err
 	}
-	kind := map[any]string{"Lease": "lease", "PersistentVolumeClaim": "pvc", "VirtualMachineClone": "clone", "Secret": "secret"}[o["kind"]]
+	kind := map[any]string{"Lease": "lease", "PersistentVolumeClaim": "pvc", "VirtualMachineClone": "clone", "Secret": "secret", "ConfigMap": "configmap"}[o["kind"]]
 	if kind == "clone" {
 		spec := o["spec"].(simObject)
 		s.clones = append(s.clones, &simClone{from: spec["source"].(simObject)["name"].(string), to: spec["target"].(simObject)["name"].(string), delay: 1 + s.rng.Intn(4)})
@@ -675,7 +675,7 @@ func (s *simKube) remove(stdin string, names []string, flags map[string]string) 
 			} else {
 				delete(s.objects, key)
 			}
-		case "pvc", "secret":
+		case "pvc", "secret", "configmap":
 			delete(s.objects, key)
 		}
 	}
