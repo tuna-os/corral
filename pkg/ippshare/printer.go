@@ -27,6 +27,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/tuna-os/corral/pkg/logging"
 )
 
 // Path is where the guest finds the printer.
@@ -136,7 +138,9 @@ func (p *Printer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	answer := p.answer(r, asked, body, guestURI)
 	answer.version, answer.id = asked.version, asked.id
 	w.Header().Set("Content-Type", "application/ipp")
-	_, _ = w.Write(answer.bytes())
+	if _, err := w.Write(answer.bytes()); err != nil {
+		slog.Debug("answering the guest", "error", err)
+	}
 }
 
 func (p *Printer) answer(r *http.Request, asked *message, document io.Reader, guestURI string) *message {
@@ -236,7 +240,7 @@ func (p *Printer) send(r *http.Request, m *message, document io.Reader) (*messag
 	if err != nil {
 		return nil, err
 	}
-	defer func() { _ = resp.Body.Close() }()
+	defer logging.Close(resp.Body)
 	if resp.StatusCode != http.StatusOK {
 		return nil, errors.New("the printer answers " + resp.Status)
 	}
