@@ -15,6 +15,7 @@ import { ask, confirmAction } from './ui/ask.js';
 import { renderTree } from './tree.js';
 import { capabilityMenuItems } from './ui/capabilities.js';
 import { toast } from './ui/dom.js';
+import { canClaim } from './vdi.js';
 
 export function vmMenuItems(vm) {
   const capability = vm.capabilities || {};
@@ -542,8 +543,8 @@ export function desktopPoolMenuItems(pool, opts = {}) {
     icon: 'plus',
     label: 'Get a desktop',
     mutate: true,
-    disabled: !pool.free,
-    title: pool.free ? 'Claim a desktop from this pool' : 'No free desktop',
+    disabled: !canClaim(pool),
+    title: canClaim(pool) ? 'Claim a desktop from this pool' : 'No free desktop',
     action: () => {
       if (typeof opts.onClaim === 'function') opts.onClaim(pool.id);
     },

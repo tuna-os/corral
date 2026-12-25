@@ -71,6 +71,8 @@ type PoolStatus struct {
 	Home string `json:"home,omitempty"`
 	// Accounts says that a desktop of this pool signs its person in by itself.
 	Accounts bool `json:"accounts,omitempty"`
+	// Scale is set for a pool that grows and shrinks by itself.
+	Scale *PoolScaling `json:"scale,omitempty"`
 	// Rules are the things that the pool turns off for its desktops.
 	Rules []string `json:"rules,omitempty"`
 	// RulesUnread says that they are off because nobody can read the settings.
@@ -168,13 +170,13 @@ type MemberState struct {
 	// OldRules says that the desktop started before a rule of its pool, and
 	// still allows what the rule turns off.
 	OldRules bool `json:"-"`
+	// Unschedulable is what the scheduler says when the member fits on no node.
+	Unschedulable string `json:"-"`
 	// Ephemeral is a member that a release makes again. A member that is not
 	// keeps its disks, with the files of its person.
 	Ephemeral bool `json:"-"`
 	// Stopped is a member that does not run and does not start.
 	Stopped bool `json:"-"`
-	// Unschedulable is what the scheduler says when the member fits on no node.
-	Unschedulable string `json:"-"`
 }
 
 // Cluster is everything the broker needs from Kubernetes. KubeCluster is
@@ -356,12 +358,14 @@ type Broker struct {
 
 	id   string // tells this process apart from others, on a ReleaseMark
 	jobs *jobRunner
+
+	scaled *scaledPools
 }
 
 // NewBroker returns a broker that serves the pools in cfg.Namespaces.
 func NewBroker(c Cluster, cfg BrokerConfig) *Broker {
 	b := &Broker{cluster: c, now: cfg.Now, audit: cfg.Audit, grace: cfg.DisconnectGrace, maxSession: cfg.MaxSession, everyoneAdmin: cfg.EveryoneAdmin, presence: map[string]*presence{},
-		id: rand.Text(), jobs: newJobRunner(cfg.MaxJobs)}
+		id: rand.Text(), jobs: newJobRunner(cfg.MaxJobs), scaled: newScaledPools()}
 	b.idle.times = cfg.IdleTimes
 	for _, ns := range cfg.Namespaces {
 		if ns = strings.TrimSpace(ns); ns != "" && !slices.Contains(b.namespaces, ns) {
@@ -404,7 +408,7 @@ func (b *Broker) Pools(a Actor) ([]PoolStatus, error) {
 		if err != nil {
 			return nil, fmt.Errorf("list pools in ns/%s: %w", ns, err)
 		}
-		for _, p := range pools {
+		for _, p := range b.withScaling(ns, pools) {
 			access, readErr := b.cluster.Access(p.PoolRef)
 			err := decideAccess(a, access, readErr, b.everyoneAdmin)
 			if errors.Is(err, ErrNoAccess) {
@@ -452,6 +456,10 @@ func (b *Broker) Claim(a Actor, pool PoolRef) (Desktop, error) {
 		return Desktop{}, err
 	}
 	member, err := b.cluster.ClaimMember(pool, a.Identity)
+	err = b.afterClaim(a, pool, member, err)
+	if errors.As(err, new(*MakingError)) { // afterClaim wrote the audit
+		return Desktop{}, err
+	}
 	var startErr *StartError
 	if err != nil && !errors.As(err, &startErr) {
 		if errors.Is(err, ErrPoolNotFound) && !a.Admin {

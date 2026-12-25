@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -274,15 +275,27 @@ func handleVDIPools(w http.ResponseWriter, _ *http.Request, b *vdi.Broker, a vdi
 	if pools == nil {
 		pools = []vdi.PoolStatus{}
 	}
+	for i := range pools {
+		pools[i] = pools[i].ForActor(a)
+	}
 	jsonResp(w, http.StatusOK, pools)
 }
 
 // POST /api/vdi/pools/{kind}/{ns}/{pool}/claim — claim a desktop for the
 // caller. A retry returns the desktop the caller already holds. A desktop
-// that failed to start is still returned, with startError set.
+// that failed to start is still returned, with startError set. When the pool
+// makes a desktop for them, the answer is 409 with making: they claim again after
+// retryAfter seconds. It is an error so that a client that does not know it shows
+// the text and does not take it for a desktop.
 func handleVDIClaim(w http.ResponseWriter, r *http.Request, b *vdi.Broker, a vdi.Actor) {
 	pool := vdi.PoolRef{Kind: vdi.PoolKind(r.PathValue("kind")), Namespace: r.PathValue("ns"), Name: r.PathValue("pool")}
 	d, err := b.Claim(a, pool)
+	if making := new(vdi.MakingError); errors.As(err, &making) {
+		seconds := int(vdi.MakingRetry / time.Second)
+		w.Header().Set("Retry-After", strconv.Itoa(seconds))
+		jsonResp(w, http.StatusConflict, map[string]any{"error": making.Error(), "making": true, "retryAfter": seconds, "failing": making.NextTry != nil})
+		return
+	}
 	if err != nil {
 		errResp(w, vdiStatus(err), err)
 		return

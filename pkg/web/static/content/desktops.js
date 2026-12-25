@@ -18,13 +18,42 @@ import { confirmAction } from '../ui/ask.js';
 import { registerCapability } from '../ui/capabilities.js';
 import { $, esc, toast } from '../ui/dom.js';
 import { attachContextMenu } from '../ui/menu.js';
-import { consoleSelection, desktopState, freeText, noAccess, oldRules, othersDesktops, poolFor, poolGives, poolRules, sessionText, updateState, vdiClaimURL, vdiDesktopURL, vdiDesktopsURL, vdiPoolsURL } from '../vdi.js';
+import {
+  canClaim, claimDesktop, consoleSelection, desktopState, freeText, noAccess, oldRules, othersDesktops, poolFor, poolGives, poolRules, scaleProblem, scaleText, sessionText, updateState, vdiClaimURL, vdiDesktopURL, vdiDesktopsURL, vdiPoolsURL,
+} from '../vdi.js';
 
 // The caller's desktops, from the last poll. Null while the broker is off.
 let desktops = null;
 // The desktop a link asked to connect to, once it has been tried, so a
 // redraw does not open its console again.
 let linkTried = '';
+// The pools that make a desktop for this person: pool ID to { text }, which is
+// what the server says. The page asks again by itself until the desktop is there.
+const waits = new Map();
+
+async function claimPool(id) {
+  if (waits.has(id)) return;
+  const wait = { text: '' };
+  waits.set(id, wait);
+  const mine = () => waits.get(id) === wait; // no longer after Stop waiting
+  try {
+    const d = await claimDesktop({
+      ask: () => api(vdiClaimURL(id), { method: 'POST' }),
+      onWait: (text) => {
+        if (!mine() || wait.text === text) return;
+        wait.text = text;
+        refresh(true);
+      },
+      goOn: mine,
+      pause: (ms) => new Promise((done) => { setTimeout(done, ms); }),
+    });
+    if (d) toast(d.startError || `${d.member} is yours. Select Connect when it runs.`);
+  } catch (e) {
+    toast(e.message);
+  }
+  if (mine()) waits.delete(id);
+  refresh(true);
+}
 
 async function connect(id) {
   let target;
@@ -74,8 +103,10 @@ function poolRows(pools) {
       <td>${esc(p.kind)}</td>
       <td>${esc(p.mode)}${poolGives(p) ? `<div class="muted">${esc(poolGives(p))}</div>` : ''}${poolRules(p) ? `<div class="muted">${esc(poolRules(p))}</div>` : ''}</td>
       <td class="muted">${esc(poolFor(p))}</td>
-      <td>${esc(freeText(p))}</td>
-      <td><button class="btn sm" data-vdi-claim="${esc(p.id)}" ${p.free ? '' : 'disabled title="No free desktop"'}>${icon('plus')} Get a desktop</button></td>
+      <td>${esc(scaleText(p) || freeText(p))}${scaleProblem(p) ? `<div class="doc-broken">${esc(scaleProblem(p))}</div>` : ''}</td>
+      <td>${waits.get(p.id)?.text
+    ? `<span class="muted" title="${esc(waits.get(p.id).text)}">Your desktop is being made…</span> <button class="btn sm" data-vdi-wait-stop="${esc(p.id)}">Stop waiting</button>`
+    : `<button class="btn sm" data-vdi-claim="${esc(p.id)}" ${canClaim(p) ? '' : 'disabled title="No free desktop"'}>${icon('plus')} Get a desktop</button>`}</td>
     </tr>`).join('')}
   </tbody></table>`;
 }
@@ -100,7 +131,6 @@ function bind(main, list = [], others = [], pools = []) {
     })) return;
     post(vdiDesktopURL(id, 'update'), (d) => toast(`${d.member} updates and restarts in a few minutes`));
   };
-  const claimPool = (id) => post(vdiClaimURL(id), (d) => toast(d.startError || `${d.member} is yours. Select Connect when it runs.`));
 
   main.querySelectorAll('[data-vdi-start]').forEach((b) => {
     b.onclick = () => startDesktop(b.dataset.vdiStart);
@@ -113,6 +143,9 @@ function bind(main, list = [], others = [], pools = []) {
   });
   main.querySelectorAll('[data-vdi-claim]').forEach((b) => {
     b.onclick = () => claimPool(b.dataset.vdiClaim);
+  });
+  main.querySelectorAll('[data-vdi-wait-stop]').forEach((b) => {
+    b.onclick = () => { waits.delete(b.dataset.vdiWaitStop); refresh(true); };
   });
 
   for (const [table, rows] of [['#vdi-mine table', list], ['#vdi-others table', others]]) {

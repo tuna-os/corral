@@ -180,6 +180,11 @@ func rulesMark(items []vmListItem) string {
 	return ""
 }
 
+// rulesFor is the mark that a new member gets.
+func rulesFor(config PoolConfig, items []vmListItem) string {
+	return either(Rules{off: config.Settings.RulesOff()}.mark(), rulesMark(items))
+}
+
 // rulesOfMark makes the rules from the marks of the members. Settings that got
 // lost come back with them, and not without rules.
 func rulesOfMark(items []vmListItem) map[string]string {

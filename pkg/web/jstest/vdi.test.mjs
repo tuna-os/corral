@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
 import {
-  consoleSelection, freeText, noAccess, oldRules, othersDesktops, poolFor, poolGives, poolRules, sessionText, updateState, vdiClaimURL, vdiDesktopsURL, vdiDesktopURL, vdiPoolsURL, vmRules,
+  canClaim, claimDesktop, consoleSelection, freeText, noAccess, oldRules, othersDesktops, poolFor, poolGives, poolRules, scaleProblem, scaleText, sessionText, updateState, vdiClaimURL, vdiDesktopsURL, vdiDesktopURL, vdiPoolsURL, vmRules,
 } from '../static/vdi.js';
 
 const vm = (over = {}) => ({ namespace: 'vdi', name: 'desk-1', ...over });
@@ -112,6 +112,64 @@ describe('poolGives', () => {
     assert.equal(poolGives({ home: '20Gi' }), '20Gi home disk');
     assert.equal(poolGives({ accounts: true }), 'own account, signed in without a password');
     assert.equal(poolGives({ home: '20Gi', accounts: true }), '20Gi home disk · own account, signed in without a password');
+  });
+});
+
+describe('a pool that changes its size by itself', () => {
+  const scale = { min: 1, max: 40, ready: 2, inUse: 3, free: 2, making: 1, canGrow: true };
+
+  test('says how many desktops are in use, ready and being made', () => {
+    assert.equal(scaleText({ scale }), '3 in use · 2 ready · 1 being made · at most 40');
+    assert.equal(scaleText({ scale, reserved: 1 }), '3 in use · 2 ready · 1 being made · at most 40');
+    assert.equal(scaleText({ scale, reserved: 3 }), '3 in use · 2 ready · 1 being made · 2 updating · at most 40');
+    assert.equal(scaleText({ free: 1, members: 2 }), '');
+  });
+
+  test('says why it does not grow', () => {
+    const now = Date.parse('2026-12-25T10:00:00Z');
+    assert.equal(scaleProblem({ scale }, now), '');
+    assert.equal(scaleProblem({}, now), '');
+    const failing = { ...scale, failing: true, nextTry: '2026-12-25T10:08:00Z' };
+    assert.equal(scaleProblem({ scale: failing }, now), 'Making a desktop failed · next try in 8 min');
+    assert.equal(scaleProblem({ scale: { ...failing, reason: 'disk full' } }, now), 'Making a desktop failed: disk full · next try in 8 min');
+    assert.equal(scaleProblem({ scale: { ...scale, reason: 'no graphics card' } }, now), 'The size cannot change now: no graphics card');
+  });
+
+  test('gives a desktop when none is free, if it may grow', () => {
+    assert.equal(canClaim({ free: 0 }), false);
+    assert.equal(canClaim({ free: 1 }), true);
+    assert.equal(canClaim({ free: 0, scale }), true);
+    assert.equal(canClaim({ free: 0, scale: { ...scale, canGrow: false } }), false);
+  });
+});
+
+describe('claimDesktop', () => {
+  const making = () => Object.assign(new Error('x'), { status: 409, body: { making: true, retryAfter: 5, error: 'being made' } });
+  // run answers each request with the next of answers.
+  const run = async (answers, goOn = () => true) => {
+    const said = [], pauses = [];
+    const result = await claimDesktop({
+      ask: async () => { const a = answers.shift(); if (a instanceof Error) throw a; return a; },
+      onWait: (text) => said.push(text),
+      goOn,
+      pause: async (ms) => { pauses.push(ms); },
+    });
+    return { result, said, pauses };
+  };
+
+  test('asks again until the desktop is there', async () => {
+    const lost = new Error('Cannot reach the server');
+    assert.deepEqual(await run([making(), lost, making(), { member: 'desk-4' }]), {
+      result: { member: 'desk-4' }, said: ['being made', 'being made'], pauses: [5000, 5000, 5000],
+    });
+    assert.deepEqual((await run([{ member: 'desk-1' }])).pauses, []);
+  });
+
+  test('stops when the person does, and at a real error', async () => {
+    assert.equal((await run([making(), { member: 'desk-4' }], () => false)).result, null);
+    const full = Object.assign(new Error('full'), { status: 409, body: { error: 'full' } });
+    await assert.rejects(run([making(), full]), full);
+    await assert.rejects(run([new Error('Cannot reach the server')]), /Cannot reach/);
   });
 });
 
