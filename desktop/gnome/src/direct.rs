@@ -134,9 +134,10 @@ impl Link {
             // One at a time: QEMU 8.2 forgets the new listener when the old one goes.
             let turn = link.0.turn.lock();
             match link.listen(&feed, &on) {
-                Ok(console) => {
+                Ok((console, painter)) => {
                     zbus::block_on(input::run(&console, rx, &feed, &*on));
                     console.unregister_listener();
+                    painter.clear();
                     std::thread::sleep(Duration::from_millis(20));
                 }
                 Err(e) => on(Seen::Failed(format!("QEMU's display failed: {e}"))),
@@ -147,7 +148,11 @@ impl Link {
     }
 
     /// Asks for the picture, until it comes. QEMU sends all of it at once.
-    fn listen(&self, feed: &Arc<Feed>, on: &picture::Tell) -> qemu_display::Result<Console> {
+    fn listen(
+        &self,
+        feed: &Arc<Feed>,
+        on: &picture::Tell,
+    ) -> qemu_display::Result<(Console, picture::Painter)> {
         for _ in 0..3 {
             let console = self.console()?;
             let painter = picture::Painter::new(feed.clone(), on.clone());
@@ -158,7 +163,7 @@ impl Link {
             })?;
             for _ in 0..200 {
                 if feed.rfb().ready() || drawn.is_on_gpu() {
-                    return Ok(console);
+                    return Ok((console, drawn));
                 }
                 std::thread::sleep(Duration::from_millis(5));
             }

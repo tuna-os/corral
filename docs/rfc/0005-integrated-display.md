@@ -331,12 +331,14 @@ has an `<audio>` element. The hook writes it.
    with VNC beside that display, so the dashboard and `corral vnc` show nothing.
    **Second part built:** the GNOME app offers the Display console of such a VM
    on the same computer, over the direct display, with no VNC to fall back on.
-   It cannot show the GPU's buffer: when the guest draws on the GPU, the console
-   says so, and SSH and the serial terminal are the ways in. Not tried on a real
-   QEMU: it is not known if the pictures of the firmware and the boot loader
-   arrive with OpenGL on. Next: the GPU's buffer in the window. Venus needs
-   Linux 6.13 or later and virglrenderer 1.0 on the host, and Mesa 24.2 or later
-   in the guest. Not tested on a GPU.
+   **Third part built:** when the guest draws on the GPU, the window imports its
+   buffer (DMABUF) and samples it, with no copy for the usual formats. Nothing
+   waits until a frame is read, so the picture can tear. A buffer that the window
+   cannot import closes the console with the reason, and SSH and the serial
+   terminal are the ways in. Not tried on a real QEMU or GPU: it is not known if
+   the pictures of the firmware and the boot loader arrive with OpenGL on. Next:
+   measure `vkcube` on a computer with a GPU. Venus needs Linux 6.13 or later
+   and virglrenderer 1.0 on the host, and Mesa 24.2 or later in the guest.
 4. **KubeVirt**: the `corral-display` plugin with RDP, clipboard and files.
    **Built** as a hook sidecar. Open: a Windows guest, live migration, pictures on
    the clipboard of our apps, sound in the dashboard, a real USB device.
