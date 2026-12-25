@@ -1,6 +1,7 @@
 use crate::console::{Console, Kind, Status};
 use crate::direct::{Link, Seen};
 use crate::hardware::{Hardware, Share, Stats, UsbPorts, UsbShare, bytes, gib, memory, tag};
+use crate::idle::Method;
 use crate::model::{VdiDesktop, VdiPool, Vm};
 use crate::scenes::{fill, open, vm};
 use crate::state::{Ask, Corral, HERE, NewMachine, NewServer, READY, Source, Tab, status};
@@ -988,4 +989,51 @@ fn a_machine_on_a_server_opens_a_folder_of_this_computer() {
     t.act(|a, _| a.servers[1].vms[0].display_folder = false);
     t.settle();
     assert!(!t.reads("Shared Folder"));
+}
+
+type Use = fn(&mut Tester<Corral>);
+
+#[test]
+fn any_input_cancels_the_notice_of_an_unused_desktop() {
+    let told = |t: &Tester<Corral>| t.app().console.as_ref().unwrap().idle.method() == Method::Post;
+    let uses: [(&str, Use); 5] = [
+        ("a key", |t| {
+            // `main` sends each key there first.
+            t.runtime().update(|s, tx| {
+                let key = rune::Key::Escape;
+                let mods = Default::default();
+                crate::display::capture(s, &rune::KeyEvent { key, mods }, tx);
+            });
+        }),
+        ("the mouse", |t| {
+            let (x, y) = t.runtime().find("idle-lane").unwrap();
+            t.runtime().pointer_move(x, y);
+            t.runtime().pointer_move(x + 3.0, y);
+        }),
+        ("a click", |t| t.click("idle-lane")),
+        ("the button", |t| t.click("idle-stay")),
+        ("full screen", |t| {
+            t.act(|a, _| a.full_screen = true);
+            t.settle();
+            t.click("idle-lane");
+        }),
+    ];
+    for kind in [Kind::Display, Kind::Terminal] {
+        for (what, use_it) in uses {
+            let mut t = tester(|a| {
+                fill(a);
+                let key = a.servers[1].vms[0].key();
+                a.tab = Tab::Console;
+                a.select_console(Some((LAB.into(), key)), Some(kind));
+                let c = a.console.as_mut().unwrap();
+                c.status = Status::Open;
+                c.idle.nobody();
+            });
+            assert!(t.has("idle-stay") && !told(&t));
+            use_it(&mut t);
+            t.settle();
+            assert!(told(&t) && !t.has("idle-stay"), "{what} on {kind:?}");
+            assert!(t.reads("You stay connected"), "{what}");
+        }
+    }
 }

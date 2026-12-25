@@ -30,7 +30,8 @@ has the plan for desktop clients.
 - **Desktops**: a server with a [VDI broker](../../docs/vdi.md#self-service-broker) has a Desktops
   page. Get a desktop from a pool, start it, connect to it, update it and give it
   back. After Get or Start, its console opens as soon as it runs, unless you went
-  to something else. A container desktop opens its terminal.
+  to something else. A container desktop opens its terminal. If nobody uses it, the
+  console shows a [notice](../../docs/vdi.md#idle-time) before it closes.
 - **A shared folder for servers**: a KubeVirt machine with Corral's display can open
   a folder of this computer, if somebody allowed it. See
   [a shared folder](../../display/README.md#a-shared-folder).

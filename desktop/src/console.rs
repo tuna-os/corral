@@ -1,6 +1,7 @@
 //! One open console: the connection, the picture and what the guest was told
 //! about the keyboard and the pointer.
 
+use crate::idle::Idle;
 use crate::input::{Keyboard, press_together, symbol, terminal_bytes};
 use crate::model::Vm;
 use crate::term::Term;
@@ -135,6 +136,8 @@ pub struct Console {
     pub more_keys: bool,
     /// Ask the guest for the window's size as soon as it can take one.
     pub resize_at_start: bool,
+    /// The notice of a desktop that nobody uses.
+    pub idle: Idle,
     buttons: u8,
     at: (u16, u16),
     wheel: (f32, f32),
@@ -219,6 +222,7 @@ impl Console {
             sticky: Vec::new(),
             more_keys: false,
             resize_at_start: false,
+            idle: Idle::default(),
             buttons: 0,
             at: (0, 0),
             wheel: (0.0, 0.0),

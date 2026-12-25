@@ -26,6 +26,9 @@ base, looks like a GNOME app, and also runs machines on your own computer.
   Each one that stops or removes something asks first.
 - Consoles: the graphical display (VNC), the terminal, full screen, a window
   for each guest, and all running displays on one page.
+- A VDI desktop that nobody uses gives the
+  [notice](../docs/vdi.md#idle-time) of the browser before its console closes. Any
+  input there cancels it.
 - Touch: a finger clicks where it is or moves a cursor, as on a trackpad. A
   bar has the keys that a tablet does not.
 - Server: nodes, storage and images, pools, host power, doctor, extensions and
@@ -115,6 +118,7 @@ CI runs the commands above when a file in this folder changes.
 | `layouts.rs` | The keyboards that a Remote Desktop guest can have |
 | `input.rs`, `keys.rs` | What each key becomes, and who gets it |
 | `console.rs`, `touch.rs` | One open console, and what fingers on it mean |
+| `idle.rs` | The notice before an unused VDI desktop loses its console |
 | `boards.rs`, `widgets.rs` | The grid of a dashboard, and what its widgets show |
 | `config.rs` | Settings, saved views and dashboards |
 | `form.rs`, `create.rs` | Dialogs and their fields |
