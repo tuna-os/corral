@@ -1,9 +1,11 @@
 package kubevirt
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"os"
 	"os/exec"
 	"strings"
@@ -128,6 +130,52 @@ func TestDialRDP_UsesTheDisplay(t *testing.T) {
 	}
 }
 
+func TestDialFolder(t *testing.T) {
+	old := consoleCommand
+	t.Cleanup(func() { consoleCommand = old })
+	args := []string{"get", "pods", "-n", "vms", "-l", "vm.kubevirt.io/name=desk",
+		"--field-selector=status.phase=Running", "-o", displayTemplate}
+	dial := func(allows, program string) (net.Conn, error) {
+		consoleCommand = func(_ string, _ string, args ...string) *exec.Cmd {
+			if all := strings.Join(args, " "); !strings.HasSuffix(all, "connect --socket "+folderSocket+" --exclusive") {
+				t.Errorf("args = %q", all)
+			}
+			return exec.Command("sh", "-c", program)
+		}
+		fake := shell.NewFake()
+		fake.AddResponseKV("kubectl", args, "pod-a "+allows+"\n", nil)
+		return Kube{pkg: fake}.DialFolder(context.Background(), "vms", "desk")
+	}
+	conn, err := dial("hook-sidecar-0 files,folder", "echo ready; cat")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := make([]byte, 5)
+	if _, err := conn.Write([]byte("hello")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := io.ReadFull(conn, got); err != nil || string(got) != "hello" {
+		t.Errorf("got %q, %v", got, err)
+	}
+	_ = conn.Close()
+	for _, c := range []struct{ allows, program, want string }{
+		{"", "echo ready", ErrNoDisplay.Error()},
+		{"hook-sidecar-0 files", "echo ready", ErrFolderOff.Error()},
+		{"hook-sidecar-0 folder", "echo somebody shares already >&2; exit 1", "somebody shares already"},
+		{"hook-sidecar-0 folder", "echo something else", "too old"},
+	} {
+		if conn, err := dial(c.allows, c.program); err == nil || conn != nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%q: conn = %v, err = %v, want %q", c.allows, conn, err, c.want)
+		}
+	}
+	oldPatience := agentPatience
+	t.Cleanup(func() { agentPatience = oldPatience })
+	agentPatience = 100 * time.Millisecond
+	if _, err := dial("hook-sidecar-0 folder", "exec sleep 60"); err == nil || !strings.Contains(err.Error(), "does not answer") {
+		t.Errorf("err = %v", err)
+	}
+}
+
 func TestDialCommand_SaysWhyItEnded(t *testing.T) {
 	conn, err := dialCommand(exec.Command("sh", "-c", "echo no such container >&2; exit 1"))
 	if err != nil {
@@ -196,7 +244,7 @@ func TestDisplayFitsTheCluster(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			k := Kube{pkg: clusterRunner{shell.NewFake(), c.kubevirts, c.args}}
 			image, err := k.PublishedDisplay()
-			if (err == nil) != c.image || (err == nil && image != "ghcr.io/tuna-os/corral-display:v1.8.2-0.1.0") {
+			if (err == nil) != c.image || (err == nil && image != "ghcr.io/tuna-os/corral-display:v1.8.2-0.2.0") {
 				t.Errorf("image = %q, %v", image, err)
 			}
 			unknown, err := k.CheckLauncher()

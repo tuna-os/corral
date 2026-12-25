@@ -54,7 +54,8 @@ denials() {
 
 report() {
   sed -n 's/^PRETTY_NAME=/os /p' /etc/os-release
-  echo "versions $(rpm -q gdm gnome-shell systemd selinux-policy 2>/dev/null | tr '\n' ' ')"
+  echo "versions $(rpm -q gdm gnome-shell systemd selinux-policy spice-vdagent spice-webdavd avahi gvfs gvfs-fuse 2>/dev/null | tr '\n' ' ')"
+  echo "image-version $(cat /usr/share/corral-e2e-version 2>/dev/null || echo 1)"
   echo "probe $(id -Z 2>/dev/null)"
   echo "selinux $(getenforce 2>/dev/null || echo none)"
   for unit in corral-home corral-session systemd-user-sessions gdm; do
@@ -71,6 +72,9 @@ report() {
     echo "shadow $(LOGIN=$name awk -F: '$1 == ENVIRON["LOGIN"] { print substr($2, 1, 1) }' /etc/shadow)"
     echo "home $(stat -c '%u:%g %a %C' "$(readlink -f /home/person)")"
     echo "home-mount $(findmnt -no SOURCE,FSTYPE,OPTIONS --target "$(readlink -f /home/person)")"
+    # Gnome-keyring and oo7 both have this service. A shut keyring asks for a password.
+    echo "keyring $(as_user busctl --user get-property org.freedesktop.secrets /org/freedesktop/secrets/collection/login org.freedesktop.Secret.Collection Locked | head -n 1)"
+    echo "keyring-key $(sha256sum "$(readlink -f /home)/.corral-keyring" 2>/dev/null | cut -c1-16)"
     if as_user sudo -n true >/dev/null; then echo "sudo yes"; else echo "sudo no"; fi
   fi
   echo "gdm-login $(grep -h '^AutomaticLogin=' /etc/gdm/custom.conf /etc/gdm3/custom.conf 2>/dev/null | cut -d= -f2)"

@@ -23,7 +23,7 @@ r=$work/root
 mkdir -p "$r/proc" "$r/sys" "$r/dev" "$r/tmp" "$r/run" "$r/root" "$r/etc" "$r/mods" \
 	"$r/usr/bin" "$r/usr/sbin" "$r/usr/lib/x86_64-linux-gnu" "$r/usr/lib64" "$r/usr/share/X11"
 for d in bin sbin lib lib64; do ln -s "usr/$d" "$r/$d"; done
-for f in busybox Xvfb xkbcomp dbus-daemon dbus-run-session xclip aplay amixer spice-vdagentd spice-vdagent bash; do
+for f in busybox Xvfb xkbcomp dbus-daemon dbus-run-session xclip aplay amixer spice-vdagentd spice-vdagent spice-webdavd avahi-daemon bash; do
 	path=$(command -v $f) || { echo "$f is missing" >&2; exit 1; }
 	cp -L "$path" "$r/usr/bin/"
 	ldd "$path" 2>/dev/null | grep -o '/[^ ]*' | while read -r lib; do
@@ -35,8 +35,10 @@ for f in busybox Xvfb xkbcomp dbus-daemon dbus-run-session xclip aplay amixer sp
 done
 cp -r /usr/share/X11/xkb "$r/usr/share/X11/"
 cp -r /usr/share/alsa /usr/share/dbus-1 "$r/usr/share/"
-echo 'root:x:0:0::/root:/bin/bash' >"$r/etc/passwd"
-echo 'root:x:0:' >"$r/etc/group"
+cp -r /etc/avahi "$r/etc/"
+printf 'root:x:0:0::/root:/bin/bash\nmessagebus:x:100:100::/:/bin/false\navahi:x:101:101::/:/bin/false\n' >"$r/etc/passwd"
+printf 'root:x:0:\nmessagebus:x:100:\navahi:x:101:\nnetdev:x:102:\n' >"$r/etc/group"
+echo '127.0.0.1 localhost' >"$r/etc/hosts"
 echo 0123456789abcdef0123456789abcdef >"$r/etc/machine-id"
 
 # In the order in which they load.

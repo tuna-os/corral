@@ -8,8 +8,7 @@ ns=corral-display
 here=$(cd "$(dirname "$0")" && pwd)
 mkdir -p "$evidence"
 corral display on film
-kubectl patch vm film -n $ns --type merge -p '{"spec":{"runStrategy":"Always"}}'
-kubectl wait vmi/film -n $ns --for=condition=Ready --timeout=5m
+sh "$(dirname "$0")/start.sh" film
 dir=$(mktemp -d)
 corral display listen film --addr 127.0.0.1:3392 >"$evidence/film-listen.txt" 2>&1 &
 listen=$!

@@ -52,6 +52,8 @@ pub struct Vm {
     pub integrated_display: bool,
     /// That screen also takes files for the guest.
     pub display_files: bool,
+    /// Who opens the console can share a folder with the guest.
+    pub display_folder: bool,
     pub is_template: bool,
     pub bootc: bool,
     #[serde(deserialize_with = "nullable")]

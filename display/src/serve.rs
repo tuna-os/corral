@@ -11,8 +11,9 @@ use anyhow::{Context, Result, bail};
 use futures_util::StreamExt;
 use ironrdp_server::RdpServer;
 use qemu_display::Display;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::net::{UnixListener, UnixStream};
 use tokio_rustls::TlsAcceptor;
@@ -25,6 +26,8 @@ use tracing::{info, warn};
 pub struct Allow {
     pub clipboard: bool,
     pub files: bool,
+    /// The hook adds the port for it. This program has no part in it.
+    pub folder: bool,
 }
 
 impl Allow {
@@ -35,6 +38,7 @@ impl Allow {
             match word {
                 "clipboard" => allow.clipboard = true,
                 "files" => allow.files = true,
+                "folder" => allow.folder = true,
                 other => bail!("nobody can allow {other}"),
             }
         }
@@ -152,12 +156,24 @@ fn acceptor() -> Result<TlsAcceptor> {
 }
 
 /// Joins the socket to this process's input and output, until one side ends.
-pub async fn connect(socket: PathBuf) -> Result<()> {
+///
+/// QEMU takes one connection to a port, and lets a second one wait without a
+/// word. So with `exclusive` a second one is refused, and the first hears
+/// "ready" before anything else.
+pub async fn connect(socket: PathBuf, exclusive: bool) -> Result<()> {
+    let _held = match exclusive {
+        true => Some(hold(&socket, Duration::from_secs(5)).await?),
+        false => None,
+    };
     let stream = UnixStream::connect(&socket)
         .await
         .with_context(|| format!("the display server is not on {}", socket.display()))?;
     let (mut from, mut to) = stream.into_split();
     let (mut stdin, mut stdout) = (tokio::io::stdin(), tokio::io::stdout());
+    if exclusive {
+        stdout.write_all(b"ready\n").await?;
+        stdout.flush().await?;
+    }
     tokio::select! {
         r = tokio::io::copy(&mut stdin, &mut to) => { r?; }
         r = tokio::io::copy(&mut from, &mut stdout) => { r?; stdout.flush().await?; }
@@ -166,9 +182,42 @@ pub async fn connect(socket: PathBuf) -> Result<()> {
     std::process::exit(0);
 }
 
+/// The lock is gone when this process is. The process of a share that just ended
+/// may live a moment longer than the share, so this waits for it.
+async fn hold(socket: &Path, patience: Duration) -> Result<std::fs::File> {
+    let mut name = socket.as_os_str().to_owned();
+    name.push(".lock");
+    let file = std::fs::File::create(&name)?;
+    let end = tokio::time::Instant::now() + patience;
+    while file.try_lock().is_err() {
+        if tokio::time::Instant::now() >= end {
+            bail!("somebody shares a folder with this VM already");
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    Ok(file)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::Allow;
+    use std::time::Duration;
+
+    use super::{Allow, hold};
+
+    #[tokio::test]
+    async fn one_folder_at_a_time() {
+        let short = Duration::from_millis(200);
+        let socket = std::env::temp_dir().join(format!("folder-{}", std::process::id()));
+        let first = hold(&socket, short).await.unwrap();
+        assert!(hold(&socket, short).await.is_err());
+        // One that is about to end is no reason to refuse the next.
+        tokio::spawn(async move {
+            tokio::time::sleep(short).await;
+            drop(first);
+        });
+        assert!(hold(&socket, Duration::from_secs(20)).await.is_ok());
+        let _ = std::fs::remove_file(socket.with_extension("lock"));
+    }
 
     #[test]
     fn nothing_is_allowed_by_itself() {

@@ -15,12 +15,13 @@
 # Usage: scripts/e2e-desktop.sh ID          (an ID from https://bootables.org)
 #        scripts/e2e-desktop.sh iso OUT VERSION LOGIN    (only a session disk)
 #
-# It needs /dev/kvm, podman with sudo, qemu, OVMF, xorriso, jq, and about 45 GB
+# It needs /dev/kvm, podman with sudo, qemu, OVMF, xorriso, jq, and about 70 GB
 # of disk in DESKTOP_E2E_DIR. The pictures and the answers of the guests go to
 # DESKTOP_E2E_OUT.
 #
 # KubeVirt is not in this test. The session disk is made as KubeVirt 1.8 makes it.
-# scripts/e2e-desktop/cluster.sh tests the same disk in a cluster after this.
+# scripts/e2e-desktop/cluster.sh tests the same disk in a cluster after this, and
+# there gives the pool a newer image, which this script makes too.
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -119,13 +120,27 @@ ExecStart=/bin/sh -c "mkdir -p /run/corral-probe && mount -o ro /dev/disk/by-id/
 '
 credential() { echo "systemd.set_credential_binary=$1:$(printf '%s' "$2" | base64 -w0)"; }
 mkdir -p "$WORK/home"
-HOME=$WORK/home CORRAL_DEFAULT_BACKEND=qemu "$WORK/corral-bootc" create desktop --image "$REF" \
-  --session-disk --home-disk --disk 40G --sudo --karg console=ttyS0,115200 --karg console=tty0 \
-  --karg "$(credential systemd.extra-unit.corral-cluster-probe.service "$unit")" \
-  --karg "$(credential systemd.unit-dropin.graphical.target "$(printf '[Unit]\nWants=corral-cluster-probe.service\n')")"
-BASE=$WORK/home/.local/share/corral/vms/desktop/disk.qcow2
-[ -f "$BASE" ] || die "corral bootc create made no disk"
-sudo podman rmi -f "$REF" >/dev/null || true # its space is for the VMs
+disk_of() { echo "$WORK/home/.local/share/corral/vms/$1/disk.qcow2"; }
+# make_disk VM IMAGE
+make_disk() {
+  HOME=$WORK/home CORRAL_DEFAULT_BACKEND=qemu "$WORK/corral-bootc" create "$1" --image "$2" \
+    --session-disk --home-disk --disk 40G --sudo --karg console=ttyS0,115200 --karg console=tty0 \
+    --karg "$(credential systemd.extra-unit.corral-cluster-probe.service "$unit")" \
+    --karg "$(credential systemd.unit-dropin.graphical.target "$(printf '[Unit]\nWants=corral-cluster-probe.service\n')")"
+  [ -f "$(disk_of "$1")" ] || die "corral bootc create made no disk"
+}
+make_disk desktop "$REF"
+BASE=$(disk_of desktop)
+# The next version of the image, as a company makes one. It has a new system group,
+# because another image can give other numbers to users and groups.
+NEWER=localhost/corral-e2e-newer:2
+mkdir -p "$WORK/context"
+sudo podman build -t "$NEWER" -f - "$WORK/context" <<EOF
+FROM $REF
+RUN groupadd --system corral-e2e-newer && echo 2 >/usr/share/corral-e2e-version
+EOF
+make_disk newer "$NEWER"
+sudo podman rmi -f "$NEWER" "$REF" >/dev/null || true # their space is for the VMs
 df -h "$WORK"
 
 session_iso "$WORK/alicetest.iso" 1 alicetest

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -16,6 +15,7 @@ import (
 
 	"github.com/tuna-os/corral/pkg/kubevirt"
 	"github.com/tuna-os/corral/pkg/qemu"
+	"github.com/tuna-os/corral/pkg/relay"
 	"github.com/tuna-os/corral/pkg/types"
 	"github.com/tuna-os/corral/pkg/usbredir"
 )
@@ -162,12 +162,9 @@ func usbDialer(target string) (name string, dial func(context.Context) (net.Conn
 		if err != nil {
 			return "", nil, err
 		}
-		path := "/api/usb/" + url.PathEscape(t.vm.Namespace) + "/" + url.PathEscape(t.vm.Name)
-		if t.vm.Context != "" {
-			path += "?context=" + url.QueryEscape(t.vm.Context)
-		}
+		path := relay.Path("usb", t.vm.Namespace, t.vm.Name, t.vm.Context)
 		return t.vm.Name, func(ctx context.Context) (net.Conn, error) {
-			return usbredir.DialServer(ctx, t.peer.URL, t.peer.Token, path)
+			return relay.Dial(ctx, t.peer.URL, t.peer.Token, path, "USB devices are off there, or you may not open this VM's console")
 		}, nil
 	}
 	vm, kube, err := usbVM(target)

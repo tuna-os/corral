@@ -23,6 +23,7 @@ var (
 	displayImage     string
 	displayClipboard bool
 	displayFiles     bool
+	displayFolder    bool
 )
 
 var displayCmd = &cobra.Command{
@@ -67,9 +68,10 @@ var displayOnCmd = &cobra.Command{
 	Use:   "on <name>",
 	Short: "Add the integrated display to a VM",
 	Long: `Add the integrated display to a VM. It gives the picture, sound, keyboard and
-mouse to everyone who may open the VM's console. The clipboard and files reach
-further into the guest, so each has its own switch and is off without it. They
-need the guest agent: spice-vdagent on Linux, the SPICE guest tools on Windows.
+mouse to everyone who may open the VM's console. The clipboard, files and a
+shared folder reach further into the guest, so each has its own switch and is
+off without it. The first two need the guest agent: spice-vdagent on Linux, the
+SPICE guest tools on Windows. A shared folder needs spice-webdavd in the guest.
 
 The image is the one that Corral publishes for the KubeVirt of the cluster, or
 --image. The cluster also needs a virt-launcher with QEMU's D-Bus display.
@@ -85,6 +87,9 @@ Running the command again replaces the image and the switches.`,
 		}
 		if displayFiles {
 			allow = append(allow, kubevirt.AllowFiles)
+		}
+		if displayFolder {
+			allow = append(allow, kubevirt.AllowFolder)
 		}
 		vm, kube, err := displayVM(args[0])
 		if err != nil {
@@ -134,13 +139,14 @@ var displayStatusCmd = &cobra.Command{
 			return json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{
 				"vm": vm.Name, "namespace": vm.Namespace, "display": ok, "pod": d.Pod, "container": d.Container,
 				"clipboard": d.Allowed(kubevirt.AllowClipboard), "files": d.Allowed(kubevirt.AllowFiles),
+				"folder": d.Allowed(kubevirt.AllowFolder),
 			})
 		}
 		if !ok {
 			_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s does not run with the integrated display.\n", vm.Name)
 			return err
 		}
-		allowed := "Clipboard and files are off."
+		allowed := "Clipboard, files and a shared folder are off."
 		if d.Allows != "" {
 			allowed = "Allowed: " + strings.ReplaceAll(d.Allows, ",", ", ") + "."
 		}
@@ -264,6 +270,8 @@ func init() {
 	displayOnCmd.Flags().StringVar(&displayImage, "image", "", "Image of the display container")
 	displayOnCmd.Flags().BoolVar(&displayClipboard, "clipboard", false, "Share the clipboard with the guest: text and pictures")
 	displayOnCmd.Flags().BoolVar(&displayFiles, "files", false, "Let who may open the console put files into the guest")
-	displayCmd.AddCommand(displayOnCmd, displayOffCmd, displayStatusCmd, displayListenCmd, displaySendCmd)
+	displayOnCmd.Flags().BoolVar(&displayFolder, "folder", false, "Let who may open the console share a folder with the guest")
+	displayShareCmd.Flags().BoolVar(&shareWrite, "write", false, "Let the guest change the folder")
+	displayCmd.AddCommand(displayOnCmd, displayOffCmd, displayStatusCmd, displayListenCmd, displaySendCmd, displayShareCmd)
 	rootCmd.AddCommand(displayCmd)
 }

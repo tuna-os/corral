@@ -14,6 +14,8 @@ const POOL = 'e2ebrowser';
 const MEMBERS = [`${POOL}-1`, `${POOL}-2`];
 // A pool that nobody uses here: the page says what it gives each person.
 const GIFTS = 'e2egifts';
+// A pool where each person has a home disk.
+const HOMES = 'e2efiles';
 const ANA = 'ana@e2e';
 const BEN = 'ben@e2e';
 
@@ -27,8 +29,9 @@ const lease = (member, path) => kubectl(['get', 'lease', `corral-vdi-${member}`,
 const holder = (member) => lease(member, '{.spec.holderIdentity}');
 const strategy = (member) => kubectl(['get', 'vm', member, '-n', NS, '-o', 'jsonpath={.spec.runStrategy}']);
 const mine = (page) => page.locator('#vdi-mine tbody tr');
-const poolRow = (page) => page.locator('#vdi-pools tbody tr', { hasText: POOL });
-const heldBy = (who) => MEMBERS.find((m) => holder(m) === who) || '';
+const poolRow = (page, pool = POOL) => page.locator('#vdi-pools tbody tr', { hasText: pool });
+const heldBy = (who, members = MEMBERS) => members.find((m) => holder(m) === who) || '';
+const HOME_MEMBERS = [`${HOMES}-1`, `${HOMES}-2`];
 
 /** Opens the Desktops page as it is now. */
 async function desktops(page) {
@@ -40,7 +43,9 @@ async function desktops(page) {
 const clean = () => {
   kubectl(['delete', 'vm', '-n', NS, '-l', `corral.dev/vdi-pool=${POOL}`, '--ignore-not-found', '--timeout=170s']);
   kubectl(['delete', 'vm', `${GIFTS}-1`, '-n', NS, '--ignore-not-found', '--timeout=60s']);
-  kubectl(['delete', 'lease', '-n', NS, '--ignore-not-found', ...MEMBERS.map((m) => `corral-vdi-${m}`)]);
+  kubectl(['delete', 'vm', '-n', NS, '-l', `corral.dev/vdi-pool=${HOMES}`, '--ignore-not-found', '--timeout=170s']);
+  kubectl(['delete', 'lease', '-n', NS, '--ignore-not-found', ...[...MEMBERS, ...HOME_MEMBERS].map((m) => `corral-vdi-${m}`)]);
+  kubectl(['delete', 'pvc', '-n', NS, '-l', `corral.dev/vdi-home-pool=${HOMES}`, '--ignore-not-found', '--timeout=60s']);
 };
 
 test.beforeAll(async ({ browser }, info) => {
@@ -50,6 +55,9 @@ test.beforeAll(async ({ browser }, info) => {
     kind: 'List',
     items: [
       ...MEMBERS.map((name) => ({ name, namespace: NS, labels: { 'corral.dev/vdi-pool': POOL } })),
+      ...HOME_MEMBERS.map((name) => ({
+        name, namespace: NS, labels: { 'corral.dev/vdi-pool': HOMES }, annotations: { 'corral.dev/vdi-home': '{"size":"64Mi"}' },
+      })),
       {
         name: `${GIFTS}-1`,
         namespace: NS,
@@ -169,4 +177,63 @@ test('Release gives the desktop back and stops it', async () => {
   await expect(page.locator('#vdi-mine')).toContainText('You have no desktop');
   await expect(poolRow(page).getByRole('button', { name: 'Get a desktop' })).toBeEnabled();
   expect(heldBy(ANA), 'Ana keeps hers').not.toBe('');
+});
+
+/** Gets a desktop with a home disk, and signs in on its terminal. Returns its name. */
+async function homeDesktop(who) {
+  const page = pages[who];
+  await desktops(page);
+  await poolRow(page, HOMES).getByRole('button', { name: 'Get a desktop' }).click();
+  await expect.poll(() => heldBy(who, HOME_MEMBERS), { message: `the Lease of ${who}`, timeout: 60_000 }).not.toBe('');
+  const member = heldBy(who, HOME_MEMBERS);
+  const row = mine(page).filter({ hasText: member });
+  await expect(async () => {
+    await desktops(page);
+    await expect(row.getByRole('button', { name: 'Connect' })).toBeVisible({ timeout: 2000 });
+  }).toPass({ timeout: 240_000 });
+  await row.getByRole('button', { name: 'Connect' }).click();
+  await page.click('[data-tab="terminal"]');
+  // The guest writes its prompt only once, maybe before the terminal was open.
+  await expect(async () => {
+    await page.keyboard.press('Enter');
+    await expect(terminal(page)).toContainText('login:', { timeout: 3000 });
+  }).toPass({ timeout: 240_000 });
+  await page.keyboard.type('cirros\n', { delay: 30 });
+  await expect(terminal(page)).toContainText('Password:');
+  await page.keyboard.type('gocubsgo\n', { delay: 30 });
+  await expect(terminal(page)).toContainText('$');
+  return member;
+}
+const terminal = (page) => page.locator('.xterm-rows');
+/** Types a command. It is done when the sum is there, which nobody typed. */
+async function run(page, command) {
+  await page.keyboard.type(`clear; ${command}; echo "done-$((40+2))"\n`, { delay: 30 });
+  await expect(terminal(page)).toContainText('done-42', { timeout: 60_000 });
+  return terminal(page).innerText();
+}
+async function giveBack(who, member) {
+  const page = pages[who];
+  await desktops(page);
+  await mine(page).filter({ hasText: member }).getByRole('button', { name: 'Release' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Release' }).click();
+  await expect.poll(() => holder(member), { timeout: 180_000 }).toBe('');
+}
+
+// The small guest has no part that makes a home folder on the disk, so they write
+// on the disk itself. scripts/e2e-desktop has the folder, with a real desktop.
+test('what a person leaves on the home disk is there on another desktop', async () => {
+  test.setTimeout(900_000);
+  const first = await homeDesktop(BEN);
+  await run(pages[BEN], 'echo "ben was here" | sudo dd of=/dev/vdb conv=notrunc; sync');
+  await giveBack(BEN, first);
+
+  // Ana gets the desktop that Ben had.
+  expect(await homeDesktop(ANA)).toBe(first);
+  const hers = await run(pages[ANA], 'sudo head -c 12 /dev/vdb | tr "\\\\0" .');
+  expect(hers).toContain('............');
+  expect(hers).not.toContain('ben was here');
+
+  const second = await homeDesktop(BEN);
+  expect(second).not.toBe(first);
+  expect(await run(pages[BEN], 'sudo head -c 12 /dev/vdb')).toContain('ben was here');
 });

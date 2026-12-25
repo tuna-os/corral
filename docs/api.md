@@ -705,6 +705,29 @@ the browser.
 Upgrade to WebSocket → bridges `virtctl console`. Use with xterm.js in the
 browser.
 
+### `GET /api/folder/{ns}/{name}` (WebSocket)
+
+The way for a folder of the client's computer into a running KubeVirt VM with
+Corral's [integrated display](../display/README.md#a-shared-folder). The client is
+the file server. The checks are those of the consoles, and somebody must have allowed
+it for the VM (`corral display on --folder`). `?context=<name>` selects the cluster.
+
+The server first sends one line: `{}` when it reached the VM, or `{"error": "…"}`.
+After that line, both sides speak the protocol of `spice-webdavd` in binary messages:
+the number of a connection (8 bytes), a length (2 bytes), both little-endian, and
+that many bytes of HTTP.
+
+A VM that takes a folder has `"displayFolder": true` in `/api/vms`.
+
+The desktop app asks its own server to share, because the folder is there. These
+routes exist only for the app:
+
+| Route | |
+|---|---|
+| `POST /api/local/folders/remote` | Shares a folder of this computer with a VM on another Corral server: `{"server": "https://lab", "token": "…", "namespace": "vms", "name": "desk", "context": "", "folder": "/home/me/report", "write": false}`. |
+| `GET /api/local/folders/remote` | The folders that VMs elsewhere can open: `id`, the same fields without the token, `active`, and `error` if it ended by itself. |
+| `DELETE /api/local/folders/remote/{id}` | Ends one. |
+
 ### `POST /api/files/{ns}/{name}?name=<file>`
 
 Puts a file into the guest of a running KubeVirt VM that has Corral's
