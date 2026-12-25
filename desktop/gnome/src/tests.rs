@@ -242,6 +242,19 @@ fn new() -> NewMachine {
 }
 
 #[test]
+fn secure_boot_is_asked_only_for_a_local_uefi_machine() {
+    let mut n = new();
+    assert!(n.body().unwrap().get("secureBoot").is_none());
+    n.secure_boot = true;
+    assert_eq!(n.body().unwrap()["secureBoot"], true);
+    n.uefi = false;
+    assert!(n.body().unwrap().get("secureBoot").is_none());
+    n.uefi = true;
+    n.server = "https://lab.example:8006".into();
+    assert!(n.body().unwrap().get("secureBoot").is_none());
+}
+
+#[test]
 fn a_new_machine_becomes_a_request() {
     let mut n = new();
     n.source = Source::File("/run/user/1000/doc/ab/Some System.ISO".into());
