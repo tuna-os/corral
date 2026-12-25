@@ -253,9 +253,14 @@ func TestDeletePool_DeletesAllMembers(t *testing.T) {
 	fake.AddPrefixResponse("kubectl delete", "", nil) // DeleteVM's delete per object kind
 	fake.AddPrefixResponse("kubectl get pvc -n corral-vms -l corral.dev/vm=", "", nil)
 	fake.AddPrefixResponse("kubectl get datavolume -n corral-vms -l corral.dev/vm=", "", nil)
+	// The claims of the pool go with it.
+	fake.AddPrefixResponse("kubectl get lease -n corral-vms -l corral.dev/vdi-pool=devpool", `{"items":[{"metadata":{"name":"corral-vdi-devpool-1","resourceVersion":"3"}}]}`, nil)
 
 	if err := DeletePool("corral-vms", "devpool"); err != nil {
 		t.Fatalf("DeletePool: %v", err)
+	}
+	if last := fake.LastCall(); !strings.HasSuffix(strings.Join(last.Args, " "), "/leases/corral-vdi-devpool-1 -f -") || !strings.Contains(last.Stdin, `"resourceVersion":"3"`) {
+		t.Errorf("the claim of devpool-1 stays: last command %+v", last)
 	}
 	deleted := map[string]bool{}
 	for _, c := range fake.Calls() {

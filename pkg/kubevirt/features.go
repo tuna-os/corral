@@ -619,3 +619,27 @@ func quantityToMib(s string) int {
 		return int(num)
 	}
 }
+
+// VMAnnotation reads one annotation of a VM. It is empty for a VM that is not
+// there, and in a cluster without KubeVirt.
+func (c *Client) VMAnnotation(name, key string) (string, error) {
+	out, err := c.runner().Run("kubectl", "get", "vm", "--ignore-not-found", name, "-n", c.Namespace, "-o", "json")
+	if err != nil {
+		if kindNotServed(out) {
+			return "", nil
+		}
+		return "", fmt.Errorf("read the VM %s/%s: %w", c.Namespace, name, commandError(out, err))
+	}
+	if len(strings.TrimSpace(string(out))) == 0 {
+		return "", nil
+	}
+	var vm struct {
+		Metadata struct {
+			Annotations map[string]string `json:"annotations"`
+		} `json:"metadata"`
+	}
+	if err := json.Unmarshal(out, &vm); err != nil {
+		return "", fmt.Errorf("decode the VM %s/%s: %w", c.Namespace, name, err)
+	}
+	return vm.Metadata.Annotations[key], nil
+}

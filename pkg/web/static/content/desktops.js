@@ -18,7 +18,7 @@ import { confirmAction } from '../ui/ask.js';
 import { registerCapability } from '../ui/capabilities.js';
 import { $, esc, toast } from '../ui/dom.js';
 import { attachContextMenu } from '../ui/menu.js';
-import { consoleSelection, freeText, sessionText, updateState, vdiClaimURL, vdiDesktopURL, vdiDesktopsURL, vdiPoolsURL } from '../vdi.js';
+import { consoleSelection, freeText, poolGives, sessionText, updateState, vdiClaimURL, vdiDesktopURL, vdiDesktopsURL, vdiPoolsURL } from '../vdi.js';
 
 // The caller's desktops, from the last poll. Null while the broker is off.
 let desktops = null;
@@ -71,7 +71,7 @@ function poolRows(pools) {
     ${pools.map((p) => `<tr>
       <td><strong>${esc(p.name)}</strong> <span class="muted">${esc(p.namespace)}</span></td>
       <td>${esc(p.kind)}</td>
-      <td>${esc(p.mode)}</td>
+      <td>${esc(p.mode)}${poolGives(p) ? `<div class="muted">${esc(poolGives(p))}</div>` : ''}</td>
       <td>${esc(freeText(p))}</td>
       <td><button class="btn sm" data-vdi-claim="${esc(p.id)}" ${p.free ? '' : 'disabled title="No free desktop"'}>${icon('plus')} Get a desktop</button></td>
     </tr>`).join('')}

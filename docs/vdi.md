@@ -15,7 +15,7 @@ create a pool, hand a member to a user, connect, release it, delete the pool.
 | Surface | Backend | Level | Evidence |
 |---|---|---|---|
 | The [self-service broker](#self-service-broker) on persistent VM pools (members by the `corral.dev/vdi-pool` label): claim, ownership, connect, release, reclaim | KubeVirt | Stable | `scripts/e2e-vdi.sh` in the `e2e-kind` job of [ci.yml](../.github/workflows/ci.yml); the [upgrade test](#upgrade-from-v060); [troubleshooting](troubleshooting.md#vdi-desktops) |
-| The `corral vdi` CLI (`pool create` clones, `assign`, `unassign`, `connect`), ephemeral VM pools (`--ephemeral`), [CT-backed pools](vdi-ct-pools.md), [USB redirection](#native-usb-redirection), [device capacity checks](#gpu--host-device-capacity-validation), [home disks](#home-disks-preview) | KubeVirt | Preview | Unit tests. CI has no end-to-end test of these yet. |
+| The `corral vdi` CLI (`pool create` clones, `assign`, `unassign`, `connect`), ephemeral VM pools (`--ephemeral`), [`pool update`](#a-new-image-for-a-pool), [home disks](#home-disks), [CT-backed pools](vdi-ct-pools.md), [USB redirection](#native-usb-redirection), [device capacity checks](#gpu--host-device-capacity-validation) | KubeVirt | Preview | Unit tests. `scripts/e2e-vdi.sh` has checks for home disks. CI has no end-to-end test of the others yet. |
 
 This page is about pools of VMs. For pools of ephemeral Linux desktops that
 Corral builds from a container image, see [CT-backed pools](vdi-ct-pools.md).
@@ -124,39 +124,8 @@ corral vdi usb redir devpool-1 --device 1050:0407 --user alice
 #    desktops don't stay running unclaimed.
 corral vdi unassign devpool-1
 
-# 8. Tear the whole pool down when you're finished with it.
+# 8. Tear the whole pool down when you're finished with it. Home disks stay.
 corral vdi pool delete devpool
-```
-
-## Home disks (Preview)
-
-```bash
-corral vdi pool create devpool --from golden-desktop --size 3 --home-size 20Gi
-```
-
-With `--home-size`, each person gets one disk for each pool, which follows them
-from desktop to desktop. **The guest does not mount it as the home folder
-yet.** The desktop sees a blank disk at
-`/dev/disk/by-id/virtio-corral-home`.
-
-- A claim makes the PVC the first time, and attaches it before the desktop
-  starts. A desktop that runs without the disk is restarted.
-- A release detaches it. A second Lease, with the name of the PVC, lets only
-  one desktop attach it. While the old desktop is still stopping, a claim on
-  another one fails to start; start it again after a moment.
-- Release, ephemeral recycle, `pool delete` and `corral gc` never delete it. A
-  new pool with the same name and namespace gives each person their disk again.
-- The PVC uses the default StorageClass of the cluster. With a node-local
-  class, a desktop with that disk can only run on the node that has it.
-- Start a claimed desktop through `assign` or the broker. `corral start` does
-  not attach the disk.
-
-There are no commands to list or delete home disks yet. Use `kubectl`; the
-`corral.dev/vdi-assigned-to` annotation names the owner:
-
-```bash
-kubectl get pvc -n corral-vms -l corral.dev/vdi-home-pool=devpool -o yaml
-kubectl delete pvc <name> -n corral-vms   # deletes that person's files
 ```
 
 ## Self-service broker
@@ -173,7 +142,7 @@ The broker serves pools of VMs and [CT-backed pools](vdi-ct-pools.md).
 |---|---|
 | `CORRAL_VDI_BROKER=1` | Turns the broker on. When it is off, every `/api/vdi/` route answers 404. |
 | `CORRAL_VDI_NAMESPACES` | Comma-separated namespaces whose pools the broker serves. Default: Corral's default namespace. The broker ignores pool labels in any other namespace. |
-| `CORRAL_ADMINS` | The admin allowlist of [ADR-0003](adr/0003-identity-source.md). Admins may inspect, start, and release any user's desktop. |
+| `CORRAL_ADMINS` | The admin allowlist of [ADR-0003](adr/0003-identity-source.md). Admins may inspect, start, and release any user's desktop. Pools with [accounts](#accounts) need it. |
 | `CORRAL_AUTH_REQUIRED=1` | Recommended. Refuses every anonymous call to `/api`, `/api2` and `/metrics`, not only the broker's. `/api2` accepts `CORRAL_PROXMOX_TOKEN` instead, and `/metrics` accepts `CORRAL_METRICS_TOKEN`. |
 | `CORRAL_VDI_DISCONNECT_GRACE` | How long a desktop stays claimed after its last console closes. Default `15m`; `0` turns off disconnect reclaim. See [Sessions and reclaim](#sessions-and-reclaim). |
 | `CORRAL_VDI_MAX_SESSION` | The maximum age of a claim, such as `8h`. Default `0`: no maximum. |
@@ -187,8 +156,13 @@ namespace. `deploy/corral-web.yaml` grants the VM and Lease rules.
   `delete`. One Lease per member is the claim.
 - `kubevirt.io` `virtualmachines`: `get`, `list`, `patch`, and the `start`
   and `stop` subresources, for VM pools.
-- For pools with [home disks](#home-disks-preview): `persistentvolumeclaims`
-  `get` and `create`, and `virtualmachineinstances` `get` and `list`.
+- For VM pools with [home disks](#home-disks): `persistentvolumeclaims`
+  `get`, `create`, `patch`, and `virtualmachineinstances` `get`, `list`.
+- For VM pools with [accounts](#accounts): `secrets` `get`, `create`, `delete`.
+  It needs no `list`.
+- For ephemeral VM pools: `create`, `delete`, `get` and `list` of
+  `clone.kubevirt.io` `virtualmachineclones`, and `delete` of the VM and of
+  what belongs to it.
 - For CT pools: `configmaps` `get`/`list`, and the `pods`, `services`, and
   `persistentvolumeclaims` permissions that `corral vdi ct-pool reconcile`
   uses, because a CT release destroys and recreates the member.
@@ -231,7 +205,7 @@ released another user's desktop).
   [peer token](user-guide.md#backends-contexts-and-peers) is a service identity,
   not a user, and gets 403 from the broker. In the rest of `corral web`, the
   token gives a peer the same access as an admin. This includes the consoles
-  of claimed desktops.
+  of claimed desktops, but not of desktops with [accounts](#accounts).
 - **Ownership is the Lease holder.** Only the holder or an admin may
   inspect, start, or release a desktop. A release names the holder that the
   broker checked. The pool's release primitive refuses a claim that changed
@@ -347,6 +321,190 @@ Both annotations end with the claim, so a yes never passes to the next person.
 A program must change a holder's Lease with a `resourceVersion`, because Corral
 writes to it too.
 
+## A new image for a pool
+
+```bash
+corral vdi pool update devpool --image bluefin
+```
+
+This is for ephemeral pools. Corral builds a new template VM beside the one in
+use, for example `devpool-golden-2`, with the size of the old one. Then:
+
+- It makes each free desktop again from the new template, one after the other.
+  Nobody can claim a desktop while that happens.
+- A desktop that somebody uses is left alone. It gets the new image when its
+  claim ends.
+- If the build fails, the pool does not change.
+
+`--from VM` takes a template that you made. Use it too when an update stopped
+half way: `corral vdi pool update devpool --from devpool-golden-2` goes on, and
+skips the desktops that have the new image. If a desktop stays "updating",
+`corral vdi unassign <member>` makes it again and frees it.
+
+Corral does not delete the old template. To go back, run the update with
+`--from` and its name. Delete it with `corral delete` when you do not need it.
+
+A persistent pool cannot be updated: its desktops keep their disks, so nobody
+would get the new image. For those, see
+[Updates that wait for people](#updates-that-wait-for-people).
+
+## Home disks
+
+With `--home-size`, each person has a disk of their own in the pool. It holds
+the home folders, and it is on whichever desktop the person gets:
+
+```bash
+corral vdi pool create devpool --image bluefin --size 5 --ephemeral \
+  --home-size 20Gi --home-storage-class ceph-block
+corral vdi home list
+```
+
+The disk is a PVC with the name `corral-home-<hash>`. The hash hides who it
+belongs to in object names; the annotation `corral.dev/vdi-home-owner` has the
+identity, for admins.
+
+**Storage.** Use a storage class that all nodes can reach. With a class that
+is local to a node, a person can only get desktops on the node with the disk.
+`--home-access-mode ReadWriteOncePod` makes the storage refuse a second VM too,
+if its CSI driver can do that. This stops live migration, which
+`ReadWriteOnce` stops as well.
+
+**A claim** puts the disk into the VM while the VM is off, and starts it. If a
+free desktop runs, Corral stops it first. If the disk cannot come along, the
+claim fails and the desktop goes back to the pool, so nobody works on a
+desktop that forgets.
+
+**A release** stops the VM, waits until it is gone, and takes the disk out. If
+the VM does not stop within 3 minutes, for example because its node is gone,
+the claim and the disk stay where they are. The release can be sent again.
+
+**One desktop at a time.** The PVC says which desktop has it, in
+`corral.dev/vdi-home-member`. Corral changes this mark only if nobody else did
+in between, and looks for any other VM with the disk before each new use. A
+person who has a desktop in the pool gets that one again, not a second one. A
+claim answers 409 when the disk is on another desktop, and says which. If a
+crash left it there and nobody uses that desktop, `corral vdi unassign
+<member>` frees it.
+
+This protects against Corral itself and against VMs that you made with the
+disk. It does not protect against somebody who adds the disk to a VM by hand
+during a claim. `ReadWriteOncePod` does.
+
+**Nothing deletes a home disk** but this command, which wants the name of the
+disk and refuses one in use:
+
+```bash
+corral vdi home delete corral-home-1090e6414a63a1a768429e7a
+```
+
+A release, `corral vdi pool delete`, `corral delete` and `corral gc` leave
+home disks. A new pool with the old name gives them back to their people. If
+you delete the whole namespace, they are gone.
+
+**In the guest.** `--image` prepares the image: it passes `--home-disk` to
+`corral bootc create`. The guest then finds the disk by its serial,
+`corral-home`, and mounts it as the home folders before anybody can sign in.
+
+- A new disk gets an ext4 file system. Corral never formats a disk that has
+  something on it.
+- Home folders that the image has, such as the one of `--user`, are copied to
+  the disk the first time.
+- A free desktop has no home disk and starts without one, for example for an
+  update.
+- If the disk is there but does not mount, nobody but root can sign in. The
+  reason is in `journalctl -u corral-home`.
+
+A golden VM for `--from` needs the same. Build it with
+`corral bootc create --home-disk`, or mount the disk with the serial
+`corral-home` yourself. Corral has no such part for Windows.
+
+**Things to know:**
+
+- The home folders belong to a user ID, not to a name. Give an account the same
+  user ID in each image of the pool.
+- Anyone who can sign in to the desktop of a person can read the disk that is
+  in it. Without [accounts](#accounts), the account in the image is the same for
+  all.
+- A snapshot of a desktop in use has the home disk in it. Release the desktop
+  before you restore one, or the files go back in time too.
+- You cannot add home disks to a pool that exists. Make a new pool.
+
+## Accounts
+
+> **Preview.** The tests sign people in to real GNOME desktops, in QEMU and in a
+> pool on a cluster with one node. The images are `silverblue-main` (Fedora 45) and
+> `yellowfin-gnome` (AlmaLinux Kitten 10) from [Bootables](https://bootables.org).
+> Not tested: several nodes, shared storage, and a template that `--image` builds in
+> the cluster. Try it with test people first.
+
+With `--accounts`, each person has an account of their own in the desktop. The
+desktop signs it in by itself, without a password:
+
+```bash
+corral vdi pool create devpool --image bluefin --size 5 --ephemeral --accounts
+```
+
+Add `--home-size` for [home disks](#home-disks). It works without them too; then
+the files go away with the desktop.
+
+**Who may open the console is all that protects the desktop.** It shows the open
+session of the person, not a sign-in screen.
+
+- In `corral web`, only the holder and the admins can open it. Another Corral
+  server with the [peer token](user-guide.md#backends-contexts-and-peers) cannot,
+  because that server may let everybody in.
+- Only the holder and the admins see the whole guest info. Everybody else gets the
+  OS and the version of the guest agent, without the name of the account.
+- The broker needs `CORRAL_ADMINS`. Without it, everybody may open every console.
+  A claim then answers 409, and so do the start and the console of a desktop
+  that somebody got before.
+- A `corral web` with the broker off, or with a broker that does not serve the
+  namespace, does not know who has a desktop. It opens these consoles for nobody.
+  `corral vdi assign` works without `CORRAL_ADMINS`.
+- **The gate is for the consoles.** Admins of `corral web` can still export the
+  disk of a desktop, and without `CORRAL_ADMINS` everybody is an admin.
+- **Kubernetes users with rights to `virtualmachineinstances/vnc` land in the
+  open session of a person.** The same is true for the serial console if the
+  image signs in there. Keep these rights for admins.
+
+**The account.** The login is the part of the identity before the `@`, with
+`a-z`, `0-9`, `_` and `-` only: `Alice.B@example.com` becomes `alice-b`. A name
+that systems use, such as `root`, gets `u-` in front. The account always has the
+user ID 1000 and the home folder `/home/person`, so a home disk fits in each
+desktop and each new image. It has no password and is in no other group. The
+person cannot use `sudo`.
+
+**How it works.** A claim makes a Secret with a version and the login, and no
+password, and puts it into the VM as a small read-only disk with the serial
+`corral-session`. A unit in the guest reads it before anybody can sign in. The
+release waits until the VM is gone, deletes the Secret, and makes the desktop
+again. A free desktop has no such disk and signs nobody in.
+
+**Nobody is signed in when something is wrong:** the disk does not mount, has an
+unknown version or a login that is not allowed; the system has an account with
+the login; somebody else has the ID 1000; the home disk does not mount; or the
+home folder belongs to somebody else. The reason is in
+`journalctl -u corral-session`.
+
+**The image.** `--image` passes `--session-disk` to `corral bootc create`. A VM for
+`--from` must be built with that flag. The image must have GDM, and no account and
+no group with the ID 1000. The build refuses others, and `--user` with
+`--session-disk`. It also turns off the screen lock, the sign-out and the change of
+users in GNOME, because nobody could come back without a password.
+
+**Things to know:**
+
+- Only ephemeral pools can have accounts. In a persistent one, the next person
+  would have the user ID of the one before, and could read what they left.
+- You cannot add accounts to a pool that exists. Make a new pool.
+- A clone or a snapshot of a desktop in use has the files of its person. While
+  that person has the desktop, a clone signs in as them too.
+- Programs that keep secrets in a keyring ask for a password of their own.
+- `corral vdi pool delete` waits until the desktops are gone, because their
+  claims keep other people out while they stop.
+
+The design is in [RFC-0006](rfc/0006-desktop-accounts.md).
+
 ## Native USB Redirection
 
 `corral vdi usb redir <member>` redirects a local USB device from the operator's machine straight to the guest via `virtctl usbredir`. This wraps the native USB redirection of KubeVirt, not legacy SPICE.
@@ -376,6 +534,9 @@ The rules are the same everywhere:
    ([ADR-0002](adr/0002-browser-rdp-via-ironrdp.md)).
 4. If RDP does not answer, the VM offers VNC (noVNC in the browser) when it
    has a graphics device. Its serial console comes last.
+5. A desktop with [accounts](#accounts) offers only its screen: the display of
+   Corral, or VNC. RDP in the guest and the terminal ask for a password, and
+   its account has none.
 
 The first protocol on the list is the target. The others are the fallbacks,
 in order. The answer also says why it skipped a protocol, for example
@@ -430,6 +591,8 @@ for a CT member. The `corral-auth` gateway signs in with a browser, so
   This way, a second user does not get a half-configured desktop. The owner can retry
   `corral vdi assign`; after the one-hour expiry an administrator can retry
   and recover the member.
+- **`the home disk is in use`** — another desktop has it. The message names
+  that desktop. See [Home disks](#home-disks).
 - **`insufficient device capacity for "X"` or `device admission failed`** —
   The golden VM asks for host devices (PCI passthrough, mediated vGPU, SR-IOV).
   But the capacity of the cluster cannot satisfy `size * per_vm_devices` across
@@ -484,6 +647,11 @@ When a golden VM asks for host devices or GPUs (via `gpus` or `hostDevices` in i
   It cannot see whether a connected user types.
 - **No live resize.** To grow or shrink a pool, delete and recreate it. Or
   clone one more member manually and label it by hand.
+- **No update of persistent pools.** `pool update` is for ephemeral ones.
+- **Home disks and accounts are for VM pools on KubeVirt.** CT pools do not have
+  them.
+- **Accounts are for GNOME with GDM.** There is no part for other desktops or for
+  Windows.
 - **CT-backed pools are a separate command.** `corral vdi ct-pool` manages
   ephemeral pools of Containers (CT) with a declared size and a reconciler.
   See [CT-backed pools](vdi-ct-pools.md).

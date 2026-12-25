@@ -4,6 +4,7 @@ package main
 
 import (
 	"bytes"
+	"os/exec"
 	"regexp"
 	"strings"
 	"testing"
@@ -145,6 +146,43 @@ func TestLoginFlagsOnBootcLifecycleCommands(t *testing.T) {
 			if cmd.Flags().Lookup(flag) == nil {
 				t.Errorf("%s is missing --%s", name, flag)
 			}
+		}
+	}
+}
+
+func TestProvisionScript_HomeDisk(t *testing.T) {
+	hash := "$6$salt$hash"
+	for name, tc := range map[string]struct {
+		opts          loginOptions
+		account, home bool
+		session       bool
+	}{
+		"nothing": {},
+		"home":    {opts: loginOptions{homeDisk: true}, home: true},
+		"both":    {opts: loginOptions{homeDisk: true, user: "tuna", passwordHash: hash}, account: true, home: true},
+		"session": {opts: loginOptions{sessionDisk: true}, account: true, session: true},
+		"person":  {opts: loginOptions{sessionDisk: true, homeDisk: true}, account: true, home: true, session: true},
+	} {
+		script, err := tc.opts.provisionScript(nil, &bytes.Buffer{})
+		if err != nil {
+			t.Fatal(name, err)
+		}
+		if strings.Contains(script, "useradd") != tc.account || strings.Contains(script, "cat >/etc/systemd/system/corral-home.service") != tc.home ||
+			strings.Contains(script, "corral-session.service") != tc.session {
+			t.Errorf("%s: %s", name, script)
+		}
+		check := exec.Command("bash", "-n")
+		check.Stdin = strings.NewReader(script)
+		if out, err := check.CombinedOutput(); err != nil {
+			t.Errorf("%s: %v: %s", name, err, out)
+		}
+	}
+	for name, opts := range map[string]loginOptions{
+		"user": {sessionDisk: true, user: "tuna"}, "hash": {sessionDisk: true, passwordHash: hash},
+		"prompt": {sessionDisk: true, passwordPrompt: true}, "stdin": {sessionDisk: true, passwordStdin: true},
+	} {
+		if _, err := opts.provisionScript(strings.NewReader("x\n"), &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "--session-disk") {
+			t.Errorf("%s with --session-disk: %v", name, err)
 		}
 	}
 }

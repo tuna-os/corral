@@ -14,6 +14,22 @@
 #   upgrade     an assignment that the previous release's `corral vdi assign`
 #               wrote stays with its user: another claim does not take it, and
 #               the user's claim adopts it as a Lease
+#   home        a person gets the same home disk in another desktop, two people
+#               never share one, a release keeps it, and only the admin command
+#               deletes it, not while a desktop has it
+#   update      `corral vdi pool update` makes a free desktop again from the new
+#               template at once, and one in use when its claim ends
+#   accounts    a desktop has a session disk of its claim, and only while that
+#               lasts; a server without CORRAL_ADMINS refuses the pool
+#
+# The cirros guest does not read the session disk, so nothing here tests that a
+# desktop signs a person in. That needs a GNOME image with GDM, without an
+# account with the ID 1000, built with `corral bootc create --session-disk`:
+# scripts/e2e-desktop.sh does it in QEMU, and scripts/e2e-desktop/cluster.sh in a
+# cluster.
+#
+# The update clones VMs, which needs the Snapshot feature gate of KubeVirt. The
+# templates have no PVC, so it needs no VolumeSnapshotClass.
 #
 # Usage: scripts/e2e-vdi.sh [path/to/corral]   (default ./corral)
 # VDI_E2E_OLD_REF is the previous release tag (default v0.6.0). The script
@@ -35,12 +51,21 @@ PID=
 OLD_REF=${VDI_E2E_OLD_REF:-v0.6.0}
 OLD=$(mktemp -d)
 LEGACY=legacy
+HOMEPOOL=e2ehome
+UPPOOL=e2eupdate
 
 cleanup() {
   [ -n "$PID" ] && kill "$PID" 2>/dev/null || true
   # Wait for the VMs to go: the workflow then checks that nothing is left.
   kubectl delete vm -n "$NS" -l "corral.dev/vdi-pool=$POOL" --ignore-not-found --timeout=180s >/dev/null || true
   kubectl delete lease -n "$NS" -l "corral.dev/vdi-pool=$POOL" --ignore-not-found >/dev/null || true
+  kubectl delete vm -n "$NS" -l "corral.dev/vdi-pool=$HOMEPOOL" --ignore-not-found --timeout=180s >/dev/null || true
+  kubectl delete lease -n "$NS" -l "corral.dev/vdi-pool=$HOMEPOOL" --ignore-not-found >/dev/null || true
+  kubectl delete pvc -n "$NS" -l "corral.dev/vdi-home-pool=$HOMEPOOL" --ignore-not-found --timeout=60s >/dev/null || true
+  kubectl delete vm -n "$NS" -l "corral.dev/vdi-pool=$UPPOOL" --ignore-not-found --timeout=180s >/dev/null || true
+  # A member that an update was just making has no pool label.
+  kubectl delete vm "$UPPOOL-1" "$UPPOOL-2" "$UPPOOL-old" "$UPPOOL-new" -n "$NS" --ignore-not-found --timeout=180s >/dev/null || true
+  kubectl delete lease -n "$NS" -l "corral.dev/vdi-pool=$UPPOOL" --ignore-not-found >/dev/null || true
   git worktree remove --force "$OLD/src" 2>/dev/null || true
   rm -rf "$BODY" "$OLD"
 }
@@ -96,14 +121,24 @@ spec:
 EOF
 done
 
-CORRAL_VDI_BROKER=1 CORRAL_VDI_NAMESPACES="$NS" CORRAL_ADMINS=root@e2e \
-  CORRAL_VDI_MAX_SESSION=${MAX_SESSION}s CORRAL_DEFAULT_BACKEND=kubevirt \
-  "$CORRAL" web --addr "127.0.0.1:$PORT" >"$LOG" 2>&1 &
-PID=$!
-for _ in $(seq 1 30); do
-  curl -fsS "$BASE/api/capabilities" >/dev/null 2>&1 && break
-  sleep 1
-done
+# start_web ADMINS MAX_SESSION: (re)starts corral web with the broker.
+start_web() {
+  if [ -n "$PID" ]; then
+    kill "$PID" 2>/dev/null || true
+    wait "$PID" 2>/dev/null || true
+  fi
+  CORRAL_VDI_BROKER=1 CORRAL_VDI_NAMESPACES="$NS" CORRAL_ADMINS=$1 \
+    CORRAL_VDI_MAX_SESSION=$2 CORRAL_DEFAULT_BACKEND=kubevirt \
+    "$CORRAL" web --addr "127.0.0.1:$PORT" >>"$LOG" 2>&1 &
+  PID=$!
+  for _ in $(seq 1 30); do
+    curl -fsS "$BASE/api/capabilities" >/dev/null 2>&1 && return
+    sleep 1
+  done
+  fail "corral web does not answer"
+}
+: >"$LOG"
+start_web root@e2e "${MAX_SESSION}s"
 
 expect 401 "$(call "" GET /api/vdi/pools)" "an anonymous caller is refused"
 expect 200 "$(call "$ALICE" GET /api/vdi/pools)" "alice lists the pools"
@@ -233,3 +268,181 @@ done
 [ -z "$(kubectl get vm "$legacymember" -n "$NS" -o jsonpath='{.metadata.labels.corral\.dev/vdi-assigned-to}')" ] ||
   fail "the release left the $OLD_REF assignment label on $legacymember"
 ok "the release ends the adopted claim and clears the $OLD_REF label"
+
+# ── home disks ───────────────────────────────────────────────────
+go build -o "$OLD/new-vdi" ./cmd/corral-vdi
+for i in 1 2; do
+  kubectl apply -f - >/dev/null <<EOF
+apiVersion: kubevirt.io/v1
+kind: VirtualMachine
+metadata:
+  name: $HOMEPOOL-$i
+  namespace: $NS
+  labels: {corral.dev/vdi-pool: $HOMEPOOL}
+  annotations: {corral.dev/vdi-home: '{"size":"64Mi"}'}
+spec:
+  runStrategy: Halted
+  template:
+    spec:
+      terminationGracePeriodSeconds: 0 # well before MAX_SESSION
+      domain:
+        devices:
+          disks: [{name: root, disk: {bus: virtio}}]
+        resources: {requests: {memory: 128Mi}}
+      volumes: [{name: root, containerDisk: {image: $IMAGE}}]
+EOF
+done
+
+# home_of vm|vmi MEMBER: the PVC that it has as its home disk.
+home_of() {
+  local path='{.spec.template.spec.volumes[?(@.name=="corral-home")].persistentVolumeClaim.claimName}'
+  [ "$1" = vm ] || path='{.spec.volumes[?(@.name=="corral-home")].persistentVolumeClaim.claimName}'
+  kubectl get "$1" "$2" -n "$NS" --ignore-not-found -o jsonpath="$path"
+}
+# claim_home WHO: claims a desktop of the home pool; sets $member and $pvc.
+claim_home() {
+  expect 200 "$(call "$1" POST "/api/vdi/pools/vm/$NS/$HOMEPOOL/claim")" "$1 claims a desktop with a home disk"
+  member=$(jq -r .member "$BODY")
+  pvc=$(home_of vm "$member")
+  [ -n "$pvc" ] || fail "$member has no home disk"
+  [ "$(kubectl get pvc "$pvc" -n "$NS" -o jsonpath='{.metadata.annotations.corral\.dev/vdi-home-owner}')" = "$1" ] || fail "$pvc is not the home disk of $1"
+  for _ in $(seq 1 30); do
+    [ -n "$(kubectl get vmi "$member" -n "$NS" --ignore-not-found -o name)" ] && break
+    sleep 2
+  done
+  [ "$(home_of vmi "$member")" = "$pvc" ] || fail "$member does not run with $pvc"
+}
+# release_home WHO MEMBER PVC
+release_home() {
+  expect 202 "$(call "$1" POST "/api/vdi/desktops/vm/$NS/$2/release")" "$1 releases $2"
+  task=$(jq -r .task "$BODY")
+  for _ in $(seq 1 120); do
+    call "$1" GET "/api/tasks/$task" >/dev/null
+    status=$(jq -r .status "$BODY")
+    [ "$status" != running ] && break
+    sleep 2
+  done
+  [ "$status" = "done" ] || fail "the release task ended $status: $(jq -r .error "$BODY")"
+  [ -z "$(kubectl get vmi "$2" -n "$NS" --ignore-not-found -o name)" ] || fail "$2 still runs after its release"
+  [ -z "$(home_of vm "$2")" ] || fail "$2 kept the home disk of $1"
+  kubectl get pvc "$3" -n "$NS" >/dev/null || fail "the release deleted home disk $3"
+}
+
+claim_home "$ALICE"
+first=$member alicepvc=$pvc
+uid=$(kubectl get pvc "$alicepvc" -n "$NS" -o jsonpath='{.metadata.uid}')
+ok "$first runs with the home disk of alice"
+release_home "$ALICE" "$first" "$alicepvc"
+ok "the release took the home disk from $first and kept it"
+
+claim_home "$BOB"
+[ "$member" = "$first" ] || fail "bob got $member, want $first, so that alice gets another desktop"
+[ "$pvc" != "$alicepvc" ] || fail "bob got the home disk of alice"
+bobpvc=$pvc
+claim_home "$ALICE"
+second=$member
+[ "$second" != "$first" ] && [ "$pvc" = "$alicepvc" ] || fail "alice got $second with $pvc, want another desktop with $alicepvc"
+[ "$(kubectl get pvc "$pvc" -n "$NS" -o jsonpath='{.metadata.uid}')" = "$uid" ] || fail "alice got a new disk"
+ok "alice has her home disk in another desktop, and bob has his own"
+
+if "$OLD/new-vdi" -n "$NS" home delete "$alicepvc" -y; then fail "a home disk in use was deleted"; fi
+ok "a home disk in use cannot be deleted"
+release_home "$ALICE" "$second" "$alicepvc"
+release_home "$BOB" "$first" "$bobpvc"
+"$OLD/new-vdi" -n "$NS" home delete "$alicepvc" -y || fail "home delete"
+kubectl wait --for=delete "pvc/$alicepvc" -n "$NS" --timeout=60s >/dev/null 2>&1 || true
+[ -z "$(kubectl get pvc "$alicepvc" -n "$NS" --ignore-not-found -o name)" ] || fail "$alicepvc is still there"
+kubectl get pvc "$bobpvc" -n "$NS" >/dev/null || fail "the delete took the home disk of bob too"
+ok "the admin deleted the home disk of alice, and only that"
+
+# ── a new image for a pool, and accounts ─────────────────────────
+# From here on, no maximum session: it would end claims during the update.
+for t in old new; do
+  kubectl apply -f - >/dev/null <<EOF
+apiVersion: kubevirt.io/v1
+kind: VirtualMachine
+metadata: {name: $UPPOOL-$t, namespace: $NS}
+spec:
+  runStrategy: Halted
+  template:
+    metadata: {labels: {e2e-template: $t}}
+    spec:
+      terminationGracePeriodSeconds: 0
+      domain:
+        devices:
+          disks: [{name: root, disk: {bus: virtio}}]
+        resources: {requests: {memory: 128Mi}}
+      volumes: [{name: root, containerDisk: {image: $IMAGE}}]
+EOF
+done
+template_of() { kubectl get vm "$1" -n "$NS" -o jsonpath='{.spec.template.metadata.labels.e2e-template}'; }
+uid_of() { kubectl get vm "$1" -n "$NS" -o jsonpath='{.metadata.uid}'; }
+# session_of vm|vmi MEMBER: the Secret that it has as its session disk.
+session_of() {
+  local path='{.spec.template.spec.volumes[?(@.name=="corral-session")].secret.secretName}'
+  [ "$1" = vm ] || path='{.spec.volumes[?(@.name=="corral-session")].secret.secretName}'
+  kubectl get "$1" "$2" -n "$NS" --ignore-not-found -o jsonpath="$path"
+}
+
+"$OLD/new-vdi" -n "$NS" pool create "$UPPOOL" --from "$UPPOOL-old" --size 2 --ephemeral --accounts || fail "pool create --accounts"
+ok "a pool with accounts is cloned from a template"
+
+start_web "" 0
+expect 409 "$(call "$ALICE" POST "/api/vdi/pools/vm/$NS/$UPPOOL/claim")" "a server without CORRAL_ADMINS refuses a pool with accounts"
+grep -q CORRAL_ADMINS "$BODY" || fail "the refusal does not say what to do"
+[ -z "$(holder "$UPPOOL-1")$(holder "$UPPOOL-2")" ] || fail "the refused claim left a Lease"
+start_web root@e2e 0
+
+expect 200 "$(call "$ALICE" POST "/api/vdi/pools/vm/$NS/$UPPOOL/claim")" "alice claims a desktop with an account"
+used=$(jq -r .member "$BODY")
+unused=$UPPOOL-1
+[ "$used" != "$unused" ] || unused=$UPPOOL-2
+secret=$(session_of vm "$used")
+[ -n "$secret" ] || fail "$used has no session disk"
+[ "$(kubectl get secret "$secret" -n "$NS" -o jsonpath='{.data.login}' | base64 -d)" = alice ] || fail "$secret is not for alice"
+[ "$(kubectl get secret "$secret" -n "$NS" -o jsonpath='{.metadata.ownerReferences[0].uid}')" = "$(kubectl get lease "corral-vdi-$used" -n "$NS" -o jsonpath='{.metadata.uid}')" ] ||
+  fail "$secret does not belong to the claim of $used"
+for _ in $(seq 1 30); do
+  [ -n "$(kubectl get vmi "$used" -n "$NS" --ignore-not-found -o name)" ] && break
+  sleep 2
+done
+[ "$(session_of vmi "$used")" = "$secret" ] || fail "$used does not run with $secret"
+[ -z "$(session_of vm "$unused")" ] || fail "the free desktop $unused has a session disk"
+ok "$used runs with the session disk of alice, and the free desktop has none"
+
+useduid=$(uid_of "$used") unuseduid=$(uid_of "$unused")
+"$OLD/new-vdi" -n "$NS" pool update "$UPPOOL" --from "$UPPOOL-new" || fail "pool update"
+[ "$(template_of "$unused")" = new ] && [ "$(uid_of "$unused")" != "$unuseduid" ] || fail "the update did not make the free desktop $unused again"
+[ -z "$(holder "$unused")" ] || fail "$unused is still reserved after the update"
+ok "the update made the free desktop $unused again from the new template"
+[ "$(uid_of "$used")" = "$useduid" ] && [ "$(holder "$used")" = "$ALICE" ] && [ "$(session_of vmi "$used")" = "$secret" ] ||
+  fail "the update touched $used, which alice has"
+ok "the update left the desktop of alice alone"
+
+expect 202 "$(call "$ALICE" POST "/api/vdi/desktops/vm/$NS/$used/release")" "alice releases $used"
+task=$(jq -r .task "$BODY")
+for _ in $(seq 1 150); do
+  call "$ALICE" GET "/api/tasks/$task" >/dev/null
+  status=$(jq -r .status "$BODY")
+  [ "$status" != running ] && break
+  sleep 2
+done
+[ "$status" = "done" ] || fail "the release task ended $status: $(jq -r .error "$BODY")"
+[ "$(template_of "$used")" = new ] || fail "the release made $used again from the old template"
+ok "$used has the new template after its release"
+[ -z "$(session_of vm "$used")" ] || fail "$used still has a session disk"
+[ -z "$(kubectl get secret "$secret" -n "$NS" --ignore-not-found -o name)" ] || fail "$secret is still there after the release"
+ok "the session disk and its Secret are gone after the release"
+
+expect 200 "$(call "$BOB" POST "/api/vdi/pools/vm/$NS/$UPPOOL/claim")" "bob claims a desktop of the updated pool"
+bobmember=$(jq -r .member "$BODY")
+[ "$(template_of "$bobmember")" = new ] || fail "bob got the old template"
+bobsecret=$(session_of vm "$bobmember")
+[ -n "$bobsecret" ] && [ "$bobsecret" != "$secret" ] || fail "bob's session disk is '$bobsecret'"
+"$OLD/new-vdi" -n "$NS" pool delete "$UPPOOL" || fail "pool delete"
+for _ in $(seq 1 60); do # Kubernetes deletes it, because the claim is gone
+  [ -z "$(kubectl get secret "$bobsecret" -n "$NS" --ignore-not-found -o name)" ] && break
+  sleep 2
+done
+[ -z "$(kubectl get secret "$bobsecret" -n "$NS" --ignore-not-found -o name)" ] || fail "the deleted pool left $bobsecret"
+ok "deleting the pool also ends the session of bob"
