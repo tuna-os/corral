@@ -117,6 +117,31 @@ write_note() {
 }
 read_note() { echo "note $(cat /home/person/corral-note 2>/dev/null)"; }
 
+# goa PATH METHOD ARGUMENT...: a call of Online Accounts in the session of the person.
+goa() {
+  path=$1 method=$2
+  shift 2
+  as_user gdbus call --session --timeout 30 --dest org.gnome.OnlineAccounts \
+    --object-path "/org/gnome/OnlineAccounts/$path" --method "org.gnome.OnlineAccounts.$method" "$@"
+}
+# A mail account needs no server to be added. GNOME keeps the account in the home
+# folder and its password in the keyring.
+add_account() {
+  echo "online-added $(goa Manager Manager.AddAccount imap_smtp corral@example.invalid corral@example.invalid \
+    "{'imap-password': <'corral-mail-password'>}" \
+    "{'Id': 'corral', 'Enabled': 'true', 'EmailAddress': 'corral@example.invalid', 'ImapHost': 'imap.example.invalid', 'SmtpHost': 'smtp.example.invalid'}")"
+}
+# Online Accounts shows its accounts a moment after it starts.
+read_account() {
+  tries=0
+  until found=$(goa Accounts/corral PasswordBased.GetPassword imap-password); do
+    tries=$((tries + 1))
+    [ "$tries" -lt 10 ] || break
+    sleep 3
+  done
+  echo "online $found"
+}
+
 # In a cluster nobody can ask: the test only reads the log of the serial console.
 # The mark tells these lines from others there.
 if [ "${1:-}" = console ]; then
@@ -150,6 +175,8 @@ while :; do
       journal) journal ;;
       "write "*) write_note "$word" ;;
       read) read_note ;;
+      "add account") add_account ;;
+      "read account") read_account ;;
       "search "*) search "$word" ;;
       off) echo "off"; systemctl --no-block poweroff ;;
       *) echo "unknown $line" ;;
