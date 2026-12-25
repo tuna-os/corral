@@ -6,7 +6,9 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -53,6 +55,31 @@ func TestFetchable(t *testing.T) {
 	}
 	if Fetchable("bootc") {
 		t.Error("an installed plugin is fetched again")
+	}
+}
+
+// Game streams are fetched on need like the other first-party plugins.
+func TestSunshineIsFetchable(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("CORRAL_PLUGIN_DIR", dir)
+	t.Setenv("PATH", dir)
+	if !Fetchable("sunshine") {
+		t.Error("corral sunshine is not offered for installation")
+	}
+}
+
+// A plugin in the list but not in the publish loop has no binary to fetch.
+func TestPublishBuildsEveryFirstPartyPlugin(t *testing.T) {
+	data, err := os.ReadFile("../../.github/workflows/ci.yml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	loop := regexp.MustCompile(`for plugin in ([a-z ]+); do`).FindStringSubmatch(string(data))
+	if loop == nil {
+		t.Fatal("ci.yml has no plugin build loop")
+	}
+	if got, want := slices.Sorted(slices.Values(strings.Fields(loop[1]))), slices.Sorted(maps.Keys(firstParty)); !slices.Equal(got, want) {
+		t.Errorf("publish-plugins builds %v, firstParty names %v", got, want)
 	}
 }
 

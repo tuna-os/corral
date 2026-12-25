@@ -1139,6 +1139,7 @@ corral plugin remove <name>
 - `gpu`: GPU / PCI passthrough, via discovery of the device plugin.
 - `windows`: First-class creation of Windows VMs (UEFI, TPM, virtio drivers).
 - `vdi`: Desktop pools for Virtual Desktop Infrastructure (VDI).
+- `sunshine`: Game streams with Sunshine and Moonlight (Experimental).
 
 #### Plugin screens and widgets
 
