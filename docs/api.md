@@ -470,8 +470,8 @@ takes the caller only from the identity headers. See
 
 | Route | Result |
 |---|---|
-| `GET /api/vdi/pools` | Served pools: `id`, `kind`, `namespace`, `name`, `mode`, `members`, `claimed`, `free`, and `home`: the size of the [home disk](vdi.md#home-disks) that each person gets, if the pool has them. `accounts` is true if its desktops [sign their person in](vdi.md#accounts). |
-| `POST /api/vdi/pools/{kind}/{ns}/{pool}/claim` | The caller's desktop (below). 409 when no member is free, when the caller's home disk is on another desktop, or when the pool has accounts and the server has no `CORRAL_ADMINS`. |
+| `GET /api/vdi/pools` | Served pools: `id`, `kind`, `namespace`, `name`, `mode`, `members`, `claimed`, `free`, and `home`: the size of the [home disk](vdi.md#home-disks) that each person gets, if the pool has them. `accounts` is true if its desktops [sign their person in](vdi.md#accounts). A pool that [follows the demand](vdi.md#a-pool-that-follows-the-demand) has `scale`: `min`, `max`, `ready` (how many it keeps free), the counts `inUse`, `free` and `making`, and `canGrow`. If the last try to make a desktop failed, `failing` is true and `nextTry` is the time of the next. `reason` is for admins only. |
+| `POST /api/vdi/pools/{kind}/{ns}/{pool}/claim` | The caller's desktop (below). 409 when no member is free, when the caller's home disk is on another desktop, or when the pool has accounts and the server has no `CORRAL_ADMINS`. While the pool makes a desktop for the caller, the 409 has `"making": true`: claim again after `retryAfter` seconds (also in `Retry-After`) until it answers 200. |
 | `GET /api/vdi/desktops[?all=1]` | The caller's desktops; `all=1` lists every user's (admin only). |
 | `GET /api/vdi/desktops/{kind}/{ns}/{member}` | One desktop (holder or admin). |
 | `POST /api/vdi/desktops/{kind}/{ns}/{member}/start` | Starts it (holder or admin). |

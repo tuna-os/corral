@@ -15,7 +15,7 @@ create a pool, hand a member to a user, connect, release it, delete the pool.
 | Surface | Backend | Level | Evidence |
 |---|---|---|---|
 | The [self-service broker](#self-service-broker) on persistent VM pools (members by the `corral.dev/vdi-pool` label): claim, ownership, connect, release, reclaim | KubeVirt | Stable | `scripts/e2e-vdi.sh` in the `e2e-kind` job of [ci.yml](../.github/workflows/ci.yml); the [upgrade test](#upgrade-from-v060); [troubleshooting](troubleshooting.md#vdi-desktops) |
-| The `corral vdi` CLI (`pool create` clones, `assign`, `unassign`, `connect`), ephemeral VM pools (`--ephemeral`), [`pool show` and `pool set`](#settings-of-a-pool), [`pool scale`](#the-size-of-a-pool), [`pool update`](#a-new-image-for-a-pool), [home disks](#home-disks), [CT-backed pools](vdi-ct-pools.md), [USB redirection](#native-usb-redirection), [device capacity checks](#gpu--host-device-capacity-validation) | KubeVirt | Preview | Unit tests. `scripts/e2e-vdi.sh` has checks for home disks, settings and `pool scale`. CI has no end-to-end test of the others yet. |
+| The `corral vdi` CLI (`pool create` clones, `assign`, `unassign`, `connect`), ephemeral VM pools (`--ephemeral`), [`pool show` and `pool set`](#settings-of-a-pool), [`pool scale`](#the-size-of-a-pool), [pools that follow the demand](#a-pool-that-follows-the-demand), [`pool update`](#a-new-image-for-a-pool), [home disks](#home-disks), [CT-backed pools](vdi-ct-pools.md), [USB redirection](#native-usb-redirection), [device capacity checks](#gpu--host-device-capacity-validation) | KubeVirt | Preview | Unit tests. `scripts/e2e-vdi.sh` has checks for home disks, settings, `pool scale` and a pool that follows the demand. CI has no end-to-end test of the others yet. |
 
 This page is about pools of VMs. For pools of ephemeral Linux desktops that
 Corral builds from a container image, see [CT-backed pools](vdi-ct-pools.md).
@@ -358,8 +358,8 @@ namespace. It has the label `corral.dev/vdi-pool=<pool>` and two keys:
 
 | Key | Who writes it | What it holds |
 |---|---|---|
-| `spec` | an admin, with `pool create`, `pool update` and `pool set` | The version of the format, the description, and `source`: the template VM, the mode, the home disks, and whether the pool has accounts |
-| `status` | Corral, after it changed the pool | What it did (`create`, `update` or `scale`), when, the count of the desktops at that moment, and the errors |
+| `spec` | an admin, with `pool create`, `pool update`, `pool scale` and `pool set` | The version of the format, the description, `scale` for a pool that [follows the demand](#a-pool-that-follows-the-demand), and `source`: the template VM, the mode, the home disks, and whether the pool has accounts |
+| `status` | Corral, after it changed the pool | What it did (`create`, `update` or `scale`), when, the count of the desktops at that moment, and the errors. `scaling` says why a pool that follows the demand could not make a desktop |
 
 `pool set` accepts only settings that something acts on, or that are for people,
 such as the description. Later versions add more.
@@ -378,7 +378,9 @@ such as the description. Later versions add more.
 - A CT pool with the same name has a ConfigMap of its own.
 
 An admin needs `get`, `list`, `create`, `patch` and `delete` of `configmaps` in the
-namespace. `corral web` does not read these settings yet.
+namespace. `corral web` with the broker reads them to find the pools that follow
+the demand, and writes the `status` of those. It needs `list`, `get` and `patch`,
+which [`deploy/corral-web.yaml`](../deploy/corral-web.yaml) gives it.
 
 ## The size of a pool
 
@@ -413,6 +415,67 @@ If this stops half way, a desktop can stay reserved. `corral vdi unassign
 
 Two admins can do this at the same time. The pool never gets smaller than the
 smaller of the two sizes, and may need one more run to get to the last one.
+
+### A pool that follows the demand
+
+```bash
+corral vdi pool scale devpool --min 5 --max 40 --ready 3
+corral vdi pool scale devpool --max 60             # changes one number
+corral vdi pool scale devpool --fixed --size 10    # back to a fixed size
+```
+
+The [broker](#self-service-broker) in `corral web` then keeps the size. Without
+it, nothing happens. The size is **the desktops that people have, and `--ready`
+more; at least `--min`, at most `--max`**. In the example, 10 people have a
+desktop and the pool has 13.
+
+- **A pool needs a `--max`** for this. `--min` and `--ready` are 1 if you do not
+  say them. `--min` cannot be 0, because the desktops carry the marks of the pool.
+- **`--size` is for a pool with a fixed size.** For one that follows the demand it
+  is refused, so that nobody ends that by accident. `--fixed` ends it, and the pool
+  keeps the desktops that it has.
+- **A desktop counts as in use as long as it belongs to a person**, also when it is
+  off. One that an update has reserved is not ready, but counts for the maximum.
+- **It grows at once**, after the claim that took a ready desktop. A new desktop is
+  off until somebody claims it.
+- **It shrinks after 10 minutes** with too many desktops, and only by as many as
+  were too many all that time. It takes the free ones that nobody had.
+- **Nobody is free, but the pool can grow:** the person sees "Your desktop is being
+  made". The page asks again every 5 seconds and gets the desktop when it is there.
+  Each person who waits gets a desktop of their own. Somebody who does not ask for 3
+  minutes, for example after closing the page, does not count any more. `corral vdi
+  assign` goes past the broker and does not wait.
+- **A clone fails:** Corral takes away what is left of it and tries again after 30
+  seconds, then 1, 2, 4, 8, 16 and 30 minutes. The dashboard shows that and the next
+  try. Admins also see the reason, and `corral vdi pool show` has it. A restart of
+  `corral web` keeps the count and starts the wait again.
+- **Graphics cards:** the pool does not grow past the devices that are free. That is
+  no failure. The status says it, and Corral looks again each minute.
+- **Settings that are gone or that Corral cannot read:** it makes nothing and deletes
+  nothing. The same if the API server does not answer.
+- **Clones use at most half of the jobs of the broker**, 2 of 4 at a time, for all
+  pools together. The others are for releases, so a slow storage does not keep people
+  from giving back a desktop. A clone waits for its turn like a release, so many
+  releases do not stop it either.
+
+**A persistent pool shrinks little.** A free desktop that somebody had can have their
+files. It is ready for the next person, but the broker never deletes it. And a person
+who does not come back keeps the desktop: it counts as in use, and the pool makes
+another one for the next person, up to the maximum. When the pool is full, new people
+get no desktop. An admin has to look at who still needs theirs:
+
+```bash
+corral vdi unassign devpool-7             # the person does not need it any more
+corral vdi pool scale devpool --delete-used    # deletes the free ones that are too many
+```
+
+An ephemeral pool does not have this problem: the broker can release a desktop by
+itself (see [Sessions and reclaim](#sessions-and-reclaim)), and deletes any free one.
+
+More than one `corral web` can serve the same pools. Each reserves a desktop before it
+makes or deletes it, and then counts again, so they never pass the maximum. When one
+stops in the middle, another goes on with its work after 3 minutes. People who wait
+are known only to the server that they asked.
 
 ## A new image for a pool
 
@@ -678,7 +741,9 @@ for a CT member. The `corral-auth` gateway signs in with a browser, so
   motivated the wait/timeout logic.
 - **`pool has no free members`** — every member already has a user, or
   another claimant won its Lease race. Either `corral vdi unassign` one, or
-  make the pool bigger with [`corral vdi pool scale`](#the-size-of-a-pool).
+  make the pool bigger with [`corral vdi pool scale`](#the-size-of-a-pool). A pool
+  that follows the demand is at its maximum then, or cannot make a desktop now:
+  `corral vdi pool show` says why.
 - **A claim is stuck after a partial failure** — inspect
   `kubectl get lease -n <ns> corral-vdi-<member> -o yaml`. Corral
   intentionally keeps the Lease if the label update or the VM startup fails.
@@ -739,8 +804,9 @@ When a golden VM asks for host devices or GPUs (via `gpus` or `hostDevices` in i
 - **No input-idle reclaim.** The broker reclaims after a console disconnect
   or a maximum duration (see [Sessions and reclaim](#sessions-and-reclaim)).
   It cannot see whether a connected user types.
-- **The size changes only when an admin says so**, with
-  [`pool scale`](#the-size-of-a-pool). Nothing watches the demand.
+- **Only the demand of now counts.** A pool that
+  [follows the demand](#a-pool-that-follows-the-demand) knows no time of the day,
+  and CT pools have a fixed size.
 - **No update of persistent pools.** `pool update` is for ephemeral ones.
 - **Home disks and accounts are for VM pools on KubeVirt.** CT pools do not have
   them.

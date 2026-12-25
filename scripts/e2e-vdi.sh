@@ -25,6 +25,8 @@
 #   scale       `corral vdi pool scale` goes from 1 to 3 to 1 while alice has a
 #               desktop: hers stays as it is, one that nobody had goes, one that
 #               bob had goes only with --delete-used, and his home disk stays
+#   demand      a pool with min 1, max 2 and ready 1 makes the second desktop
+#               after a claim, bob waits for it and gets it, and it makes no third
 #   accounts    a desktop has a session disk of its claim, and only while that
 #               lasts; a server without CORRAL_ADMINS refuses the pool
 #
@@ -60,6 +62,7 @@ LEGACY=legacy
 HOMEPOOL=e2ehome
 UPPOOL=e2eupdate
 SCALEPOOL=e2escale
+AUTOPOOL=e2edemand
 
 cleanup() {
   [ -n "$PID" ] && kill "$PID" 2>/dev/null || true
@@ -78,6 +81,10 @@ cleanup() {
   kubectl delete vm "$SCALEPOOL-1" "$SCALEPOOL-2" "$SCALEPOOL-3" -n "$NS" --ignore-not-found --timeout=180s >/dev/null || true
   kubectl delete lease -n "$NS" -l "corral.dev/vdi-pool=$SCALEPOOL" --ignore-not-found >/dev/null || true
   kubectl delete pvc -n "$NS" -l "corral.dev/vdi-home-pool=$SCALEPOOL" --ignore-not-found --timeout=60s >/dev/null || true
+  # The settings first, so that nothing makes a desktop again.
+  kubectl delete configmap "corral-vdi-pool-$AUTOPOOL" -n "$NS" --ignore-not-found >/dev/null || true
+  kubectl delete vm "$AUTOPOOL-1" "$AUTOPOOL-2" -n "$NS" --ignore-not-found --timeout=180s >/dev/null || true
+  kubectl delete lease -n "$NS" -l "corral.dev/vdi-pool=$AUTOPOOL" --ignore-not-found >/dev/null || true
   kubectl delete configmap "corral-vdi-pool-$POOL" "corral-vdi-pool-$UPPOOL" "corral-vdi-pool-$SCALEPOOL" -n "$NS" --ignore-not-found >/dev/null || true
   git worktree remove --force "$OLD/src" 2>/dev/null || true
   rm -rf "$BODY" "$OLD"
@@ -524,3 +531,33 @@ kubectl get pvc "$bobpvc" -n "$NS" >/dev/null || fail "the scale deleted the hom
 [ -z "$(kubectl get lease -n "$NS" -l "corral.dev/vdi-pool=$SCALEPOOL,corral.dev/vdi-reserved" -o name)" ] || fail "the scale left a reservation"
 ok "the pool is back at 1, alice has $hers, and the home disk of bob is still there"
 "$OLD/new-vdi" -n "$NS" pool delete "$SCALEPOOL" || fail "pool delete"
+
+# ── a pool that follows the demand ───────────────────────────────
+"$OLD/new-vdi" -n "$NS" pool create "$AUTOPOOL" --from "$UPPOOL-new" --size 1 || fail "pool create"
+if "$OLD/new-vdi" -n "$NS" pool scale "$AUTOPOOL" --min 1 --ready 1 >"$BODY" 2>&1; then fail "a pool scales without a maximum"; fi
+"$OLD/new-vdi" -n "$NS" pool scale "$AUTOPOOL" --min 1 --max 2 --ready 1 || fail "pool scale --min --max --ready"
+scale_of() { # scale_of FIELD: what the dashboard says about the pool
+  call root@e2e GET /api/vdi/pools >/dev/null
+  jq -r --arg id "vm/$NS/$AUTOPOOL" ".[] | select(.id == \$id) | .scale.$1" "$BODY"
+}
+for _ in $(seq 1 45); do # the broker looks each 30 seconds
+  [ "$(scale_of max)" = 2 ] && break
+  sleep 2
+done
+[ "$(scale_of max)" = 2 ] || fail "the broker does not scale $AUTOPOOL"
+[ "$(members_of "$AUTOPOOL")" = "$AUTOPOOL-1" ] || fail "nobody has a desktop, and there are: $(members_of "$AUTOPOOL")"
+expect 200 "$(call "$ALICE" POST "/api/vdi/pools/vm/$NS/$AUTOPOOL/claim")" "alice claims the ready desktop"
+code=$(call "$BOB" POST "/api/vdi/pools/vm/$NS/$AUTOPOOL/claim")
+for _ in $(seq 1 60); do # what the page does
+  [ "$code" = 200 ] && break
+  [ "$code" = 409 ] && [ "$(jq -r .making "$BODY")" = true ] || fail "bob waits for a desktop: HTTP $code"
+  sleep 3
+  code=$(call "$BOB" POST "/api/vdi/pools/vm/$NS/$AUTOPOOL/claim")
+done
+expect 200 "$code" "bob gets the desktop that was made after the claim of alice"
+[ "$(jq -r .member "$BODY")" = "$AUTOPOOL-2" ] || fail "bob got $(jq -r .member "$BODY")"
+expect 409 "$(call carol@e2e POST "/api/vdi/pools/vm/$NS/$AUTOPOOL/claim")" "the pool at its maximum refuses a third user"
+[ "$(jq -r .making "$BODY")" = null ] || fail "carol is told to wait for a third desktop"
+[ "$(members_of "$AUTOPOOL")" = "$AUTOPOOL-1 $AUTOPOOL-2" ] || fail "past the maximum: $(members_of "$AUTOPOOL")"
+"$OLD/new-vdi" -n "$NS" pool delete "$AUTOPOOL" || fail "pool delete"
+ok "the pool grew with the demand, and not past its maximum"
