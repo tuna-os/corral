@@ -118,9 +118,13 @@ corral vdi connect devpool-1
 #   skipped: rdp: TCP 3389 did not answer at 10.244.1.17:3389 from this machine
 
 # 6. Native USB Redirection (smartcards, security keys, YubiKeys).
-#    List local USB devices available on the client:
-corral vdi usb list
-#    Redirect a selected device to the running assigned desktop (requires virtctl):
+#    The desktop needs USB ports once, and a restart to get them:
+corral usb on devpool-1 && corral restart devpool-1
+#    List the USB devices of this computer:
+corral usb list
+#    Attach one to the running desktop (requires virtctl):
+corral usb attach devpool-1 1050:0407
+#    `corral vdi usb` is an alias that first checks the assignment:
 corral vdi usb redir devpool-1 --device 1050:0407 --user alice
 
 # 7. When alice is done, release it. This stops the VM too — pooled
@@ -611,16 +615,16 @@ The design is in [RFC-0006](rfc/0006-desktop-accounts.md).
 
 ## Native USB Redirection
 
-`corral vdi usb redir <member>` redirects a local USB device from the operator's machine straight to the guest via `virtctl usbredir`. This wraps the native USB redirection of KubeVirt, not legacy SPICE.
+[`corral usb attach`](usb.md) gives a USB device of your computer to a KubeVirt VM, with the native USB redirection of KubeVirt, not legacy SPICE. For assigned desktops, `corral vdi usb redir <member>` is an alias of it that first checks the assignment. `corral vdi usb list` is the same as `corral usb list`.
 
 - **Use cases**: Hardware security keys (YubiKey / FIDO2), smartcards (CAC/PIV), USB tokens, and external peripheral passthrough.
 - **Prerequisites & constraints**:
-  - Needs the `virtctl` client binary on the local machine.
+  - Needs Linux and the `virtctl` client binary on the local machine. The program `usbredirect` is not needed.
+  - `--device` takes `vendor:product`, such as `1050:0407`.
   - The desktop member must be **assigned**, and it must **run** in KubeVirt.
   - An ownership authorization check (`--user`) ensures that a user can redirect local devices only to their own desktop.
   - KubeVirt VMs support USB redirection; CT and non-KubeVirt backends report actionable unsupported errors.
   - The VM needs USB ports: `corral usb on <member>`, and then a restart.
-  - The command `virtctl usbredir` starts the program `usbredirect`, which must be on your computer. [`corral usb attach`](usb.md) needs neither that program nor an assignment.
   - Before it attaches a device, the command displays the security implications (host device exclusivity, migration blockage, guest trust boundaries).
 
 

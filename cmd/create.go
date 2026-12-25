@@ -47,6 +47,7 @@ var (
 	createVsock             bool
 	createVsockCID          uint32
 	createTPM               bool
+	createSecureBoot        bool
 	createDedicatedCPUs     bool
 	createIsolateEmulator   bool
 	createTags              []string
@@ -143,6 +144,7 @@ func init() {
 	createCmd.Flags().BoolVar(&createVsock, "vsock", false, "[qemu] Enable AF_VSOCK via vhost-vsock-pci + SMBIOS credentials (fallback SSH for live ISOs, like tuna-os/tunaos iso-e2e.sh)")
 	createCmd.Flags().Uint32Var(&createVsockCID, "vsock-cid", 0, "[qemu] Guest CID for vsock (3..0xFFFFFFFF, 0=auto from name; implies --vsock)")
 	createCmd.Flags().BoolVar(&createTPM, "tpm", false, "[qemu] Enable emulated TPM 2.0 (swtpm + tpm-crb) for LUKS/measured-boot testing")
+	createCmd.Flags().BoolVar(&createSecureBoot, "secure-boot", false, "[qemu] Boot with UEFI Secure Boot (amd64; needs --firmware uefi and host firmware with enrolled keys)")
 	createCmd.Flags().BoolVar(&createDedicatedCPUs, "dedicated-cpus", false, "[kubevirt] Pin each vCPU to its own host CPU (dedicatedCpuPlacement, guaranteed QoS); needs a node labeled cpumanager=true")
 	createCmd.Flags().BoolVar(&createIsolateEmulator, "isolate-emulator-thread", false, "[kubevirt] Give the QEMU emulator thread one more dedicated host CPU (needs --dedicated-cpus)")
 	createCmd.Flags().StringArrayVar(&createTags, "tag", nil, "[kubevirt] Tag the VM as key=value (key alone means key=true), stored as label corral.dev/tag.<key> (repeatable)")
@@ -202,6 +204,7 @@ func createOptions(kubevirtExplicit bool) create.Options {
 		Vsock:             createVsock,
 		VsockCID:          createVsockCID,
 		TPM:               createTPM,
+		SecureBoot:        createSecureBoot,
 		DedicatedCPUs:     createDedicatedCPUs,
 		IsolateEmulator:   createIsolateEmulator,
 		Tags:              createTags,

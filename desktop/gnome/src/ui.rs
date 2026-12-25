@@ -1073,8 +1073,13 @@ fn keys(c: &Console, agent: bool) -> MenuButton<Corral> {
                 });
             });
         if c.can_resize {
-            menu = menu.item("Match the Window's Size", move |a: &mut Corral, _| {
-                a.on_console(id, |c| c.ask_for_size())
+            menu = menu.check_item("Match the Window's Size", c.follow, move |a: &mut Corral, _| {
+                a.on_console(id, |c| {
+                    c.follow = !c.follow;
+                    if c.follow {
+                        c.ask_for_size();
+                    }
+                });
             });
         }
         if agent && c.kind == Kind::Display {
