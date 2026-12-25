@@ -39,8 +39,9 @@ if grep -qi carol "$evidence/printer-console.txt"; then
 fi
 grep -q "GUEST-CANCELS .*client-error-not-found" "$evidence/printer-console.txt"
 
-# Both jobs are in the queue, and the page is what the guest sent.
-lpstat -o hall | tee "$evidence/printer-queue.txt"
+# Both jobs are in the queue, and the page is what the guest sent. CUPS shows the
+# owner of a job only to that person and to root.
+sudo lpstat -o hall | tee "$evidence/printer-queue.txt"
 grep -q "^hall-1 .*carol" "$evidence/printer-queue.txt"
 grep -q "^hall-2 .*corral-guest" "$evidence/printer-queue.txt"
 sudo grep -qx "a letter from the guest" /var/spool/cups/d00002-001
