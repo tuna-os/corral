@@ -224,7 +224,7 @@ func copyWebsocket(ws *websocket.Conn, conn io.ReadWriteCloser) { relayWebsocket
 func relayWebsocket(ws *websocket.Conn, conn io.ReadWriteCloser, input io.Reader) {
 	ws.PayloadType = websocket.BinaryFrame
 	done := make(chan struct{}, 2)
-	go func() { io.Copy(conn, input); done <- struct{}{} }()
+	go func() { copyConsole(conn, input); done <- struct{}{} }()
 	go func() { io.Copy(ws, conn); done <- struct{}{} }()
 	<-done
 }

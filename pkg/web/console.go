@@ -2,6 +2,7 @@ package web
 
 import (
 	"io"
+	"log/slog"
 	"net/http"
 	"os/exec"
 
@@ -51,6 +52,14 @@ func vncBridge(ws *websocket.Conn) {
 		return
 	}
 	bridgeConsoleConn(ws, conn, measured(ws, consoleinput.NewRFB))
+}
+
+// copyConsole copies until one side ends. The end of a console is often an
+// error, and there is nobody left to tell, so it goes to the debug log.
+func copyConsole(to io.Writer, from io.Reader) {
+	if _, err := io.Copy(to, from); err != nil {
+		slog.Debug("a console ended", "error", err)
+	}
 }
 
 // bridgeConsoleConn copies between ws and conn until one of them ends, and
