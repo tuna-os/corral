@@ -8,7 +8,8 @@
 #   first    with the session disk of Alice and a new home disk, she is in a GNOME
 #            session: user ID 1000, locked password, no other groups, no sudo, no
 #            SELinux denial from Corral's parts, no screen lock
-#   again    a fresh copy of the desktop with her home disk has her file
+#   again    a fresh copy of the desktop with her home disk has her file and the
+#            account that she added in Online Accounts, with its password
 #   other    a fresh copy for Bob has his account, and nothing of Alice
 #   bad      with a session disk that the desktop does not know, nobody is signed in
 #
@@ -170,7 +171,7 @@ hasnt '^session gnome-initial-setup |^first-setup yes' "GDM shows no first setup
 hasnt '^person ' "there is no account of a person"
 
 boot first --session "$WORK/alicetest.iso" --home "$WORK/alicetest-home.raw" \
-  "wait user" report lock "write the first desktop of alicetest" read
+  "wait user" report lock "write the first desktop of alicetest" read "add account" "read account"
 person alicetest
 has '^session-disk .*TYPE=iso9660' "the session disk is an ISO, as in KubeVirt"
 for key in disable-lock-screen disable-log-out disable-user-switching; do
@@ -178,14 +179,17 @@ for key in disable-lock-screen disable-log-out disable-user-switching; do
 done
 has '^locked \(false,\)$' "the screen does not lock when it is told to"
 has '^note the first desktop of alicetest$' "alicetest can write to her home"
+has "^online \('corral-mail-password',\)\$" "alicetest can add an account in Online Accounts"
 
-boot again --session "$WORK/alicetest.iso" --home "$WORK/alicetest-home.raw" "wait user" report read
+boot again --session "$WORK/alicetest.iso" --home "$WORK/alicetest-home.raw" "wait user" report read "read account"
 person alicetest
 has '^note the first desktop of alicetest$' "alicetest has her file in a fresh desktop"
+has "^online \('corral-mail-password',\)\$" "her account in Online Accounts works in a fresh desktop"
 
-boot other --session "$WORK/bob.iso" --home "$WORK/bob-home.raw" "wait user" report read "search alicetest"
+boot other --session "$WORK/bob.iso" --home "$WORK/bob-home.raw" "wait user" report read "read account" "search alicetest"
 person bob
 has '^note $' "bob does not get the file of alicetest"
+hasnt 'corral-mail-password' "bob does not get the account of alicetest"
 hasnt '^person alicetest$|^found ' "nothing in the desktop of bob is about alicetest"
 
 boot bad --session "$WORK/bad.iso" "wait nobody" report

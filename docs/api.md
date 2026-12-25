@@ -247,7 +247,7 @@ With `CORRAL_DESKTOP=1` the server also ends when its standard input closes.
 | Route | Does |
 |-------|------|
 | `GET /api/local/usb` | The USB devices of this computer: `vendor`, `product`, `name`. |
-| `GET /api/local/vms/{name}/hardware` | Processors, memory, disc, sound, microphone (off by default), clipboard, shared folders, ports and USB devices, with `running`, `paused`, and `pending` when a change waits for the next start. |
+| `GET /api/local/vms/{name}/hardware` | Processors, memory, disc, sound, microphone (off by default), clipboard, printers (off by default), shared folders, ports and USB devices, with `running`, `paused`, and `pending` when a change waits for the next start. |
 | `PUT /api/local/vms/{name}/hardware` | Changes them. Send what GET gave. |
 | `POST /api/local/vms/{name}/usb` | Gives a device to the VM, now and at each start: `{"vendor": 1921, "product": 21891, "name": "Stick"}`. |
 | `DELETE /api/local/vms/{name}/usb/{id}` | Takes it back. `id` is vendor and product, 8 hexadecimal digits. |

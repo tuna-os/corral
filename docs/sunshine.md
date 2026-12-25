@@ -1,16 +1,18 @@
 # Game streams with Sunshine (experimental)
 
-`corral-sunshine` starts a game stream from a VM in
-[Moonlight](https://moonlight-stream.org), and pairs the two without a PIN to
-type. It is Experimental ([levels](enterprise-readiness.md)): it is tested with
-a fake Sunshine server and a fake Moonlight, not yet with a GPU guest.
+`corral-sunshine` sets up [Sunshine](https://github.com/LizardByte/Sunshine) in
+a VM, and starts a game stream from it in
+[Moonlight](https://moonlight-stream.org), with no PIN to type. It is
+Experimental ([levels](enterprise-readiness.md)): it is tested with a fake
+guest, a fake Sunshine server and a fake Moonlight. **Nothing has run against a
+real guest or a GPU.**
 
 You need:
 
-- a VM with a GPU in which [Sunshine](https://github.com/LizardByte/Sunshine)
-  runs and has an admin account. Corral does not install it yet;
+- a VM with a GPU and a desktop;
 - Moonlight on your computer;
-- a network path from your computer to the VM's Sunshine ports.
+- a network path from your computer to the VM's Sunshine ports. Corral does not
+  open ports, in the cluster or in the guest's firewall.
 
 The plugin is not in the marketplace yet. Build it from a checkout:
 
@@ -18,9 +20,62 @@ The plugin is not in the marketplace yet. Build it from a checkout:
 go build -o "${XDG_DATA_HOME:-$HOME/.local/share}/corral/plugins/corral-sunshine" ./cmd/corral-sunshine
 ```
 
-Get the fingerprint of Sunshine's certificate. Do this in the guest, for example
-on its console, so that no one on the network can give you another one. The
-file is `credentials/cacert.pem` in Sunshine's configuration folder:
+## Set up the guest
+
+```bash
+corral sunshine setup <vm> --user <user> --identity ~/.ssh/id_ed25519
+corral sunshine stream <address of the VM> --vm <vm>
+```
+
+`--namespace` and `--context` select the VM, for both commands.
+
+Setup works only on a KubeVirt VM with package-based Fedora. It refuses other
+guests, image-based (ostree or bootc) ones included, before it changes anything.
+You need `ssh` and `virtctl` on your computer, and in the guest:
+
+- SSH with a key, as the user of the desktop, not as root;
+- `sudo` without a password, if Sunshine is not installed yet.
+
+Setup:
+
+1. installs `Sunshine` from LizardByte's signed `lizardbyte/stable` COPR, if it
+   is not installed. A new Fedora release may have no stable build yet;
+2. creates the admin account `corral` with a random password, if Sunshine has
+   no account. It leaves an existing account alone, unless you give
+   `--reset-account`;
+3. enables and starts the Sunshine user service, and restarts it after it
+   created an account. If no certificate appears, log in to the desktop of the
+   guest and run setup again. It fails if Sunshine does not stay running;
+4. reads the SHA-256 fingerprint of Sunshine's certificate over the SSH
+   connection;
+5. saves the account and the fingerprint for this VM in a file in `sunshine/`
+   under Corral's configuration folder (`~/.config/corral`). Only you can read
+   the file (mode 0600), and the password is in it as plain text.
+
+You can run it again. If the guest shows no GPU, setup warns and continues.
+
+If a run stops while it creates the account (the connection drops, you press
+Ctrl-C, or Sunshine cannot save it), the guest may or may not have the new
+password. If it has an account, the next run then asks for `--reset-account`.
+Ctrl-C closes the SSH connection, but a step that already runs in the guest may
+still finish.
+
+The SSH connection pins the guest's host key the first time it sees it
+(trust-on-first-use), as `corral cp` does. The fingerprint is only as good as
+that first connection.
+
+The password goes to the guest on standard input. But `sunshine --creds` takes
+it only as an argument, so for that moment other users and processes in the
+guest can see it in the process list.
+
+## Settings by hand
+
+The variables below win over the saved settings. Use them for an account that
+setup did not create, or for a Sunshine that you set up yourself. Without
+`--vm`, `stream` uses only the variables.
+
+Get the fingerprint in the guest, for example on its console, so that no one on
+the network can give you another one:
 
 ```bash
 openssl x509 -noout -fingerprint -sha256 -in ~/.config/sunshine/credentials/cacert.pem

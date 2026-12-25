@@ -28,7 +28,8 @@ these plugins. [docs/vdi.md](vdi.md) and [docs/vdi-ct-pools.md](vdi-ct-pools.md)
 document them. [docs/vdi-epic-status.md](vdi-epic-status.md) tracks the
 dependency gates of the epic.
 
-`corral-sunshine` is Experimental. It pairs Moonlight with Sunshine in a VM
+`corral-sunshine` is Experimental. It sets up Sunshine in a Fedora VM, pairs
+Moonlight with it
 and starts the game stream ([docs/sunshine.md](sunshine.md)). It is not in the
 marketplace yet.
 
