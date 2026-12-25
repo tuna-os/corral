@@ -202,7 +202,7 @@ in `Cargo.toml` and in that file. A tag that is published does not change.
 | Sound | Tested with QEMU 8.2 and 11.1: FreeRDP and the client of our apps. The dashboard plays none |
 | All of that in a cluster | `e2e/agent.sh` in the same workflow. It passes on a cluster |
 | VNC of the same VM | Off: QEMU shows the VM in one place |
-| Live migration | Not tested |
+| Live migration | Not tested on a cluster. The dashboard connects again when the display is in another pod. The apps do not yet |
 
 ## H.264
 
