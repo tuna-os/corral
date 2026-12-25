@@ -238,3 +238,54 @@ func TestVMLabelOnCreatedObjects(t *testing.T) {
 		t.Errorf("VM carries %s; a clone would copy it and match its source", VMLabel)
 	}
 }
+
+const (
+	delClaim  = "kubectl delete lease -n corral-vms -l corral.dev/vdi-member=web,!corral.dev/vdi-ct-pool --ignore-not-found --wait=false -o name"
+	delUpdate = "kubectl delete lease -n corral-vms -l corral.dev/vdi-update=web --ignore-not-found --wait=false -o name"
+)
+
+// A VDI claim that stays would apply to a later VM of the name.
+func TestPurgeVM_DeletesTheVDIClaims(t *testing.T) {
+	c, r := purgeFake(t)
+	if _, err := c.PurgeVM("web"); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{delClaim, delUpdate} {
+		if !slices.Contains(callLines(r), want) {
+			t.Errorf("PurgeVM did not run %q", want)
+		}
+	}
+}
+
+func TestReplaceVM_KeepsTheVDIClaims(t *testing.T) {
+	c, r := purgeFake(t)
+	if err := c.ReplaceVM("web"); err != nil {
+		t.Fatal(err)
+	}
+	calls := callLines(r)
+	if !slices.Contains(calls, "kubectl delete vm web"+delFlags) || slices.Contains(calls, delClaim) || slices.Contains(calls, delUpdate) {
+		t.Errorf("ReplaceVM must delete the VM and keep the claims: %v", calls)
+	}
+}
+
+func TestPurgeVM_VMThatStaysKeepsItsClaim(t *testing.T) {
+	c, r := purgeFake(t)
+	r.AddResponse("kubectl delete vm web"+delFlags, "boom", errors.New("exit status 1"))
+	if _, err := c.PurgeVM("web"); err == nil {
+		t.Fatal("no error")
+	}
+	if slices.Contains(callLines(r), delClaim) {
+		t.Error("the claim of a VM that was not deleted is gone")
+	}
+}
+
+// Only an account with no access to Leases is let through.
+func TestPurgeVM_LeaseErrors(t *testing.T) {
+	for out, fails := range map[string]bool{"Error from server (Forbidden): leases is forbidden": false, "connection refused": true} {
+		c, r := purgeFake(t)
+		r.AddResponse(delClaim, out, errors.New("exit status 1"))
+		if _, err := c.PurgeVM("web"); (err != nil) != fails {
+			t.Errorf("%q: err = %v", out, err)
+		}
+	}
+}

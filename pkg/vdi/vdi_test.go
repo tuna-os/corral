@@ -1,6 +1,7 @@
 package vdi
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -16,9 +17,19 @@ func withFake(t *testing.T) *shell.Fake {
 	return fake
 }
 
+// noEarlierMembers answers what CreatePool asks about each member before the
+// clone: the VM does not exist, and it has no VDI claim.
+func noEarlierMembers(fake *shell.Fake, pool string) {
+	for i := 1; i <= 3; i++ {
+		fake.AddPrefixResponse(fmt.Sprintf("kubectl get vm %s-%d -n corral-vms --ignore-not-found", pool, i), "", nil)
+	}
+	fake.AddPrefixResponse("kubectl delete lease", "", nil)
+}
+
 func TestCreatePool_ClonesAndLabelsMembers(t *testing.T) {
 	fake := withFake(t)
 	fake.AddResponseKV("kubectl", []string{"get", "vm", "golden", "-n", "corral-vms", "-o", "name"}, "vm/golden", nil)
+	noEarlierMembers(fake, "devpool")
 	fake.AddResponseKV("kubectl", []string{"apply", "-f", "-"}, "applied", nil)
 	for i := 1; i <= 3; i++ {
 		name := memberName("devpool", i)
@@ -64,6 +75,7 @@ func TestCreatePool_WaitsForCloneToProduceVM(t *testing.T) {
 	defer func() { poolCloneTimeout, clonePollInterval = orig, origInterval }()
 
 	fake.AddResponseKV("kubectl", []string{"get", "vm", "golden", "-n", "corral-vms", "-o", "name"}, "vm/golden", nil)
+	noEarlierMembers(fake, "devpool")
 	fake.AddResponseKV("kubectl", []string{"apply", "-f", "-"}, "applied", nil)
 	// Deliberately no "get vm devpool-1 ... -o name" response registered —
 	// the clone never "finishes" from CreatePool's point of view, so this
@@ -78,6 +90,7 @@ func TestCreatePool_WaitsForCloneToProduceVM(t *testing.T) {
 func TestCreatePool_StopsWhenTheCloneFails(t *testing.T) {
 	fake := withFake(t)
 	fake.AddResponseKV("kubectl", []string{"get", "vm", "golden", "-n", "corral-vms", "-o", "name"}, "vm/golden", nil)
+	noEarlierMembers(fake, "devpool")
 	fake.AddResponseKV("kubectl", []string{"apply", "-f", "-"}, "applied", nil)
 	fake.AddResponseKV("kubectl", []string{"get", "vmclone", "-n", "corral-vms", "-l", "corral.dev/vm=devpool-1",
 		"--sort-by=.metadata.creationTimestamp", "-o", "jsonpath={.items[-1:].status.phase}"}, "Failed", nil)

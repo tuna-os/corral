@@ -86,6 +86,8 @@ type MemberClaim struct {
 	// recorded on the Lease before it began to recycle the member. Empty
 	// for all other claims.
 	Golden string
+	// NextGolden is the golden VM that a pool update set for the claim.
+	NextGolden string
 }
 
 // UpdateMarks connect a desktop to the program that updates it, such as the

@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tuna-os/corral/pkg/kubevirt"
 	"github.com/tuna-os/corral/pkg/shell"
 )
 
@@ -31,6 +32,9 @@ type sim struct {
 	onClone    func(string) // runs once, while the clone of a VM is in flight
 	onGetVM    func(string) // runs once, after a VM was read
 	onList     func()       // runs once, after the VMs were listed
+	onReplace  func(string) // runs once, before a Lease is written
+	onDelete   func(string) // runs once, before a Lease is deleted
+	clones     int
 	version    int
 }
 
@@ -74,6 +78,12 @@ func (s *sim) LookPath(name string) (string, error) { return "/fake/bin/" + name
 
 func selected(labels map[string]string, selector string) bool {
 	for _, want := range strings.Split(selector, ",") {
+		if absent, ok := strings.CutPrefix(want, "!"); ok {
+			if _, has := labels[absent]; has {
+				return false
+			}
+			continue
+		}
 		k, v, exact := strings.Cut(want, "=")
 		if got, ok := labels[k]; !ok || exact && got != v {
 			return false
@@ -156,6 +166,12 @@ func (s *sim) Run(_ string, args ...string) ([]byte, error) {
 			delete(s.vms, args[2])
 			s.deleted = append(s.deleted, args[2])
 		}
+	case strings.HasPrefix(all, "delete lease "):
+		for name, l := range s.leases {
+			if selected(l.Metadata.Labels, selector) {
+				delete(s.leases, name)
+			}
+		}
 	case strings.HasPrefix(all, "label vm "), strings.HasPrefix(all, "annotate vm "):
 		v := s.vms[args[2]]
 		if v == nil || s.failLabel[args[2]] && strings.Contains(all, labelPool+"=") {
@@ -186,6 +202,7 @@ func (s *sim) RunStdin(stdin, _ string, args ...string) ([]byte, error) {
 			return nil, err
 		}
 		name := c.Spec.Target.Name
+		s.clones++
 		if hook := s.onClone; hook != nil {
 			s.onClone = nil
 			hook(name)
@@ -204,6 +221,10 @@ func (s *sim) RunStdin(stdin, _ string, args ...string) ([]byte, error) {
 		if err := json.Unmarshal([]byte(stdin), l); err != nil {
 			return nil, err
 		}
+		if hook := s.onReplace; hook != nil && args[0] == "replace" {
+			s.onReplace = nil
+			hook(l.Metadata.Name)
+		}
 		old := s.leases[l.Metadata.Name]
 		if args[0] == "create" && old != nil {
 			return nil, errors.New("already exists")
@@ -216,6 +237,10 @@ func (s *sim) RunStdin(stdin, _ string, args ...string) ([]byte, error) {
 		s.leases[l.Metadata.Name] = l
 	case strings.HasPrefix(all, "delete --raw"):
 		name := args[2][strings.LastIndex(args[2], "/")+1:]
+		if hook := s.onDelete; hook != nil {
+			s.onDelete = nil
+			hook(name)
+		}
 		if l := s.leases[name]; l != nil {
 			if !strings.Contains(stdin, `"resourceVersion":"`+l.Metadata.ResourceVersion+`"`) {
 				return nil, errors.New("conflict")
@@ -237,9 +262,14 @@ func repoint(t *testing.T) error {
 // wantNew checks that a member is free and was made again from golden-2.
 func (s *sim) wantNew(t *testing.T, member string) {
 	t.Helper()
+	s.wantFrom(t, member, "golden-2")
+}
+
+func (s *sim) wantFrom(t *testing.T, member, golden string) {
+	t.Helper()
 	v := s.vms[member]
-	if v == nil || s.clonedFrom[member] != "golden-2" || v.annotations[annoGolden] != "golden-2" || v.labels[labelPool] != "devpool" {
-		t.Errorf("%s: cloned from %q, VM %+v; want a member from golden-2", member, s.clonedFrom[member], v)
+	if v == nil || s.clonedFrom[member] != golden || v.annotations[annoGolden] != golden || v.labels[labelPool] != "devpool" {
+		t.Errorf("%s: cloned from %q, VM %+v; want a member from %s", member, s.clonedFrom[member], v, golden)
 	}
 	if l := s.leases[leaseName(member)]; l != nil {
 		t.Errorf("%s: still held by %q", member, l.Spec.HolderIdentity)
@@ -270,11 +300,16 @@ func TestRepointPool_KeepsClaimedMembers(t *testing.T) {
 	if !slices.Equal(s.deleted, []string{"devpool-3"}) {
 		t.Errorf("deleted %v, want only devpool-3", s.deleted)
 	}
-	// alice's release, later, uses the new template.
+	// alice's release, later, uses the new template, with one clone.
+	s.vms["devpool-1"].annotations[annoGolden] = "golden" // an older release wrote it late
+	before := s.clones
 	if err := Release("corral-vms", "devpool-1", "alice"); err != nil {
 		t.Fatal(err)
 	}
 	s.wantNew(t, "devpool-1")
+	if got := s.clones - before; got != 1 {
+		t.Errorf("the release cloned %d times, want once", got)
+	}
 }
 
 func TestRepointPool_ReportsFreeMembersHeldByOthers(t *testing.T) {
@@ -286,6 +321,9 @@ func TestRepointPool_ReportsFreeMembersHeldByOthers(t *testing.T) {
 			err := repoint(t)
 			if err == nil || !strings.Contains(err.Error(), "devpool-1") || !strings.Contains(err.Error(), holder) {
 				t.Errorf("err = %v, want it to name devpool-1 and %s", err, holder)
+			}
+			if a := s.leases[leaseName("devpool-1")].Metadata.Annotations; label == labelReserved && len(a) != 0 {
+				t.Errorf("the update wrote %v on another program's Lease", a)
 			}
 			if !slices.Equal(s.deleted, []string{"devpool-2"}) {
 				t.Errorf("deleted %v, want only devpool-2", s.deleted)
@@ -305,10 +343,11 @@ func TestRepointPool_SecondRunRecoversAFailedClone(t *testing.T) {
 			s.wantNew(t, "devpool-2") // one failure does not stop the others
 		}
 		s.failClone["devpool-1"] = false
-		if err := repoint(t); err != nil {
+		// The second run builds another template, and the member gets that one.
+		if err := RepointPool("corral-vms", "devpool", "golden-3"); err != nil {
 			t.Fatal(err)
 		}
-		s.wantNew(t, "devpool-1")
+		s.wantFrom(t, "devpool-1", "golden-3")
 	}
 }
 
@@ -537,5 +576,226 @@ func TestRepointPool_SkipsAClaimWithoutLabels(t *testing.T) {
 	}
 	if !slices.Equal(s.deleted, []string{"devpool-2"}) {
 		t.Errorf("deleted %v, want only devpool-2", s.deleted)
+	}
+}
+
+// corralDelete is `corral delete`, and kubectlDelete goes around corral.
+func corralDelete(t *testing.T, s *sim, member string) {
+	t.Helper()
+	if err := kubevirt.NewClient("corral-vms").DeleteVM(member); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func kubectlDelete(_ *testing.T, s *sim, member string) { delete(s.vms, member) }
+
+var deletions = map[string]func(*testing.T, *sim, string){"corral delete": corralDelete, "kubectl delete": kubectlDelete}
+
+// A claim that the update marked can outlive its member. It must not make a
+// later persistent member of the name ephemeral.
+func TestRelease_StaleClaimKeepsAPersistentDisk(t *testing.T) {
+	for how, remove := range deletions {
+		for _, again := range []string{"CreatePool", "by hand"} {
+			t.Run(how+", made again with "+again, func(t *testing.T) {
+				s := newSim(t, "devpool-1")
+				s.claim("devpool-1", "alice")
+				if err := repoint(t); err != nil {
+					t.Fatal(err)
+				}
+				remove(t, s, "devpool-1")
+				if again == "CreatePool" {
+					s.vms["base"] = &simVM{labels: map[string]string{}, annotations: map[string]string{}}
+					if _, err := CreatePool(CreateOpts{Name: "devpool", Namespace: "corral-vms", From: "base", Size: 1}); err != nil {
+						t.Fatal(err)
+					}
+					if l := s.leases[leaseName("devpool-1")]; l != nil {
+						t.Errorf("the new member is still claimed by %q", l.Spec.HolderIdentity)
+					}
+				} else {
+					s.vms["devpool-1"] = &simVM{labels: map[string]string{labelPool: "devpool"}, annotations: map[string]string{}}
+				}
+				s.deleted = nil
+				if err := Release("corral-vms", "devpool-1", ""); err != nil {
+					t.Fatal(err)
+				}
+				if len(s.deleted) != 0 {
+					t.Errorf("deleted %v, want none", s.deleted)
+				}
+			})
+		}
+	}
+}
+
+// Without the claim, nothing says that an unrelated VM belongs to the pool.
+func TestDeletePool_KeepsAnUnrelatedVM(t *testing.T) {
+	for _, left := range []string{"claim marked by an update", "failed update", "failed release"} {
+		for how, remove := range deletions {
+			// A failed recreate leaves a mark that only corral can remove.
+			if how == "kubectl delete" && left != "claim marked by an update" {
+				continue
+			}
+			t.Run(left+", "+how, func(t *testing.T) {
+				s := newSim(t, "devpool-1", "devpool-2")
+				switch left {
+				case "claim marked by an update":
+					s.claim("devpool-1", "alice")
+					_ = repoint(t)
+				case "failed update":
+					s.failClone["devpool-1"] = true
+					_ = repoint(t)
+				case "failed release":
+					s.claim("devpool-1", "alice")
+					s.failClone["devpool-1"] = true
+					_ = Release("corral-vms", "devpool-1", "alice")
+				}
+				remove(t, s, "devpool-1")
+				s.vms["devpool-1"] = &simVM{labels: map[string]string{}, annotations: map[string]string{}}
+				if err := DeletePool("corral-vms", "devpool"); err != nil {
+					t.Fatal(err)
+				}
+				if s.vms["devpool-1"] == nil {
+					t.Error("DeletePool deleted a VM that is not in the pool")
+				}
+			})
+		}
+	}
+}
+
+// A new pool must not meet the Lease of a failed update: an update would
+// recreate the persistent member that it names.
+func TestCreatePool_RemovesTheLeaseOfAFailedUpdate(t *testing.T) {
+	s := newSim(t, "devpool-1")
+	s.failClone["devpool-1"] = true
+	_ = repoint(t)
+	kubectlDelete(t, s, "devpool-1")
+	s.failClone["devpool-1"] = false
+	s.vms["base"] = &simVM{labels: map[string]string{}, annotations: map[string]string{}}
+	if _, err := CreatePool(CreateOpts{Name: "devpool", Namespace: "corral-vms", From: "base", Size: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if err := CheckRepoint("corral-vms", "devpool"); err == nil {
+		t.Error("CheckRepoint passed a persistent pool")
+	}
+}
+
+// Another program's reservation is not corral's to remove.
+func TestDeleteVM_KeepsAReservation(t *testing.T) {
+	s := newSim(t, "devpool-1")
+	s.hold("devpool-1", "bootc-vdi", labelReserved)
+	corralDelete(t, s, "devpool-1")
+	if s.leases[leaseName("devpool-1")] == nil {
+		t.Error("the reservation is gone")
+	}
+}
+
+// Another holder, or the same holder again, can get the Lease while a release
+// runs. The new claim must survive.
+func TestRelease_ClaimChanges(t *testing.T) {
+	for _, holder := range []string{"alice", "bob"} {
+		for _, when := range []string{"before the Lease is marked", "during the clone"} {
+			t.Run(holder+" "+when, func(t *testing.T) {
+				s := newSim(t, "devpool-1")
+				s.claim("devpool-1", "alice")
+				change := func(string) {
+					time.Sleep(time.Millisecond) // a later acquire time
+					s.hold("devpool-1", holder, labelVDIMember)
+					s.leases[leaseName("devpool-1")].Metadata.ResourceVersion = "new"
+				}
+				if when == "during the clone" {
+					s.onClone = change
+				} else {
+					s.onGetVM = change
+				}
+				err := Release("corral-vms", "devpool-1", "alice")
+				if err == nil || !strings.Contains(err.Error(), "claim changed") {
+					t.Errorf("err = %v, want that the claim changed", err)
+				}
+				if l := s.leases[leaseName("devpool-1")]; l == nil || l.Metadata.ResourceVersion != "new" {
+					t.Errorf("lease = %+v, want the new claim as it was", l)
+				}
+				if when != "during the clone" && len(s.deleted) != 0 {
+					t.Errorf("deleted %v, want none", s.deleted)
+				}
+			})
+		}
+	}
+}
+
+// A renewal writes the Lease but keeps the claim.
+func TestRelease_RenewalBeforeTheMark(t *testing.T) {
+	s := newSim(t, "devpool-1")
+	s.claim("devpool-1", "alice")
+	s.onReplace = func(name string) { s.leases[name].Metadata.ResourceVersion = "renewed" }
+	if err := Release("corral-vms", "devpool-1", "alice"); err != nil {
+		t.Fatal(err)
+	}
+	s.wantFrom(t, "devpool-1", "golden")
+}
+
+// A write between the read and the delete of the claim does not fail a release.
+func TestRelease_RenewalBeforeTheDelete(t *testing.T) {
+	s := newSim(t, "devpool-1")
+	s.claim("devpool-1", "alice")
+	s.onDelete = func(name string) { s.leases[name].Metadata.ResourceVersion = "renewed" }
+	if err := Release("corral-vms", "devpool-1", "alice"); err != nil {
+		t.Fatal(err)
+	}
+	s.wantFrom(t, "devpool-1", "golden")
+}
+
+func TestRepointPool_RetriesALostLeaseWrite(t *testing.T) {
+	s := newSim(t, "devpool-1")
+	s.claim("devpool-1", "alice")
+	s.onReplace = func(name string) { s.leases[name].Metadata.ResourceVersion = "renewed" }
+	if err := repoint(t); err != nil {
+		t.Fatal(err)
+	}
+	if err := Release("corral-vms", "devpool-1", "alice"); err != nil {
+		t.Fatal(err)
+	}
+	s.wantNew(t, "devpool-1")
+}
+
+// A release can have deleted the VM when the update gets to it.
+func TestRepointPool_MemberDisappearsAfterTheListing(t *testing.T) {
+	s := newSim(t, "devpool-1")
+	s.claim("devpool-1", "alice")
+	s.onList = func() { delete(s.vms, "devpool-1") }
+	if err := RepointPool("corral-vms", "devpool", "golden-2"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The holder renews an expired claim: the new template of the update stays.
+func TestClaim_RenewalKeepsTheNewTemplate(t *testing.T) {
+	s := newSim(t, "devpool-1")
+	s.claim("devpool-1", "alice")
+	if err := repoint(t); err != nil {
+		t.Fatal(err)
+	}
+	s.vms["devpool-1"].annotations[annoGolden] = "golden" // an older release wrote it late
+	s.leases[leaseName("devpool-1")].Spec.RenewTime = "2000-01-01T00:00:00.000000Z"
+	if _, err := Claim("corral-vms", "devpool", "alice"); err != nil {
+		t.Fatal(err)
+	}
+	if err := Release("corral-vms", "devpool-1", "alice"); err != nil {
+		t.Fatal(err)
+	}
+	s.wantNew(t, "devpool-1")
+}
+
+// The broker writes a claim back to its Lease, for example at a renewal.
+func TestClaimLease_KeepsTheNewTemplate(t *testing.T) {
+	s := newSim(t, "devpool-1")
+	s.claim("devpool-1", "alice")
+	if err := repoint(t); err != nil {
+		t.Fatal(err)
+	}
+	c, found, err := KubeCluster().GetClaim(MemberRef{Kind: PoolKindVM, Namespace: "corral-vms", Name: "devpool-1"})
+	if err != nil || !found {
+		t.Fatal(found, err)
+	}
+	if got := claimLease(c).Metadata.Annotations[annoNextGolden]; got != "golden-2" {
+		t.Errorf("%s = %q, want golden-2", annoNextGolden, got)
 	}
 }

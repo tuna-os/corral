@@ -173,7 +173,7 @@ func releasedMembers(namespace, pool string, tried []string) ([]string, error) {
 func recreateFree(namespace, pool, member, golden string) error {
 	ref := leaseRef{
 		Namespace: namespace, Name: leaseName(member),
-		Labels:      map[string]string{labelPool: pool, labelReserved: member},
+		Labels:      map[string]string{labelPool: pool, labelReserved: member, kubevirt.VDIUpdateLabel: member},
 		Annotations: map[string]string{annoGolden: golden},
 	}
 	created, current, err := createLease(ref, updateHolder, claimDuration, time.Now().UTC())
@@ -184,55 +184,40 @@ func recreateFree(namespace, pool, member, golden string) error {
 		if holder := current.Spec.HolderIdentity; holder != updateHolder {
 			return fmt.Errorf("%q holds its Lease", holder)
 		}
-		if err := setLeaseGolden(namespace, ref.Name, golden); err != nil {
+		if err := setNextGolden(namespace, ref.Name, golden); err != nil {
 			return err
 		}
 	}
 	return Release(namespace, member, updateHolder)
 }
 
-// markClaims records golden on the Lease of every claim in pool. The Lease
-// overrides the VM's annotation at a release, and a release that runs now
-// reads it again after its clone. The Lease of a persistent member gets no
-// golden VM, because a release would then delete the member's disks. A member
-// that already has one on its Lease lost its mode label in a failed recreate.
+// markClaims records golden on the Lease of every claim in pool. It overrides
+// the VM's annotation at a release of an ephemeral member, and a release that
+// runs now reads it again after its clone. A persistent member ignores it.
 func markClaims(namespace, pool, golden string) error {
-	items, err := listPoolVMs(namespace, pool)
-	if err != nil {
-		return err
-	}
-	persistent := map[string]bool{} // by Lease name
-	for _, v := range items {
-		if v.Metadata.Labels[labelMode] != PoolModeEphemeral {
-			persistent[leaseName(v.Metadata.Name)] = true
-		}
-	}
 	leases, err := poolClaimLeases(namespace, pool)
 	if err != nil {
 		return err
 	}
 	var errs []error
 	for _, l := range leases {
-		if persistent[l.Metadata.Name] && l.Metadata.Annotations[annoGolden] == "" {
-			continue
-		}
-		errs = append(errs, setLeaseGolden(namespace, l.Metadata.Name, golden))
+		errs = append(errs, setNextGolden(namespace, l.Metadata.Name, golden))
 	}
 	return errors.Join(errs...)
 }
 
-// setLeaseGolden writes golden on a Lease. The broker writes to Leases too, so
+// setNextGolden writes golden on a Lease. The broker writes to Leases too, so
 // a lost race is tried again. A Lease that is gone needs no mark.
-func setLeaseGolden(namespace, name, golden string) error {
+func setNextGolden(namespace, name, golden string) error {
 	for range 5 {
 		l, found, err := findLease(namespace, name)
-		if err != nil || !found || l.Metadata.Annotations[annoGolden] == golden {
+		if err != nil || !found || l.Metadata.Annotations[annoNextGolden] == golden {
 			return err
 		}
 		if l.Metadata.Annotations == nil {
 			l.Metadata.Annotations = map[string]string{}
 		}
-		l.Metadata.Annotations[annoGolden] = golden
+		l.Metadata.Annotations[annoNextGolden] = golden
 		if updateLease(namespace, l) {
 			return nil
 		}
@@ -260,7 +245,7 @@ func endRecycledClaim(namespace, member, pool, golden string, l lease, timeout t
 		case !sameClaim(current, l):
 			return fmt.Errorf("the claim changed")
 		}
-		if next := current.Metadata.Annotations[annoGolden]; next != "" && next != golden {
+		if next := current.Metadata.Annotations[annoNextGolden]; next != "" && next != golden {
 			golden, err = next, fmt.Errorf("the golden VM keeps changing")
 			exists := kubevirt.NewClient(namespace).VMExists(member)
 			if err := recycleVM(namespace, member, pool, golden, exists, timeout); err != nil {

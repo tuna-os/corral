@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -37,10 +38,14 @@ const (
 	annoClaimedAt   = "corral.dev/vdi-claimed-at"
 	// labelMode marks the members of an ephemeral pool; annoGolden names
 	// the VM they are recreated from.
-	labelMode     = "corral.dev/vdi-mode"
-	annoGolden    = "corral.dev/vdi-golden"
-	leasePrefix   = "corral-vdi-"
-	claimDuration = time.Hour
+	labelMode  = "corral.dev/vdi-mode"
+	annoGolden = "corral.dev/vdi-golden"
+	// annoNextGolden is on a claim Lease: a pool update changed the golden VM.
+	// Unlike annoGolden there, it does not show that the member is ephemeral,
+	// so it can stay on a claim that no longer fits its VM.
+	annoNextGolden = "corral.dev/vdi-next-golden"
+	leasePrefix    = "corral-vdi-"
+	claimDuration  = time.Hour
 )
 
 // ErrPoolNotFound is returned for a pool that has no definition or members.
@@ -438,6 +443,14 @@ func CreatePool(opts CreateOpts) (Pool, error) {
 	pool := Pool{Name: opts.Name, Namespace: ns}
 	for i := 1; i <= opts.Size; i++ {
 		name := memberName(opts.Name, i)
+		// A claim that an earlier VM of this name left would apply to this one.
+		if _, found, err := getVM(ns, name); err != nil {
+			return pool, fmt.Errorf("checking member %s: %w", name, err)
+		} else if !found {
+			if _, err := client.DeleteVDIClaims(name); err != nil {
+				return pool, fmt.Errorf("removing the old claim on %s: %w", name, err)
+			}
+		}
 		if err := client.Clone(opts.From, name); err != nil {
 			return pool, fmt.Errorf("cloning member %d/%d (%s): %w", i, opts.Size, name, err)
 		}
@@ -745,17 +758,11 @@ func Release(namespace, member, identity string) error {
 	}
 	switch {
 	case ephemeral:
-		if held && golden != "" && l.Metadata.Annotations[annoGolden] != golden {
-			marked, err := markLeaseEphemeral(namespace, l, golden)
+		if held {
+			l, golden, err = markLeaseEphemeral(namespace, l, golden)
 			if err != nil {
-				// A pool update can write the Lease first, with a new golden VM.
-				current, readErr := readLease(namespace, l.Metadata.Name)
-				if readErr != nil || !sameClaim(current, l) || current.Metadata.Annotations[annoGolden] == "" {
-					return fmt.Errorf("release %s: %w (the claim is kept; retry the release)", member, err)
-				}
-				marked, golden = current, current.Metadata.Annotations[annoGolden]
+				return fmt.Errorf("release %s: %w (the claim is kept; retry the release)", member, err)
 			}
-			l = marked
 		}
 		if err := recycleVM(namespace, member, pool, golden, found, cloneTimeout); err != nil {
 			return fmt.Errorf("release %s: recreate from %q: %w (the claim is kept; retry the release)", member, golden, err)
@@ -811,30 +818,35 @@ func poolGolden(namespace, pool string) (golden string, ephemeral bool, err erro
 	return "", false, nil
 }
 
-// markLeaseEphemeral records golden on the claim Lease before a recycle
-// starts. The Lease outlives a recycle that fails after the delete or the
-// clone, so a retried Release still recycles the member. It returns the
-// Lease as it is after the write.
-func markLeaseEphemeral(namespace string, l lease, golden string) (lease, error) {
-	annotations := map[string]string{annoGolden: golden}
-	for k, v := range l.Metadata.Annotations {
-		if k != annoGolden {
-			annotations[k] = v
+// markLeaseEphemeral records the golden VM on the claim Lease before a
+// recycle starts: the one a pool update set, else golden. The Lease outlives a
+// recycle that fails after the delete or the clone, so a retried Release still
+// recycles the member. A pool update or a renewal can write the Lease first, so
+// a lost write is tried again while the claim is the same. It returns the Lease
+// and the golden VM to recycle from.
+func markLeaseEphemeral(namespace string, l lease, golden string) (lease, string, error) {
+	for range 3 {
+		want := cmp.Or(l.Metadata.Annotations[annoNextGolden], golden)
+		if want == "" || l.Metadata.Annotations[annoGolden] == want {
+			return l, want, nil
 		}
+		marked := l
+		marked.Metadata.Annotations = map[string]string{}
+		maps.Copy(marked.Metadata.Annotations, l.Metadata.Annotations)
+		marked.Metadata.Annotations[annoGolden] = want
+		written := updateLease(namespace, marked)
+		current, err := readLease(namespace, l.Metadata.Name)
+		switch {
+		case err != nil:
+			return l, golden, fmt.Errorf("read claim lease %s: %w", l.Metadata.Name, err)
+		case !sameClaim(current, l):
+			return l, golden, fmt.Errorf("record ephemeral mode on claim lease %s: the claim changed", l.Metadata.Name)
+		case written:
+			return current, want, nil
+		}
+		l = current
 	}
-	marked := l
-	marked.Metadata.Annotations = annotations
-	if !updateLease(namespace, marked) {
-		return l, fmt.Errorf("record ephemeral mode on claim lease %s: the claim changed", l.Metadata.Name)
-	}
-	current, err := readLease(namespace, l.Metadata.Name)
-	if err != nil {
-		return l, fmt.Errorf("read claim lease %s: %w", l.Metadata.Name, err)
-	}
-	if current.Spec.HolderIdentity != l.Spec.HolderIdentity {
-		return l, fmt.Errorf("claim lease %s changed holder to %q", l.Metadata.Name, current.Spec.HolderIdentity)
-	}
-	return current, nil
+	return l, golden, fmt.Errorf("record ephemeral mode on claim lease %s: the lease keeps changing", l.Metadata.Name)
 }
 
 // recycleVM deletes an ephemeral member and clones it again from golden,
@@ -845,7 +857,7 @@ func recycleVM(namespace, member, pool, golden string, exists bool, timeout time
 	}
 	client := kubevirt.NewClient(namespace)
 	if exists {
-		if err := client.DeleteVM(member); err != nil {
+		if err := client.ReplaceVM(member); err != nil {
 			return err
 		}
 	}
@@ -886,7 +898,8 @@ func DeletePool(namespace, pool string) error {
 		return err
 	}
 	// A claim that stays would apply to a later pool of this name: it blocks the
-	// member, and its golden VM makes a release delete a persistent disk.
+	// member, and its golden VM makes a release delete a persistent disk. Also
+	// the claims of members whose VM is gone.
 	claims, claimsErr := poolClaimLeases(namespace, pool)
 	held, heldErr := listUpdateLeases(namespace, pool)
 	leases := append(claims, held...)
