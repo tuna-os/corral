@@ -813,7 +813,10 @@ fn each_desktop_action_asks_the_broker() {
 
 #[test]
 fn a_person_knows_what_happens_to_their_files() {
-    for (home, says) in [(true, "Your home folder stays"), (false, "The desktop goes back to its pool")] {
+    for (home, says) in [
+        (true, "Your home folder stays"),
+        (false, "The desktop goes back to its pool"),
+    ] {
         let mut t = desktops(VdiDesktop {
             home,
             ..desktop(false)
