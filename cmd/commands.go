@@ -322,6 +322,8 @@ func requireOrPrompt(args []string, action string) (string, error) {
 		}
 		return "", fmt.Errorf("no VMs found. Create one: corral create <name>")
 	}
+	// The list is not complete when a context did not answer.
+	fmt.Fprint(os.Stderr, unlisted(result))
 	fmt.Fprintf(os.Stderr, "Available VMs to %s:\n", action)
 	for _, n := range names {
 		fmt.Fprintf(os.Stderr, "  %s\n", n)

@@ -66,6 +66,22 @@ class Tests(unittest.TestCase):
             Path(work, "log").write_text("the stick is busy")
             self.assertIn("the stick is busy", usb.report(Person()))
 
+    def test_a_program_that_cannot_start_in_the_person_vm_is_named(self):
+        class Person:
+            def wait(self, pattern, seconds, start=0):
+                pass
+
+            def run(self, command, seconds=60, quiet=False):
+                return "panic: can't load libcrypto.so\nexit=2\n"
+
+            def until(self, command, pattern, seconds=30):
+                raise AssertionError(f"the test went on to {command}")
+
+        with self.assertRaises(SystemExit) as failure:
+            usb.cluster_scenario(Person(), b"")
+        self.assertIn("kubectl starts", str(failure.exception))
+        self.assertIn("libcrypto", str(failure.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -41,6 +41,8 @@ jobs:
       # The same versions as kubevirt-display.yml.
       KUBEVIRT_VERSION: v1.8.2
       KIND_VERSION: v0.30.0
+      # The Kubernetes version of that kind's node image.
+      KUBECTL_VERSION: v1.34.0
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -66,6 +68,14 @@ jobs:
         run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/corral" .
       - name: The same test with no cluster
         run: scripts/e2e-usb.py "$RUNNER_TEMP/corral"
+      # The test copies kubectl into a VM. The runner's own one loads OpenSSL
+      # when it runs, which the VM does not have. The released one is static.
+      - name: Install kubectl
+        run: |
+          curl -fsSLo kubectl "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
+          echo "$(curl -fsSL "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl.sha256")  kubectl" \
+            | sha256sum --check
+          sudo install kubectl /usr/local/bin/kubectl
       - name: Create a cluster with KubeVirt
         run: |
           curl -fsSLo kind "https://kind.sigs.k8s.io/dl/${KIND_VERSION}/kind-linux-amd64"

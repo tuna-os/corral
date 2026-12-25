@@ -65,9 +65,7 @@ func runList() error {
 		if err := printJSON(vms); err != nil {
 			return fmt.Errorf("encode VM list: %w", err)
 		}
-		for target, message := range result.Errors {
-			fmt.Fprintf(os.Stderr, "warning: context %s unavailable: %s\n", target, message)
-		}
+		fmt.Fprint(os.Stderr, unlisted(result))
 		return nil
 	}
 	if len(vms) == 0 {

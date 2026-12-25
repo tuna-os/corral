@@ -7,7 +7,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/tuna-os/corral/pkg/config"
 	"github.com/tuna-os/corral/pkg/fleet"
+	"github.com/tuna-os/corral/pkg/incus"
 	"github.com/tuna-os/corral/pkg/kubevirt"
 	"github.com/tuna-os/corral/pkg/shell"
 )
@@ -42,6 +44,26 @@ func TestAFailedListingIsNotAnEmptyOne(t *testing.T) {
 			t.Fatalf("requireOrPrompt: %v", err)
 		}
 	})
+	// Another context has VMs, so the prompt has names to show.
+	t.Run("no name, one context fails", func(t *testing.T) {
+		up := shell.NewFake()
+		up.AddPrefixResponse("kubectl get vms", `{"items":[{"metadata":{"name":"web","namespace":"vms"}}]}`, nil)
+		kubevirt.SetDefaultRunner(up)
+		t.Cleanup(func() { kubevirt.SetDefaultRunner(fake) })
+		down := shell.NewFake()
+		down.AddPrefixResponse("incus", "", errors.New(refused))
+		incus.SetRunner(down)
+		t.Cleanup(func() { incus.SetRunner(shell.Real{}) })
+		if err := config.AddContext(config.ContextConfig{Name: "down", Backend: "incus", Context: "down"}); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = config.RemoveContext("down") })
+		var err error
+		out := captureStderr(t, func() { _, err = requireOrPrompt(nil, "start") })
+		if err == nil || !strings.Contains(out, "web") || !strings.Contains(out, "context down unavailable") || !strings.Contains(out, refused) {
+			t.Fatalf("requireOrPrompt: %v\n%s", err, out)
+		}
+	})
 	for name, prefix := range map[string]string{"list": "", "filtered list": "web-"} {
 		t.Run(name, func(t *testing.T) {
 			listPrefix = prefix
@@ -56,4 +78,21 @@ func TestAFailedListingIsNotAnEmptyOne(t *testing.T) {
 			}
 		})
 	}
+}
+
+func captureStderr(t *testing.T, fn func()) string {
+	t.Helper()
+	old := os.Stderr
+	file, err := os.CreateTemp(t.TempDir(), "stderr")
+	if err != nil {
+		t.Fatal(err)
+	}
+	os.Stderr = file
+	defer func() { os.Stderr = old; _ = file.Close() }()
+	fn()
+	out, err := os.ReadFile(file.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(out)
 }

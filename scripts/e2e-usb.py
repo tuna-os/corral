@@ -17,7 +17,9 @@ there; it takes about a minute without.
 
 With --cluster the VM is a real KubeVirt VM, and "person" runs the real corral,
 kubectl and virtctl against it. This needs a kind cluster with KubeVirt as the
-current kubectl context, and kubectl, virtctl, kind and docker. Its API server
+current kubectl context, and kubectl, virtctl, kind and docker. kubectl and
+virtctl go into "person", so take the static ones of their releases: one that
+loads OpenSSL does not start there. The cluster's API server
 must listen on 127.0.0.1, which kind does. See .github/workflows/kubevirt-usb.yml.
 """
 
@@ -369,6 +371,10 @@ def guest_says(pattern, seconds):
 
 def cluster_scenario(person, disk):
     person.wait("=== ready", 240)
+    # A program that cannot start in the VM would only show as a VM that is not there.
+    for program in ("kubectl", "virtctl"):
+        found = person.run(f"{program} version --client 2>&1; echo exit=$?", 180)
+        check(f"{program} starts in the person's computer", "exit=0\n" in found, found)
     person.until("corral usb list", STICK)
     person.until("ls /dev/sda", "^/dev/sda\n")
 

@@ -33,3 +33,17 @@ func TestAFailedCommandSaysWhy(t *testing.T) {
 		}
 	}
 }
+
+// A command that crashes says why above its trace, not on its last line.
+func TestAFailedCommandSaysWhyItCrashed(t *testing.T) {
+	const trace = "\ngoroutine 1 [running]:\n\tcrypto/opensslsetup.go:28 +0x7d\nexit status 2\n"
+	for _, why := range []string{
+		"panic: opensslcrypto: can't load libcrypto.so",
+		"fatal error: runtime: out of memory",
+	} {
+		err := failed(errors.New("exit status 2"), []byte("noise\n"+why+"\n"+trace))
+		if err.Error() != "exit status 2: "+why {
+			t.Errorf("%q: %v", why, err)
+		}
+	}
+}
