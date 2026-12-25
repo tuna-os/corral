@@ -1541,7 +1541,7 @@ impl Corral {
         }
     }
 
-    fn after(&mut self, wait: Duration, then: impl FnOnce(&mut Corral) + Send + 'static) {
+    pub fn after(&mut self, wait: Duration, then: impl FnOnce(&mut Corral) + Send + 'static) {
         if let Some(handle) = self.handle.clone() {
             std::thread::spawn(move || {
                 std::thread::sleep(wait);

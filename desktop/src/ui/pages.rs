@@ -1,7 +1,7 @@
 //! The pages other than one guest and its console.
 
 use super::*;
-use crate::api::{escape, vdi_path};
+use crate::api::escape;
 use crate::model::Ct;
 use crate::state::Target;
 use rune_kit::{Callout, Cell, Menu, MenuItem, SegmentedControl, Table, TableColumn, TextInput};
@@ -692,17 +692,10 @@ pub fn desktops(s: &State, k: &Kit) -> El {
         let why = s.lists.error.clone().unwrap_or("Loading…".into());
         return page().child(muted(k, why));
     };
-    let button = |label: &str, key: String, path: String, what: String| {
-        Button::new(label)
-            .control_size(ControlSize::Small)
-            .on_press(move |s: &mut State| s.change(what.clone(), "POST", path.clone(), None))
-            .build(k)
-            .key(key)
-    };
     let mut mine = col().w_full().gap(8.0);
     for d in &s.lists.desktops {
         let mut buttons = Vec::new();
-        if d.running {
+        if d.can_connect() {
             let vm = s
                 .fleet
                 .vms
@@ -714,13 +707,11 @@ pub fn desktops(s: &State, k: &Kit) -> El {
                     s.open_guest(&key)
                 }));
             }
-        } else {
-            buttons.push(button(
-                "Start",
-                format!("vdi-start-{}", d.id),
-                vdi_path("desktops", &d.id, "start"),
-                format!("Start {}", d.member),
-            ));
+        } else if d.can_start() {
+            let start = d.clone();
+            buttons.push(small(k, "Start", &format!("vdi-start-{}", d.id), move |s, _| {
+                s.start_desktop(&start)
+            }));
         }
         if d.asks_to_update() {
             let update = d.clone();
@@ -734,18 +725,7 @@ pub fn desktops(s: &State, k: &Kit) -> El {
             &format!("vdi-release-{}", d.id),
             move |s, _| s.ask_release(&back),
         ));
-        let l = line(
-            k,
-            &d.member,
-            format!(
-                "{} from {}{} {}",
-                d.phase,
-                d.pool,
-                if d.update_accepted { ", updating" } else { "" },
-                d.start_error
-            ),
-            buttons,
-        );
+        let l = line(k, &d.member, d.about(), buttons);
         mine = mine.child(target_handler(l, Target::Desktop(d.id.clone())));
     }
     if s.lists.desktops.is_empty() {
@@ -753,13 +733,26 @@ pub fn desktops(s: &State, k: &Kit) -> El {
     }
     let mut from = col().w_full().gap(8.0);
     for p in pools {
-        let b = button(
-            "Take a desktop",
-            format!("vdi-claim-{}", p.id),
-            vdi_path("pools", &p.id, "claim"),
-            format!("Desktop from {}", p.name),
-        );
-        let l = line(k, &p.name, p.about(), vec![b]);
+        let making = s.taking.as_ref().filter(|t| t.pool == p.id);
+        let making = making.and_then(|t| t.says.clone());
+        let b = match making {
+            Some(_) => small(
+                k,
+                "Stop waiting",
+                &format!("vdi-stop-waiting-{}", p.id),
+                |s, _| s.taking = None,
+            ),
+            None => {
+                let pool = p.clone();
+                Button::new("Take a desktop")
+                    .control_size(ControlSize::Small)
+                    .disabled(!p.can_claim())
+                    .on_press(move |s: &mut State| s.take_desktop(&pool))
+                    .build(k)
+                    .key(format!("vdi-claim-{}", p.id))
+            }
+        };
+        let l = line(k, &p.name, making.unwrap_or_else(|| p.about()), vec![b]);
         from = from.child(target_handler(l, Target::VdiPool(p.id.clone())));
     }
     if pools.is_empty() {
