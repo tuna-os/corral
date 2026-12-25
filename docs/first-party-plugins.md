@@ -28,6 +28,10 @@ these plugins. [docs/vdi.md](vdi.md) and [docs/vdi-ct-pools.md](vdi-ct-pools.md)
 document them. [docs/vdi-epic-status.md](vdi-epic-status.md) tracks the
 dependency gates of the epic.
 
+`corral-sunshine` is Experimental. It pairs Moonlight with Sunshine in a VM
+and starts the game stream ([docs/sunshine.md](sunshine.md)). It is not in the
+marketplace yet.
+
 `corral-incus` is a compatibility
 binary for older installations. Incus is now a built-in backend, and tuna-os does
 not publish it as a marketplace plugin.
