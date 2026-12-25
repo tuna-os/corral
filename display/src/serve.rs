@@ -4,6 +4,7 @@ use crate::agent::{self, Agent};
 use crate::clipboard::Clipboard;
 use crate::display::DisplayHandler;
 use crate::graphics::Graphics;
+use crate::idle::{self, LastInput};
 use crate::input::InputHandler;
 use crate::peer::Keys;
 use crate::sound::SoundHandler;
@@ -49,15 +50,26 @@ impl Allow {
     }
 }
 
+/// Where everything is that the display shares with QEMU and Corral.
+pub struct Files {
+    pub socket: PathBuf,
+    pub keys: Keys,
+    /// The port of the guest agent.
+    pub port: Option<PathBuf>,
+    pub files: Option<PathBuf>,
+    pub idle: Option<PathBuf>,
+}
+
 /// Serves until the VM is gone.
-pub async fn run(
-    bus: &str,
-    socket: PathBuf,
-    keys: Keys,
-    port: Option<PathBuf>,
-    files: Option<PathBuf>,
-    allow: Allow,
-) -> Result<()> {
+pub async fn run(bus: &str, at: Files, allow: Allow) -> Result<()> {
+    let Files {
+        socket,
+        keys,
+        port,
+        files,
+        idle,
+    } = at;
+    let input = LastInput::new();
     // First, because the guest says only once what it copied.
     let agent = port
         .map(|port| Agent::start(port, allow.clipboard, files.filter(|_| allow.files)))
@@ -72,6 +84,13 @@ pub async fn run(
 
     let listener =
         agent::listen(&socket).with_context(|| format!("listen on {}", socket.display()))?;
+    if let Some(path) = idle {
+        // Without it, Corral takes the VM for used. The screen matters more.
+        match agent::listen(&path) {
+            Ok(listener) => drop(tokio::spawn(idle::serve(listener, input.clone()))),
+            Err(e) => warn!("listen on {}: {e:#}", path.display()),
+        }
+    }
     println!("ready");
 
     // Once for all sessions: QEMU takes one listener, and keeps it.
@@ -84,6 +103,7 @@ pub async fn run(
         keys: &keys,
         agent: agent.as_ref(),
         sound: sound.as_ref(),
+        input: &input,
         allow,
     };
 
@@ -101,6 +121,7 @@ struct Guest<'a> {
     keys: &'a Keys,
     agent: Option<&'a Agent>,
     sound: Option<&'a SoundHandler>,
+    input: &'a LastInput,
     allow: Allow,
 }
 
@@ -126,6 +147,7 @@ async fn session(guest: Guest<'_>, tls: TlsAcceptor, stream: UnixStream) -> Resu
         keys,
         agent,
         sound,
+        input,
         allow,
     } = guest;
     let clipboard = agent.filter(|_| allow.clipboard).map(Clipboard::new);
@@ -135,7 +157,7 @@ async fn session(guest: Guest<'_>, tls: TlsAcceptor, stream: UnixStream) -> Resu
         .with_addr(([127, 0, 0, 1], 0))
         // TLS only because RDP clients insist. The socket is the protection.
         .with_tls(tls)
-        .with_input_handler(InputHandler::connect(vm, agent.cloned()).await?)
+        .with_input_handler(InputHandler::connect(vm, agent.cloned(), input.clone()).await?)
         .with_display_handler(DisplayHandler::connect(vm, graphics.clone(), keys.clone()).await?)
         .with_gfx_factory(Some(Box::new(graphics)))
         .with_cliprdr_factory(clipboard.map(|h| Box::new(h) as _))
