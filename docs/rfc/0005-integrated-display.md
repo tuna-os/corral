@@ -339,6 +339,8 @@ has an `<audio>` element. The hook writes it.
    the pictures of the firmware and the boot loader arrive with OpenGL on. Next:
    measure `vkcube` on a computer with a GPU. Venus needs Linux 6.13 or later
    and virglrenderer 1.0 on the host, and Mesa 24.2 or later in the guest.
+   The **GPU probe** workflow (`scripts/gpu-probe.sh`, run by hand) reports
+   which of these the GPU runners have, and whether QEMU starts there.
 4. **KubeVirt**: the `corral-display` plugin with RDP, clipboard and files.
    **Built** as a hook sidecar. Open: a Windows guest, live migration, pictures on
    the clipboard of our apps, sound in the dashboard, a real USB device.
