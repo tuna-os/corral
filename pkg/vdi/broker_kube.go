@@ -3,6 +3,7 @@ package vdi
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -67,7 +68,7 @@ func claimOf(namespace string, l lease) MemberClaim {
 	c.Session.ConnectedAt, _ = time.Parse(time.RFC3339Nano, l.Metadata.Annotations[annoConnectedAt])
 	c.Session.DisconnectedAt, _ = time.Parse(time.RFC3339Nano, l.Metadata.Annotations[annoDisconnectedAt])
 	c.Golden, c.Home = l.Metadata.Annotations[annoGolden], l.Metadata.Annotations[annoHome]
-	c.Accounts = l.Metadata.Annotations[annoAccounts]
+	c.Accounts, c.Rules = l.Metadata.Annotations[annoAccounts], l.Metadata.Annotations[annoRules]
 	c.Update = UpdateMarks{Ready: l.Metadata.Annotations[annoUpdateReady], Now: l.Metadata.Annotations[annoUpdateNow]}
 	return c
 }
@@ -91,7 +92,7 @@ func claimLease(c MemberClaim) lease {
 	if !c.Session.DisconnectedAt.IsZero() {
 		marks[annoDisconnectedAt] = c.Session.DisconnectedAt.UTC().Format(time.RFC3339Nano)
 	}
-	for key, value := range map[string]string{annoGolden: c.Golden, annoHome: c.Home, annoAccounts: c.Accounts, annoUpdateReady: c.Update.Ready, annoUpdateNow: c.Update.Now} {
+	for key, value := range map[string]string{annoGolden: c.Golden, annoHome: c.Home, annoAccounts: c.Accounts, annoRules: c.Rules, annoUpdateReady: c.Update.Ready, annoUpdateNow: c.Update.Now} {
 		if value != "" {
 			marks[key] = value
 		}
@@ -122,13 +123,14 @@ func (kubeBrokerCluster) Pools(namespace string) ([]PoolStatus, error) {
 	if err != nil {
 		return nil, fmt.Errorf("list reserved members: %w", err)
 	}
+	rules := RulesOfPools(runner, namespace, marksOf(namespace, vms))
 	byPool := map[string]*PoolStatus{}
 	for _, v := range vms {
 		name := v.Metadata.Labels[labelPool]
 		p, ok := byPool[name]
 		if !ok {
 			ref := PoolRef{Kind: PoolKindVM, Namespace: namespace, Name: name}
-			p = &PoolStatus{ID: ref.ID(), PoolRef: ref, Mode: PoolModePersistent}
+			p = &PoolStatus{ID: ref.ID(), PoolRef: ref, Mode: PoolModePersistent, Rules: rules[PoolKey{namespace, name}].List(), RulesUnread: rules[PoolKey{namespace, name}].Unread != nil}
 			byPool[name] = p
 		}
 		if v.Metadata.Labels[labelMode] == PoolModeEphemeral {
@@ -234,6 +236,9 @@ func (kubeBrokerCluster) MemberState(c MemberClaim) (MemberState, error) {
 	var v struct {
 		Spec struct {
 			Template struct {
+				Metadata struct {
+					Annotations map[string]string `json:"annotations"`
+				} `json:"metadata"`
 				Spec struct {
 					Domain struct {
 						Devices struct {
@@ -257,12 +262,15 @@ func (kubeBrokerCluster) MemberState(c MemberClaim) (MemberState, error) {
 	}
 	// KubeVirt attaches both devices unless the VM opts out.
 	devices := v.Spec.Template.Spec.Domain.Devices
-	running, integrated := phase == "Running", false
+	running, integrated, oldRules := phase == "Running", false, false
 	if running {
-		_, integrated = kubevirt.InContext("").FindDisplay(c.Member.Namespace, c.Member.Name)
+		var d kubevirt.Display
+		d, integrated = kubevirt.InContext("").FindDisplay(c.Member.Namespace, c.Member.Name)
+		held := kubevirt.DisplaySwitchesOf(v.Spec.Template.Metadata.Annotations).Held
+		oldRules = integrated && slices.ContainsFunc(held, d.Allowed)
 	}
 	return MemberState{
-		Phase: phase, Running: running, Integrated: integrated,
+		Phase: phase, Running: running, Integrated: integrated, OldRules: oldRules,
 		VNC: devices.Graphics == nil || *devices.Graphics, Terminal: devices.Serial == nil || *devices.Serial,
 	}, nil
 }

@@ -505,6 +505,9 @@ func cloneMembers(opts CreateOpts, home, accounts string) (Pool, error) {
 				return pool, fmt.Errorf("labeling member %s: %w", name, err)
 			}
 		}
+		if err := limitClone(ns, name, opts.Name, ""); err != nil {
+			return pool, fmt.Errorf("labeling member %s: %w", name, err)
+		}
 		if err := labelMember(ns, name, opts.Name, ""); err != nil {
 			return pool, fmt.Errorf("labeling member %s: %w", name, err)
 		}
@@ -614,6 +617,9 @@ type vmListItem struct {
 	Spec struct {
 		Running  *bool `json:"running"`
 		Template struct {
+			Metadata struct {
+				Annotations map[string]string `json:"annotations"`
+			} `json:"metadata"`
 			Spec struct {
 				Volumes []volumeItem `json:"volumes"`
 			} `json:"spec"`
@@ -711,8 +717,12 @@ func Claim(namespace, pool, identity string) (string, error) {
 	if err != nil {
 		return m.Name, err
 	}
-	if m.Home != "" || m.Accounts != "" {
-		err := startWithDisks(m)
+	limitErr := limitClaimed(&m)
+	if limitErr != nil || m.Home != "" || m.Accounts != "" {
+		err := limitErr
+		if err == nil {
+			err = startWithDisks(m)
+		}
 		if err == nil || errors.As(err, new(*StartError)) {
 			return m.Name, err
 		}
@@ -737,6 +747,9 @@ func Claim(namespace, pool, identity string) (string, error) {
 // startClaimed starts a VM member again for the holder of c.
 func startClaimed(c MemberClaim) error {
 	ns, name := c.Member.Namespace, c.Member.Name
+	if err := LimitMember(runner, ns, name); err != nil {
+		return err
+	}
 	if c.Home == "" && c.Accounts == "" {
 		return kubevirt.NewClient(ns).StartVM(name)
 	}
@@ -762,6 +775,7 @@ func claimVM(namespace, pool, identity string) (heldMember, error) {
 	if len(items) == 0 {
 		return heldMember{}, fmt.Errorf("%w: %q has no members in ns/%s", ErrPoolNotFound, pool, namespace)
 	}
+	rules := PoolRules(runner, namespace, pool, rulesMark(items))
 	home, disk, accounts := homeMark(items), homeName(pool, identity), accountsMark(items)
 	if _, ephemeral := goldenOf(items); accounts != "" && !ephemeral {
 		return heldMember{}, fmt.Errorf("pool %q: %w", pool, ErrAccountsPersistent)
@@ -796,7 +810,7 @@ func claimVM(namespace, pool, identity string) (heldMember, error) {
 		if err := labelMember(namespace, name, pool, identity); err != nil {
 			return heldMember{}, fmt.Errorf("claimed %s but failed to update presentation labels; release lease %s: %w", name, leaseName(name), err)
 		}
-		return heldMember{Namespace: namespace, Pool: pool, Name: name, Identity: identity, Home: home, Accounts: accounts, Phase: v.Status.PrintableStatus, Fresh: fresh}, nil
+		return heldMember{Namespace: namespace, Pool: pool, Name: name, Identity: identity, Home: home, Accounts: accounts, Phase: v.Status.PrintableStatus, Fresh: fresh, Rules: rules, vm: v}, nil
 	}
 	return heldMember{}, fmt.Errorf("%w: %q in ns/%s (all %d members claimed or contended)", ErrPoolExhausted, pool, namespace, len(items))
 }
@@ -850,7 +864,7 @@ func Release(namespace, member, identity string) error {
 		}
 	}
 	if held && spec.ephemeral && spec.golden != "" {
-		if l, err = markLease(namespace, l, map[string]string{annoGolden: spec.golden, annoHome: spec.home, annoAccounts: spec.accounts}); err != nil {
+		if l, err = markLease(namespace, l, map[string]string{annoGolden: spec.golden, annoHome: spec.home, annoAccounts: spec.accounts, annoRules: spec.rules}); err != nil {
 			return fmt.Errorf("release %s: %w (the claim is kept; retry the release)", member, err)
 		}
 	}
@@ -886,8 +900,8 @@ func Release(namespace, member, identity string) error {
 
 // memberSpec is what a member is, so that a release can make it again.
 type memberSpec struct {
-	pool, golden, home, accounts string
-	ephemeral                    bool
+	pool, golden, home, accounts, rules string
+	ephemeral                           bool
 }
 
 // memberSpecOf reads what a member is from its VM, its claim and its siblings.
@@ -899,6 +913,7 @@ func memberSpecOf(namespace, member string, vm vmListItem, found bool, l lease) 
 	s.pool = either(s.pool, l.Metadata.Labels[labelPool])
 	s.home = either(s.home, l.Metadata.Annotations[annoHome])
 	s.accounts = either(vm.Metadata.Annotations[annoAccounts], l.Metadata.Annotations[annoAccounts])
+	s.rules = either(vm.Metadata.Annotations[annoRules], l.Metadata.Annotations[annoRules])
 	if g := l.Metadata.Annotations[annoGolden]; g != "" {
 		// An earlier recycle failed after it began. The clone that it left
 		// carries only the golden VM's labels, so the claim says what the
@@ -917,6 +932,7 @@ func memberSpecOf(namespace, member string, vm vmListItem, found bool, l lease) 
 	s.golden, s.ephemeral = goldenOf(items)
 	s.home = either(s.home, homeMark(items))
 	s.accounts = either(s.accounts, accountsMark(items))
+	s.rules = either(s.rules, rulesMark(items))
 	return s, nil
 }
 
@@ -946,7 +962,7 @@ func giveBack(m heldMember) error {
 		if spec, err = memberSpecOf(m.Namespace, m.Name, vm, vmFound, l); err != nil {
 			return err
 		}
-		if l, err = markLease(m.Namespace, l, map[string]string{annoGolden: spec.golden, annoHome: spec.home, annoAccounts: spec.accounts}); err != nil {
+		if l, err = markLease(m.Namespace, l, map[string]string{annoGolden: spec.golden, annoHome: spec.home, annoAccounts: spec.accounts, annoRules: spec.rules}); err != nil {
 			return err
 		}
 		volumes, _, err := runningVolumes(m.Namespace, m.Name)
@@ -1066,6 +1082,9 @@ func recycleVM(namespace, member string, spec memberSpec, exists bool, timeout t
 	if err := markEphemeral(namespace, member, spec.golden); err != nil {
 		return err
 	}
+	if err := limitClone(namespace, member, spec.pool, spec.rules); err != nil {
+		return err
+	}
 	return labelMember(namespace, member, spec.pool, "")
 }
 
@@ -1095,7 +1114,7 @@ func DeletePool(namespace, pool string) error {
 		return err
 	}
 	if len(items) == 0 {
-		if _, found, err := readPoolConfigMap(namespace, pool); err != nil {
+		if _, found, err := readPoolConfigMap(runner, namespace, pool); err != nil {
 			return err
 		} else if !found {
 			return fmt.Errorf("pool %q not found (or has no members) in ns/%s", pool, namespace)
@@ -1295,6 +1314,10 @@ func ValidateUSBRedir(opts USBRedirOpts) (Member, error) {
 
 	if !m.Running {
 		return m, fmt.Errorf("member %q is stopped; start it before redirecting USB devices", member)
+	}
+	mark := targetItem.Metadata.Annotations[annoRules]
+	if err := PoolRules(runner, ns, pool, mark).Err(RuleUSB); err != nil {
+		return m, fmt.Errorf("member %q: %w", member, err)
 	}
 
 	return m, nil

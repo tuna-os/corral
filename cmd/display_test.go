@@ -2,11 +2,17 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/tuna-os/corral/pkg/kubevirt"
+	"github.com/tuna-os/corral/pkg/shell"
+	"github.com/tuna-os/corral/pkg/types"
+	"github.com/tuna-os/corral/pkg/vdi"
 )
 
 func TestListenLoopback_RefusesTheNetwork(t *testing.T) {
@@ -54,5 +60,37 @@ func TestForward(t *testing.T) {
 	_ = c.SetReadDeadline(time.Now().Add(5 * time.Second))
 	if _, err := c.Read(got); err == nil || strings.Contains(err.Error(), "timeout") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// The commands do not turn on for a VM what its desktop pool turns off.
+func TestRulesOfThePool(t *testing.T) {
+	fake := shell.NewFake()
+	kubevirt.SetDefaultRunner(fake)
+	kubevirt.SetPackageRunner(fake)
+	t.Cleanup(func() {
+		kubevirt.SetDefaultRunner(nil)
+		kubevirt.SetPackageRunner(shell.Real{})
+	})
+	fake.AddPrefixResponse("kubectl get vm --ignore-not-found desk-1 -n vdi", `{"metadata":{"name":"desk-1","labels":{"corral.dev/vdi-pool":"desk"}}}`, nil)
+	vm := types.VM{Name: "desk-1", Namespace: "vdi", Backend: "kubevirt"}
+	rules := func(json string) vdi.Rules {
+		fake.AddPrefixResponse("kubectl get configmap corral-vdi-pool-desk", `{"metadata":{"labels":{"corral.dev/vdi-pool":"desk"}},"data":{"spec":"{\"version\":1,\"rules\":{`+json+`},\"source\":{\"mode\":\"persistent\"}}"}}`, nil)
+		return poolRules(vm, kubevirt.InContext(""))
+	}
+	all := []string{kubevirt.AllowClipboard, kubevirt.AllowFiles, kubevirt.AllowFolder, kubevirt.AllowPrinter}
+	if err := allowedByPool(rules(""), all); err != nil {
+		t.Errorf("without rules: %v", err)
+	}
+	for i, rule := range []string{vdi.RuleClipboard, vdi.RuleFiles, vdi.RuleFolders, vdi.RulePrinters} {
+		off := rules(`\"` + rule + `\":\"off\"`)
+		for j, what := range all {
+			if err := allowedByPool(off, []string{what}); errors.Is(err, vdi.ErrRuleOff) != (i == j) {
+				t.Errorf("%s off: %s = %v", rule, what, err)
+			}
+		}
+	}
+	if err := rules(`\"usb\":\"off\"`).Err(vdi.RuleUSB); !errors.Is(err, vdi.ErrRuleOff) {
+		t.Errorf("USB: %v", err)
 	}
 }

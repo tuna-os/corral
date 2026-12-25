@@ -124,5 +124,8 @@ func shareDialer(target, kind string, direct func(k kubevirt.Kube, ctx context.C
 	if err != nil {
 		return "", nil, err
 	}
+	if err := allowedByPool(poolRules(vm, kube), []string{kind}); err != nil {
+		return "", nil, err
+	}
 	return vm.Name, func(ctx context.Context) (net.Conn, error) { return direct(kube, ctx, vm.Namespace, vm.Name) }, nil
 }

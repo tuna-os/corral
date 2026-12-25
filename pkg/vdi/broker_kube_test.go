@@ -6,6 +6,9 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/tuna-os/corral/pkg/kubevirt"
+	"github.com/tuna-os/corral/pkg/shell"
 )
 
 // Tests of KubeCluster, the kubectl-backed broker Cluster. VM pool calls
@@ -104,6 +107,7 @@ func TestKubeCluster_MemberStateAndStart(t *testing.T) {
 	f := newFakeCT(t)
 	applyAndReconcile(t, deskSpec(1))
 	fake.AddResponseKV("kubectl", []string{"get", "vm", "vmdesk-1", "-n", "vdi", "-o", "json"}, `{"status":{"printableStatus":"Stopped"}}`, nil)
+	fake.AddResponse("kubectl get vm --ignore-not-found vmdesk-1 -n vdi -o json", `{"status":{"printableStatus":"Stopped"}}`, nil)
 	fake.AddResponseKV("/fake/bin/virtctl", []string{"start", "vmdesk-1", "-n", "vdi"}, "", nil)
 
 	k := KubeCluster()
@@ -529,5 +533,21 @@ func TestKubeCluster_PoolsReportsEphemeralVMPools(t *testing.T) {
 	pools, err := KubeCluster().Pools("vdi")
 	if err != nil || len(pools) != 1 || pools[0].Mode != PoolModeEphemeral || pools[0].Free != 1 {
 		t.Fatalf("pools = %+v, %v", pools, err)
+	}
+}
+
+// A desktop has the old rules while its display allows what the VM may not
+// have any more.
+func TestKubeCluster_OldRules(t *testing.T) {
+	fake := withFake(t)
+	kubevirt.SetPackageRunner(fake)
+	t.Cleanup(func() { kubevirt.SetPackageRunner(shell.Real{}) })
+	fake.AddPrefixResponse("kubectl get vm vmdesk-1 -n vdi", `{"spec":{"template":{"metadata":{"annotations":{"corral.dev/display-held-back":"clipboard"}}}},"status":{"printableStatus":"Running"}}`, nil)
+	vm := MemberClaim{Member: MemberRef{Kind: PoolKindVM, Namespace: "vdi", Name: "vmdesk-1"}, Pool: "vmdesk"}
+	for allows, old := range map[string]bool{"clipboard,files": true, "files": false, "": false} {
+		fake.AddPrefixResponse("kubectl get pods -n vdi -l vm.kubevirt.io/name=vmdesk-1", "launcher hook-sidecar-0 "+allows+"\n", nil)
+		if s, err := KubeCluster().MemberState(vm); err != nil || !s.Integrated || s.OldRules != old {
+			t.Errorf("running with %q: %+v, %v", allows, s, err)
+		}
 	}
 }

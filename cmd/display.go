@@ -17,6 +17,7 @@ import (
 	"github.com/tuna-os/corral/pkg/kubevirt"
 	"github.com/tuna-os/corral/pkg/logging"
 	"github.com/tuna-os/corral/pkg/types"
+	"github.com/tuna-os/corral/pkg/vdi"
 )
 
 var (
@@ -48,6 +49,30 @@ func displayVM(name string) (types.VM, kubevirt.Kube, error) {
 		return vm, kubevirt.Kube{}, fmt.Errorf("%s is on %s; the integrated display is for KubeVirt", vm.Name, vm.Backend)
 	}
 	return vm, kubevirt.InContext(vm.Context), nil
+}
+
+// poolRules reads what the desktop pool of a VM turns off. They are for people
+// who come through Corral: who may change the VM in the cluster can go around.
+func poolRules(vm types.VM, kube kubevirt.Kube) vdi.Rules {
+	return vdi.RulesOf(kube.Runner(), vm.Namespace, vm.Name, nil)
+}
+
+// allowedByPool refuses the switches that the pool of a VM turns off. The names
+// are those of the flags of displayOnCmd.
+func allowedByPool(rules vdi.Rules, allow []string) error {
+	for _, what := range allow {
+		rule := what
+		switch what {
+		case kubevirt.AllowFolder:
+			rule = vdi.RuleFolders
+		case kubevirt.AllowPrinter:
+			rule = vdi.RulePrinters
+		}
+		if err := rules.Err(rule); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func setDisplay(vm types.VM, kube kubevirt.Kube, image string, allow ...string) error {
@@ -97,6 +122,9 @@ Running the command again replaces the image and the switches.`,
 		}
 		vm, kube, err := displayVM(args[0])
 		if err != nil {
+			return err
+		}
+		if err := allowedByPool(poolRules(vm, kube), allow); err != nil {
 			return err
 		}
 		image := displayImage
@@ -168,6 +196,9 @@ var displaySendCmd = &cobra.Command{
 		if err != nil {
 			return err
 		}
+		if err := poolRules(vm, kube).Err(vdi.RuleFiles); err != nil {
+			return err
+		}
 		ctx, stop := signalContext(cmd.Context())
 		defer stop()
 		for _, path := range args[1:] {
@@ -206,10 +237,11 @@ can show it. The port is for this computer only, and every program on this
 computer can use it while the command runs.`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		vm, _, err := displayVM(args[0])
+		vm, kube, err := displayVM(args[0])
 		if err != nil {
 			return err
 		}
+		ruled := poolRules(vm, kube).Any()
 		l, err := listenLoopback(displayAddr)
 		if err != nil {
 			return err
@@ -218,7 +250,12 @@ computer can use it while the command runs.`,
 		defer stop()
 		fmt.Fprintf(os.Stderr, "RDP of %s is on %s. Press Ctrl+C to end.\n", vm.Name, l.Addr())
 		dialer := kubevirt.RealConsoleDialer{Context: vm.Context}
-		return forward(ctx, l, func() (net.Conn, error) { return dialer.Dial(vm.Namespace, vm.Name, kubevirt.RDP) })
+		return forward(ctx, l, func() (net.Conn, error) {
+			if ruled { // not to a server in the guest
+				return dialer.DialDisplay(vm.Namespace, vm.Name)
+			}
+			return dialer.Dial(vm.Namespace, vm.Name, kubevirt.RDP)
+		})
 	},
 }
 

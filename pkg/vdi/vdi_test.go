@@ -1,6 +1,7 @@
 package vdi
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -20,6 +21,7 @@ func withFake(t *testing.T) *shell.Fake {
 func noPoolSettings(fake *shell.Fake) {
 	fake.AddPrefixResponse("kubectl get configmap "+poolConfigPrefix, "", nil)
 	fake.AddResponseKV("kubectl", []string{"create", "-f", "-"}, "", nil)
+	fake.AddPrefixResponse("kubectl get vm -n corral-vms -o json -l corral.dev/vdi-pool=", `{"items":[]}`, nil)
 }
 
 func TestCreatePool_ClonesAndLabelsMembers(t *testing.T) {
@@ -222,6 +224,7 @@ func TestUnassign_ClearsLabelAndStops(t *testing.T) {
 
 func TestClaim_RecordsAtomicLease(t *testing.T) {
 	fake := withFake(t)
+	fake.AddPrefixResponse("kubectl get configmap "+poolConfigPrefix, "", nil)
 	fake.AddResponseKV("kubectl", []string{"get", "vm", "-n", "corral-vms", "-o", "json", "-l", labelPool + "=devpool"}, `{"items":[{"metadata":{"name":"devpool-1","namespace":"corral-vms","labels":{"corral.dev/vdi-pool":"devpool"}},"status":{"printableStatus":"Running"}}]}`, nil)
 	fake.AddResponseKV("kubectl", []string{"create", "-f", "-"}, "", nil)
 	fake.AddResponseKV("kubectl", []string{"label", "vm", "devpool-1", "-n", "corral-vms", labelPool + "=devpool", labelAssignedTo + "=alice", "--overwrite"}, "", nil)
@@ -231,12 +234,12 @@ func TestClaim_RecordsAtomicLease(t *testing.T) {
 	if err != nil || got != "devpool-1" {
 		t.Fatalf("Claim = %q, %v", got, err)
 	}
-	calls := fake.Calls()
-	if len(calls) < 2 || calls[1].Name != "kubectl" || calls[1].Args[0] != "create" {
+	calls := fake.Calls() // the members, the settings of the pool, the Lease
+	if len(calls) < 3 || calls[2].Name != "kubectl" || calls[2].Args[0] != "create" {
 		t.Fatalf("expected lease create, calls=%+v", calls)
 	}
-	if !strings.Contains(calls[1].Stdin, `"kind":"Lease"`) || !strings.Contains(calls[1].Stdin, `"holderIdentity":"alice"`) || !strings.Contains(calls[1].Stdin, labelPool) {
-		t.Fatalf("lease manifest missing claim state: %s", calls[1].Stdin)
+	if !strings.Contains(calls[2].Stdin, `"kind":"Lease"`) || !strings.Contains(calls[2].Stdin, `"holderIdentity":"alice"`) || !strings.Contains(calls[2].Stdin, labelPool) {
+		t.Fatalf("lease manifest missing claim state: %s", calls[2].Stdin)
 	}
 }
 
@@ -516,6 +519,7 @@ func TestCreatePool_DeviceCapacityExhaustionRefusesCreation(t *testing.T) {
 
 func TestValidateUSBRedir_Success(t *testing.T) {
 	fake := withFake(t)
+	fake.AddPrefixResponse("kubectl get configmap corral-vdi-pool-", "", nil)
 	fake.AddResponseKV("kubectl", []string{"get", "vm", "devpool-1", "-n", "corral-vms", "-o", `jsonpath={.metadata.labels.corral\.dev/vdi-pool}`}, "devpool", nil)
 	fake.AddResponseKV("kubectl", []string{"get", "vm", "-n", "corral-vms", "-o", "json", "-l", labelPool + "=devpool"}, `{"items":[
 		{"metadata":{"name":"devpool-1","namespace":"corral-vms","labels":{"corral.dev/vdi-pool":"devpool","corral.dev/vdi-assigned-to":"alice"}},
@@ -532,6 +536,11 @@ func TestValidateUSBRedir_Success(t *testing.T) {
 	}
 	if m.Name != "devpool-1" || m.AssignedTo != "alice" {
 		t.Errorf("got %+v, want member devpool-1 assigned to alice", m)
+	}
+
+	fake.AddPrefixResponse("kubectl get configmap corral-vdi-pool-devpool", `{"metadata":{"labels":{"corral.dev/vdi-pool":"devpool"}},"data":{"spec":"{\"version\":1,\"rules\":{\"usb\":\"off\"},\"source\":{\"mode\":\"persistent\"}}"}}`, nil)
+	if _, err := ValidateUSBRedir(USBRedirOpts{Namespace: "corral-vms", Member: "devpool-1"}); !errors.Is(err, ErrRuleOff) {
+		t.Errorf("a pool without USB devices: %v", err)
 	}
 }
 

@@ -34,6 +34,7 @@ func TestPoolCmd_Subcommands(t *testing.T) {
 func noPoolSettings(fake *shell.Fake) {
 	fake.AddPrefixResponse("kubectl get configmap corral-vdi-pool-", "", nil)
 	fake.AddResponseKV("kubectl", []string{"create", "-f", "-"}, "", nil)
+	fake.AddPrefixResponse("kubectl get vm -n corral-vms -o json -l corral.dev/vdi-pool=", `{"items":[]}`, nil)
 }
 
 func TestPoolCreateCmd_RegistryFailureRetainsMembers(t *testing.T) {
@@ -168,6 +169,7 @@ func TestUsbRedirCmd_ValidationFailure(t *testing.T) {
 
 func TestUsbRedirCmd_DeviceNotFound(t *testing.T) {
 	fake := shell.NewFake()
+	fake.AddPrefixResponse("kubectl get configmap corral-vdi-pool-", "", nil)
 	fake.AddResponseKV("kubectl", []string{"get", "vm", "devpool-1", "-n", "corral-vms", "-o", `jsonpath={.metadata.labels.corral\.dev/vdi-pool}`}, "devpool", nil)
 	fake.AddResponseKV("kubectl", []string{"get", "vm", "-n", "corral-vms", "-o", "json", "-l", "corral.dev/vdi-pool=devpool"}, `{"items":[
 		{"metadata":{"name":"devpool-1","namespace":"corral-vms","labels":{"corral.dev/vdi-pool":"devpool","corral.dev/vdi-assigned-to":"alice"}},
@@ -196,6 +198,7 @@ func TestUsbRedirCmd_DeviceNotFound(t *testing.T) {
 
 func TestUsbRedirCmd_BusyDevice(t *testing.T) {
 	fake := shell.NewFake()
+	fake.AddPrefixResponse("kubectl get configmap corral-vdi-pool-", "", nil)
 	fake.AddResponseKV("kubectl", []string{"get", "vm", "devpool-1", "-n", "corral-vms", "-o", `jsonpath={.metadata.labels.corral\.dev/vdi-pool}`}, "devpool", nil)
 	fake.AddResponseKV("kubectl", []string{"get", "vm", "-n", "corral-vms", "-o", "json", "-l", "corral.dev/vdi-pool=devpool"}, `{"items":[
 		{"metadata":{"name":"devpool-1","namespace":"corral-vms","labels":{"corral.dev/vdi-pool":"devpool","corral.dev/vdi-assigned-to":"alice"}},

@@ -65,3 +65,42 @@ func TestPoolList_HasPoolsWithoutMembers(t *testing.T) {
 		t.Errorf("the pool with broken settings is not named: %v", err)
 	}
 }
+
+func TestPoolSet_Rules(t *testing.T) {
+	fake, _ := vdiFake(t)
+	fake.AddPrefixResponse("kubectl get vm -n ns1 -o json -l", fmt.Sprintf(poolVM, ""), nil)
+	fake.AddPrefixResponse("kubectl get lease -n ns1", `{"items":[]}`, nil)
+	fake.AddPrefixResponse("kubectl get lease -n ns1 -l corral.dev/vdi-reserved", "", nil)
+	fake.AddPrefixResponse("kubectl patch configmap corral-vdi-pool-desk", "", nil)
+	fake.AddPrefixResponse("kubectl annotate vm", "", nil)
+	spec := `{"version":1,"rules":{"files":"off","usb":"off"},"source":{"from":"desk-golden","mode":"ephemeral"}}`
+	fake.AddPrefixResponse("kubectl get configmap corral-vdi-pool-desk", fmt.Sprintf(deskSettings, spec), nil)
+
+	if out, err := runVDI("", "pool", "show", "desk"); err != nil || !strings.Contains(out, "files=off, usb=off") {
+		t.Errorf("show = %v\n%s", err, out)
+	}
+	for flags, want := range map[string]string{
+		"--rule clipboard=off --rule usb=on": `"rules\":{\"clipboard\":\"off\",\"files\":\"off\"}`,
+		"--rule printers=off,folders=off":    `"rules\":{\"files\":\"off\",\"folders\":\"off\",\"printers\":\"off\",\"usb\":\"off\"}`,
+		"--rule=":                            `"spec":"{\"version\":1,\"source\"`,
+	} {
+		if out, err := runVDI("", append([]string{"pool", "set", "desk"}, strings.Fields(flags)...)...); err != nil {
+			t.Fatalf("%s: %v\n%s", flags, err, out)
+		}
+		got, marked := "", false
+		for _, c := range fake.Calls() {
+			switch line := strings.Join(c.Args, " "); {
+			case strings.HasPrefix(line, "patch configmap"):
+				got = line
+			case strings.HasPrefix(line, "annotate vm"):
+				marked = true
+			}
+		}
+		if !strings.Contains(got, strings.TrimPrefix(want, `"`)) || !marked {
+			t.Errorf("%s writes %s, marks the desktops: %v; want %s", flags, got, marked, want)
+		}
+	}
+	if _, err := runVDI("", "pool", "set", "desk", "--rule", "sound=off"); err == nil || !strings.Contains(err.Error(), "clipboard") {
+		t.Errorf("an unknown rule: %v", err)
+	}
+}

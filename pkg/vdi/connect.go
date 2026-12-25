@@ -202,8 +202,11 @@ var DialRDP = func(addr string) (net.Conn, error) {
 // ProbeRDP is the RDPProbe of a process outside the cluster network, such
 // as the CLI: it reads the guest address from the VMI and dials TCP 3389
 // from this machine. An address that answers here is one a native client
-// here can use.
+// here can use. A pool with rules has none.
 func ProbeRDP(c MemberClaim) (string, error) {
+	if err := RulesOf(runner, c.Member.Namespace, c.Member.Name, func() (MemberClaim, bool, error) { return c, true, nil }).GuestRDP(); err != nil {
+		return "", err
+	}
 	out, err := run("kubectl", "get", "vmi", c.Member.Name, "-n", c.Member.Namespace, "-o", "jsonpath={.status.interfaces[0].ipAddress}")
 	ip := strings.TrimSpace(string(out))
 	if err != nil || ip == "" {

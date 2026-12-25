@@ -70,6 +70,10 @@ type PoolStatus struct {
 	Home string `json:"home,omitempty"`
 	// Accounts says that a desktop of this pool signs its person in by itself.
 	Accounts bool `json:"accounts,omitempty"`
+	// Rules are the things that the pool turns off for its desktops.
+	Rules []string `json:"rules,omitempty"`
+	// RulesUnread says that they are off because nobody can read the settings.
+	RulesUnread bool `json:"rulesUnread,omitempty"`
 }
 
 // MemberClaim is the cluster-visible claim on a member: its Lease.
@@ -95,6 +99,8 @@ type MemberClaim struct {
 	Home string
 	// Accounts is the mark of a pool whose desktops sign their person in.
 	Accounts string
+	// Rules is the mark of a pool that has rules.
+	Rules string
 }
 
 // UpdateMarks connect a desktop to the program that updates it, such as the
@@ -142,6 +148,9 @@ type MemberState struct {
 	// Integrated is a VM whose screen Corral serves itself, over RDP. VNC
 	// does not work for it.
 	Integrated bool `json:"-"`
+	// OldRules says that the desktop started before a rule of its pool, and
+	// still allows what the rule turns off.
+	OldRules bool `json:"-"`
 }
 
 // Cluster is everything the broker needs from Kubernetes. KubeCluster is
@@ -247,6 +256,8 @@ type Desktop struct {
 	// Home reports that the owner's files are on a home disk, which the owner
 	// gets again with the next desktop of the pool.
 	Home bool `json:"home,omitempty"`
+	// OldRules says that a rule of the pool holds only after the next start.
+	OldRules bool `json:"oldRules,omitempty"`
 }
 
 // Broker is the self-service layer over a Cluster.
@@ -515,7 +526,7 @@ func (b *Broker) desktopWithState(c MemberClaim, state MemberState) Desktop {
 		d.ReclaimAt, d.ReclaimReason = &at, reason
 	}
 	d.Phase, d.Running = state.Phase, state.Running
-	d.Home = c.Home != ""
+	d.Home, d.OldRules = c.Home != "", state.OldRules
 	d.UpdateReady, d.UpdateAccepted = c.Update.Ready, c.Update.Accepted()
 	return d
 }

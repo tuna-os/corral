@@ -90,6 +90,8 @@ func withClusterFake(t *testing.T) *shell.Fake {
 		`{"metadata":{"name":"corral-vdi-desk-1","resourceVersion":"3","labels":{"corral.dev/vdi-pool":"desk","corral.dev/vdi-member":"desk-1"}},`+
 			`"spec":{"holderIdentity":"alice","acquireTime":"2099-01-01T00:00:00Z","renewTime":"2099-01-01T00:00:00Z","leaseDurationSeconds":3600}}`, nil)
 	fake.AddResponseKV("kubectl", []string{"get", "vm", "desk-1", "-n", "vdi", "-o", "json"}, `{"status":{"printableStatus":"Running"}}`, nil)
+	fake.AddPrefixResponse("kubectl get vm --ignore-not-found desk-1 -n vdi", `{"metadata":{"labels":{"corral.dev/vdi-pool":"desk"}}}`, nil)
+	fake.AddPrefixResponse("kubectl get configmap corral-vdi-pool-", "", nil)
 	return fake
 }
 
