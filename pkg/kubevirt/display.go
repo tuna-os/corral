@@ -30,11 +30,12 @@ const (
 	// copies it from the VM to the pod.
 	displayAnnotation = "corral.dev/display"
 	// displayAllowsAnnotation lists what a viewer may do besides seeing and
-	// typing: AllowClipboard and AllowFiles.
+	// typing: AllowClipboard, AllowFiles and AllowFolder.
 	displayAllowsAnnotation = "corral.dev/display-allows"
 	hooksAnnotation         = "hooks.kubevirt.io/hookSidecars"
 	displaySocket           = "/var/run/kubevirt-hooks/display/rdp.sock"
 	filesSocket             = "/var/run/kubevirt-hooks/display/files.sock"
+	folderSocket            = "/var/run/kubevirt-hooks/display/folder.sock"
 )
 
 // What SetDisplay can allow. Nothing of it is on by itself: more than one
@@ -42,6 +43,7 @@ const (
 const (
 	AllowClipboard = "clipboard"
 	AllowFiles     = "files"
+	AllowFolder    = "folder"
 )
 
 // MaxGuestFile is the largest file that Corral sends into a guest.
@@ -55,6 +57,8 @@ var (
 	ErrNoDisplay = errors.New("the VM does not run with Corral's integrated display")
 	// ErrFilesOff means that nobody allowed files for the VM.
 	ErrFilesOff = errors.New("this VM does not take files: turn it on with `corral display on --files`")
+	// ErrFolderOff means that nobody allowed a shared folder for the VM.
+	ErrFolderOff = errors.New("this VM takes no shared folder: turn it on with `corral display on --folder`")
 	// ErrFileTooLarge means that a file is larger than MaxGuestFile.
 	ErrFileTooLarge = fmt.Errorf("the file is larger than %d GiB", MaxGuestFile>>30)
 )
@@ -278,9 +282,10 @@ func (d RealConsoleDialer) dialDisplay(namespace string, display Display) (net.C
 	return d.dialSocket(namespace, display, displaySocket)
 }
 
-func (d RealConsoleDialer) dialSocket(namespace string, display Display, socket string) (net.Conn, error) {
-	return dialCommand(consoleCommand(d.Context, "kubectl", "exec", "-i", "-n", namespace, display.Pod,
-		"-c", display.Container, "--", "corral-display", "connect", "--socket", socket))
+func (d RealConsoleDialer) dialSocket(namespace string, display Display, socket string, more ...string) (net.Conn, error) {
+	args := []string{"exec", "-i", "-n", namespace, display.Pod,
+		"-c", display.Container, "--", "corral-display", "connect", "--socket", socket}
+	return dialCommand(consoleCommand(d.Context, "kubectl", append(args, more...)...))
 }
 
 // SendFile puts a file into the guest of a VM with the integrated display. The
@@ -319,6 +324,49 @@ func (k Kube) SendFile(ctx context.Context, namespace, name, file string, size i
 		}
 	}
 	return err
+}
+
+// ready is what `corral-display connect --exclusive` says first.
+const ready = "ready\n"
+
+// DialFolder connects to the port of a running VM that takes a shared folder.
+// See package davshare. A VM takes one folder at a time.
+func (k Kube) DialFolder(ctx context.Context, namespace, name string) (net.Conn, error) {
+	display, ok := k.FindDisplay(namespace, name)
+	if !ok {
+		return nil, ErrNoDisplay
+	}
+	if !display.Allowed(AllowFolder) {
+		return nil, ErrFolderOff
+	}
+	conn, err := RealConsoleDialer{Context: k.context}.dialSocket(namespace, display, folderSocket, "--exclusive")
+	if err != nil {
+		return nil, err
+	}
+	if err := waitReady(ctx, conn); err != nil {
+		return nil, err
+	}
+	return conn, nil
+}
+
+// waitReady reads the first word of the program at the other end, and closes
+// conn if it says something else.
+func waitReady(ctx context.Context, conn net.Conn) error {
+	ctx, cancel := context.WithTimeout(ctx, agentPatience)
+	defer cancel()
+	stop := context.AfterFunc(ctx, func() { logging.Close(conn) })
+	word := make([]byte, len(ready))
+	_, err := io.ReadFull(conn, word)
+	if err == nil && string(word) != ready {
+		err = errors.New("the VM's display is too old for shared folders")
+	}
+	if !stop() {
+		err = errors.New("the VM's display does not answer")
+	}
+	if err != nil {
+		return errors.Join(err, conn.Close())
+	}
+	return nil
 }
 
 // commandConn is a connection to the standard input and output of a program.

@@ -8,7 +8,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"net/url"
 	"os"
 	"slices"
 	"strconv"
@@ -17,6 +16,7 @@ import (
 
 	"github.com/tuna-os/corral/pkg/logging"
 	"github.com/tuna-os/corral/pkg/qemu"
+	"github.com/tuna-os/corral/pkg/relay"
 	"github.com/tuna-os/corral/pkg/usbredir"
 )
 
@@ -34,11 +34,7 @@ type usbTarget struct {
 }
 
 func (t usbTarget) path() string {
-	path := "/api/usb/" + url.PathEscape(t.Namespace) + "/" + url.PathEscape(t.Name)
-	if t.Context != "" {
-		path += "?context=" + url.QueryEscape(t.Context)
-	}
-	return path
+	return relay.Path("usb", t.Namespace, t.Name, t.Context)
 }
 
 // usbShare is a device that a VM elsewhere has, or had until Error.
@@ -62,6 +58,8 @@ type usbShares struct {
 
 var remoteUSB = usbShares{all: map[int]*usbShare{}}
 
+const usbRefused = "USB devices are off there, or you may not open this VM's console"
+
 // openUSBDevice and dialUSBServer are seams for tests.
 var openUSBDevice = func(id qemu.USBID) (usbredir.Device, func(), error) {
 	file, release, err := qemu.OpenUSB(id)
@@ -78,7 +76,7 @@ var openUSBDevice = func(id qemu.USBID) (usbredir.Device, func(), error) {
 }
 
 var dialUSBServer = func(ctx context.Context, t usbTarget) (io.ReadWriteCloser, error) {
-	return usbredir.DialServer(ctx, t.Server, t.Token, t.path())
+	return relay.Dial(ctx, t.Server, t.Token, t.path(), usbRefused)
 }
 
 // share gives a device to a VM, and returns when the VM has it.

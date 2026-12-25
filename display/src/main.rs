@@ -29,8 +29,9 @@ const HELP: &str = "corral-display: the screen of a QEMU virtual machine over RD
                        [--keys DIR]                  where QEMU keeps its D-Bus cookies
                        [--agent FILE]                the port of the guest agent
                        [--files FILE]                where Corral can send files to the guest
-                       [--allow clipboard,files]     what the viewer may do; nothing without it
+                       [--allow clipboard,files,folder]  what the viewer may do; nothing without it
   corral-display connect --socket FILE               join the socket to stdin and stdout
+                       [--exclusive]               say so first, or refuse a second one
   corral-display on-define-domain --domain XML       print the VM with a D-Bus display
 ";
 
@@ -76,7 +77,10 @@ fn main() -> Result<()> {
             option(&args, "--files").map(PathBuf::from),
             serve::Allow::from(&option(&args, "--allow").unwrap_or_default())?,
         )),
-        "connect" => runtime()?.block_on(serve::connect(PathBuf::from(need("--socket")?))),
+        "connect" => runtime()?.block_on(serve::connect(
+            PathBuf::from(need("--socket")?),
+            args.iter().any(|a| a == "--exclusive"),
+        )),
         "" | "help" | "--help" | "-h" => {
             print!("{HELP}");
             Ok(())

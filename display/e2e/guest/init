@@ -19,16 +19,46 @@ until [ -S /tmp/.X11-unix/X0 ]; do sleep 1; done
 spice-vdagentd -x -X >/dev/ttyS0 2>&1 &
 until [ -S /run/spice-vdagentd/spice-vdagent-sock ]; do sleep 1; done
 dbus-run-session spice-vdagent -x >/dev/ttyS0 2>&1 &
+# spice-webdavd ends at once without avahi-daemon, and that needs the system's D-Bus.
+if [ -e /dev/virtio-ports/org.spice-space.webdav.0 ]; then
+	ip link set lo up
+	mkdir -p /run/dbus /run/avahi-daemon
+	dbus-daemon --system --nofork >/tmp/dbus.log 2>&1 &
+	until [ -S /run/dbus/system_bus_socket ]; do sleep 1; done
+	avahi-daemon --no-chroot --no-drop-root >/tmp/avahi.log 2>&1 &
+	until [ -S /run/avahi-daemon/socket ]; do sleep 1; done
+	# As its service does.
+	while true; do spice-webdavd -p 9843 >>/tmp/webdavd.log 2>&1; sleep 1; done &
+fi
 sleep 2
 echo GUEST-READY
 last=
 screen=
+folder=
+# What the folder of the viewer's computer has, and whether the guest can write there.
+folder() {
+	[ -e /dev/virtio-ports/org.spice-space.webdav.0 ] || return 0
+	note=$(timeout 5 wget -qO- http://localhost:9843/note.txt 2>/dev/null) || note="(nothing)"
+	[ "$note" != "$folder" ] || return 0
+	folder=$note
+	echo "GUEST-FOLDER $note"
+	[ "$note" != "(nothing)" ] || return 0
+	# The connection ends with what goes in, so that waits for the answer.
+	answer=$({
+		printf 'PUT /guest.txt HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nContent-Length: 14\r\n\r\nfrom the guest'
+		sleep 2
+	} |
+		timeout 5 nc localhost 9843 | head -n 1 | tr -d '\r')
+	echo "GUEST-WRITES $answer"
+	timeout 60 wget -qO- http://localhost:9843/big.bin | sha256sum | sed 's/^/GUEST-BIG /'
+}
 while true; do
 	sleep 1
 	# The size that the viewer's window asks for, as a desktop here would see it.
 	now=$(cat /sys/class/drm/card*-Virtual-1/modes 2>/dev/null | head -n 1)
 	[ "$now" = "$screen" ] || echo "GUEST-SCREEN $now"
 	screen=$now
+	folder
 	for f in /root/Downloads/*; do
 		[ -f "$f" ] || continue
 		sum=$(sha256sum <"$f")

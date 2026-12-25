@@ -62,7 +62,6 @@ const (
 	// interruptTransfers wait for a device's events at the same time, so
 	// none is lost while one is on its way.
 	interruptTransfers = 4
-	maxStatusLine      = 4 << 10
 )
 
 // Session is a device that a VM has.

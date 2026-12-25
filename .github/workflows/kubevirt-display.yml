@@ -100,6 +100,11 @@ jobs:
           CORRAL_DEFAULT_BACKEND: kubevirt
           EVIDENCE: ${{ runner.temp }}/evidence
         run: PATH="$RUNNER_TEMP:$PATH" sh display/e2e/run.sh
+      - name: Share a folder with a guest
+        env:
+          CORRAL_DEFAULT_BACKEND: kubevirt
+          EVIDENCE: ${{ runner.temp }}/evidence
+        run: PATH="$RUNNER_TEMP:$PATH" sh display/e2e/folder.sh
       # The desktop app's own client, with the libavcodec of the runner.
       - name: See a film in the desktop app
         env:

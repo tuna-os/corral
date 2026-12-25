@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/tuna-os/corral/pkg/relay"
 	"github.com/tuna-os/corral/pkg/testenv"
 	"github.com/tuna-os/corral/pkg/usbredir"
 )
@@ -245,7 +246,7 @@ func TestUSBRelay_QEMUStartsFromTheStick(t *testing.T) {
 	}
 	fx := NewTestFixture()
 	defer fx.Close()
-	conn, err := usbredir.DialServer(ctx, fx.Server.URL, "", usbPath)
+	conn, err := relay.Dial(ctx, fx.Server.URL, "", usbPath, "")
 	if err != nil {
 		t.Fatalf("%v; QEMU says %s", err, stderr.String())
 	}
