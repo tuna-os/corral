@@ -85,11 +85,19 @@ Corral reaches with `virtctl`. The code is in `pkg/usbredir`.
 
 ## What we tested
 
-There was no real USB device and no KubeVirt cluster for these tests. The
-devices were those that QEMU makes, in a VM that played the person's computer,
-with the USB drivers of Linux 6.8 and 7.0. A second QEMU played the KubeVirt VM, and a
-small program played `virtctl`. `scripts/e2e-usb.py` repeats the tests of the stick, the keyboard and
-unplugging.
+There was no real USB device for these tests. The devices were those that QEMU
+makes, in a VM that played the person's computer, with the USB drivers of Linux
+6.8 and 7.0.
+
+The command path was tested against a real KubeVirt cluster: kind, with software
+emulation, and a memory stick that QEMU makes. `corral usb on`, `corral
+restart`, `corral usb status` and `corral usb attach` gave the stick to the VM.
+The guest read it with the right checksum and wrote to it, and the computer got
+it back with that data. `scripts/e2e-usb.py --cluster` repeats this.
+
+The rows below are from a second QEMU that played the KubeVirt VM, and a small
+program that played `virtctl`. `scripts/e2e-usb.py` repeats the tests of the
+stick, the keyboard and unplugging.
 
 | Device | What worked |
 |---|---|
@@ -99,7 +107,7 @@ unplugging.
 | Speaker | A tone, with one short gap in 3 seconds |
 | Unplugging | The guest loses the device and Corral says why |
 
-Not tested: real devices, a real cluster, the USB portal with this path, a
+Not tested: real devices, a cluster with hardware virtualisation, the USB portal with this path, a
 microphone or a camera, and devices that need USB 3 bulk streams. Corral does
 not offer streams, and a device then normally works without them. A device that
 restarts with a new identity, as in a firmware update, leaves the VM.
