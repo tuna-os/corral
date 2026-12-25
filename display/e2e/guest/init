@@ -52,6 +52,20 @@ folder() {
 	echo "GUEST-WRITES $answer"
 	timeout 60 wget -qO- http://localhost:9843/big.bin | sha256sum | sed 's/^/GUEST-BIG /'
 }
+printer=
+# Prints once on a printer of the viewer's computer, with the client of CUPS, and says
+# which jobs it sees. Job 1 is of somebody else, and it tries to cancel that.
+printer() {
+	[ -e /dev/virtio-ports/org.spice-space.webdav.0 ] && [ -z "$printer" ] || return 0
+	at=ipp://localhost:9843/ipp/print
+	timeout 5 wget -qO- http://localhost:9843/ipp/print 2>&1 | grep -q "400 Bad Request" || return 0
+	printer=done
+	echo "a letter from the guest" >/tmp/letter.txt
+	timeout 30 ipptool -tv -f /tmp/letter.txt $at /ipp/print.test 2>&1 | grep '\[' | sed 's/^/GUEST-PRINTS /'
+	timeout 30 ipptool -tv $at /ipp/jobs.test 2>&1 | grep 'job-name\|user-name' | sed 's/^/GUEST-JOB /'
+	timeout 30 ipptool -tv $at /ipp/cancel.test 2>&1 | grep 'status-code' | sed 's/^/GUEST-CANCELS /'
+	echo GUEST-PRINTED
+}
 while true; do
 	sleep 1
 	# The size that the viewer's window asks for, as a desktop here would see it.
@@ -59,6 +73,7 @@ while true; do
 	[ "$now" = "$screen" ] || echo "GUEST-SCREEN $now"
 	screen=$now
 	folder
+	printer
 	for f in /root/Downloads/*; do
 		[ -f "$f" ] || continue
 		sum=$(sha256sum <"$f")

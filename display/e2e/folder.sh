@@ -9,7 +9,7 @@ mkdir -p "$evidence"
 dir=$(mktemp -d)
 share=
 trap 'kill $share 2>/dev/null || true; rm -rf "$dir"' EXIT
-corral display on folder --folder
+corral display on folder --folder --printer # printer.sh goes on with this VM
 sh "$(dirname "$0")/start.sh" folder
 
 # Waits until the guest said a line this many times.
@@ -35,7 +35,7 @@ says 120 1 "GUEST-BIG $sum"
 [ ! -e "$dir/guest.txt" ]
 # A VM takes one folder at a time.
 if corral display share folder "$dir" 2>"$evidence/folder-second.txt"; then exit 1; fi
-grep -q "shares a folder with this VM already" "$evidence/folder-second.txt"
+grep -q "shares a folder or a printer with this VM already" "$evidence/folder-second.txt"
 
 # The folder is gone with the command. Before it came, there was none either.
 gone=$(grep -cF "GUEST-FOLDER (nothing)" "$evidence/folder-console.txt" || true)

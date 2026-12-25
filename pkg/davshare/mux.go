@@ -24,16 +24,21 @@ const maxConnections = 128
 // maxPart is the longest part of a connection that goes in one piece.
 const maxPart = 1<<16 - 1
 
-// Serve gives the guest at the other end of port the folder, until ctx ends or
-// the port closes. It closes port.
+// Serve gives the guest at the other end of port the folder. See ServeHandler.
+func (f *Folder) Serve(ctx context.Context, port io.ReadWriteCloser) error {
+	return ServeHandler(ctx, port, f)
+}
+
+// ServeHandler answers the HTTP requests of the guest at the other end of port,
+// until ctx ends or the port closes. It closes port.
 //
 // Everything on the port is in parts: the number of the connection in 8 bytes,
 // the length in 2, both little-endian, and that many bytes. A part without
 // bytes closes the connection. The guest picks the numbers.
-func (f *Folder) Serve(ctx context.Context, port io.ReadWriteCloser) error {
+func ServeHandler(ctx context.Context, port io.ReadWriteCloser, h http.Handler) error {
 	m := &mux{port: port, open: map[int64]*stream{}, fresh: make(chan net.Conn), done: make(chan struct{})}
 	server := &http.Server{
-		Handler:           f,
+		Handler:           h,
 		ReadHeaderTimeout: 30 * time.Second,
 		IdleTimeout:       5 * time.Minute,
 		MaxHeaderBytes:    64 << 10,
