@@ -47,11 +47,13 @@ const (
 	opGetPrinterAttribs = 0x000b
 	opCloseJob          = 0x003b
 
-	statusBadRequest   = 0x0400
-	statusNotFound     = 0x0406
-	statusUnsupported  = 0x0501
-	statusNoPrinter    = 0x0502 // service-unavailable
-	firstStatusOfError = 0x0100
+	statusBadRequest     = 0x0400
+	statusNotFound       = 0x0406
+	statusBadCompression = 0x040f
+	statusBadDocument    = 0x0411
+	statusUnsupported    = 0x0501
+	statusNoPrinter      = 0x0502 // service-unavailable
+	firstStatusOfError   = 0x0100
 
 	// mostAsked and mostAnswered limit the attributes, not the document.
 	mostAsked    = 256 << 10
@@ -60,6 +62,13 @@ const (
 	// user is the name on all jobs. The guest cannot choose it, because a print
 	// server may give rights to a name.
 	user = "corral-guest"
+
+	// jobTicket starts a line of a PDF or PostScript document from which CUPS
+	// sets an attribute of the job, over the one of the request. It reads these
+	// lines right after the first one, in pieces of 255 bytes at most, so the
+	// first of them begins within ticketWithin bytes.
+	jobTicket    = "%cupsJobTicket:"
+	ticketWithin = 1024
 )
 
 // operations says for each operation of the guest whether it is about one job.
@@ -186,8 +195,11 @@ func (p *Printer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (p *Printer) answer(r *http.Request, asked *message, document io.Reader, guestURI string) *message {
+func (p *Printer) answer(r *http.Request, asked *message, document *bufio.Reader, guestURI string) *message {
 	request, status := p.request(asked)
+	if status == 0 && sendsDocument(request.code) {
+		status = checkDocument(document)
+	}
 	if status != 0 {
 		return failed(status)
 	}
@@ -200,6 +212,37 @@ func (p *Printer) answer(r *http.Request, asked *message, document io.Reader, gu
 	return answer
 }
 
+func sendsDocument(op uint16) bool { return op == opPrintJob || op == opSendDocument }
+
+// checkDocument returns the status of a refusal for a document that can name
+// the owner of its job, and reads nothing of it away. The declared format does
+// not count, because CUPS can find the format itself. It unpacks a gzip file
+// before it looks, whatever the request says about compression.
+func checkDocument(document *bufio.Reader) uint16 {
+	start, err := document.Peek(ticketWithin)
+	switch {
+	case err != nil && !errors.Is(err, io.EOF):
+		return statusBadRequest
+	case bytes.HasPrefix(start, []byte{0x1f, 0x8b}):
+		return statusBadCompression
+	case bytes.Contains(start, []byte(jobTicket)):
+		return statusBadDocument
+	}
+	return 0
+}
+
+// compressed reports whether a request says that its document is compressed.
+// The guest is told that the printer takes none, and a compressed document
+// cannot be checked.
+func compressed(m *message) bool {
+	return slices.ContainsFunc(m.groups, func(g group) bool {
+		return slices.ContainsFunc(g.attrs, func(a attribute) bool {
+			return strings.EqualFold(a.name, "compression") &&
+				slices.ContainsFunc(a.values, func(v value) bool { return string(v.data) != "none" })
+		})
+	})
+}
+
 func failed(status uint16) *message {
 	return &message{code: status, groups: []group{{groupOperation, []attribute{
 		text(tagCharset, "attributes-charset", "utf-8"), text(tagLanguage, "attributes-natural-language", "en"),
@@ -208,10 +251,20 @@ func failed(status uint16) *message {
 
 // notPassedOn are attributes of a request that name the printer, the job or the
 // person, which this package does itself, that point to another place, or that
-// make the printer leave jobs out before this package takes out the others.
+// make the printer leave jobs out before this package takes out the others. They
+// are taken out of every group: CUPS takes the owner of a job from
+// job-originating-user-name in the attributes of the job.
 var notPassedOn = []string{
 	"attributes-charset", "attributes-natural-language", "printer-uri", "job-uri", "job-id",
-	"requesting-user-name", "requesting-user-uri", "document-uri", "limit", "my-jobs", "job-ids", "first-index",
+	"requesting-user-name", "requesting-user-uri", "job-originating-user-name", "job-originating-user-uri",
+	"job-originating-host-name", "job-accounting-user-id",
+	"document-uri", "limit", "my-jobs", "job-ids", "first-index",
+}
+
+// passedOn reports whether the printer gets an attribute of the guest. CUPS
+// finds an attribute by its name without regard to case.
+func passedOn(a attribute) bool {
+	return !slices.ContainsFunc(notPassedOn, func(name string) bool { return strings.EqualFold(name, a.name) })
 }
 
 // request makes the request for the printer, or returns the status of a
@@ -223,6 +276,9 @@ func (p *Printer) request(asked *message) (*message, uint16) {
 	}
 	if len(asked.groups) == 0 || asked.groups[0].tag != groupOperation {
 		return nil, statusBadRequest
+	}
+	if compressed(asked) {
+		return nil, statusBadCompression
 	}
 	from := &asked.groups[0]
 	charset, language := from.find("attributes-charset"), from.find("attributes-natural-language")
@@ -239,7 +295,7 @@ func (p *Printer) request(asked *message) (*message, uint16) {
 	}
 	op.attrs = append(op.attrs, text(tagName, "requesting-user-name", user))
 	for _, a := range from.attrs {
-		if slices.Contains(notPassedOn, a.name) {
+		if !passedOn(a) {
 			continue
 		}
 		if a.name == "requested-attributes" && asked.code == opGetJobs {
@@ -251,6 +307,7 @@ func (p *Printer) request(asked *message) (*message, uint16) {
 	for _, g := range asked.groups[1:] {
 		// Not the subscriptions: they make the printer send messages to an address.
 		if g.tag == groupJob || g.tag == groupDocument {
+			g.attrs = slices.DeleteFunc(slices.Clone(g.attrs), func(a attribute) bool { return !passedOn(a) })
 			made.groups = append(made.groups, g)
 		}
 	}
@@ -271,7 +328,7 @@ func jobOf(g *group) (uint32, bool) {
 
 func (p *Printer) send(r *http.Request, m *message, document io.Reader) (*message, error) {
 	var body io.Reader = bytes.NewReader(m.bytes())
-	if m.code == opPrintJob || m.code == opSendDocument {
+	if sendsDocument(m.code) {
 		body = io.MultiReader(body, document)
 	}
 	req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, p.url, body)
@@ -311,7 +368,7 @@ func (p *Printer) clean(op uint16, m *message, guestURI string) {
 }
 
 // hidden names people and other printers.
-var hidden = []string{"requesting-user-name-allowed", "requesting-user-name-denied", "member-names", "job-originating-user-name", "job-originating-host-name"}
+var hidden = []string{"requesting-user-name-allowed", "requesting-user-name-denied", "member-names", "job-originating-user-name", "job-originating-user-uri", "job-originating-host-name", "job-accounting-user-id"}
 
 func cleanAttributes(attrs []attribute, guestURI string) []attribute {
 	var out []attribute
@@ -323,8 +380,9 @@ func cleanAttributes(attrs []attribute, guestURI string) []attribute {
 			a = text(tagURI, a.name, guestURI)
 		case a.name == "job-uri" && len(a.values) == 1:
 			a = text(tagURI, a.name, guestURI+"/"+path.Base(string(a.values[0].data)))
-		case a.name == "uri-security-supported", a.name == "uri-authentication-supported":
-			// One for each address of the printer, which has one here.
+		case a.name == "uri-security-supported", a.name == "uri-authentication-supported", a.name == "compression-supported":
+			// The first two have one value for each address of the printer, which
+			// has one here. A compressed document cannot be checked.
 			a = text(tagKeyword, a.name, "none")
 		case a.name == "operations-supported":
 			a.values = slices.DeleteFunc(a.values, func(v value) bool {
