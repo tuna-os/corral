@@ -328,11 +328,10 @@ ARM64 guests use UEFI: Corral selects it when `--firmware` is not set. Files fro
 `CORRAL_OVMF_VARS` must match the selected guest architecture.
 
 `--secure-boot` (with `--firmware uefi`, amd64 guests, local QEMU only) starts
-the guest with UEFI Secure Boot. It needs host firmware with enrolled keys:
-`edk2-ovmf` on Fedora or `ovmf` on Debian and Ubuntu. For other locations set
-both `CORRAL_OVMF_SECBOOT_CODE` and `CORRAL_OVMF_SECBOOT_VARS`. The Flatpak
-does not provide this firmware yet, so the create fails there with "Secure Boot
-firmware was not found".
+the guest with UEFI Secure Boot. It needs firmware with enrolled keys. The
+x86_64 Flatpak includes it. Without the Flatpak, install `edk2-ovmf` on Fedora
+or `ovmf` on Debian and Ubuntu. For other locations set both
+`CORRAL_OVMF_SECBOOT_CODE` and `CORRAL_OVMF_SECBOOT_VARS`.
 Intel Macs also discover Homebrew's ARM64 UEFI firmware under
 `/usr/local/share/qemu`; ARM64 guests there use TCG, not Hypervisor.framework.
 

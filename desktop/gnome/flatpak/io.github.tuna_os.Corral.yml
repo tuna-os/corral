@@ -130,6 +130,8 @@ modules:
   # OVMF Secure Boot code and the variable template with Microsoft's keys
   # enrolled, which QEMU's own blobs lack. From Debian's package (BSD-2-Clause
   # -Patent and others, see the installed copyright file). x86_64 only.
+  # A newer pin must keep the 2023 certificates and the revocation list in the
+  # template (2025.02-9 on): each VM keeps the copy it was created with.
   - name: ovmf-secureboot
     only-arches: [x86_64]
     buildsystem: simple
@@ -140,8 +142,8 @@ modules:
       - install -Dm644 usr/share/doc/ovmf/copyright /app/share/licenses/$FLATPAK_ID/ovmf/copyright
     sources:
       - type: file
-        url: https://snapshot.debian.org/archive/debian/20260104T203950Z/pool/main/e/edk2/ovmf_2025.02-8%2Bdeb13u1_all.deb
-        sha256: 78e0d54df11fc77406cb7a0bc9a39e5bca6d1cbe06556b91d9a73491c52decdf
+        url: https://snapshot.debian.org/archive/debian/20250902T023125Z/pool/main/e/edk2/ovmf_2025.02-9_all.deb
+        sha256: 6780371e8b840630348d6eb5895990e03cfb03e41cd548664b6ea6a85362711f
         dest-filename: ovmf.deb
 
   - name: corral

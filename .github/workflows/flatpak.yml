@@ -60,6 +60,8 @@ jobs:
           code=/app/share/OVMF/OVMF_CODE_4M.secboot.fd vars=/app/share/OVMF/OVMF_VARS_4M.ms.fd
           run test -s "$code"
           run test -s "$vars"
+          # Debian builds before 2025.02-9 have only the 2011 certificates.
+          run grep -aq 'Microsoft UEFI CA 2023' "$vars"
           # The Secure Boot pair starts: with no disk, the firmware says so on
           # the serial port. The time limit is inside, so that it ends QEMU.
           log=$(run timeout 90 qemu-system-x86_64 -machine q35,smm=on,accel=tcg -m 1G \
