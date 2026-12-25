@@ -1,12 +1,14 @@
 //! The console: the guest's screen or terminal, and the keys on their way there.
 
 use crate::console::{Console, Kind, Status};
+use crate::direct::SECOND_WINDOW;
 use crate::input::{ALT, CTRL, DELETE, Reserved, press_together, terminal_bytes};
 use crate::state::{Corral, paste};
 use crate::term;
 use adw::{Shell, Style};
 use rune::{
-    Color, Cursor, El, Key, KeyEvent, Phase, PointerButton, Span, SurfaceFit, TextStyle, Tx, el, text,
+    Color, Cursor, El, Key, KeyEvent, Modifier, Phase, PhysicalInput, PhysicalKeyCode, PointerButton, Span,
+    SurfaceFit, TextStyle, Tx, el, text,
 };
 
 type S = Shell<Corral>;
@@ -57,6 +59,15 @@ pub fn surface(app: &Corral, c: &Console, style: &Style) -> El {
     };
     let area = if c.kind == Kind::Display && c.status == Status::Open {
         area.on_drop_files(|s: &mut S, files, _| s.app.send_files(files.to_vec()))
+    } else {
+        area
+    };
+    // Only the first window gets a modifier pressed on its own as a key.
+    let area = if c.window == SECOND_WINDOW {
+        area.on_physical_input(|s: &mut S, input, tx| {
+            let e = modifier_event(input).filter(|_| tx.key_fallback().is_none());
+            e.is_some_and(|e| capture(s, &e, tx))
+        })
     } else {
         area
     };
@@ -278,7 +289,8 @@ fn terminal(area: El, c: &Console) -> El {
 /// Sees each key before anything else. With the focus in the console, every
 /// key goes to the guest except the reserved ones.
 pub fn capture(s: &mut S, e: &KeyEvent, tx: &mut Tx) -> bool {
-    let Some(c) = s.app.console.as_mut().filter(|c| c.focused) else {
+    let second = tx.window_key() == Some(SECOND_WINDOW);
+    let Some(c) = s.app.console_in(second).filter(|c| c.focused) else {
         return false;
     };
     let id = c.id;
@@ -313,7 +325,7 @@ pub fn capture(s: &mut S, e: &KeyEvent, tx: &mut Tx) -> bool {
     };
     match reserved {
         Some(Reserved::Release) => tx.blur(),
-        Some(Reserved::FullScreen) => {
+        Some(Reserved::FullScreen) if !second => {
             let on = !s.app.full_screen;
             full_screen(&mut s.app, on, tx);
         }
@@ -323,11 +335,45 @@ pub fn capture(s: &mut S, e: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
-pub fn capture_up(s: &mut S, e: &KeyEvent, _: &mut Tx) -> bool {
+/// A modifier that a person pressed on its own, from the physical keyboard.
+fn modifier_event(input: &PhysicalInput) -> Option<KeyEvent> {
+    let PhysicalInput::Key {
+        key,
+        mods,
+        pressed,
+        repeat: false,
+        ..
+    } = input
+    else {
+        return None;
+    };
+    let modifier = match key {
+        PhysicalKeyCode::ShiftLeft => Modifier::ShiftLeft,
+        PhysicalKeyCode::ShiftRight => Modifier::ShiftRight,
+        PhysicalKeyCode::ControlLeft => Modifier::ControlLeft,
+        PhysicalKeyCode::ControlRight => Modifier::ControlRight,
+        PhysicalKeyCode::AltLeft => Modifier::AltLeft,
+        // The right Alt can be AltGr, which the guest must not see as Alt.
+        PhysicalKeyCode::AltRight if !pressed => Modifier::AltRight,
+        PhysicalKeyCode::SuperLeft => Modifier::SuperLeft,
+        PhysicalKeyCode::SuperRight => Modifier::SuperRight,
+        _ => return None,
+    };
+    Some(KeyEvent {
+        key: Key::Modifier {
+            modifier,
+            pressed: *pressed,
+        },
+        mods: *mods,
+    })
+}
+
+pub fn capture_up(s: &mut S, e: &KeyEvent, tx: &mut Tx) -> bool {
     if matches!(e.key, Key::Modifier { .. }) {
         return false;
     }
-    let Some(c) = s.app.console.as_mut().filter(|c| c.focused) else {
+    let second = tx.window_key() == Some(SECOND_WINDOW);
+    let Some(c) = s.app.console_in(second).filter(|c| c.focused) else {
         return false;
     };
     if c.kind.is_picture() {

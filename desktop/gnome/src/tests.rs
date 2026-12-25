@@ -530,7 +530,7 @@ impl Machine {
         let count = Arc::new(AtomicUsize::new(0));
         let (feed, shown, pictures) = (c.feed.clone(), c.feed.clone(), count.clone());
         c.out = Some(match link {
-            Some(link) => link.show(feed, move |seen| match seen {
+            Some(link) => link.show(0, feed, move |seen| match seen {
                 Seen::Failed(e) => panic!("{e}"),
                 _ => {
                     shown.queued.store(false, Ordering::Release);

@@ -107,6 +107,23 @@ shares the memory of the picture; QEMU 8.2 sends a copy.
   machine that the `corral` command starts uses PipeWire or PulseAudio.
 - QEMU has one place for such an app. A second one takes it from the first.
 
+### A second monitor
+
+This is a prototype, off by default and not tried on a real virtual machine.
+Start the app with `CORRAL_QEMU_MONITORS=2` (in the Flatpak:
+`flatpak run --env=CORRAL_QEMU_MONITORS=2 io.github.tuna_os.Corral`). A machine
+that you make then has a graphics card with two outputs, and **Second Monitor**
+in its menu while its Display console is open. It opens a second window, and the
+guest turns the monitor on at that window's size. When you close the window, or
+the first console, the guest turns it off.
+
+- Machines that you made before do not change. Machines with 3D graphics, those
+  on servers and consoles over VNC have one monitor.
+- A guest that takes positions of the pointer (it has a USB tablet) can put the
+  pointer in the wrong place on the second monitor.
+- When you quit the app while the window is open, the guest can keep the monitor
+  on.
+
 VNC stays on beside it, for the dashboard and `corral vnc`. The app uses VNC
 itself when QEMU has no D-Bus display, and for a machine that was started
 before Corral had it. On Debian and Ubuntu, the display is in the package
@@ -171,7 +188,7 @@ cargo run -- --snap hardware.png --settle --scene hardware   # a picture of a pa
 | `ui.rs`, `asks.rs`, `graph.rs` | Pages, dialogs and graphs |
 | `display.rs` | The console, its keys and full screen |
 | `vdi.rs` | Desktops from a server's VDI broker |
-| `direct.rs`, `direct/` | QEMU's D-Bus display: picture, input and sound |
+| `direct.rs`, `direct/` | QEMU's D-Bus display: picture, input, sound and the second monitor |
 | `hardware.rs` | Types of the [local hardware API](../../docs/api.md) |
 | `scenes.rs` | Pages with made-up machines, for pictures and tests |
 
