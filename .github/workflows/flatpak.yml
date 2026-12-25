@@ -57,6 +57,20 @@ jobs:
           run qemu-system-x86_64 -display help | grep -x dbus
           run swtpm --version
           run test -e /app/share/qemu/edk2-x86_64-code.fd
+          code=/app/share/OVMF/OVMF_CODE_4M.secboot.fd vars=/app/share/OVMF/OVMF_VARS_4M.ms.fd
+          run test -s "$code"
+          run test -s "$vars"
+          # Debian builds before 2025.02-9 have only the 2011 certificates.
+          run grep -aq 'Microsoft UEFI CA 2023' "$vars"
+          # The Secure Boot pair starts: with no disk, the firmware says so on
+          # the serial port. The time limit is inside, so that it ends QEMU.
+          log=$(run timeout 90 qemu-system-x86_64 -machine q35,smm=on,accel=tcg -m 1G \
+            -nodefaults -display none -serial stdio \
+            -global driver=cfi.pflash01,property=secure,value=on \
+            -drive "if=pflash,format=raw,readonly=on,file=$code" \
+            -drive "if=pflash,format=raw,snapshot=on,file=$vars" 2>&1 || true)
+          echo "$log"
+          grep -a 'BdsDxe:' <<<"$log"
           mv corral.flatpak "corral-$(uname -m).flatpak"
       - uses: actions/upload-artifact@v7.0.2
         with:

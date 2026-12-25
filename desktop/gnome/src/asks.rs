@@ -334,7 +334,7 @@ impl Corral {
             )
             .row(
                 SwitchRow::new("secure-boot", "Secure Boot")
-                    .subtitle("Needs host firmware with enrolled keys")
+                    .subtitle("Needs firmware with enrolled keys")
                     .active(n.secure_boot)
                     .visible(here && n.uefi)
                     .on_toggle(|a: &mut Self, on, _| edit(a, machine, |n| n.secure_boot = on)),

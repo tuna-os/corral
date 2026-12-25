@@ -127,6 +127,25 @@ modules:
           - cp -r subprojects/packagefiles/berkeley-softfloat-3/. subprojects/berkeley-softfloat-3/
           - cp -r subprojects/packagefiles/berkeley-testfloat-3/. subprojects/berkeley-testfloat-3/
 
+  # OVMF Secure Boot code and the variable template with Microsoft's keys
+  # enrolled, which QEMU's own blobs lack. From Debian's package (BSD-2-Clause
+  # -Patent and others, see the installed copyright file). x86_64 only.
+  # A newer pin must keep the 2023 certificates and the revocation list in the
+  # template (2025.02-9 on): each VM keeps the copy it was created with.
+  - name: ovmf-secureboot
+    only-arches: [x86_64]
+    buildsystem: simple
+    build-commands:
+      - ar x ovmf.deb
+      - tar -xf data.tar.xz
+      - install -Dm644 -t /app/share/OVMF usr/share/OVMF/OVMF_CODE_4M.secboot.fd usr/share/OVMF/OVMF_VARS_4M.ms.fd
+      - install -Dm644 usr/share/doc/ovmf/copyright /app/share/licenses/$FLATPAK_ID/ovmf/copyright
+    sources:
+      - type: file
+        url: https://snapshot.debian.org/archive/debian/20250902T023125Z/pool/main/e/edk2/ovmf_2025.02-9_all.deb
+        sha256: 6780371e8b840630348d6eb5895990e03cfb03e41cd548664b6ea6a85362711f
+        dest-filename: ovmf.deb
+
   - name: corral
     buildsystem: simple
     build-options:

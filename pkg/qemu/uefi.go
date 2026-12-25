@@ -154,6 +154,8 @@ func candidateSecureBootFirmwares() []firmwarePair {
 		return []firmwarePair{{code: code, vars: vars}}
 	}
 	return []firmwarePair{
+		// Inside the Flatpak (Debian's ovmf, see its manifest)
+		{"/app/share/OVMF/OVMF_CODE_4M.secboot.fd", "/app/share/OVMF/OVMF_VARS_4M.ms.fd"},
 		// Fedora / RHEL / CentOS / Bluefin
 		{"/usr/share/edk2/ovmf/OVMF_CODE.secboot.fd", "/usr/share/edk2/ovmf/OVMF_VARS.secboot.fd"},
 		// Ubuntu / Debian

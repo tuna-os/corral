@@ -63,6 +63,16 @@ func TestSecureBootCandidatesAreEnrolledPairs(t *testing.T) {
 	}
 }
 
+// The Flatpak cannot see the host's firmware, so it ships its own pair.
+func TestSecureBootCandidatesStartWithFlatpakPair(t *testing.T) {
+	t.Setenv("CORRAL_OVMF_SECBOOT_CODE", "")
+	t.Setenv("CORRAL_OVMF_SECBOOT_VARS", "")
+	want := firmwarePair{"/app/share/OVMF/OVMF_CODE_4M.secboot.fd", "/app/share/OVMF/OVMF_VARS_4M.ms.fd"}
+	if got := candidateSecureBootFirmwares()[0]; got != want {
+		t.Fatalf("first candidate = %+v, want %+v", got, want)
+	}
+}
+
 const secureFlashGlobal = "driver=cfi.pflash01,property=secure,value=on"
 
 func TestQEMUArgsSecureBoot(t *testing.T) {
