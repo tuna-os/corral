@@ -371,13 +371,14 @@ func TestAccounts_StartDuringARelease(t *testing.T) {
 // back. The other must not start it after that. TestHome_Random found this with
 // 700 seeds; this test is made to find it with fewer.
 func TestAccounts_FailedClaimWhileAnotherProcessStarts(t *testing.T) {
-	defer patience(t, 20*time.Millisecond)()
 	for seed := range int64(1500) {
 		s := accountPool.make(t, seed, 1)
 		lockMember = func(string, string) (func(), error) { return func() {}, nil }
 		s.failBefore = 0.08
 		claim := func() { _, _ = Claim(simNS, "desk", "alice") }
+		restore := patience(t, 20*time.Millisecond)
 		s.runAll(claim, claim) // the simulation checks after each command
+		restore()              // nobody starts it again from here, so a slow machine has time
 		s.failBefore = 0
 		if err := Unassign(simNS, "desk-1"); err != nil {
 			t.Fatalf("seed %d: %v", seed, err)
