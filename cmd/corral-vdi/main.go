@@ -7,18 +7,23 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
+	"os/signal"
+	"slices"
 	"strings"
-	"text/tabwriter"
+	"syscall"
 
 	"github.com/spf13/cobra"
 	"github.com/tuna-os/corral/pkg/backend"
 	"github.com/tuna-os/corral/pkg/config"
 	"github.com/tuna-os/corral/pkg/kubevirt"
 	"github.com/tuna-os/corral/pkg/plugin/sdk"
+	"github.com/tuna-os/corral/pkg/qemu"
 	"github.com/tuna-os/corral/pkg/registry"
 	"github.com/tuna-os/corral/pkg/types"
+	"github.com/tuna-os/corral/pkg/usbattach"
 	"github.com/tuna-os/corral/pkg/vdi"
 )
 
@@ -237,36 +242,29 @@ func unassignCmd() *cobra.Command {
 func usbCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "usb",
-		Short: "Manage USB device redirection for assigned desktops",
+		Short: "`corral usb` for assigned desktops",
 	}
 	cmd.AddCommand(usbListCmd(), usbRedirCmd())
 	return cmd
 }
 
+// Seams for tests. Both are what `corral usb` uses too.
+var (
+	usbDevices = qemu.USBDevices
+	attachUSB  = usbattach.Attach
+)
+
 func usbListCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "list",
-		Short: "List local USB devices available for redirection",
-		RunE: func(_ *cobra.Command, _ []string) error {
-			devs, err := vdi.ListLocalUSBDevices()
+		Short: "List local USB devices (the same as `corral usb list`)",
+		Args:  cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			devs, err := usbDevices()
 			if err != nil {
 				return err
 			}
-			if len(devs) == 0 {
-				fmt.Println("No USB devices found on local host.")
-				return nil
-			}
-			w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
-			fmt.Fprintln(w, "SELECTOR\tBUS.DEV\tSTATUS\tDESCRIPTION")
-			for _, d := range devs {
-				status := "available"
-				if d.Busy {
-					status = "busy (" + d.BusyReason + ")"
-				}
-				busDev := fmt.Sprintf("%s.%s", d.BusNum, d.DevNum)
-				fmt.Fprintf(w, "%s\t%s\t%s\t%s\n", d.Selector(), busDev, status, d.Description)
-			}
-			return w.Flush()
+			return usbattach.WriteList(cmd.OutOrStdout(), devs)
 		},
 	}
 }
@@ -278,9 +276,12 @@ func usbRedirCmd() *cobra.Command {
 	)
 	c := &cobra.Command{
 		Use:   "redir <member>",
-		Short: "Redirect a local USB device to an authorized assigned desktop",
-		Args:  cobra.ExactArgs(1),
-		RunE: func(_ *cobra.Command, args []string) error {
+		Short: "`corral usb attach` for an assigned desktop",
+		Long: `Give a USB device of this computer to an assigned desktop until you press
+Ctrl+C. This is "corral usb attach", after a check that the desktop is assigned
+(with --user, to that person) and that it runs.`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
 			member := args[0]
 			ns := nsOrDefault()
 
@@ -306,7 +307,6 @@ func usbRedirCmd() *cobra.Command {
 			m, err := vdi.ValidateUSBRedir(vdi.USBRedirOpts{
 				Namespace: ns,
 				Member:    member,
-				Device:    deviceID,
 				User:      user,
 				Context:   kubeContext,
 			})
@@ -314,49 +314,42 @@ func usbRedirCmd() *cobra.Command {
 				return err
 			}
 
-			// Device enumeration & selection
-			devs, err := vdi.ListLocalUSBDevices()
+			// Device selection
+			var id qemu.USBID
+			if deviceID != "" {
+				if id, err = qemu.ParseUSBID(deviceID); err != nil {
+					return err
+				}
+			}
+			devs, err := usbDevices()
+			if err != nil {
+				return err
+			}
+			if deviceID == "" {
+				if len(devs) == 0 {
+					return fmt.Errorf("no USB devices are plugged in")
+				}
+				if len(devs) > 1 {
+					return fmt.Errorf("multiple USB devices available; specify --device <vendor:product> (see `corral usb list`)")
+				}
+				id = devs[0].USBID
+			}
+			i := slices.IndexFunc(devs, func(d qemu.USBDevice) bool { return d.String() == id.String() })
+			if i < 0 {
+				return fmt.Errorf("USB device %q not found on local host (see `corral usb list`)", deviceID)
+			}
+			dev := devs[i]
+
+			// Says `corral usb on` when the VM has no ports, before asking.
+			dial, err := usbattach.Cluster(kubevirt.InContext(kubeContext), ns, member)
 			if err != nil {
 				return err
 			}
 
-			var selectedDev *vdi.USBDevice
-			if deviceID != "" {
-				for _, d := range devs {
-					if d.Selector() == deviceID || fmt.Sprintf("%s:%s", d.VendorID, d.ProductID) == deviceID || fmt.Sprintf("%s.%s", d.BusNum, d.DevNum) == deviceID {
-						selectedDev = &d
-						break
-					}
-				}
-				if selectedDev == nil {
-					return fmt.Errorf("USB device %q not found on local host (see `corral vdi usb list`)", deviceID)
-				}
-			} else {
-				// Interactive / first available or require --device
-				var avail []vdi.USBDevice
-				for _, d := range devs {
-					if !d.Busy {
-						avail = append(avail, d)
-					}
-				}
-				if len(avail) == 0 {
-					return fmt.Errorf("no available USB devices found on local host")
-				}
-				if len(avail) == 1 {
-					selectedDev = &avail[0]
-				} else {
-					return fmt.Errorf("multiple USB devices available; specify --device <selector> (see `corral vdi usb list`)")
-				}
-			}
-
-			if selectedDev.Busy {
-				return fmt.Errorf("device %s (%s) is busy: %s", selectedDev.Selector(), selectedDev.Description, selectedDev.BusyReason)
-			}
-
 			// Surface security, exclusivity, disconnect, and migration implications
 			fmt.Fprintf(os.Stderr, "\nAbout to redirect USB device %s (%s) to %s (assigned to %s):\n",
-				selectedDev.Selector(), selectedDev.Description, member, m.AssignedTo)
-			for _, consequence := range vdi.USBConsequences(*selectedDev) {
+				dev, dev.Name, member, m.AssignedTo)
+			for _, consequence := range vdi.USBConsequences() {
 				fmt.Fprintf(os.Stderr, "  • %s\n", consequence)
 			}
 
@@ -369,26 +362,16 @@ func usbRedirCmd() *cobra.Command {
 				}
 			}
 
-			client := kubevirt.NewClient(ns)
-			client.Context = kubeContext
-			virtctlPath, err := client.Virtctl()
-			if err != nil {
-				return err
+			parent := cmd.Context()
+			if parent == nil {
+				parent = context.Background()
 			}
-
-			cmd := vdi.BuildVirtctlUSBCmd(virtctlPath, member, ns, selectedDev.Selector(), kubeContext)
-			cmd.Stdin = os.Stdin
-			cmd.Stdout = os.Stdout
-			cmd.Stderr = os.Stderr
-
-			fmt.Fprintf(os.Stderr, "Starting native USB redirection for %s -> %s... (Press Ctrl+C to disconnect)\n", selectedDev.Selector(), member)
-			if err := cmd.Run(); err != nil {
-				return fmt.Errorf("USB redirection transport error: %w", err)
-			}
-			return nil
+			ctx, stop := signal.NotifyContext(parent, os.Interrupt, syscall.SIGTERM)
+			defer stop()
+			return attachUSB(ctx, os.Stderr, member, dev.USBID, dial)
 		},
 	}
-	c.Flags().StringVarP(&deviceID, "device", "d", "", "USB device selector (vendorId:productId or bus.dev)")
+	c.Flags().StringVarP(&deviceID, "device", "d", "", "USB device, as vendor:product")
 	c.Flags().StringVarP(&user, "user", "u", "", "Expected assignment owner for authorization check")
 	c.Flags().BoolVarP(&assumeYes, "yes", "y", false, "Skip confirmation prompt")
 	return c

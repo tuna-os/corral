@@ -147,6 +147,8 @@ pub struct NewMachine {
     pub memory: f64,
     pub disk: f64,
     pub uefi: bool,
+    /// Only for a local machine with UEFI.
+    pub secure_boot: bool,
     pub tpm: bool,
     pub contexts: Vec<(String, String)>,
     pub images: Vec<Image>,
@@ -1171,6 +1173,7 @@ impl Corral {
             memory: 4.0,
             disk: 30.0,
             uefi: true,
+            secure_boot: false,
             tpm: false,
             contexts: Vec::new(),
             images: Vec::new(),
@@ -1294,7 +1297,7 @@ impl Corral {
             return Some(Kind::Terminal);
         }
         let vm = self.vm().filter(|v| v.running)?;
-        let offered = |k: &Kind| k.offered(vm);
+        let offered = |k: &Kind| self.offers(*k, vm);
         self.kind.filter(offered).or_else(|| {
             [Kind::Display, Kind::Terminal, Kind::Remote]
                 .into_iter()
@@ -1352,6 +1355,16 @@ impl Corral {
     pub fn on_console(&mut self, id: u64, f: impl FnOnce(&mut Console)) {
         if let Some(c) = self.console.as_mut().filter(|c| c.id == id) {
             f(c);
+        }
+    }
+
+    /// Asks a guest that follows the window for its size, once that has settled.
+    pub fn follow_later(&mut self, id: u64, change: u64) {
+        match self.handle.clone() {
+            Some(handle) => crate::console::after_settle(move || {
+                handle.update(move |s, _| s.app.on_console(id, |c| c.settled(change)));
+            }),
+            None => self.on_console(id, |c| c.settled(change)),
         }
     }
 
@@ -1580,6 +1593,9 @@ impl NewMachine {
             "target": if here { "local" } else { &self.target },
             "firmware": if self.uefi { "uefi" } else { "bios" },
         });
+        if here && self.uefi && self.secure_boot {
+            body["secureBoot"] = json!(true);
+        }
         let address = match &self.source {
             Source::File(f) if f.is_empty() => return Err("Choose a file.".into()),
             Source::Url(u) if !u.starts_with("https://") && !u.starts_with("http://") => {

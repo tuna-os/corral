@@ -58,6 +58,9 @@ type VM struct {
 	// IntegratedDisplay says that Corral serves this VM's screen over RDP. VNC
 	// does not work for it then.
 	IntegratedDisplay bool `json:"integratedDisplay,omitempty"`
+	// DirectDisplay says that a local VM's screen is on QEMU's D-Bus display
+	// only, for a program on the same computer: it has 3D graphics and no VNC.
+	DirectDisplay bool `json:"directDisplay,omitempty"`
 	// DisplayFiles says that this display also takes files for the guest.
 	DisplayFiles bool `json:"displayFiles,omitempty"`
 	// DisplayFolder says that who opens the console can share a folder.
@@ -354,6 +357,10 @@ type CreateOpts struct {
 	// that cannot express this must refuse rather than create something that
 	// looks fine until it is started (ADR-0010).
 	UEFI bool
+	// SecureBoot boots a local QEMU amd64 guest under UEFI firmware that
+	// verifies signatures against the keys enrolled in its variables. It needs
+	// UEFI. A backend that cannot express it must refuse it.
+	SecureBoot bool
 	// Vsock enables AF_VSOCK on the guest via vhost-vsock-pci. When true the
 	// guest gets an additional SSH transport that does not depend on TCP
 	// hostfwd or on sshd being enabled on the host network — it is the

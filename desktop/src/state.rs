@@ -1148,6 +1148,7 @@ impl State {
             .release_with(Release::named(&self.config.release));
         console.actual_size = self.config.display == "actual";
         console.resize_at_start = self.config.display == "resize";
+        console.follow = console.resize_at_start;
         if kind == Kind::Remote {
             // Nothing connects before a person gives a name and a password.
             console.status = Status::SignIn(None);
@@ -1387,6 +1388,16 @@ impl State {
     pub fn on_console(&mut self, id: u64, f: impl FnOnce(&mut Console)) {
         if let Some(c) = self.consoles.iter_mut().find(|c| c.id == id) {
             f(c);
+        }
+    }
+
+    /// Asks a guest that follows the window for its size, once that has settled.
+    pub fn follow_later(&mut self, id: u64, change: u64) {
+        match self.handle.clone() {
+            Some(handle) => crate::console::after_settle(move || {
+                handle.update(move |s, _| s.on_console(id, |c| c.settled(change)));
+            }),
+            None => self.on_console(id, |c| c.settled(change)),
         }
     }
 

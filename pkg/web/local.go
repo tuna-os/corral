@@ -123,6 +123,13 @@ func createLocalVM(w http.ResponseWriter, req createRequest) {
 		errResp(w, http.StatusInternalServerError, err)
 		return
 	}
+	uefi := req.Firmware == "uefi" || req.UEFI
+	if req.SecureBoot {
+		if err := qemu.CheckSecureBoot("", uefi); err != nil {
+			errResp(w, http.StatusBadRequest, err)
+			return
+		}
+	}
 	// Force: the "already exists" check above is the real one. After it,
 	// VMHome/<name> holds only this request's RecordCreating placeholder,
 	// which qemu.Create would otherwise refuse as an existing VM (#501) —
@@ -130,9 +137,10 @@ func createLocalVM(w http.ResponseWriter, req createRequest) {
 	opts := types.CreateOpts{
 		Name: req.Name, Backend: "qemu",
 		CPU: req.CPU, Mem: req.Mem, Disk: req.Disk,
-		UEFI:  req.Firmware == "uefi" || req.UEFI,
-		TPM:   req.TPM,
-		Force: true,
+		UEFI:       uefi,
+		SecureBoot: req.SecureBoot,
+		TPM:        req.TPM,
+		Force:      true,
 	}
 	assign := func(path string) {
 		if qcow {
