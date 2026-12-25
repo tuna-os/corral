@@ -374,6 +374,9 @@ type IdleStatus struct {
 	// released if Released, which is there from the notice on. Grace 0: it runs on.
 	Grace    float64 `json:"grace"`
 	Released bool    `json:"released,omitempty"`
+	// UpdateIn is there if an update waits and has a limit: from then on the
+	// desktop restarts for it, also if somebody uses it.
+	UpdateIn *float64 `json:"updateIn,omitempty"`
 }
 
 // Idle returns the idle status of a desktop, for its holder and the admins.
@@ -387,6 +390,7 @@ func (b *Broker) Idle(a Actor, ref MemberRef) (IdleStatus, error) {
 	}
 	after := b.idleAfter(c)
 	s := IdleStatus{Desktop: true, After: after.Seconds(), Grace: b.grace.Seconds()}
+	_, s.UpdateIn = c.Update.limit(b.now())
 	if after <= 0 {
 		return s, nil
 	}

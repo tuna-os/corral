@@ -43,6 +43,14 @@ export function updateState(d) {
   return d.updateAccepted ? 'accepted' : 'ready';
 }
 
+// updateLimit says when an update stops to wait for a yes. Empty: it never does.
+export function updateLimit(d, now = Date.now()) {
+  if (updateState(d) !== 'ready' || !d.updateBy) return '';
+  const at = new Date(d.updateBy);
+  if (at <= now) return 'restarts soon for an update';
+  return `restarts for an update after ${at.toLocaleString([], { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}`;
+}
+
 // desktopState is what a desktop's row says about its state. A desktop that
 // was started and fits on no node waits for one. Whether something will add a
 // node is not known, so the text does not say it.

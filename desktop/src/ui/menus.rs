@@ -344,11 +344,15 @@ impl State {
     pub fn ask_update(&mut self, d: &crate::model::VdiDesktop) {
         let path = vdi_path("desktops", &d.id, "update");
         self.ask(
-            Form::new(format!("Update {}?", d.member), "Restart and update", move |s, _| {
-                s.submit("Update desktop", "POST", path.clone(), None);
-                Ok(())
-            })
-            .text("The desktop restarts. Save your work first. If you do nothing, it updates after you give it back."),
+            Form::new(
+                format!("Update {}?", d.member),
+                "Restart and update",
+                move |s, _| {
+                    s.submit("Update desktop", "POST", path.clone(), None);
+                    Ok(())
+                },
+            )
+            .text(d.update_text()),
         );
     }
 

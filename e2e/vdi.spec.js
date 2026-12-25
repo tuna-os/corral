@@ -147,12 +147,13 @@ test('Connect opens the console of the desktop', async () => {
 test('only the person of the desktop is asked about its update, and the yes is on the Lease', async () => {
   const member = heldBy(ANA);
   // What the controller of bootc-vdi writes when the fleet has a new image.
-  kubectl(['annotate', 'lease', `corral-vdi-${member}`, '-n', NS, 'corral.dev/vdi-update-ready=true']);
+  kubectl(['annotate', 'lease', `corral-vdi-${member}`, '-n', NS, 'corral.dev/vdi-update-ready=true', `corral.dev/vdi-update-by=${new Date(Date.now() + 3 * 86400e3).toISOString()}`]);
   await desktops(pages[BEN]);
   await expect(mine(pages[BEN]).getByRole('button', { name: 'Update' })).toHaveCount(0);
 
   const page = pages[ANA];
   await desktops(page);
+  await expect(mine(page)).toContainText('restarts for an update after');
   await mine(page).getByRole('button', { name: 'Update' }).click();
   await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
   const yes = '{.metadata.annotations.corral\\.dev/vdi-update-now}';
