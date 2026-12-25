@@ -346,6 +346,7 @@ the broker.
 | `no claimed desktop by that ID` (404) | The claim ended: a release or a reclaim | Claim the pool again |
 | `the claim on this desktop expired` (409) | No broker renewed the Lease for an hour | Claim the pool again; the claim then renews |
 | `the desktop is not running; start it, then connect` (409) | The member stopped | Select **Start**, or send `POST .../start` |
+| `the desktop is waiting for a machine; connect when it runs` (409) | The desktop fits on no node | Read the scheduler's message as an admin on the Desktops screen; see [Desktop pools and nodes](vdi-nodes.md) |
 | `the desktop offers no console Corral can open` (409) | The VM has no RDP, graphics device, or serial console | Enable a console in the golden VM |
 | `startError` in a claim | The member did not start; you keep the desktop | Fix the cause (often cluster capacity), then start it again |
 | A release task ends with `the claim is kept; retry the release` | The stop or the recreate failed | Release again after you fix the cause |

@@ -489,6 +489,9 @@ A desktop:
 ```
 
 `startError` is set when the claim succeeded and the start failed.
+`waiting` is true when the desktop was started and fits on no node
+([docs/vdi-nodes.md](vdi-nodes.md)). Then the two routes that read desktops also give an
+admin the scheduler's message in `waitReason`.
 `claimExpired` is set when the Lease expired. `home` is true when the owner's
 files are on a home disk, which the next desktop has too. The session fields come from
 the reclaim policy (#228): `connected` (the user has a console open), `disconnectedAt`,
