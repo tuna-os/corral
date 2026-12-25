@@ -168,6 +168,12 @@ Who may open the console may share a folder. A VM takes one at a time. Through a
 It is WebDAV over a port of the VM (`org.spice-space.webdav.0`), the same as in
 `virt-viewer`. The code is in `pkg/davshare`.
 
+A desktop that `corral bootc create --session-disk` builds from an image without
+`spice-webdavd` gets a small program of Corral's own in its place
+(`pkg/bootc/sharedfolder.py`, the service `corral-shared-folder`). It needs
+`python3` in the image, and no `avahi-daemon`. It has not been tried in a real
+AlmaLinux desktop.
+
 ## A printer
 
 The guest can print on a printer of your own computer, without a driver:
@@ -215,7 +221,7 @@ in `Cargo.toml` and in that file. A tag that is published does not change.
 | In a cluster | Tested by `.github/workflows/kubevirt-display.yml` |
 | Text and picture clipboard, files | Tested with QEMU and `spice-vdagent` 0.22: FreeRDP, the dashboard, `corral display send`. Text also with our apps. Pictures in our apps have unit tests only, not yet a try with a guest. Not tested with a Windows guest |
 | Size of the window | Tested with QEMU, FreeRDP and a Linux text console. Not yet with GNOME, nor with a Windows guest |
-| A shared folder | `e2e/folder.sh`, with QEMU and `spice-webdavd` 3.0 on Linux: reading, writing with `--write`, a second one is refused, and it goes away with the command. Also the file client of GNOME (gvfs). The GNOME app has it on the Hardware page, and tests cover that it ends when you leave the machine. Not yet in a cluster, with Windows, or in the dashboard and the other app |
+| A shared folder | `e2e/folder.sh`, with QEMU and `spice-webdavd` 3.0 on Linux: reading, writing with `--write`, a second one is refused, and it goes away with the command. Also the file client of GNOME (gvfs). The GNOME app has it on the Hardware page, and tests cover that it ends when you leave the machine. `e2e/folder.sh` also runs on a cluster in `.github/workflows/kubevirt-display.yml`. Corral's own program for a desktop without `spice-webdavd` is tested over a Unix socket only, not in a real AlmaLinux desktop. Not yet with Windows, or in the dashboard and the other app |
 | A printer | `e2e/printer.sh`: a Linux guest prints through `spice-webdavd` on a queue of CUPS 2.4, sees only its own job, and cannot cancel the job of somebody else. It runs on a cluster in the same workflow. Not yet with a real printer, or with Windows |
 | Sound | Tested with QEMU 8.2 and 11.1: FreeRDP and the client of our apps. `e2e/agent.sh` checks in a cluster that the tone of a guest reaches FreeRDP, and that the client of our apps plays it through ALSA. The dashboard plays none |
 | Clipboard text, files, sound and size of the window in a cluster | `e2e/agent.sh` in the same workflow |

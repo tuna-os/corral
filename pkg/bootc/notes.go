@@ -15,11 +15,3 @@ func reportNotes(out []byte, report func(string)) {
 		}
 	}
 }
-
-// sharedFolderCheck is sh for a desktop that is built. Without spice-webdavd the
-// guest cannot open what Corral shares with it (pkg/davshare), and not every
-// distribution has the package: AlmaLinux 10 does not, nor EPEL 10.
-const sharedFolderCheck = `if ! PATH="$PATH:/usr/sbin" command -v spice-webdavd >/dev/null 2>&1; then
-  echo "` + buildNote + `this image has no spice-webdavd, so a shared folder and a printer do not work in this desktop"
-fi
-`
