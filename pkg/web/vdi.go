@@ -114,7 +114,7 @@ func vdiConsoleGate(next http.Handler) http.Handler {
 
 func vdiActor(r *http.Request) vdi.Actor {
 	login, _ := caller(r)
-	return vdi.Actor{Identity: login, Admin: isAdmin(r)}
+	return vdi.Actor{Identity: login, Admin: isAdmin(r), Groups: callerGroups(r)}
 }
 
 // signsPersonIn reports whether a VM signs its person in without a password.

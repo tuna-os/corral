@@ -587,6 +587,9 @@ ingress headers; `CORRAL_ADMINS` controls admin (see
 
 **Response**: `{"login": "alice@github", "name": "Alice", "admin": true, "enforced": false}`
 
+`groups` lists the groups of an OIDC sign-in. It is there only if the caller has
+some (see [Groups](deployment-modes.md#groups)).
+
 When an allowlist exists, the server rejects requests that change state
 (non-GET) from non-admins with `403`.
 
