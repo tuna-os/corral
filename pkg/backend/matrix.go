@@ -192,7 +192,7 @@ var Matrix = map[string]map[string]Entry{
 	},
 	"tty": {
 		"kubevirt":   {Shipped, "virtctl console, web ttyBridge"},
-		"qemu":       {Possible, "the serial socket the generated unit already defines"},
+		"qemu":       {Possible, "prototype: a local VM made with CORRAL_QEMU_SERIAL=1 has a serial socket that the web ttyBridge serves; off by default"},
 		"incus":      {Shipped, "incus exec through the web ttyBridge (pkg/web/console.go); the TUI has no TTY view for any backend yet"},
 		"libvirt":    {Possible, "virsh console"},
 		"proxmox":    {Possible, "termproxy tickets are implemented (pkg/proxmoxbe.TermTicket); the web websocket bridge is not wired yet"},
