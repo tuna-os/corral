@@ -30,7 +30,7 @@ has the plan for desktop clients.
 - **Desktops**: a server with a [VDI broker](../../docs/vdi.md#self-service-broker) has a Desktops
   page. Get a desktop from a pool, start it, connect to it, update it and give it
   back. After Get or Start, its console opens as soon as it runs, unless you went
-  to something else. A container desktop has no console in the app.
+  to something else. A container desktop opens its terminal.
 - **USB devices for servers**: a KubeVirt machine on a server can use a USB
   device of this computer. The server must allow it, see
   [USB devices](../../docs/usb.md).

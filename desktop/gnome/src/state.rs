@@ -198,6 +198,9 @@ pub struct Corral {
     pub selected: Option<(String, String)>,
     /// The server whose Desktops page is on screen.
     pub desktops_of: Option<String>,
+    /// The container desktop of that server whose terminal is on screen. It
+    /// is not in the server's list of machines.
+    pub container: Option<Vm>,
     /// The desktop that opens when it is ready.
     pub waiting: Option<Waiting>,
     /// What was asked of a broker.
@@ -237,6 +240,7 @@ impl Corral {
             servers,
             selected: None,
             desktops_of: None,
+            container: None,
             waiting: None,
             #[cfg(test)]
             sent: Vec::new(),
@@ -482,9 +486,18 @@ impl Corral {
     }
 
     pub fn select(&mut self, machine: Option<(String, String)>) {
+        self.select_console(machine, None);
+    }
+
+    /// Goes to a machine and opens this console of it, not first another one.
+    pub fn select_console(&mut self, machine: Option<(String, String)>, kind: Option<Kind>) {
         // The person goes somewhere: no desktop opens over that.
         self.desktops_of = None;
         self.waiting = None;
+        if self.container.take().is_some() {
+            self.close_console();
+            self.full_screen = false;
+        }
         if machine == self.selected {
             return;
         }
@@ -499,7 +512,7 @@ impl Corral {
             }
         }
         self.selected = machine;
-        self.kind = None;
+        self.kind = kind;
         self.full_screen = false;
         self.details = Details::default();
         self.load_details();
@@ -1177,7 +1190,7 @@ impl Corral {
             self.select(None);
         }
         if self.desktops_of.as_deref() == Some(url) {
-            self.desktops_of = None;
+            self.select(None);
         }
         if self.waiting.as_ref().is_some_and(|w| w.server == url) {
             self.waiting = None;
@@ -1203,6 +1216,9 @@ impl Corral {
 
     /// The console to show: what the person chose, or the best that there is.
     pub fn wanted(&self) -> Option<Kind> {
+        if self.container.is_some() {
+            return Some(Kind::Terminal);
+        }
         let vm = self.vm().filter(|v| v.running)?;
         let offered = |k: &Kind| k.offered(vm);
         self.kind.filter(offered).or_else(|| {
@@ -1223,7 +1239,7 @@ impl Corral {
             return;
         }
         self.close_console();
-        let Some((kind, vm)) = wanted.zip(self.vm().cloned()) else {
+        let Some((kind, vm)) = wanted.zip(self.container.as_ref().or(self.vm()).cloned()) else {
             return;
         };
         self.ids += 1;
@@ -1269,10 +1285,10 @@ impl Corral {
         if self.show_link() {
             return;
         }
-        let client = self
-            .selected
-            .as_ref()
-            .and_then(|(s, _)| self.server(s)?.client.clone());
+        let server = self.selected.as_ref().map(|(s, _)| s);
+        let client = server
+            .or(self.desktops_of.as_ref())
+            .and_then(|s| self.server(s)?.client.clone());
         let (Some(c), Some(client), Some(handle)) = (&mut self.console, client, self.handle.clone()) else {
             return;
         };

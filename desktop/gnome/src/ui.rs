@@ -35,7 +35,10 @@ impl App for Corral {
                 let page = match (&self.selected, self.vm()) {
                     (Some((server, _)), Some(vm)) => self.machine(server, vm, cx),
                     _ => match &self.desktops_of {
-                        Some(server) => self.desktops_page(server),
+                        Some(server) => match &self.container {
+                            Some(ct) => self.container_page(server, ct, cx),
+                            None => self.desktops_page(server),
+                        },
                         None => self.overview(cx),
                     },
                 };
@@ -454,6 +457,19 @@ impl Corral {
             });
         }
         MenuButton::icon("machine-menu", "view-more-symbolic", "Machine Menu", menu)
+    }
+
+    /// The terminal of a container desktop, and the way back to the desktops.
+    fn container_page(&self, server: &str, ct: &Vm, cx: &ViewCx) -> Page<Self> {
+        let at = server.to_string();
+        let place = self.server(server).map_or("", |s| &s.name);
+        let back = icon(
+            "desktops-back",
+            "go-previous-symbolic",
+            "Back to Desktops",
+            move |a, _| a.show_desktops(&at),
+        );
+        self.console_page(ct, cx).subtitle(place).header_start(back)
     }
 
     fn console_page(&self, vm: &Vm, cx: &ViewCx) -> Page<Self> {

@@ -3,7 +3,7 @@
 
 use crate::api;
 use crate::console::Kind;
-use crate::model::{VdiDesktop, VdiPool, Vm};
+use crate::model::{Capabilities, VdiDesktop, VdiPool, Vm};
 use crate::state::{Answer, Ask, Corral, HERE, Tab};
 use adw::prelude::*;
 use serde_json::Value;
@@ -71,7 +71,7 @@ impl Corral {
             Err(e) if matches!(e.status, 401 | 404) => {
                 s.vdi = None;
                 if self.desktops_of.as_deref() == Some(id) {
-                    self.desktops_of = None;
+                    self.select(None);
                 }
                 if self.waiting.as_ref().is_some_and(|w| w.server == id) {
                     self.waiting = None;
@@ -84,7 +84,7 @@ impl Corral {
     }
 
     pub fn show_desktops(&mut self, server: &str) {
-        if self.desktops_of.as_deref() == Some(server) {
+        if self.desktops_of.as_deref() == Some(server) && self.container.is_none() {
             return;
         }
         self.select(None);
@@ -180,10 +180,23 @@ impl Corral {
         self.open_ready();
     }
 
-    /// The machine that a desktop is, once the desktop runs and the server's
-    /// list has it.
-    fn machine_of(&self, server: &str, id: &str) -> Option<&Vm> {
-        let d = self.desktop(server, id).filter(|d| d.running && d.kind != "ct")?;
+    /// What the console of a desktop is for, once the desktop runs. A VM is in
+    /// the server's list of machines. A container is not, and has a terminal.
+    fn console_of(&self, server: &str, id: &str) -> Option<Vm> {
+        let d = self.desktop(server, id).filter(|d| d.running)?;
+        if d.kind == "ct" {
+            return Some(Vm {
+                name: d.member.clone(),
+                namespace: d.namespace.clone(),
+                backend: "ct".into(),
+                running: true,
+                capabilities: Capabilities {
+                    tty: true,
+                    ..Capabilities::default()
+                },
+                ..Vm::default()
+            });
+        }
         let all = &self.server(server)?.vms;
         let same =
             |v: &&Vm| v.running && v.peer.is_empty() && v.namespace == d.namespace && v.name == d.member;
@@ -192,6 +205,7 @@ impl Corral {
             .filter(same)
             .find(|v| v.context.is_empty())
             .or_else(|| all.iter().find(same))
+            .cloned()
     }
 
     /// Asks the broker for the console of the awaited desktop, if it is ready.
@@ -206,7 +220,7 @@ impl Corral {
         }
         let (server, ticket) = (w.server.clone(), w.ticket);
         let Some(id) = w.desktop.clone() else { return };
-        if self.machine_of(&server, &id).is_none() {
+        if self.console_of(&server, &id).is_none() {
             return;
         }
         if let Some(w) = &mut self.waiting {
@@ -230,19 +244,20 @@ impl Corral {
             Err(e) => return self.say(e.message),
         };
         let id = w.desktop.unwrap_or_default();
-        let Some(vm) = self.machine_of(&w.server, &id).filter(|_| self.ask.is_none()) else {
+        let Some(vm) = self.console_of(&w.server, &id).filter(|_| self.ask.is_none()) else {
             return;
         };
+        self.tab = Tab::Console;
+        if vm.backend == "ct" {
+            self.container = Some(vm);
+            return self.keep_console();
+        }
         let kind = match target["protocol"].as_str() {
             Some("terminal") => Kind::Terminal,
             Some("rdp") if !vm.integrated_display => Kind::Remote,
             _ => Kind::Display,
         };
-        let key = vm.key();
-        self.tab = Tab::Console;
-        self.select(Some((w.server, key)));
-        self.kind = Some(kind);
-        self.keep_console();
+        self.select_console(Some((w.server, vm.key())), Some(kind));
     }
 
     pub fn update_desktop(&mut self, server: &str, id: &str, member: &str) {
@@ -321,9 +336,6 @@ impl Corral {
         if waits {
             words.push_str(". Opens when it runs");
         }
-        if d.kind == "ct" {
-            words.push_str(". Its terminal is in the dashboard");
-        }
         if !d.start_error.is_empty() {
             words = format!("{words}. {}", d.start_error);
         }
@@ -334,7 +346,7 @@ impl Corral {
                 Button::new(format!("vdi-start-{}", d.id), "Start")
                     .on_press(move |a: &mut Self, _| a.start_desktop(&at, &id)),
             );
-        } else if d.kind != "ct" {
+        } else {
             row = row.button(
                 Button::new(format!("vdi-open-{}", d.id), "Connect")
                     .style(ButtonStyle::Suggested)

@@ -865,3 +865,88 @@ fn a_desktop_does_not_open_over_something_else() {
     t.act(move |a, _| a.desktop_console(ticket, Ok(serde_json::json!({"protocol": "vnc"}))));
     assert!(t.app().selected.is_none());
 }
+
+fn container(running: bool) -> VdiDesktop {
+    VdiDesktop {
+        id: "ct/default/shell-1".into(),
+        member: "shell-1".into(),
+        kind: "ct".into(),
+        ..desktop(running)
+    }
+}
+
+fn answers(t: &mut Tester<Corral>, protocol: &'static str) {
+    let ticket = t.app().waiting.as_ref().unwrap().ticket;
+    t.act(move |a, _| a.desktop_console(ticket, Ok(serde_json::json!({"protocol": protocol}))));
+    t.settle();
+}
+
+/// The terminal of shell-1 is on screen.
+fn has_terminal(t: &mut Tester<Corral>) -> bool {
+    let c = t.app().console.as_ref();
+    c.is_some_and(|c| c.kind == Kind::Terminal && c.vm.name == "shell-1") && t.has("console")
+}
+
+#[test]
+fn a_container_desktop_opens_its_terminal_as_soon_as_it_runs() {
+    for claim in [true, false] {
+        let mut t = desktops(container(false));
+        if claim {
+            t.click("vdi-claim-vm/default/office");
+            let ticket = t.app().waiting.as_ref().unwrap().ticket;
+            t.act(move |a, _| a.claimed(ticket, Ok(container(false))));
+        } else {
+            t.click("vdi-start-ct/default/shell-1");
+        }
+        assert!(t.reads("Opens when it runs"));
+        // A container is not in the server's list of machines.
+        t.act(|a, _| a.vdi_listed(LAB, Ok((Vec::new(), vec![container(true)]))));
+        t.act(|a, _| a.vdi_listed(LAB, Ok((Vec::new(), vec![container(true)]))));
+        let asked = t.app().sent.iter().filter(|s| s.ends_with("/connect")).count();
+        assert_eq!(asked, 1, "claim: {claim}");
+        answers(&mut t, "terminal");
+        assert!(has_terminal(&mut t) && t.app().waiting.is_none());
+    }
+}
+
+#[test]
+fn a_container_terminal_closes_when_the_person_leaves_it() {
+    let leaves: [fn(&mut Tester<Corral>); 4] = [
+        |t| t.click("desktops-back"),
+        |t| t.act(|a, _| a.show_desktops(LAB)),
+        |t| t.act(|a, _| a.select(None)),
+        |t| t.act(|a, _| a.vdi_listed(LAB, Err(broker_off(404)))),
+    ];
+    for (n, leave) in leaves.into_iter().enumerate() {
+        let mut t = desktops(container(true));
+        t.click("vdi-open-ct/default/shell-1");
+        answers(&mut t, "terminal");
+        assert!(has_terminal(&mut t));
+        // A list of machines does not close it.
+        t.act(|a, _| a.listed(LAB, Ok(Vec::new())));
+        t.settle();
+        assert!(has_terminal(&mut t));
+        leave(&mut t);
+        t.settle();
+        assert!(t.app().console.is_none() && !t.has("console"), "{n}");
+    }
+}
+
+#[test]
+fn a_desktop_opens_only_the_console_that_the_broker_chose() {
+    for (protocol, kind) in [("terminal", Kind::Terminal), ("rdp", Kind::Remote)] {
+        let mut t = desktops(desktop(true));
+        t.act(|a, _| {
+            let vms = &mut a.server_mut(LAB).unwrap().vms;
+            let vm = vms.iter_mut().find(|v| v.name == "build-runner").unwrap();
+            vm.capabilities.vnc = true;
+            vm.capabilities.tty = true;
+            vm.capabilities.rdp = true;
+        });
+        t.click(&format!("vdi-open-{DESK}"));
+        let before = t.app().ids;
+        answers(&mut t, protocol);
+        assert_eq!(t.app().console.as_ref().map(|c| c.kind), Some(kind));
+        assert_eq!(t.app().ids, before + 1, "{protocol}: another console came first");
+    }
+}
