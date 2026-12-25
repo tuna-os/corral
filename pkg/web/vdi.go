@@ -37,8 +37,8 @@ const vdiReclaimInterval = 30 * time.Second
 //
 //	CORRAL_VDI_BROKER            1/true/yes turns the broker on
 //	CORRAL_VDI_NAMESPACES        namespaces whose pools it serves (default: corral's default namespace)
-//	CORRAL_VDI_DISCONNECT_GRACE  reclaim this long after the last console closes (default 15m; 0 disables)
-//	CORRAL_VDI_MAX_SESSION       reclaim a claim this old, connected or not (default 0: no ceiling)
+//	CORRAL_VDI_DISCONNECT_GRACE  end a session this long after the last console closes (default 15m; 0 disables)
+//	CORRAL_VDI_MAX_SESSION       end a session this old, connected or not (default 0: no ceiling)
 func newVDIBroker() (*vdi.Broker, error) {
 	if !envEnabled("CORRAL_VDI_BROKER") {
 		return nil, nil
@@ -235,7 +235,7 @@ func vdiStatus(err error) int {
 		return http.StatusNotFound
 	case errors.Is(err, vdi.ErrPoolExhausted), errors.Is(err, vdi.ErrPersistentCTPool),
 		errors.Is(err, vdi.ErrNotRunning), errors.Is(err, vdi.ErrClaimExpired), errors.Is(err, vdi.ErrUnreachable),
-		errors.Is(err, vdi.ErrNoUpdate), errors.Is(err, vdi.ErrReleasing), errors.Is(err, vdi.ErrHomeBusy), errors.Is(err, vdi.ErrAccountsNeedAdmins),
+		errors.Is(err, vdi.ErrNoUpdate), errors.Is(err, vdi.ErrReleasing), errors.Is(err, vdi.ErrStopping), errors.Is(err, vdi.ErrHomeBusy), errors.Is(err, vdi.ErrAccountsNeedAdmins),
 		errors.Is(err, vdi.ErrAccountsNeedBroker),
 		errors.Is(err, vdi.ErrAccountsPersistent):
 		return http.StatusConflict
