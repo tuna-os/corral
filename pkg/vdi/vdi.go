@@ -532,6 +532,7 @@ func stampMember(ns, member string, spec memberSpec, fresh bool) error {
 	if err := markAccounts(ns, member, spec.accounts); err != nil {
 		return err
 	}
+	holdNode(ns, member)
 	switch {
 	case spec.ephemeral:
 		if err := markEphemeral(ns, member, spec.golden); err != nil {
@@ -750,6 +751,7 @@ func Claim(namespace, pool, identity string) (string, error) {
 	if err != nil {
 		return m.Name, err
 	}
+	holdNode(namespace, m.Name) // a member of an older release has no marks
 	if m.Home != "" || m.Accounts != "" {
 		err := startWithDisks(m)
 		if err == nil || errors.As(err, new(*StartError)) {
@@ -776,6 +778,7 @@ func Claim(namespace, pool, identity string) (string, error) {
 // startClaimed starts a VM member again for the holder of c.
 func startClaimed(c MemberClaim) error {
 	ns, name := c.Member.Namespace, c.Member.Name
+	holdNode(ns, name)
 	if c.Home == "" && c.Accounts == "" {
 		return kubevirt.NewClient(ns).StartVM(name)
 	}
