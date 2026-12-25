@@ -623,23 +623,35 @@ func quantityToMib(s string) int {
 // VMAnnotation reads one annotation of a VM. It is empty for a VM that is not
 // there, and in a cluster without KubeVirt.
 func (c *Client) VMAnnotation(name, key string) (string, error) {
+	_, annotations, err := c.vmMarks(name)
+	return annotations[key], err
+}
+
+// VMLabel is VMAnnotation for a label.
+func (c *Client) VMLabel(name, key string) (string, error) {
+	labels, _, err := c.vmMarks(name)
+	return labels[key], err
+}
+
+func (c *Client) vmMarks(name string) (labels, annotations map[string]string, err error) {
 	out, err := c.runner().Run("kubectl", "get", "vm", "--ignore-not-found", name, "-n", c.Namespace, "-o", "json")
 	if err != nil {
 		if kindNotServed(out) {
-			return "", nil
+			return nil, nil, nil
 		}
-		return "", fmt.Errorf("read the VM %s/%s: %w", c.Namespace, name, commandError(out, err))
+		return nil, nil, fmt.Errorf("read the VM %s/%s: %w", c.Namespace, name, commandError(out, err))
 	}
 	if len(strings.TrimSpace(string(out))) == 0 {
-		return "", nil
+		return nil, nil, nil
 	}
 	var vm struct {
 		Metadata struct {
+			Labels      map[string]string `json:"labels"`
 			Annotations map[string]string `json:"annotations"`
 		} `json:"metadata"`
 	}
 	if err := json.Unmarshal(out, &vm); err != nil {
-		return "", fmt.Errorf("decode the VM %s/%s: %w", c.Namespace, name, err)
+		return nil, nil, fmt.Errorf("decode the VM %s/%s: %w", c.Namespace, name, err)
 	}
-	return vm.Metadata.Annotations[key], nil
+	return vm.Metadata.Labels, vm.Metadata.Annotations, nil
 }

@@ -495,7 +495,7 @@ func CreatePool(opts CreateOpts) (Pool, error) {
 func cloneMembers(opts CreateOpts, home, accounts string) (Pool, error) {
 	ns, client := opts.Namespace, kubevirt.NewClient(opts.Namespace)
 	pool := Pool{Name: opts.Name, Namespace: ns}
-	spec := memberSpec{pool: opts.Name, golden: opts.From, home: home, accounts: accounts, ephemeral: opts.Ephemeral}
+	spec := memberSpec{pool: opts.Name, golden: opts.From, home: home, accounts: accounts, settings: settingsOn, ephemeral: opts.Ephemeral}
 	// A create that runs again finds members that people may have had.
 	existing, namesErr := VMNames(ns)
 	for i := 1; i <= opts.Size; i++ {
@@ -527,6 +527,9 @@ func stampMember(ns, member string, spec memberSpec, fresh bool) error {
 		return err
 	}
 	if err := markAccounts(ns, member, spec.accounts); err != nil {
+		return err
+	}
+	if err := markSettings(ns, member, spec.settings); err != nil {
 		return err
 	}
 	holdNode(ns, member)
@@ -825,7 +828,7 @@ func claimVM(namespace, pool, identity string) (heldMember, error) {
 			continue
 		}
 		name := v.Metadata.Name
-		acquired, fresh, claimErr := acquireMarkedLease(namespace, pool, name, identity, map[string]string{annoHome: home, annoAccounts: accounts})
+		acquired, fresh, claimErr := acquireMarkedLease(namespace, pool, name, identity, map[string]string{annoHome: home, annoAccounts: accounts, annoSettings: settingsMark(items)})
 		if claimErr != nil {
 			return heldMember{}, claimErr
 		}
@@ -906,7 +909,7 @@ func Release(namespace, member, identity string) error {
 		}
 	}
 	if held && spec.ephemeral && spec.golden != "" {
-		if l, err = markLease(namespace, l, map[string]string{annoGolden: spec.golden, annoHome: spec.home, annoAccounts: spec.accounts}); err != nil {
+		if l, err = markLease(namespace, l, spec.marks()); err != nil {
 			return fmt.Errorf("release %s: %w (the claim is kept; retry the release)", member, err)
 		}
 	}
@@ -949,9 +952,15 @@ func Release(namespace, member, identity string) error {
 // memberSpec is what a member is, so that a release can make it again.
 type memberSpec struct {
 	pool, golden, home, accounts string
+	settings                     string // annoSettings
 	ephemeral                    bool
 	// leaving is the mark of a reservation whose member is about to be deleted.
 	leaving string
+}
+
+// marks are what a claim or a reservation keeps while the member is made again.
+func (s memberSpec) marks() map[string]string {
+	return map[string]string{annoGolden: s.golden, annoHome: s.home, annoAccounts: s.accounts, annoSettings: s.settings}
 }
 
 // memberSpecOf reads what a member is from its VM, its claim and its siblings.
@@ -963,6 +972,7 @@ func memberSpecOf(namespace, member string, vm vmListItem, found bool, l lease) 
 	s.pool = either(s.pool, l.Metadata.Labels[labelPool])
 	s.home = either(s.home, l.Metadata.Annotations[annoHome])
 	s.accounts = either(vm.Metadata.Annotations[annoAccounts], l.Metadata.Annotations[annoAccounts])
+	s.settings = either(vm.Metadata.Annotations[annoSettings], l.Metadata.Annotations[annoSettings])
 	if g := l.Metadata.Annotations[annoGolden]; g != "" {
 		// An earlier recycle failed after it began. The clone that it left
 		// carries only the golden VM's labels, so the claim says what the
@@ -981,6 +991,7 @@ func memberSpecOf(namespace, member string, vm vmListItem, found bool, l lease) 
 	s.golden, s.ephemeral = goldenOf(items)
 	s.home = either(s.home, homeMark(items))
 	s.accounts = either(s.accounts, accountsMark(items))
+	s.settings = either(s.settings, settingsMark(items))
 	return s, nil
 }
 
@@ -1010,7 +1021,7 @@ func giveBack(m heldMember) error {
 		if spec, err = memberSpecOf(m.Namespace, m.Name, vm, vmFound, l); err != nil {
 			return err
 		}
-		if l, err = markLease(m.Namespace, l, map[string]string{annoGolden: spec.golden, annoHome: spec.home, annoAccounts: spec.accounts}); err != nil {
+		if l, err = markLease(m.Namespace, l, spec.marks()); err != nil {
 			return err
 		}
 		volumes, _, err := runningVolumes(m.Namespace, m.Name)

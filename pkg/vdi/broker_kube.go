@@ -69,7 +69,7 @@ func claimOf(namespace string, l lease) MemberClaim {
 	c.Session.StartedAt, _ = time.Parse(time.RFC3339Nano, l.Metadata.Annotations[annoStartedAt])
 	c.Session.StoppedAt, _ = time.Parse(time.RFC3339Nano, l.Metadata.Annotations[annoStoppedAt])
 	c.Golden, c.Home = l.Metadata.Annotations[annoGolden], l.Metadata.Annotations[annoHome]
-	c.Accounts = l.Metadata.Annotations[annoAccounts]
+	c.Accounts, c.Settings = l.Metadata.Annotations[annoAccounts], l.Metadata.Annotations[annoSettings]
 	c.Release = parseReleaseMark(l.Metadata.Annotations[annoRelease])
 	c.Update = UpdateMarks{Ready: l.Metadata.Annotations[annoUpdateReady], Now: l.Metadata.Annotations[annoUpdateNow]}
 	return c
@@ -93,7 +93,7 @@ func claimLease(c MemberClaim) lease {
 			marks[key] = at.UTC().Format(time.RFC3339Nano)
 		}
 	}
-	for key, value := range map[string]string{annoRelease: c.Release.String(), annoGolden: c.Golden, annoHome: c.Home, annoAccounts: c.Accounts, annoUpdateReady: c.Update.Ready, annoUpdateNow: c.Update.Now} {
+	for key, value := range map[string]string{annoRelease: c.Release.String(), annoGolden: c.Golden, annoHome: c.Home, annoAccounts: c.Accounts, annoSettings: c.Settings, annoUpdateReady: c.Update.Ready, annoUpdateNow: c.Update.Now} {
 		if value != "" {
 			marks[key] = value
 		}
@@ -223,6 +223,24 @@ func (kubeBrokerCluster) GetClaim(ref MemberRef) (MemberClaim, bool, error) {
 		return MemberClaim{}, false, nil
 	}
 	return c, true, nil
+}
+
+// Access reads who may use a pool. CT pools have no such setting.
+func (kubeBrokerCluster) Access(pool PoolRef) (PoolAccess, error) {
+	if pool.Kind == PoolKindCT {
+		return PoolAccess{}, nil
+	}
+	if pool.Name == "" {
+		return PoolAccess{}, fmt.Errorf("%w: a claim without the name of its pool", ErrPoolSettings)
+	}
+	return accessOf(pool.Namespace, pool.Name)
+}
+
+func (kubeBrokerCluster) PoolOf(ref MemberRef) (string, error) {
+	if ref.Kind != PoolKindVM {
+		return "", nil
+	}
+	return kubevirt.NewClient(ref.Namespace).VMLabel(ref.Name, labelPool)
 }
 
 func (kubeBrokerCluster) ClaimMember(pool PoolRef, identity string) (string, error) {

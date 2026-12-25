@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
 import {
-  consoleSelection, freeText, poolGives, othersDesktops, sessionText, updateState, vdiClaimURL, vdiDesktopsURL, vdiDesktopURL, vdiPoolsURL,
+  consoleSelection, freeText, noAccess, othersDesktops, poolFor, poolGives, sessionText, updateState, vdiClaimURL, vdiDesktopsURL, vdiDesktopURL, vdiPoolsURL,
 } from '../static/vdi.js';
 
 const vm = (over = {}) => ({ namespace: 'vdi', name: 'desk-1', ...over });
@@ -112,5 +112,24 @@ describe('poolGives', () => {
     assert.equal(poolGives({ home: '20Gi' }), '20Gi home disk');
     assert.equal(poolGives({ accounts: true }), 'own account, signed in without a password');
     assert.equal(poolGives({ home: '20Gi', accounts: true }), '20Gi home disk · own account, signed in without a password');
+  });
+});
+
+describe('who may use a pool', () => {
+  test('an open pool says so', () => {
+    assert.equal(poolFor({ open: true }), 'everybody who signs in');
+  });
+  test('an admin sees the list', () => {
+    assert.equal(poolFor({ open: false, allow: ['group:design', 'bob'] }), 'group:design, bob and admins');
+  });
+  test('a person on the list does not see who else is', () => {
+    assert.equal(poolFor({ open: false }), 'only people on its list');
+  });
+  test('trouble with the settings wins over everything', () => {
+    assert.match(poolFor({ open: false, allow: ['bob'], accessError: 'cannot be read' }), /^closed: cannot be read$/);
+  });
+  test('a desktop says why its person cannot open it any more', () => {
+    assert.equal(noAccess({ accessError: 'ask an admin' }), 'ask an admin');
+    assert.equal(noAccess({}), '');
   });
 });

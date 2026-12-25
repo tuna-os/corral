@@ -23,6 +23,8 @@ type TaskEntry struct {
 	User     string `json:"user,omitempty"`     // caller's tailnet login; empty in single-user mode
 	Started  string `json:"started"`            // RFC3339
 	Duration string `json:"duration,omitempty"` // set when finished
+
+	private bool // only User and the admins may see it
 }
 
 const taskLogMax = 200
@@ -51,6 +53,16 @@ func resetActivity() {
 // begin records a running task and returns a finish func to call with the
 // outcome. Usage: done := taskBegin(requestUser(r), "start", ns+"/"+name); …; done(err)
 func taskBegin(user, action, target string) func(error) {
+	return beginTask(user, action, target, false)
+}
+
+// privateTaskBegin is taskBegin for a task that only the user and the admins may
+// see.
+func privateTaskBegin(user, action, target string) func(error) {
+	return beginTask(user, action, target, true)
+}
+
+func beginTask(user, action, target string, private bool) func(error) {
 	activity.mu.Lock()
 	defer activity.mu.Unlock()
 	activity.nextID++
@@ -58,6 +70,7 @@ func taskBegin(user, action, target string) func(error) {
 	e := &TaskEntry{
 		ID: id, Action: action, Target: target, User: user,
 		Status: "running", Started: time.Now().Format(time.RFC3339),
+		private: private,
 	}
 	activity.entries = append(activity.entries, e)
 	activity.started[id] = time.Now()
@@ -90,10 +103,13 @@ func requestUser(r *http.Request) string {
 
 // GET /api/tasklog — recent server-side tasks, newest first.
 func handleTaskLog(w http.ResponseWriter, r *http.Request) {
+	admin, user := isAdmin(r), requestUser(r)
 	activity.mu.Lock()
 	out := make([]TaskEntry, 0, len(activity.entries))
 	for i := len(activity.entries) - 1; i >= 0; i-- {
-		out = append(out, *activity.entries[i])
+		if e := activity.entries[i]; !e.private || admin || user != "" && user == e.User {
+			out = append(out, *e)
+		}
 	}
 	activity.mu.Unlock()
 	jsonResp(w, http.StatusOK, out)

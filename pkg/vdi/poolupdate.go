@@ -187,7 +187,7 @@ func updateMembers(namespace, pool, golden string) (PoolUpdate, error) {
 	if err != nil {
 		return PoolUpdate{}, err
 	}
-	spec := memberSpec{pool: pool, golden: golden, home: homeMark(items), accounts: accountsMark(items), ephemeral: true}
+	spec := memberSpec{pool: pool, golden: golden, home: homeMark(items), accounts: accountsMark(items), settings: settingsMark(items), ephemeral: true}
 	var done PoolUpdate
 	var errs []error
 	for _, v := range items {
@@ -295,7 +295,9 @@ func reservationRef(namespace, member string, spec memberSpec) leaseRef {
 	ref := leaseRef{Namespace: namespace, Name: leaseName(member),
 		Labels:      map[string]string{labelReserved: member, labelPool: spec.pool},
 		Annotations: map[string]string{}}
-	for key, mark := range map[string]string{annoGolden: spec.golden, annoHome: spec.home, annoAccounts: spec.accounts, annoLeaving: spec.leaving} {
+	marks := spec.marks()
+	marks[annoLeaving] = spec.leaving
+	for key, mark := range marks {
 		if mark != "" {
 			ref.Annotations[key] = mark
 		}
