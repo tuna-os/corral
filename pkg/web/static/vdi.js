@@ -41,6 +41,13 @@ export function updateState(d) {
   return d.updateAccepted ? 'accepted' : 'ready';
 }
 
+// desktopState is what a desktop's row says about its state. A desktop that
+// was started and fits on no node waits for one. Whether something will add a
+// node is not known, so the text does not say it.
+export function desktopState(d) {
+  return d.waiting ? 'waiting for a machine' : d.phase;
+}
+
 // freeText is a pool's free count, and why it can be lower than expected.
 export function freeText(p) {
   return `${p.free} of ${p.members}${p.reserved ? `, ${p.reserved} updating` : ''}`;
@@ -93,12 +100,19 @@ function minutesUntil(at, now) {
   return mins < 1 ? 'now' : `in ${mins} min`;
 }
 
-// sessionText says in one line whether a desktop has a console open and
-// when the broker reclaims it. An open console is presence, not activity,
-// and the text does not claim more.
+// sessionText says in one line whether a desktop has a console open and what
+// the broker does with it, and when. Only a desktop that forgets everything is
+// released by itself; another one stops, and stays with its person. An open
+// console is presence, not activity, and the text does not claim more.
 export function sessionText(d, now = Date.now()) {
-  const ends = d.reclaimReason === 'max-duration' && d.reclaimAt ? ` · ends ${minutesUntil(d.reclaimAt, now)}` : '';
+  if (d.stoppedAt) return 'stopped, and kept until it is released';
+  const what = d.reclaimAction === 'stop' ? 'stops' : 'released';
+  const ends = d.reclaimReason === 'max-duration' && d.reclaimAt ? ` · ${what} ${minutesUntil(d.reclaimAt, now)}` : '';
   if (d.connected) return `connected${ends}`;
-  if (d.reclaimReason === 'disconnect-grace' && d.reclaimAt) return `disconnected · released ${minutesUntil(d.reclaimAt, now)} unless you reconnect`;
+  if (d.reclaimReason === 'disconnect-grace' && d.reclaimAt) return `disconnected · ${what} ${minutesUntil(d.reclaimAt, now)} unless you reconnect`;
   return `not connected${ends}`;
 }
+
+// othersDesktops is what an admin sees besides their own: a stopped desktop
+// still takes a place in its pool.
+export const othersDesktops = (all, login) => all.filter((d) => d.owner !== login);

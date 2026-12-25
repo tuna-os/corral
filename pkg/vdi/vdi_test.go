@@ -605,46 +605,9 @@ func TestValidateUSBRedir_Stopped(t *testing.T) {
 	}
 }
 
-func TestBuildVirtctlUSBCmd(t *testing.T) {
-	cmd := BuildVirtctlUSBCmd("/usr/local/bin/virtctl", "devpool-1", "corral-vms", "1050:0407", "custom-ctx")
-	args := strings.Join(cmd.Args, " ")
-	if !strings.Contains(args, "usbredir devpool-1 -n corral-vms --device=1050:0407") {
-		t.Errorf("unexpected virtctl command args: %s", args)
-	}
-	if !strings.Contains(args, "--context=custom-ctx") {
-		t.Errorf("context was not injected into virtctl command: %s", args)
-	}
-}
-
-func TestListLocalUSBDevices_Seam(t *testing.T) {
-	orig := ListUSBDevicesFunc
-	defer func() { ListUSBDevicesFunc = orig }()
-
-	ListUSBDevicesFunc = func() ([]USBDevice, error) {
-		return []USBDevice{
-			{
-				BusNum:      "3",
-				DevNum:      "2",
-				VendorID:    "1050",
-				ProductID:   "0407",
-				Description: "Yubico.com YubiKey OTP+FIDO+CCID",
-			},
-		}, nil
-	}
-
-	devs, err := ListLocalUSBDevices()
-	if err != nil {
-		t.Fatalf("ListLocalUSBDevices: %v", err)
-	}
-	if len(devs) != 1 {
-		t.Fatalf("expected 1 device, got %d", len(devs))
-	}
-	if devs[0].Selector() != "1050:0407" {
-		t.Errorf("Selector = %q, want 1050:0407", devs[0].Selector())
-	}
-	consequences := USBConsequences(devs[0])
-	if len(consequences) < 3 {
-		t.Errorf("expected consequences explained, got %v", consequences)
+func TestUSBConsequences(t *testing.T) {
+	if c := USBConsequences(); len(c) < 3 {
+		t.Errorf("expected consequences explained, got %v", c)
 	}
 }
 

@@ -252,6 +252,16 @@ describe('openRDP', () => {
     assert.deepEqual(made.calls, ['scale']);
   });
 
+  test('the integrated display follows the size of the console, without a sign-in', async () => {
+    const el = screen();
+    await openRDP(el, { ...guest, integratedDisplay: true }, { username: '', password: '' }, async () => module);
+    assert.deepEqual(made.configs[0].ext, { nla: false, resize: true });
+    el.clientWidth = 803; el.clientHeight = 601;
+    sizes[0].fn();
+    await new Promise((r) => { setTimeout(r, 450); });
+    assert.deepEqual(made.calls, ['resize 800x600', 'scale']);
+  });
+
   test('onEnd gets the reason when the guest ends the session', async () => {
     const ends = [];
     await open({ onEnd: (r) => ends.push(r) });

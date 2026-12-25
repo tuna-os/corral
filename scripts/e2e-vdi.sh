@@ -10,7 +10,10 @@
 #   ownership   another user cannot inspect, connect to, or release the desktop
 #   connect     the broker resolves a protocol, or says to start the desktop first
 #   release     the explicit release ends the claim and stops the VM
-#   reclaim     the maximum session duration reclaims a claim, and the task log says so
+#   stop        a desktop stops at the maximum session duration and stays with its
+#               person, the task log says so once, and a new start counts anew
+#   nodes       the pod of a desktop has the marks that keep autoscalers from its
+#               node, and one that fits on no node says that it waits, and why
 #   upgrade     an assignment that the previous release's `corral vdi assign`
 #               wrote stays with its user: another claim does not take it, and
 #               the user's claim adopts it as a Lease
@@ -63,6 +66,7 @@ OLD_REF=${VDI_E2E_OLD_REF:-v0.6.0}
 OLD=$(mktemp -d)
 LEGACY=legacy
 HOMEPOOL=e2ehome
+WAITPOOL=e2ewait
 UPPOOL=e2eupdate
 SCALEPOOL=e2escale
 
@@ -74,6 +78,8 @@ cleanup() {
   kubectl delete vm -n "$NS" -l "corral.dev/vdi-pool=$HOMEPOOL" --ignore-not-found --timeout=180s >/dev/null || true
   kubectl delete lease -n "$NS" -l "corral.dev/vdi-pool=$HOMEPOOL" --ignore-not-found >/dev/null || true
   kubectl delete pvc -n "$NS" -l "corral.dev/vdi-home-pool=$HOMEPOOL" --ignore-not-found --timeout=60s >/dev/null || true
+  kubectl delete vm -n "$NS" -l "corral.dev/vdi-pool=$WAITPOOL" --ignore-not-found --timeout=60s >/dev/null || true
+  kubectl delete lease -n "$NS" -l "corral.dev/vdi-pool=$WAITPOOL" --ignore-not-found >/dev/null || true
   kubectl delete vm -n "$NS" -l "corral.dev/vdi-pool=$UPPOOL" --ignore-not-found --timeout=180s >/dev/null || true
   # A member that an update was just making has no pool label.
   kubectl delete vm "$UPPOOL-1" "$UPPOOL-2" "$UPPOOL-old" "$UPPOOL-new" -n "$NS" --ignore-not-found --timeout=180s >/dev/null || true
@@ -216,6 +222,13 @@ case "$code" in
   *) fail "connect: HTTP $code" ;;
 esac
 
+# ── marks for autoscalers (#956) ─────────────────────────────────
+# The VM was applied above without them, like a member of an older release.
+marks=$(kubectl get pods -n "$NS" -l "vm.kubevirt.io/name=$member" \
+  -o jsonpath='{range .items[*]}{.metadata.annotations.cluster-autoscaler\.kubernetes\.io/safe-to-evict}/{.metadata.annotations.karpenter\.sh/do-not-disrupt}{"\n"}{end}')
+[ "$marks" = false/true ] || fail "the pod of $member has the marks '$marks', want false/true"
+ok "KubeVirt copied both marks for autoscalers to the pod of $member"
+
 # ── explicit release ─────────────────────────────────────────────
 expect 202 "$(call "$ALICE" POST "/api/vdi/desktops/$desk/release")" "alice releases her desktop"
 task=$(jq -r .task "$BODY")
@@ -231,19 +244,41 @@ done
 ok "the release ended the claim and stopped $member"
 expect 404 "$(call "$ALICE" GET "/api/vdi/desktops/$desk/connect")" "a released desktop cannot be connected to"
 
-# ── reclaim at the maximum session duration ──────────────────────
+# ── the end of the maximum session duration ──────────────────────
+# The pool is persistent: the desktop stops, and bob keeps it.
+strategy_of() { kubectl get vm "$1" -n "$NS" -o jsonpath='{.spec.runStrategy}'; }
+stopped_at() { kubectl get lease "corral-vdi-$1" -n "$NS" -o jsonpath='{.metadata.annotations.corral\.dev/vdi-stopped-at}'; }
 deadline=$((start + MAX_SESSION + 120))
-while [ -n "$(holder "$bobmember")" ]; do
-  [ "$(date +%s)" -lt "$deadline" ] || fail "bob's claim was not reclaimed after ${MAX_SESSION}s"
+while [ -z "$(stopped_at "$bobmember")" ]; do
+  [ "$(date +%s)" -lt "$deadline" ] || fail "bob's desktop did not stop after ${MAX_SESSION}s"
   sleep 5
 done
-ok "the broker reclaimed bob's claim at the maximum session duration"
-[ "$(kubectl get vm "$bobmember" -n "$NS" -o jsonpath='{.spec.runStrategy}')" = Halted ] || fail "the reclaim did not stop $bobmember"
-ok "the reclaim stopped $bobmember"
+[ "$(strategy_of "$bobmember")" = Halted ] || fail "the broker did not stop $bobmember"
+ok "the broker stopped $bobmember at the maximum session duration"
+[ "$(holder "$bobmember")" = "$BOB" ] || fail "$bobmember is no longer bob's"
+[ "$(kubectl get vm "$bobmember" -n "$NS" -o jsonpath='{.metadata.annotations.corral\.dev/vdi-assigned-to}')" = "$BOB" ] || fail "$bobmember lost the name of bob"
+ok "bob keeps his stopped desktop"
+expect 200 "$(call root@e2e GET "/api/vdi/desktops?all=1")" "the admin lists the desktops"
+jq -e --arg t "$bobdesk" 'any(.[]; .id == $t and .stoppedAt != null and .reclaimAt == null)' "$BODY" >/dev/null || fail "the admin does not see that $bobdesk is stopped"
+sleep 65 # two passes of the policy
 expect 200 "$(call root@e2e GET /api/tasklog)" "the admin reads the task log"
-jq -e --arg t "$bobdesk" 'any(.[]; .action == "vdi reclaim (max-duration)" and .user == "corral-vdi/broker" and (.target | startswith($t)) and .status == "ok")' "$BODY" >/dev/null ||
-  fail "the task log has no successful max-duration reclaim of $bobdesk"
-ok "the task log records the reclaim"
+[ "$(jq --arg t "$bobdesk" '[.[] | select(.action == "vdi stop (max-duration)" and .user == "corral-vdi/broker" and (.target | startswith($t)) and .status == "ok")] | length' "$BODY")" = 1 ] ||
+  fail "the task log does not have one successful max-duration stop of $bobdesk"
+ok "the task log records the stop, once"
+
+expect 200 "$(call "$BOB" POST "/api/vdi/desktops/$bobdesk/start")" "bob starts his desktop again"
+sleep 35 # a pass of the policy: the claim is older than the maximum
+[ "$(holder "$bobmember")" = "$BOB" ] && [ "$(strategy_of "$bobmember")" != Halted ] || fail "bob's desktop did not stay on after its new start"
+[ -z "$(stopped_at "$bobmember")" ] || fail "the Lease still says that $bobmember is stopped"
+ok "the maximum counts from the new start"
+expect 202 "$(call root@e2e POST "/api/vdi/desktops/$bobdesk/release")" "the admin releases bob's desktop"
+for _ in $(seq 1 60); do
+  [ -z "$(holder "$bobmember")" ] && break
+  sleep 2
+done
+[ -z "$(holder "$bobmember")" ] || fail "the release left Lease corral-vdi-$bobmember"
+[ "$(strategy_of "$bobmember")" = Halted ] || fail "the release did not stop $bobmember"
+ok "only the release frees the desktop"
 
 # ── upgrade from the previous release ────────────────────────────
 # Both members are free again. The previous release assigns one to $LEGACY
@@ -416,6 +451,39 @@ kubectl wait --for=delete "pvc/$alicepvc" -n "$NS" --timeout=60s >/dev/null 2>&1
 [ -z "$(kubectl get pvc "$alicepvc" -n "$NS" --ignore-not-found -o name)" ] || fail "$alicepvc is still there"
 kubectl get pvc "$bobpvc" -n "$NS" >/dev/null || fail "the delete took the home disk of bob too"
 ok "the admin deleted the home disk of alice, and only that"
+
+# ── a desktop that fits on no node (#956) ────────────────────────
+kubectl apply -f - >/dev/null <<EOF
+apiVersion: kubevirt.io/v1
+kind: VirtualMachine
+metadata:
+  name: $WAITPOOL-1
+  namespace: $NS
+  labels: {corral.dev/vdi-pool: $WAITPOOL}
+spec:
+  runStrategy: Halted
+  template:
+    spec:
+      terminationGracePeriodSeconds: 0
+      domain:
+        devices:
+          disks: [{name: root, disk: {bus: virtio}}]
+        resources: {requests: {memory: 1Ti}}
+      volumes: [{name: root, containerDisk: {image: $IMAGE}}]
+EOF
+waitdesk=vm/$NS/$WAITPOOL-1
+expect 200 "$(call "$ALICE" POST "/api/vdi/pools/vm/$NS/$WAITPOOL/claim")" "alice claims a desktop that fits on no node"
+for _ in $(seq 1 30); do
+  call root@e2e GET "/api/vdi/desktops/$waitdesk" >/dev/null
+  jq -e .waiting "$BODY" >/dev/null && break
+  sleep 1
+done
+jq -e '.waiting and (.running | not) and (.waitReason | test("memory"))' "$BODY" >/dev/null ||
+  fail "the admin does not see that $waitdesk waits, and why"
+expect 200 "$(call "$ALICE" GET "/api/vdi/desktops/$waitdesk")" "alice inspects the desktop that waits"
+jq -e '.waiting and (has("waitReason") | not)' "$BODY" >/dev/null || fail "alice should see that it waits, and not why"
+ok "a desktop that fits on no node says that it waits, and an admin sees why"
+kubectl delete vm "$WAITPOOL-1" -n "$NS" --timeout=60s >/dev/null || fail "delete $WAITPOOL-1"
 
 # ── who may use a pool ───────────────────────────────────────────
 "$OLD/new-vdi" -n "$NS" group add e2e-staff "$BOB" || fail "group add"

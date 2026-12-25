@@ -406,3 +406,19 @@ func checkLiveUSB(t *testing.T) {
 		t.Errorf("a descriptor that is no USB device: %v", err)
 	}
 }
+
+func TestComposeArgs_GivesTheGuestThePrintersOnlyWhenOn(t *testing.T) {
+	stubAudio(t, "pa")
+	original := corralBinary
+	corralBinary = func() string { return "/opt/my apps/corral" }
+	t.Cleanup(func() { corralBinary = original })
+	off := composeArgs("/vm,s/vm", launchCommand{Args: x86Base}, Hardware{CPU: 2, Memory: "4G"})
+	if got := strings.Join(off, " "); strings.Contains(got, "guestfwd") {
+		t.Errorf("printers are off, but %s", got)
+	}
+	on := strings.Join(composeArgs("/vm,s/vm", launchCommand{Args: x86Base}, Hardware{CPU: 2, Memory: "4G", Printers: true}), " ")
+	want := "guestfwd=tcp:10.0.2.100:631-cmd:'/opt/my apps/corral' ipp-forward '/vm,,s/vm/print-jobs'"
+	if !strings.Contains(on, "user,id=net0,hostfwd=tcp:127.0.0.1:2207-:22,"+want) {
+		t.Errorf("%q is not in\n%s", want, on)
+	}
+}

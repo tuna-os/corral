@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math/rand"
 	"os"
+	"slices"
 	"strconv"
 	"sync"
 	"testing"
@@ -15,31 +16,34 @@ import (
 	"github.com/tuna-os/corral/pkg/vdi/vditest"
 )
 
-// Tests of releases that take long, beside everything else that the broker does
+// Tests of releases and stops that take long, beside everything else that the broker does
 // (#953).
 
 const (
 	soon = 10 * time.Second // for something that must happen
 )
 
-// slowCluster holds up the releases of some members until the test lets them
+// slowCluster holds up the releases and stops of some members until the test lets them
 // go, and watches that no member has two at the same time.
 type slowCluster struct {
 	*vditest.Cluster
-	mu      sync.Mutex
-	gates   map[string]chan struct{}
-	busy    map[string]int
-	most    int // the most releases at the same time
-	began   map[string]int
-	doubled string // a member that had two at the same time
-	takes   time.Duration
+	mu    sync.Mutex
+	gates map[string]chan struct{}
+	busy  map[string]int
+	most  int            // the most releases at the same time
+	began map[string]int // releases
+	stops map[string]int
+	// onRelease sees each release before it starts.
+	onRelease func(vdi.MemberClaim)
+	doubled   string // a member that had two at the same time
+	takes     time.Duration
 }
 
 func newSlowCluster(c *vditest.Cluster) *slowCluster {
-	return &slowCluster{Cluster: c, gates: map[string]chan struct{}{}, busy: map[string]int{}, began: map[string]int{}}
+	return &slowCluster{Cluster: c, gates: map[string]chan struct{}{}, busy: map[string]int{}, began: map[string]int{}, stops: map[string]int{}}
 }
 
-// hold makes the releases of ref wait until the returned function is called.
+// hold makes the releases and stops of ref wait until the returned function is called.
 func (c *slowCluster) hold(ref vdi.MemberRef) (letGo func()) {
 	gate := make(chan struct{})
 	c.mu.Lock()
@@ -54,10 +58,21 @@ func (c *slowCluster) hold(ref vdi.MemberRef) (letGo func()) {
 }
 
 func (c *slowCluster) ReleaseMember(cl vdi.MemberClaim) error {
+	if c.onRelease != nil {
+		c.onRelease(cl)
+	}
+	return c.slowly(cl, c.began, c.Cluster.ReleaseMember)
+}
+
+func (c *slowCluster) StopMember(cl vdi.MemberClaim) error {
+	return c.slowly(cl, c.stops, c.Cluster.StopMember)
+}
+
+func (c *slowCluster) slowly(cl vdi.MemberClaim, count map[string]int, do func(vdi.MemberClaim) error) error {
 	id := cl.Member.ID()
 	c.mu.Lock()
 	c.busy[id]++
-	c.began[id]++
+	count[id]++
 	if c.busy[id] > 1 {
 		c.doubled = id
 	}
@@ -68,12 +83,12 @@ func (c *slowCluster) ReleaseMember(cl vdi.MemberClaim) error {
 		<-gate
 	}
 	time.Sleep(c.takes)
-	defer func() {
-		c.mu.Lock()
-		defer c.mu.Unlock()
-		c.busy[id]--
-	}()
-	return c.Cluster.ReleaseMember(cl)
+	// The end itself is one step. Right after it, the next person can have the
+	// desktop, and give it back.
+	c.mu.Lock()
+	c.busy[id]--
+	c.mu.Unlock()
+	return do(cl)
 }
 
 func (c *slowCluster) runningLocked() (n int) {
@@ -94,6 +109,24 @@ func (c *slowCluster) begun(ref vdi.MemberRef) int {
 	defer c.mu.Unlock()
 	return c.began[ref.ID()]
 }
+
+func (c *slowCluster) stopping(ref vdi.MemberRef) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.stops[ref.ID()]
+}
+
+// ended reports that the session of ref is over: a persistent desktop stopped and
+// stays with its person, an ephemeral one is free.
+func (c *slowCluster) ended(ref vdi.MemberRef, mode string, who vdi.Actor) bool {
+	cl, _ := c.Claim(ref)
+	if mode == vdi.PoolModeEphemeral {
+		return cl.Holder == ""
+	}
+	return cl.Holder == who.Identity && !c.Running(ref) && !cl.Session.StoppedAt.IsZero() && !cl.Release.Asked()
+}
+
+var modes = []string{vdi.PoolModePersistent, vdi.PoolModeEphemeral}
 
 func eventually(t *testing.T, what string, ok func() bool) {
 	t.Helper()
@@ -118,9 +151,15 @@ func runBroker(t *testing.T, b *vdi.Broker, onError func(error)) (stop func()) {
 // desk-1 takes long to stop. Its person left, and so did the one of desk-3;
 // the one of desk-2 works on.
 func TestRelease_SlowOneHoldsUpNobody(t *testing.T) {
+	for _, mode := range modes {
+		t.Run(mode, func(t *testing.T) { slowOneHoldsUpNobody(t, mode) })
+	}
+}
+
+func slowOneHoldsUpNobody(t *testing.T, mode string) {
 	clk := &clock{now: t0}
 	c := newSlowCluster(vditest.New(clk.Now))
-	c.AddPool(vmPool, vdi.PoolModePersistent, 3)
+	c.AddPool(vmPool, mode, 3)
 	b := vdi.NewBroker(c, vdi.BrokerConfig{Namespaces: []string{"vdi"}, Now: clk.Now, DisconnectGrace: grace})
 	carol := vdi.Actor{Identity: "carol@example.com"}
 	mustClaim(t, b, alice, vmPool)
@@ -136,17 +175,17 @@ func TestRelease_SlowOneHoldsUpNobody(t *testing.T) {
 	stop := runBroker(t, b, nil)
 	defer stop()
 	defer letGo()
-	eventually(t, "desk-1 is being released", func() bool { return c.begun(desk1) == 1 })
+	eventually(t, "the session on desk-1 is being ended", func() bool { return c.begun(desk1)+c.stopping(desk1) == 1 })
 	eventually(t, "the claim on desk-2 is renewed", func() bool {
 		cl, _ := c.Claim(desk2)
 		return cl.RenewedAt.Equal(clk.Now())
 	})
-	eventually(t, "desk-3 is released", func() bool { return c.Holder(desk3) == "" })
-	if c.Holder(desk1) != alice.Identity {
-		t.Fatal("desk-1 was free before its release ended")
+	eventually(t, "the session on desk-3 is over", func() bool { return c.ended(desk3, mode, carol) })
+	if c.Holder(desk1) != alice.Identity || !c.Running(desk1) {
+		t.Fatal("desk-1 was free or stopped before that ended")
 	}
 	letGo()
-	eventually(t, "desk-1 is released", func() bool { return c.Holder(desk1) == "" })
+	eventually(t, "the session on desk-1 is over", func() bool { return c.ended(desk1, mode, alice) })
 }
 
 func member(n int) vdi.MemberRef {
@@ -156,11 +195,11 @@ func member(n int) vdi.MemberRef {
 func person(n int) vdi.Actor { return vdi.Actor{Identity: fmt.Sprintf("user%d@example.com", n)} }
 
 // slowEnv has a pool of size desktops that all have a person.
-func slowEnv(t *testing.T, size, maxJobs int) (*clock, *slowCluster, *vdi.Broker) {
+func slowEnv(t *testing.T, mode string, size, maxJobs int) (*clock, *slowCluster, *vdi.Broker) {
 	t.Helper()
 	clk := &clock{now: t0}
 	c := newSlowCluster(vditest.New(clk.Now))
-	c.AddPool(vmPool, vdi.PoolModePersistent, size)
+	c.AddPool(vmPool, mode, size)
 	b := vdi.NewBroker(c, vdi.BrokerConfig{Namespaces: []string{"vdi"}, Now: clk.Now, DisconnectGrace: grace, MaxJobs: maxJobs})
 	for i := 1; i <= size; i++ {
 		mustClaim(t, b, person(i), vmPool)
@@ -169,9 +208,15 @@ func slowEnv(t *testing.T, size, maxJobs int) (*clock, *slowCluster, *vdi.Broker
 }
 
 func TestRelease_LimitOfJobs(t *testing.T) {
+	for _, mode := range modes {
+		t.Run(mode, func(t *testing.T) { limitOfJobs(t, mode) })
+	}
+}
+
+func limitOfJobs(t *testing.T, mode string) {
 	for _, tc := range []struct{ configured, limit int }{{0, vdi.DefaultMaxJobs}, {2, 2}} {
 		size := tc.limit + 3
-		clk, c, b := slowEnv(t, size, tc.configured)
+		clk, c, b := slowEnv(t, mode, size, tc.configured)
 		var gates []func()
 		for i := 1; i <= size; i++ {
 			b.ConsoleOpened("vdi", member(i).Name)()
@@ -202,9 +247,13 @@ func TestRelease_LimitOfJobs(t *testing.T) {
 		if err := <-asked; err != nil {
 			t.Error(err)
 		}
-		eventually(t, "all are released", func() bool {
-			claims, _ := c.Claims("vdi")
-			return len(claims) == 0
+		eventually(t, "all sessions are over", func() bool {
+			for i := 1; i < size; i++ {
+				if !c.ended(member(i), mode, person(i)) {
+					return false
+				}
+			}
+			return c.Holder(member(size)) == ""
 		})
 		stop()
 		if c.most != tc.limit || c.doubled != "" {
@@ -215,7 +264,7 @@ func TestRelease_LimitOfJobs(t *testing.T) {
 
 // A person asks for the release of a desktop that the broker is releasing.
 func TestRelease_AskedForWhileItRuns(t *testing.T) {
-	clk, c, b := slowEnv(t, 1, 0)
+	clk, c, b := slowEnv(t, vdi.PoolModeEphemeral, 1, 0)
 	b.ConsoleOpened("vdi", "desk-1")()
 	letGo := c.hold(desk1)
 	defer letGo()
@@ -258,7 +307,7 @@ func TestRelease_AskedForWhileItRuns(t *testing.T) {
 
 // A reclaim waits for its turn, and the person comes back in that time.
 func TestRelease_ReconnectWhileItWaits(t *testing.T) {
-	clk, c, b := slowEnv(t, 2, 1)
+	clk, c, b := slowEnv(t, vdi.PoolModeEphemeral, 2, 1)
 	b.ConsoleOpened("vdi", "desk-1")()
 	b.ConsoleOpened("vdi", "desk-2")()
 	letGo := c.hold(desk1)
@@ -287,7 +336,7 @@ func TestRelease_ReconnectWhileItWaits(t *testing.T) {
 }
 
 func TestRelease_FailedOneGivesTheDesktopBack(t *testing.T) {
-	_, c, b := slowEnv(t, 1, 0)
+	_, c, b := slowEnv(t, vdi.PoolModePersistent, 1, 0)
 	c.FailReleases(desk1, 1)
 	if err := release(t, b, person(1), desk1); err == nil {
 		t.Fatal("the failure got lost")
@@ -309,7 +358,7 @@ func TestRelease_FailedOneGivesTheDesktopBack(t *testing.T) {
 // The process dies while it releases a desktop. The next one waits until no
 // release can still run, and then takes it up.
 func TestRelease_TakenUpAfterARestart(t *testing.T) {
-	clk, c, dead := slowEnv(t, 1, 0)
+	clk, c, dead := slowEnv(t, vdi.PoolModePersistent, 1, 0)
 	letGo := c.hold(desk1)
 	run, err := dead.BeginRelease(person(1), desk1)
 	if err != nil {
@@ -351,7 +400,7 @@ func TestRelease_TakenUpAfterARestart(t *testing.T) {
 // When Run ends, the running release ends too, and the one that waits is there
 // for the next broker, which need not wait for it.
 func TestRelease_Shutdown(t *testing.T) {
-	_, c, b := slowEnv(t, 2, 1)
+	_, c, b := slowEnv(t, vdi.PoolModeEphemeral, 2, 1)
 	letGo := c.hold(desk1)
 	defer letGo()
 	stop := runBroker(t, b, nil)
@@ -447,82 +496,184 @@ func (p *process) ReleaseMember(c vdi.MemberClaim) error {
 	return p.slowCluster.ReleaseMember(c)
 }
 
+func (p *process) StopMember(c vdi.MemberClaim) error {
+	defer p.call()()
+	return p.slowCluster.StopMember(c)
+}
+
+// keepPool is the persistent pool of TestRelease_Random, beside an ephemeral one.
+var keepPool = vdi.PoolRef{Kind: vdi.PoolKindVM, Namespace: "vdi", Name: "keep"}
+
+// asks notes which claims somebody asked to release. No other claim on a
+// persistent desktop may end.
+type asks struct {
+	*vditest.Cluster
+	mu     sync.Mutex
+	asked  map[string]bool
+	stolen []string
+}
+
+func session(c vdi.MemberClaim) string { return c.Member.ID() + " " + c.SessionID() }
+
+func (a *asks) ask(ref vdi.MemberRef) {
+	if c, held := a.Claim(ref); held {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		a.asked[session(c)] = true
+	}
+}
+
+func (a *asks) wasAsked(c vdi.MemberClaim) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.asked[session(c)]
+}
+
+// released sees each release before it starts.
+func (a *asks) released(c vdi.MemberClaim) {
+	if c.Pool == keepPool.Name && !a.wasAsked(c) {
+		a.mu.Lock()
+		defer a.mu.Unlock()
+		a.stolen = append(a.stolen, session(c))
+	}
+}
+
 // TestRelease_Random runs two brokers at the same time, with people who come,
-// go and ask for releases, releases that fail, and a broker that dies. No
-// desktop has two releases at the same time, and at the end no release is
-// forgotten. CORRAL_VDI_RANDOM sets the number of seeds.
+// go and ask for releases, stops and releases that fail, and a broker that dies.
+// No desktop has two of them at the same time, and at the end none is forgotten.
+// A claim on a persistent desktop only ends if its holder or an admin asked for
+// it. CORRAL_VDI_RANDOM sets the number of seeds.
 func TestRelease_Random(t *testing.T) {
 	seeds := 60
 	if n, err := strconv.Atoi(os.Getenv("CORRAL_VDI_RANDOM")); err == nil {
 		seeds = n
 	}
-	const size, limit = 6, 2
+	stops, takenUp := 0, 0
 	for seed := range seeds {
-		rng := rand.New(rand.NewSource(int64(seed)))
-		clk := &clock{now: t0}
-		c := newSlowCluster(vditest.New(clk.Now))
-		c.takes = time.Duration(rng.Intn(300)) * time.Microsecond
-		c.AddPool(vmPool, vdi.PoolModeEphemeral, size)
-		start := func() (*process, *vdi.Broker, func()) {
-			p := &process{slowCluster: c}
-			b := vdi.NewBroker(p, vdi.BrokerConfig{Namespaces: []string{"vdi"}, Now: clk.Now, DisconnectGrace: grace, MaxJobs: limit})
-			ctx, cancel := context.WithCancel(context.Background())
-			done := make(chan struct{})
-			go func() { defer close(done); b.Run(ctx, 100*time.Microsecond, nil) }()
-			return p, b, func() { cancel(); <-done }
-		}
-		_, first, stopFirst := start()
-		second, secondBroker, _ := start()
-		brokers := []*vdi.Broker{first, secondBroker}
-		var asked sync.WaitGroup
-		for range 40 {
-			n, b := 1+rng.Intn(size), brokers[rng.Intn(2)]
-			switch rng.Intn(6) {
-			case 0, 1:
-				if _, err := b.Claim(person(n), vmPool); err != nil && !errors.Is(err, vdi.ErrReleasing) && !errors.Is(err, vdi.ErrPoolExhausted) {
-					t.Fatalf("seed %d: %v", seed, err)
-				}
-			case 2, 3:
-				if run, err := b.BeginRelease(admin, member(n)); err == nil {
-					if b == first {
-						asked.Go(func() { _ = run() })
-					} else { // it can die
-						go func() { _ = run() }()
-					}
-				}
-			case 4:
-				b.ConsoleOpened("vdi", member(n).Name)()
-				clk.Advance(time.Minute)
-			case 5:
-				c.FailReleases(member(n), 1)
-			}
-			time.Sleep(time.Duration(rng.Intn(100)) * time.Microsecond)
-		}
-		second.die()
-		asked.Wait()
-		stopFirst()
-		if c.doubled != "" || c.most > 2*limit {
-			t.Fatalf("seed %d: two releases of %q, %d at the same time", seed, c.doubled, c.most)
-		}
-		// A new broker comes after the time of the marks.
-		marked := map[vdi.MemberRef]bool{}
+		s, u := randomBrokers(t, seed)
+		stops, takenUp = stops+s, takenUp+u
+	}
+	t.Logf("%d stops, %d of them taken up", stops, takenUp)
+	if seeds >= 60 && (stops < seeds || takenUp == 0) {
+		t.Errorf("only %d stops, and %d of them taken up", stops, takenUp)
+	}
+}
+
+func randomBrokers(t *testing.T, seed int) (stops, takenUp int) {
+	const size, limit = 4, 2 // of each pool
+	rng := rand.New(rand.NewSource(int64(seed)))
+	clk := &clock{now: t0}
+	c := newSlowCluster(vditest.New(clk.Now))
+	c.takes = time.Duration(rng.Intn(300)) * time.Microsecond
+	c.AddPool(vmPool, vdi.PoolModeEphemeral, size)
+	c.AddPool(keepPool, vdi.PoolModePersistent, size)
+	a := &asks{Cluster: c.Cluster, asked: map[string]bool{}}
+	c.onRelease = a.released
+	pools := []vdi.PoolRef{vmPool, keepPool}
+	var members []vdi.MemberRef
+	for _, p := range pools {
 		for n := 1; n <= size; n++ {
-			c.FailReleases(member(n), 0)
-			cl, _ := c.Claim(member(n))
-			marked[member(n)] = cl.Release.Asked()
+			members = append(members, vdi.MemberRef{Kind: p.Kind, Namespace: p.Namespace, Name: fmt.Sprintf("%s-%d", p.Name, n)})
 		}
-		clk.Advance(15 * time.Minute)
-		last := vdi.NewBroker(c.Cluster, vdi.BrokerConfig{Namespaces: []string{"vdi"}, Now: clk.Now})
-		if err := last.Reconcile(); err != nil {
-			t.Fatalf("seed %d: %v", seed, err)
-		}
-		for ref, was := range marked {
-			if was && c.Holder(ref) != "" {
-				t.Fatalf("seed %d: the release of %s is forgotten", seed, ref.ID())
+	}
+	start := func() (*process, *vdi.Broker, func()) {
+		p := &process{slowCluster: c}
+		b := vdi.NewBroker(p, vdi.BrokerConfig{Namespaces: []string{"vdi"}, Now: clk.Now, DisconnectGrace: grace, MaxSession: 3 * time.Hour, MaxJobs: limit})
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() { defer close(done); b.Run(ctx, 100*time.Microsecond, nil) }()
+		return p, b, func() { cancel(); <-done }
+	}
+	_, first, stopFirst := start()
+	second, secondBroker, _ := start()
+	brokers := []*vdi.Broker{first, secondBroker}
+	busy := func(err error) bool { return errors.Is(err, vdi.ErrReleasing) || errors.Is(err, vdi.ErrStopping) }
+	// pass lets time go by, less than the time of a mark. Real work ends long
+	// before that, so it waits for the work of the step before.
+	pass := func(d time.Duration) {
+		eventually(t, "the work of the last step ends", func() bool {
+			return !slices.ContainsFunc(members, func(ref vdi.MemberRef) bool {
+				cl, _ := c.Claim(ref)
+				return cl.Release.Until.After(clk.Now())
+			})
+		})
+		clk.Advance(d)
+	}
+	var asked sync.WaitGroup
+	for range 60 {
+		who, ref, b := person(1+rng.Intn(size)), members[rng.Intn(len(members))], brokers[rng.Intn(2)]
+		switch rng.Intn(7) {
+		case 0, 1:
+			if _, err := b.Claim(who, pools[rng.Intn(2)]); err != nil && !busy(err) && !errors.Is(err, vdi.ErrPoolExhausted) {
+				t.Fatalf("seed %d: %v", seed, err)
 			}
-			if cl, _ := c.Claim(ref); cl.Release.Asked() {
-				t.Fatalf("seed %d: %s keeps its mark", seed, ref.ID())
+		case 2:
+			a.ask(ref)
+			if run, err := b.BeginRelease(admin, ref); err == nil {
+				if b == first {
+					asked.Go(func() { _ = run() })
+				} else { // it can die
+					go func() { _ = run() }()
+				}
+			}
+		case 3:
+			if _, err := b.Start(admin, ref); err != nil && !busy(err) && !errors.Is(err, vdi.ErrNotFound) {
+				t.Fatalf("seed %d: %v", seed, err)
+			}
+		case 4, 5:
+			b.ConsoleOpened("vdi", ref.Name)()
+			pass(time.Duration(rng.Intn(10)) * time.Minute)
+		case 6:
+			c.FailReleases(ref, 1)
+		}
+		time.Sleep(time.Duration(rng.Intn(100)) * time.Microsecond)
+	}
+	// It dies with work under way: everybody on a persistent desktop leaves.
+	for n := 1; n <= size; n++ {
+		ref := vdi.MemberRef{Kind: keepPool.Kind, Namespace: "vdi", Name: fmt.Sprintf("keep-%d", n)}
+		for _, b := range brokers {
+			b.ConsoleOpened("vdi", ref.Name)()
+		}
+	}
+	pass(grace / 2)
+	pass(grace / 2)
+	time.Sleep(time.Duration(rng.Intn(600)) * time.Microsecond)
+	second.die()
+	asked.Wait()
+	stopFirst()
+	if c.doubled != "" || c.most > 2*limit {
+		t.Fatalf("seed %d: two at the same time for %q, %d in all", seed, c.doubled, c.most)
+	}
+	// A new broker comes after the time of the marks.
+	left := map[vdi.MemberRef]vdi.MemberClaim{}
+	for _, ref := range members {
+		c.FailReleases(ref, 0)
+		left[ref], _ = c.Claim(ref)
+	}
+	clk.Advance(15 * time.Minute)
+	last := vdi.NewBroker(c, vdi.BrokerConfig{Namespaces: []string{"vdi"}, Now: clk.Now})
+	if err := last.Reconcile(); err != nil {
+		t.Fatalf("seed %d: %v", seed, err)
+	}
+	for ref, was := range left {
+		now, held := c.Claim(ref)
+		switch {
+		case now.Release.Asked():
+			t.Fatalf("seed %d: %s keeps its mark", seed, ref.ID())
+		case was.Release.Action == vdi.ActionRelease && held:
+			t.Fatalf("seed %d: the release of %s is forgotten", seed, ref.ID())
+		case was.Release.Action == vdi.ActionStop:
+			takenUp++
+			if !held || now.Holder != was.Holder || c.Running(ref) || now.Session.StoppedAt.IsZero() {
+				t.Fatalf("seed %d: the stop of %s became %+v", seed, ref.ID(), now)
 			}
 		}
 	}
+	if len(a.stolen) > 0 {
+		t.Fatalf("seed %d: nobody asked for the release of %q", seed, a.stolen)
+	}
+	for _, n := range c.stops {
+		stops += n
+	}
+	return stops, takenUp
 }

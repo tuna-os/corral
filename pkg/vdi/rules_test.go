@@ -31,7 +31,7 @@ func (s *simKube) startedWith(vm string) string {
 	if s.vmis[vm] == nil {
 		s.t.Fatalf("%s does not run", vm)
 	}
-	allows, _ := s.vmis[vm].marks.(simObject)["corral.dev/display-allows"].(string)
+	allows, _ := s.vmis[vm].marks["corral.dev/display-allows"].(string)
 	return allows
 }
 

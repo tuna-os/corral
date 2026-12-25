@@ -84,9 +84,9 @@ func (f ruledFixture) spec(spec string) {
 
 // display says whether desk-1 runs with Corral's display.
 func (f ruledFixture) display(on bool) {
-	line := "virt-launcher-desk-1  \n"
+	line := "virt-launcher-desk-1 node-1  \n"
 	if on {
-		line = "virt-launcher-desk-1 hook-sidecar-0 clipboard,files,folder,printer\n"
+		line = "virt-launcher-desk-1 node-1 hook-sidecar-0 clipboard,files,folder,printer\n"
 	}
 	f.Runner.AddPrefixResponse("kubectl get pods -n vdi -l vm.kubevirt.io/name=desk-1", line, nil)
 }
@@ -199,6 +199,7 @@ var guestRoutes = map[string][]string{
 	"the whole disk, for admins":             {"GET /api/vms/{ns}/{name}/export"},
 	"starts, stops or describes a desktop": {
 		"POST /api/vdi/pools/{kind}/{ns}/{pool}/claim", "GET /api/vdi/desktops/{kind}/{ns}/{member}",
+		"GET /api/vdi/desktops/{kind}/{ns}/{member}/idle", "POST /api/vdi/desktops/{kind}/{ns}/{member}/idle",
 		"POST /api/vdi/desktops/{kind}/{ns}/{member}/start", "POST /api/vdi/desktops/{kind}/{ns}/{member}/update",
 		"POST /api/vdi/desktops/{kind}/{ns}/{member}/release",
 	},

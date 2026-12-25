@@ -22,6 +22,9 @@ listen=$!
 trap 'kill $listen 2>/dev/null || true' EXIT
 until grep -q "RDP of screen" "$evidence/listen.txt"; do sleep 1; done
 
+# It says how long nobody used the VM, also before the first client.
+sh "$(dirname "$0")/idle.sh" screen
+
 # The certificate is new at each start, and the way to it is Corral's own.
 cat >"$evidence/client.sh" <<'C'
 xfreerdp3 /v:127.0.0.1:3390 /u:x /p:x /cert:ignore /size:1024x768 >"$EVIDENCE/freerdp.txt" 2>&1 &
@@ -55,10 +58,25 @@ while [ $typed = no ] && [ "$(date +%s)" -lt $end ]; do
 		typed=yes
 	fi
 done
-kill "$client"
 [ $typed = yes ]
+
+# When somebody last used the VM. A client that is only connected is nobody.
+sleep 20
+unused=$(sh "$IDLE" screen)
+xdotool key a
+key=$(sh "$IDLE" screen)
+sleep 20
+again=$(sh "$IDLE" screen)
+# Twice, because FreeRDP keeps the last movement until the next event.
+xdotool mousemove 320 220
+xdotool mousemove 330 240
+mouse=$(sh "$IDLE" screen)
+kill -0 "$client"
+echo "seconds since the last use: $unused, after a key $key, later $again, after the mouse $mouse"
+[ "$unused" -ge 20 ] && [ "$key" -lt 15 ] && [ "$again" -ge 20 ] && [ "$mouse" -lt 15 ]
+kill "$client"
 C
-EVIDENCE=$evidence xvfb-run -a -s "-screen 0 1280x900x24" sh -eu "$evidence/client.sh"
+IDLE=$(dirname "$0")/idle.sh EVIDENCE=$evidence xvfb-run -a -s "-screen 0 1280x900x24" sh -eu "$evidence/client.sh"
 
 # Nobody allowed files for this VM.
 if corral display send screen "$evidence/status.txt" 2>"$evidence/refused.txt"; then exit 1; fi

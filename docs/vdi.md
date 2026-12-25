@@ -19,6 +19,8 @@ create a pool, hand a member to a user, connect, release it, delete the pool.
 
 This page is about pools of VMs. For pools of ephemeral Linux desktops that
 Corral builds from a container image, see [CT-backed pools](vdi-ct-pools.md).
+For a cluster that adds and removes nodes, and for desktops that wait for a
+machine, see [Desktop pools and nodes](vdi-nodes.md).
 
 ## Install
 
@@ -116,9 +118,13 @@ corral vdi connect devpool-1
 #   skipped: rdp: TCP 3389 did not answer at 10.244.1.17:3389 from this machine
 
 # 6. Native USB Redirection (smartcards, security keys, YubiKeys).
-#    List local USB devices available on the client:
-corral vdi usb list
-#    Redirect a selected device to the running assigned desktop (requires virtctl):
+#    The desktop needs USB ports once, and a restart to get them:
+corral usb on devpool-1 && corral restart devpool-1
+#    List the USB devices of this computer:
+corral usb list
+#    Attach one to the running desktop (requires virtctl):
+corral usb attach devpool-1 1050:0407
+#    `corral vdi usb` is an alias that first checks the assignment:
 corral vdi usb redir devpool-1 --device 1050:0407 --user alice
 
 # 7. When alice is done, release it. This stops the VM too — pooled
@@ -145,8 +151,8 @@ The broker serves pools of VMs and [CT-backed pools](vdi-ct-pools.md).
 | `CORRAL_VDI_NAMESPACES` | Comma-separated namespaces whose pools the broker serves. Default: Corral's default namespace. The broker ignores pool labels in any other namespace. |
 | `CORRAL_ADMINS` | The admin allowlist of [ADR-0003](adr/0003-identity-source.md). Admins may inspect, start, and release any user's desktop. Pools with [accounts](#accounts) and pools that are [not for everybody](#who-may-use-a-pool) need it. |
 | `CORRAL_AUTH_REQUIRED=1` | Recommended. Refuses every anonymous call to `/api`, `/api2` and `/metrics`, not only the broker's. `/api2` accepts `CORRAL_PROXMOX_TOKEN` instead, and `/metrics` accepts `CORRAL_METRICS_TOKEN`. |
-| `CORRAL_VDI_DISCONNECT_GRACE` | How long a desktop stays claimed after its last console closes. Default `15m`; `0` turns off disconnect reclaim. See [Sessions and reclaim](#sessions-and-reclaim). |
-| `CORRAL_VDI_MAX_SESSION` | The maximum age of a claim, such as `8h`. Default `0`: no maximum. |
+| `CORRAL_VDI_DISCONNECT_GRACE` | How long a desktop runs on after its last console closes. Default `15m`; `0` turns this off. See [Sessions and reclaim](#sessions-and-reclaim). |
+| `CORRAL_VDI_MAX_SESSION` | The longest session, such as `8h`, from the claim or the last start. Default `0`: no maximum. |
 
 ### Permissions
 
@@ -237,53 +243,77 @@ start and end of each connected period on the desktop's Lease, in the
 `corral.dev/vdi-connected-at` and `corral.dev/vdi-disconnected-at`
 annotations. Every 30 seconds it applies this policy:
 
-1. **Explicit release** reclaims at once.
+1. **Explicit release** ends the claim at once.
 2. **Disconnect grace.** When the last console of a desktop closes, the
    grace period starts (`CORRAL_VDI_DISCONNECT_GRACE`). A reconnect within
-   it cancels the reclaim. The next disconnect starts a new grace period.
-3. **Maximum duration.** When you set `CORRAL_VDI_MAX_SESSION`, the broker
-   reclaims a claim that old, also when the user has a console open.
+   it cancels this. The next disconnect starts a new grace period. At its end,
+   the session ends.
+3. **Maximum duration.** When you set `CORRAL_VDI_MAX_SESSION`, a session
+   that old ends, also when the user has a console open.
 
-A reclaim does the same as a release. A persistent VM member stops and
-keeps its disks. The broker destroys an ephemeral member and creates it again
-from its source: a VM from its golden VM, a CT from its image. To make a VM pool
-ephemeral, create it with `corral vdi pool create --ephemeral`.
+What happens at the end of a session depends on the pool:
+
+| Pool | At the end of a session | At a release |
+|---|---|---|
+| Persistent VM pool | The desktop **stops**. It stays with its person, with all its disks. | It stops, and the next person can get it, with the files on it. |
+| Ephemeral VM pool (`corral vdi pool create --ephemeral`), CT pool | As at a release. | The broker destroys the member and creates it again from its source: a VM from its golden VM, a CT from its image. |
+
+**Unsaved work is lost when a desktop stops.** The files on its disks are not.
+
+The person starts a stopped desktop again with **Start**, or with a new claim,
+which returns the same desktop. The policy then counts from that start. The
+broker writes the times on the Lease, in `corral.dev/vdi-stopped-at` and
+`corral.dev/vdi-started-at`. It stops a desktop once, and keeps the Lease renewed
+while the desktop is stopped.
+
+A stopped desktop still takes a place in its pool. Only a release by its person
+or an admin gives it to somebody else: in the dashboard, with the API, or with
+`corral vdi unassign`. An admin sees the desktops of all people on the Desktops
+page, and `corral vdi pool list` shows who has each member and whether it runs.
 
 If the stop or the recreate fails, the user keeps the desktop, the task log
-records the failure, and the next pass tries again. Before the recreate starts, the broker
-writes the golden VM on the claim. Thus the next pass also recreates the
-member when the failed recreate left a clone without the ephemeral mark.
+records the failure, and the next pass tries again. If the cluster does not say
+whether a desktop is ephemeral, the broker stops it and does not release it.
+Before the recreate starts, the broker writes the golden VM on the claim. Thus
+the next pass also recreates the member when the failed recreate left a clone
+without the ephemeral mark.
 
-**Many releases at once.** A release can take minutes, because it waits for the
-VM to stop and for a clone. The broker does releases beside its 30-second pass,
-at most 4 at the same time. The others wait for their turn, also one that a
-person asked for. A slow or failed release does not delay the renewal of
-claims, and does not delay other releases while fewer than 4 run. When a
-person opens a console before the turn of a disconnect reclaim, the reclaim does
-not happen.
+**Many at once.** A release can take minutes, because it waits for the
+VM to stop and for a clone. The broker does stops and releases beside its
+30-second pass, at most 4 at the same time. The others wait for their turn, also
+a release that a person asked for. A slow or failed one does not delay the
+renewal of claims, and does not delay others while fewer than 4 run. When a
+person opens a console before the turn of a disconnect stop or reclaim, it does
+not happen. A stop also does not happen when the person claims or starts the
+desktop again before its turn. A new session then begins.
 
-A desktop has one release at a time. While it is asked for or runs, a claim, a
-start, or an update of this desktop answers 409. A second release of it waits
-for the first one. The broker marks the claim for this, in the
-`corral.dev/vdi-release` annotation of the Lease. The mark says which broker
-process does it, and until when no other one may touch the desktop.
+A desktop has one stop or release at a time. While it runs, a claim, a start, or
+an update of this desktop answers 409. For a release that a person asked for, this
+is so from the moment they ask. A second release waits for the first one, and a
+release that is asked for during a stop comes after the stop. The broker marks the
+claim for this, in the `corral.dev/vdi-release` annotation of the Lease. The mark
+says which broker process does it, whether it is a stop or a release, and until
+when no other process may touch the desktop. After a stop the mark goes, and the
+claim stays.
 
 A desktop response shows the session: `connected`, `disconnectedAt`, and
-`reclaimAt` with `reclaimReason` (`disconnect-grace` or `max-duration`).
+`reclaimAt` with `reclaimReason` (`disconnect-grace` or `max-duration`) and
+`reclaimAction` (`stop` or `release`). A desktop that the policy stopped has
+`stoppedAt`.
 
 The broker does not do these things:
 
-- **It does not detect idle input.** An open console proves only that a
-  connection exists. It does not prove that somebody types or moves the
-  mouse. The broker never treats the age of a connection as idleness.
-  True input-idle reclaim needs a signal from a guest agent or the display
-  protocol. Corral does not have that signal.
-- **No reclaim without a console.** A user can use a native client, which
+- **It does not stop a desktop that somebody only looks at**, unless its pool
+  has an [idle time](#idle-time). The broker never treats the age of a
+  connection as idleness.
+- **No grace period without a console.** A user can use a native client, which
   the broker cannot see. Only an explicit release or the maximum duration
-  ends such a claim.
+  ends such a session. This also holds after a start: until the first console
+  opens, the desktop runs on.
 
 **Renewal.** While the broker runs, it renews the Lease of every claim in
-its namespaces. A claim then ends only by a release or by this policy.
+its namespaces. A claim then ends only by a release, or by this policy for an
+ephemeral desktop.
 Without a broker, a Lease expires if nobody renews it for an hour, as
 before.
 
@@ -297,15 +327,16 @@ the claim. To give the member to a different user, release it first, with
 Leases. A desktop that was connected when the old process stopped gets
 a full grace period from the restart, because the restart closed its
 consoles. A desktop that was already disconnected keeps its recorded time.
-A restart therefore never reclaims a desktop at once only because the
+A restart therefore never stops a desktop at once only because the
 broker restarted.
 
-The restart also stops the releases that run. Their marks stay on the Leases,
-and the new broker takes these releases up. It waits until 15 minutes after
-the release began (10 minutes for a CT), because the old process could still
-be at work. A release that waited for its turn is taken up at once. To free a
-desktop earlier, use `corral vdi unassign`, but only when no other
-`corral web` runs.
+The restart also ends the stops and releases that run. Their marks stay on the
+Leases, and the new broker takes them up: a stop as a stop, a release as a
+release. It waits until 15 minutes after the work began (10 minutes for the
+release of a CT), because the old process could still be at work. A release that waited for its turn is taken up at once. If a
+mark does not say what it was, the broker releases an ephemeral desktop, and only
+stops each other one. To free a desktop earlier, use `corral vdi unassign`, but
+only when no other `corral web` runs.
 
 Run one replica of `corral web` with the broker. Each
 process counts only its own consoles.
@@ -320,8 +351,101 @@ with an open console; its consoles close when the member stops. The task log
 | `vdi start` | the caller | a start through the API |
 | `vdi release` | the holder | the holder released the desktop |
 | `vdi force-release` | the admin | an admin released another user's desktop; the target names the holder |
-| `vdi reclaim (disconnect-grace)`, `vdi reclaim (max-duration)` | `corral-vdi/broker` | the policy reclaimed the desktop; an error status means that the next pass retries |
-| `vdi reclaim (unfinished-release)` | `corral-vdi/broker` | the broker took up a release that a restart stopped |
+| `vdi disconnect (idle)` | `corral-vdi/broker` | nobody used the desktop for the [idle time](#idle-time), and the broker closed its consoles |
+| `vdi stop (disconnect-grace)`, `vdi stop (max-duration)` | `corral-vdi/broker` | the policy stopped a desktop of a persistent pool, which stays with its person; an error status means that the next pass retries |
+| `vdi stop (unfinished-stop)` | `corral-vdi/broker` | the broker took up a stop that did not end |
+| `vdi reclaim (disconnect-grace)`, `vdi reclaim (max-duration)` | `corral-vdi/broker` | the policy released an ephemeral desktop; an error status means that the next pass retries |
+| `vdi reclaim (unfinished-release)` | `corral-vdi/broker` | the broker took up a release that did not end |
+
+### When a desktop was last used
+
+`corral web` reads along with what a console sends to the guest, and notes when
+a key or the mouse was last used. It does not change, delay or keep the data. A
+desktop response has the time in `lastInputAt`, while a console is open. The
+start is when the console opened. With several consoles, the latest use counts.
+
+Only keys and the mouse count: a key, a button, the wheel, and a movement to
+another place. What a client sends by itself does not count, such as the request
+for the next picture, the state of Caps Lock, or the answer of a terminal to a
+program that asks where the cursor is. (A terminal sends the same bytes for
+Shift+F3 and for "the cursor is in row 1, column 2". Those count.)
+
+| Console | Measured |
+|---|---|
+| VNC in the browser, and the console page | yes |
+| RDP in the browser, also to Corral's integrated display | yes |
+| Terminal | yes |
+| Raw RDP to Corral's integrated display, as in both apps | the display says it, when Corral asks |
+| The same, with a display image before 0.4.0 | no |
+| Raw RDP to the guest's own server | no: the client and the guest encrypt it |
+| A console that a Corral peer relays | no |
+| A console that Corral does not understand, for example a damaged one | no, until it closes |
+| A native client that does not go through `corral web` | the broker does not see it |
+
+A desktop with an open console that cannot be measured has `inputUnknown: true`
+in place of a time. It counts as used.
+
+Corral does not ask a display all the time, but only when the desktop may have
+passed its [idle time](#idle-time). So a desktop that is open in an app normally has
+`inputUnknown: true`, although Corral can measure it. The display answers with the
+seconds since the last use and nothing else: see
+[its README](../display/README.md#when-somebody-last-used-the-vm).
+
+### Idle time
+
+A VM pool can have an idle time. No pool has one unless an admin sets it:
+
+```bash
+corral vdi pool set devpool --idle 30m
+corral vdi pool set devpool --idle ""     # take it away
+```
+
+It is from `1m` to `168h`, and `corral web` uses a new one within 30 seconds.
+When nobody used a key or the mouse in any console of a desktop
+for that long:
+
+1. Every console of the desktop in the browser and in both apps shows a notice for
+   two minutes. A key, a movement of the mouse, a touch or **Stay connected**
+   cancels it, in any of them.
+2. Without that, the broker closes the consoles.
+3. The time to come back starts, as after any disconnect
+   (`CORRAL_VDI_DISCONNECT_GRACE`). Then the session ends: a persistent desktop
+   stops and stays with its person, and an ephemeral one is released. With
+   `CORRAL_VDI_DISCONNECT_GRACE=0` the desktop runs on.
+
+**Unsaved work is lost when the desktop stops.** Corral does not look into the
+guest. **A long job without input, such as a build or a film, counts as idle.**
+Give a pool for such work no idle time, or a long one.
+
+A desktop with a console that cannot be measured is never idle: the
+[table](#when-a-desktop-was-last-used) says which ones those are. So one raw RDP
+connection to a guest's own server keeps a desktop on.
+
+For a console on Corral's integrated display:
+
+- Corral asks when the idle time may be over, during the notice, and before it
+  closes the console. No answer within 10 seconds, a strange one, or a display
+  image before 0.4.0 means that the desktop is in use.
+- The display counts the input of all its clients. One that connects again, or is
+  only open, is not a use of the display, but Corral counts a new console as one.
+- When `corral web` starts again, the consoles close, and a desktop has its whole
+  idle time from the next one.
+
+**A connection with no Corral server in between** is one that the broker does not
+see: `corral display listen`, a native client that goes straight to the guest, or
+the machines of this computer in the GNOME app. It gets no notice, and the broker
+does not close it. A desktop with only such a connection counts as one with no
+console open, so it stops after `CORRAL_VDI_DISCONNECT_GRACE` if its person had one
+open through the server before. If its person also has a console open through the
+server and does not use that, the desktop can be idle. Only input on Corral's
+integrated display counts then too, and only while one of the consoles that the
+broker sees is an app on that display.
+
+A page or an app asks `GET /api/vdi/desktops/{kind}/{ns}/{member}/idle` when the notice
+comes, and says with `POST` that somebody is there. The
+[console page](api.md) does not connect again by itself after this; it waits for a
+key or a click. A program that keeps a console open without input should send a
+key or that `POST`.
 
 ### Example
 
@@ -372,8 +496,8 @@ namespace. It has the label `corral.dev/vdi-pool=<pool>` and two keys:
 | `status` | Corral, after it changed the pool | What it did (`create`, `update` or `scale`), when, the count of the desktops at that moment, and the errors |
 
 `pool set` accepts only settings that something acts on, or that are for people,
-such as the description. Later versions add more. `--allow` says
-[who may use the pool](#who-may-use-a-pool).
+such as the description. `--allow` says [who may use the pool](#who-may-use-a-pool),
+and `--idle` is the [idle time](#idle-time). Later versions add more.
 
 - **The marks on the VMs win.** A claim and a release go by them, and `pool show`
   prints what they say. `source` is for what they do not say, for example the
@@ -392,7 +516,8 @@ such as the description. Later versions add more. `--allow` says
 - A CT pool with the same name has a ConfigMap of its own.
 
 An admin needs `get`, `list`, `create`, `patch` and `delete` of `configmaps` in the
-namespace. `corral web` needs `get` and `list`.
+namespace. `corral web` needs `get` and `list`. If it cannot read the settings of a
+pool, no desktop of that pool counts as idle, and its log says why.
 
 ## Rules for the clipboard, files and devices
 
@@ -703,6 +828,8 @@ session of the person, not a sign-in screen.
 - In `corral web`, only the holder and the admins can open it. Another Corral
   server with the [peer token](user-guide.md#backends-contexts-and-peers) cannot,
   because that server may let everybody in.
+- An admin can open a person's signed-in desktop at any time, and this gate does
+  not ask or tell the person, so tell your users.
 - Only the holder and the admins see the whole guest info. Everybody else gets the
   OS and the version of the guest agent, without the name of the account.
 - The broker needs `CORRAL_ADMINS`. Without it, everybody may open every console.
@@ -736,6 +863,11 @@ the login; somebody else has the ID 1000; the home disk does not mount; or the
 home folder belongs to somebody else. The reason is in
 `journalctl -u corral-session`.
 
+**Shared folders and printers.** The desktop opens a
+[shared folder](../display/README.md#a-shared-folder) or a printer only if the
+image has `spice-webdavd`. The build says when it does not. Fedora Silverblue has
+it. AlmaLinux 10 has no package for it, also not in EPEL.
+
 **The image.** `--image` passes `--session-disk` to `corral bootc create`. A VM for
 `--from` must be built with that flag. The image must have GDM, and no account and
 no group with the ID 1000. The build refuses others, and `--user` with
@@ -759,16 +891,16 @@ The design is in [RFC-0006](rfc/0006-desktop-accounts.md).
 
 ## Native USB Redirection
 
-`corral vdi usb redir <member>` redirects a local USB device from the operator's machine straight to the guest via `virtctl usbredir`. This wraps the native USB redirection of KubeVirt, not legacy SPICE.
+[`corral usb attach`](usb.md) gives a USB device of your computer to a KubeVirt VM, with the native USB redirection of KubeVirt, not legacy SPICE. For assigned desktops, `corral vdi usb redir <member>` is an alias of it that first checks the assignment. `corral vdi usb list` is the same as `corral usb list`.
 
 - **Use cases**: Hardware security keys (YubiKey / FIDO2), smartcards (CAC/PIV), USB tokens, and external peripheral passthrough.
 - **Prerequisites & constraints**:
-  - Needs the `virtctl` client binary on the local machine.
+  - Needs Linux and the `virtctl` client binary on the local machine. The program `usbredirect` is not needed.
+  - `--device` takes `vendor:product`, such as `1050:0407`.
   - The desktop member must be **assigned**, and it must **run** in KubeVirt.
   - An ownership authorization check (`--user`) ensures that a user can redirect local devices only to their own desktop.
   - KubeVirt VMs support USB redirection; CT and non-KubeVirt backends report actionable unsupported errors.
   - The VM needs USB ports: `corral usb on <member>`, and then a restart.
-  - The command `virtctl usbredir` starts the program `usbredirect`, which must be on your computer. [`corral usb attach`](usb.md) needs neither that program nor an assignment.
   - Before it attaches a device, the command displays the security implications (host device exclusivity, migration blockage, guest trust boundaries).
 
 
@@ -897,9 +1029,6 @@ When a golden VM asks for host devices or GPUs (via `gpus` or `hostDevices` in i
 
 ## Current limitations (by design, not bugs)
 
-- **No input-idle reclaim.** The broker reclaims after a console disconnect
-  or a maximum duration (see [Sessions and reclaim](#sessions-and-reclaim)).
-  It cannot see whether a connected user types.
 - **The size changes only when an admin says so**, with
   [`pool scale`](#the-size-of-a-pool). Nothing watches the demand.
 - **No update of persistent pools.** `pool update` is for ephemeral ones.

@@ -12,6 +12,7 @@ import (
 	"github.com/tuna-os/corral/pkg/config"
 	"github.com/tuna-os/corral/pkg/fleet"
 	"github.com/tuna-os/corral/pkg/logging"
+	"github.com/tuna-os/corral/pkg/shell"
 	"github.com/tuna-os/corral/pkg/types"
 )
 
@@ -92,8 +93,9 @@ type vmiInfo struct {
 	Node string
 }
 
-func vmiIndex() map[string]vmiInfo {
-	out, err := defaultRunner.Run("kubectl", "get", "vmis", "-A", "-o", "json")
+// vmiIndex lists the running VMs of the cluster that runner acts on.
+func vmiIndex(runner shell.Runner) map[string]vmiInfo {
+	out, err := runner.Run("kubectl", "get", "vmis", "-A", "-o", "json")
 	if err != nil {
 		return nil
 	}

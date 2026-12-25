@@ -1,0 +1,221 @@
+package sunshine
+
+// TestLive runs the guest scripts and `corral-sunshine stream` against a real
+// Sunshine and a real Moonlight (.github/workflows/sunshine-live.yml). It is
+// skipped unless CORRAL_SUNSHINE_LIVE names the corral-sunshine program. It
+// needs:
+//
+//   - sunshine on PATH, with the Sunshine package installed, and no settings
+//     of it in $XDG_CONFIG_HOME (use a throwaway HOME);
+//   - DISPLAY, a virtual X display;
+//   - CORRAL_SUNSHINE_LIVE_MOONLIGHT, the Moonlight program;
+//   - CORRAL_SUNSHINE_LIVE_LOGS, a folder for the logs.
+//
+// There is no systemd: the test starts Sunshine where setup starts the service.
+
+import (
+	"bytes"
+	"context"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// liveGuest runs the scripts of Setup on this computer.
+type liveGuest struct {
+	t       *testing.T
+	log     string // Sunshine's output
+	scripts []string
+	stop    func()
+}
+
+func (g *liveGuest) Run(ctx context.Context, script, stdin string) ([]byte, error) {
+	g.scripts = append(g.scripts, script)
+	switch script {
+	case installScript:
+		g.t.Fatal("the probe did not see the installed Sunshine package")
+	case startScript, restartScript:
+		g.start()
+		script = "set -e\n" + configDir + `cert="$conf/credentials/cacert.pem"
+i=0
+while [ ! -s "$cert" ]; do i=$((i+1)); [ "$i" -le 60 ]; sleep 1; done
+` + fingerprintScript
+	}
+	cmd := exec.CommandContext(ctx, "sh", "-c", script)
+	cmd.Stdin = strings.NewReader(stdin)
+	return cmd.CombinedOutput()
+}
+
+// start (re)starts Sunshine with software encoding and waits for its web API.
+func (g *liveGuest) start() {
+	g.t.Helper()
+	if g.stop != nil {
+		g.stop()
+	}
+	out, err := os.OpenFile(g.log, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		g.t.Fatal(err)
+	}
+	// The tray icon needs a desktop, which there is none of.
+	// The log keeps the earlier starts: wait for one more of this line.
+	const ready = "Configuration UI available"
+	starts := strings.Count(read(g.t, g.log), ready)
+	cmd := exec.Command("sunshine", "encoder=software", "system_tray=disabled")
+	cmd.Stdout, cmd.Stderr = out, out
+	if err := cmd.Start(); err != nil {
+		g.t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	g.stop = func() {
+		g.stop = nil
+		_ = cmd.Process.Kill()
+		<-done
+		_ = out.Close()
+	}
+	waitFor(g.t, "Sunshine's web API", func() bool {
+		select {
+		case err := <-done:
+			done <- err
+			g.t.Fatalf("Sunshine stopped: %v", err)
+		default:
+		}
+		return strings.Count(read(g.t, g.log), ready) > starts
+	})
+}
+
+func read(t *testing.T, path string) string {
+	t.Helper()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func waitFor(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	for end := time.Now().Add(90 * time.Second); !ok(); time.Sleep(500 * time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatalf("no %s after 90s", what)
+		}
+	}
+}
+
+func TestLive(t *testing.T) {
+	program := os.Getenv("CORRAL_SUNSHINE_LIVE")
+	if program == "" {
+		t.Skip("CORRAL_SUNSHINE_LIVE is not set")
+	}
+	moonlight, logs := os.Getenv("CORRAL_SUNSHINE_LIVE_MOONLIGHT"), os.Getenv("CORRAL_SUNSHINE_LIVE_LOGS")
+	if moonlight == "" || logs == "" {
+		t.Fatal("set CORRAL_SUNSHINE_LIVE_MOONLIGHT and CORRAL_SUNSHINE_LIVE_LOGS")
+	}
+	if os.Getenv("XDG_CONFIG_HOME") == "" {
+		t.Fatal("set XDG_CONFIG_HOME to a throwaway folder")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
+	defer cancel()
+
+	guest := &liveGuest{t: t, log: filepath.Join(logs, "sunshine.log")}
+	t.Cleanup(func() {
+		if guest.stop != nil {
+			guest.stop()
+		}
+	})
+	path := filepath.Join(t.TempDir(), "settings.json")
+	setup := func(reset bool) Settings {
+		t.Helper()
+		var log bytes.Buffer
+		err := Setup{Guest: guest, Path: path, Reset: reset, Log: &log}.Run(ctx)
+		t.Logf("setup: %s", log.String())
+		if err != nil {
+			t.Fatalf("setup: %v", err)
+		}
+		s, err := Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if s.User != adminUser || s.Password == "" || s.Fingerprint == "" || s.Unconfirmed || s.Restart {
+			t.Fatal("setup did not save the account and the fingerprint")
+		}
+		return s
+	}
+	first := setup(false)
+	// A second account: the salt of the first one must not pass for it, and
+	// the restarted Sunshine must take the new password.
+	saved := setup(true)
+	if saved.Password == first.Password {
+		t.Fatal("--reset-account kept the password")
+	}
+
+	// Sunshine exits 0 when it cannot save an account; the salt tells.
+	conf := filepath.Join(os.Getenv("XDG_CONFIG_HOME"), "sunshine")
+	state := filepath.Join(conf, "sunshine_state.json")
+	before := read(t, state)
+	chmod := func(file, dir os.FileMode) {
+		t.Helper()
+		if err := os.Chmod(state, file); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(conf, dir); err != nil {
+			t.Fatal(err)
+		}
+	}
+	chmod(0o400, 0o500)
+	out, err := guest.Run(ctx, accountScript, "another-password\n")
+	chmod(0o600, 0o700)
+	if err == nil || !strings.Contains(string(out), "Sunshine did not save the account") {
+		t.Fatalf("an account that cannot be saved: %v: %s", err, out)
+	}
+	if read(t, state) != before {
+		t.Fatal("the read-only state file changed")
+	}
+
+	if exec.CommandContext(ctx, moonlight, "list", "127.0.0.1").Run() == nil {
+		t.Fatal("moonlight is paired before the test paired it")
+	}
+
+	// stream pairs, and then shows the desktop until the person leaves it.
+	clientLog, err := os.Create(filepath.Join(logs, "moonlight.log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = clientLog.Close() }()
+	stream := exec.CommandContext(ctx, program, "stream", "--moonlight", moonlight, "127.0.0.1")
+	stream.Env = append(os.Environ(), "CORRAL_SUNSHINE_USER="+saved.User,
+		"CORRAL_SUNSHINE_PASSWORD="+saved.Password, "CORRAL_SUNSHINE_FINGERPRINT="+saved.Fingerprint)
+	stream.Stdout, stream.Stderr = clientLog, clientLog // no stdin: nobody types a PIN
+	stream.WaitDelay = 5 * time.Second
+	if err := stream.Start(); err != nil {
+		t.Fatal(err)
+	}
+	ended := make(chan error, 1)
+	go func() { ended <- stream.Wait() }()
+	defer func() {
+		// As Ctrl-C does: corral-sunshine then stops Moonlight.
+		_ = stream.Process.Signal(os.Interrupt)
+		<-ended
+	}()
+	waitFor(t, "stream session in Sunshine's log", func() bool {
+		select {
+		case err := <-ended:
+			ended <- err
+			t.Fatalf("stream ended: %v", err)
+		default:
+		}
+		sunshineLog := read(t, guest.log)
+		return strings.Contains(sunshineLog, "New streaming session started") &&
+			strings.Contains(sunshineLog, "CLIENT CONNECTED")
+	})
+	if !strings.Contains(read(t, clientLog.Name()), "you do not need to type the PIN") {
+		t.Fatal("stream did not pair")
+	}
+	apps, err := exec.CommandContext(ctx, moonlight, "list", "127.0.0.1").CombinedOutput()
+	if err != nil || !strings.Contains(string(apps), "Desktop") {
+		t.Fatalf("moonlight list after the pairing: %v: %s", err, apps)
+	}
+}

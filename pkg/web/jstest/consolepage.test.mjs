@@ -89,6 +89,38 @@ describe('runConsolePage', () => {
     assert.deepEqual(sessions.map((s) => s.closed), [1, 1, 1], 'an ended session keeps no listeners');
   });
 
+  test('a desktop that nobody used waits for a person, and does not reconnect by itself', async () => {
+    let why = 'Corral closed this console';
+    let person = null;
+    let cleared = 0;
+    const idle = { stop() {}, clear() { cleared++; }, ended: async () => why };
+    const watched = [];
+    await runConsolePage({
+      body, screen, status, open, schedule,
+      watch: (vm) => { watched.push(vm.name); return idle; },
+      input: (fn) => { person = fn; },
+    });
+    sessions[0].emit('connect');
+    sessions[0].emit('disconnect');
+    await new Promise(setImmediate);
+    assert.deepEqual(watched, ['desk']);
+    assert.equal(body.dataset.idle, 'true');
+    assert.equal(body.dataset.connected, 'false');
+    assert.equal(scheduled.length, 0);
+
+    person();
+    await new Promise(setImmediate);
+    assert.equal(body.dataset.idle, undefined);
+    assert.equal(cleared, 1);
+    assert.equal(sessions.length, 2);
+
+    why = ''; // any other disconnect of the same desktop
+    sessions[1].emit('connect');
+    sessions[1].emit('disconnect');
+    await new Promise(setImmediate);
+    assert.equal(scheduled.length, 1);
+  });
+
   test('a failed open is retried', async () => {
     let fail = true;
     const flaky = async (target, vm) => {

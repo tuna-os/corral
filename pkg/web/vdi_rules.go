@@ -11,8 +11,6 @@ import (
 	"slices"
 	"strings"
 
-	"golang.org/x/net/websocket"
-
 	"github.com/tuna-os/corral/pkg/config"
 	"github.com/tuna-os/corral/pkg/kubevirt"
 	"github.com/tuna-os/corral/pkg/logging"
@@ -83,13 +81,13 @@ func desktopRules(r *http.Request, ns, name string) vdi.Rules {
 	})
 }
 
-// vncInput is what the viewer sends to the VM, without the clipboard if a rule
+// vncInput is sent, what the viewer sends to the VM, without the clipboard if a rule
 // turns that off. QEMU then keeps the clipboard of the guest too.
-func vncInput(ws *websocket.Conn) io.Reader {
-	if gatedRules(ws.Request()).Off(vdi.RuleClipboard) {
-		return rfb.WithoutClipboard(ws)
+func vncInput(r *http.Request, sent io.Reader) io.Reader {
+	if gatedRules(r).Off(vdi.RuleClipboard) {
+		return rfb.WithoutClipboard(sent)
 	}
-	return ws
+	return sent
 }
 
 // GET /api/vms/{ns}/{name}/rules says what the pool of a VM turns off. Another

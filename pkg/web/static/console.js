@@ -2,9 +2,11 @@
 // connections themselves are transports in console/ (VNC, serial TTY, RDP),
 // each opened into a screen element and closed by disconnectConsoles().
 
-import { findVM, vmKey } from './api.js';
+import { api, findVM, vmKey, vmURL } from './api.js';
 import { markRendered, renderContent } from './router.js';
 import { droppedFiles, sendFiles, takesFiles } from './console/files.js';
+import { idleURL, watchIdle } from './console/idle.js';
+import { displayMoved } from './console/moved.js';
 import { openRDP } from './console/rdp.js';
 import { openTTY } from './console/tty.js';
 import { bindChords, RELEASE } from './console/chords.js';
@@ -72,6 +74,13 @@ function stage(kind, vm, controls, { keys = true } = {}) {
 }
 
 let fitWatch = null;
+let idle = null; // says when a VDI desktop closes because nobody uses it
+
+// A console of another Corral has another broker.
+function watchDesktop(kind, guest, el) {
+  idle?.stop();
+  idle = guest.peer ? null : watchIdle({ stage: el, ask: (method) => api(idleURL(kind, guest), { method }) });
+}
 
 function bindStage(kind, session, { cad, vm } = {}) {
   const el = $(`#${kind}-stage`);
@@ -307,7 +316,8 @@ export async function connectVNC(vm, body) {
         </div>
       </details>
       <button class="btn sm" id="vnc-popout" title="Open this console in its own browser window">Pop out</button>`)}`;
-  const { screen, keyBar } = bindStage('vnc', () => vnc, { cad: () => vnc?.ctrlAltDel() });
+  const { el, screen, keyBar } = bindStage('vnc', () => vnc, { cad: () => vnc?.ctrlAltDel() });
+  watchDesktop('vm', vm, el);
   screen.innerHTML = '<p class="console-msg">Connecting…</p>';
   const mine = generation;
   try {
@@ -329,6 +339,7 @@ export async function connectVNC(vm, body) {
     session.on('disconnect', () => {
       if (session !== vnc) return; // closed by us
       connected = false;
+      idle?.ended();
       vnc = null;
       session.close(); // it still holds listeners on the window
       const now = findVM(vmKey(vm)) || vm;
@@ -351,9 +362,10 @@ export function connectTTY(vm, body, { what = 'VM', start = () => vmAction(vm, '
   body.innerHTML = stage('tty', vm, `
       <button class="btn sm" id="tty-reconnect" hidden>${icon('restart')} Reconnect</button>
       <span class="muted">Press Enter if the screen is blank.</span>`);
-  const { screen, keyBar } = bindStage('tty', () => tty);
+  const { el, screen, keyBar } = bindStage('tty', () => tty);
+  watchDesktop(what === 'container' ? 'ct' : 'vm', vm, el);
   tty = openTTY(screen, vm, {
-    onClose: () => { connected = false; $('#tty-reconnect').hidden = false; },
+    onClose: () => { connected = false; idle?.ended(); $('#tty-reconnect').hidden = false; },
   });
   connected = true;
   keyBar.opened();
@@ -379,6 +391,8 @@ export function disconnectConsoles() {
   connected = false;
   fitWatch?.disconnect();
   fitWatch = null;
+  idle?.stop();
+  idle = null;
   const old = vnc;
   vnc = null; // first, so that its disconnect is not reported as a failure
   old?.close();
@@ -392,7 +406,8 @@ export function disconnectConsoles() {
 
 // Corral's integrated display uses it too. That is not a server in the guest, so
 // nobody signs in: Corral has checked who asks.
-export async function connectRDP(vm, body, { username = '' } = {}) {
+// `open` is openRDP, or a fake in the tests, and `wait` is displayMoved's.
+export async function connectRDP(vm, body, { username = '', open = openRDP, wait } = {}) {
   if (!vm.running) {
     stoppedNotice(body, { status: vm.status, start: () => vmAction(vm, 'start') });
     return;
@@ -400,7 +415,8 @@ export async function connectRDP(vm, body, { username = '' } = {}) {
   body.innerHTML = stage('rdp', vm, `<button class="btn sm" id="rdp-ctrlaltdel">Send Ctrl+Alt+Del</button>
       ${takesFiles(vm) ? `<button class="btn sm" id="rdp-files" title="Put files into the guest. You can also drop them on the screen.">Send files…</button>
       <input type="file" id="rdp-files-input" multiple hidden>` : ''}`, { keys: false });
-  const { screen } = bindStage('rdp', () => rdp, { cad: () => rdp?.ctrlAltDel(), vm });
+  const { el, screen } = bindStage('rdp', () => rdp, { cad: () => rdp?.ctrlAltDel(), vm });
+  watchDesktop('vm', vm, el);
   $('#rdp-ctrlaltdel').onclick = () => { rdp?.ctrlAltDel(); rdp?.focus(); };
   const picker = $('#rdp-files-input');
   if (picker) {
@@ -412,7 +428,7 @@ export async function connectRDP(vm, body, { username = '' } = {}) {
   const again = (text) => {
     screen.innerHTML = `<div class="console-msg"><p>${esc(text)}</p>
       <button class="btn sm" id="rdp-retry">${vm.integratedDisplay ? 'Reconnect' : 'Sign in…'}</button></div>`;
-    $('#rdp-retry').onclick = () => { rdp?.close(); rdp = null; connectRDP(vm, body, { username }); };
+    $('#rdp-retry').onclick = () => { rdp?.close(); rdp = null; connectRDP(vm, body, { username, open, wait }); };
   };
 
   if (!vm.integratedDisplay) screen.innerHTML = '<p class="console-msg">Waiting for you to sign in…</p>';
@@ -432,19 +448,27 @@ export async function connectRDP(vm, body, { username = '' } = {}) {
   if (!answer) { again('Not connected.'); return; }
   username = answer.username;
   screen.innerHTML = '<p class="console-msg">Connecting…</p>';
+  // The display's pod, to tell a migration from another end of the session.
+  const where = () => api(vmURL(vm, '/rdp'));
+  let pod = Promise.resolve('');
   try {
     const slash = username.indexOf('\\');
-    const session = await openRDP(screen, vm, {
+    const session = await open(screen, vm, {
       username: username.slice(slash + 1),
       domain: slash > 0 ? username.slice(0, slash) : '',
       password: answer.password,
-      onEnd: (reason) => {
+      onEnd: async (reason) => {
         if (gone()) return;
         connected = false;
+        idle?.ended();
         rdp = null;
         const now = findVM(vmKey(vm)) || vm;
-        if (!now.running) { connectRDP(now, body); return; } // it has stopped
+        if (!now.running) { connectRDP(now, body, { open, wait }); return; } // it has stopped
         again(`The session has ended${reason ? `: ${reason}` : '.'}`);
+        const button = $('#rdp-retry');
+        // Not after the operator went elsewhere or pressed the button: both
+        // draw the page anew, and this screen is gone.
+        if (await displayMoved(await pod, { ask: where, wait }) && !gone()) button.onclick();
       },
     });
     if (gone()) { session.close(); return; } // the operator went elsewhere
@@ -452,6 +476,9 @@ export async function connectRDP(vm, body, { username = '' } = {}) {
     connected = true;
     screen.setAttribute('aria-label', `${vm.name} RDP session`);
     session.focus();
+    // Asked now: at the end of the session it may have moved already. A session
+    // can end before the answer is here, so its end waits for it.
+    if (vm.integratedDisplay) pod = where().then((r) => r.pod, () => '');
   } catch (e) {
     if (!gone()) again(`The connection failed: ${e.message || String(e)}`);
   }

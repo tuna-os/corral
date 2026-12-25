@@ -3,7 +3,8 @@
 //! The connection to a server, the pictures and the keys come from the other
 //! desktop client in `../src`. Its files are part of this program too.
 
-#![forbid(unsafe_code)]
+// One function takes over the files of a GPU buffer, and is allowed to.
+#![deny(unsafe_code)]
 
 macro_rules! shared {
     ($($name:ident $file:literal),*) => {
@@ -14,6 +15,7 @@ macro_rules! shared {
 shared!(
     api "../../src/api.rs",
     console "../../src/console.rs",
+    idle "../../src/idle.rs",
     input "../../src/input.rs",
     layouts "../../src/layouts.rs",
     model "../../src/model.rs",

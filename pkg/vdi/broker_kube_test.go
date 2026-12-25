@@ -545,7 +545,7 @@ func TestKubeCluster_OldRules(t *testing.T) {
 	fake.AddPrefixResponse("kubectl get vm vmdesk-1 -n vdi", `{"spec":{"template":{"metadata":{"annotations":{"corral.dev/display-held-back":"clipboard"}}}},"status":{"printableStatus":"Running"}}`, nil)
 	vm := MemberClaim{Member: MemberRef{Kind: PoolKindVM, Namespace: "vdi", Name: "vmdesk-1"}, Pool: "vmdesk"}
 	for allows, old := range map[string]bool{"clipboard,files": true, "files": false, "": false} {
-		fake.AddPrefixResponse("kubectl get pods -n vdi -l vm.kubevirt.io/name=vmdesk-1", "launcher hook-sidecar-0 "+allows+"\n", nil)
+		fake.AddPrefixResponse("kubectl get pods -n vdi -l vm.kubevirt.io/name=vmdesk-1", "launcher node-1 hook-sidecar-0 "+allows+"\n", nil)
 		if s, err := KubeCluster().MemberState(vm); err != nil || !s.Integrated || s.OldRules != old {
 			t.Errorf("running with %q: %+v, %v", allows, s, err)
 		}

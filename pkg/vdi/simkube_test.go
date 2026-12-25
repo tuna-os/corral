@@ -68,9 +68,9 @@ type simObject = map[string]any
 
 type simVMI struct {
 	volumes  any
-	marks    any    // the annotations of the template when it started
-	session  string // UID of the claim that its session disk is from
-	stopping int    // commands until it is gone; 0 while it runs
+	marks    simObject // annotations of the VM's template at the start
+	session  string    // UID of the claim that its session disk is from
+	stopping int       // commands until it is gone; 0 while it runs
 	stuck    bool
 }
 
@@ -180,11 +180,9 @@ func templateSpec(vm simObject) simObject {
 	return vm["spec"].(simObject)["template"].(simObject)["spec"].(simObject)
 }
 
-// templateMarks is a copy of the annotations that the next start of a VM gets.
+// templateMarks is a copy of the annotations that KubeVirt gives to the pod.
 func templateMarks(vm simObject) simObject {
-	m, _ := vm["spec"].(simObject)["template"].(simObject)["metadata"].(simObject)
-	marks, _ := m["annotations"].(simObject)
-	return maps.Clone(marks)
+	return maps.Clone(sub(sub(vm["spec"].(simObject)["template"].(simObject), "metadata"), "annotations"))
 }
 
 // homeOf is the home disk in the definition of a VM and in its VMI.
@@ -602,7 +600,7 @@ func (s *simKube) patch(key, body string) error {
 	if err := json.Unmarshal([]byte(body), &p); err != nil {
 		return err
 	}
-	if rv := meta(p)["resourceVersion"]; rv != nil && rv != meta(o)["resourceVersion"] {
+	if rv := sub(p, "metadata")["resourceVersion"]; rv != nil && rv != meta(o)["resourceVersion"] {
 		return errors.New("Error from server (Conflict): the object has been modified")
 	}
 	merge(o, p)

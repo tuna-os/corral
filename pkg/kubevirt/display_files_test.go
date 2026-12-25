@@ -68,7 +68,7 @@ func TestGuestAgentProcess(t *testing.T) {
 func aDisplay(allows string) Kube {
 	fake := shell.NewFake()
 	fake.AddResponseKV("kubectl", []string{"get", "pods", "-n", "vms", "-l", "vm.kubevirt.io/name=desk",
-		"--field-selector=status.phase=Running", "-o", displayTemplate}, "pod-a hook-sidecar-0 "+allows+"\n", nil)
+		"--field-selector=status.phase=Running", "-o", displayTemplate}, "pod-a n1 hook-sidecar-0 "+allows+"\n", nil)
 	return Kube{pkg: fake}
 }
 

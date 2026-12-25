@@ -1,0 +1,27 @@
+# xterm.js 5.5.0 in Chromium. Until 4600 the program in the terminal asks for the
+# position of the cursor, colours, modes, sizes and the focus. From 5000 on, a
+# person types: l s Enter Escape Up Shift+F3 F3 Alt+[ Ctrl+C and é.
+# Each line is the time in milliseconds and the bytes, as they came to corral web.
+531 1b5b313b3152
+833 1b5b306e
+1137 1b5b3f313b3152
+1433 1b5b3f313b3263
+1739 1b5b3e303b3237363b3063
+2045 1b5b3f323030343b322479
+2344 1b5b343b322479
+2654 1b5d31303b7267623a666666662f666666662f666666661b5c
+2950 1b5d343b313b7267623a636363632f303030302f303030301b5c
+3563 1b50312472306d1b5c
+3870 1b5b49
+4173 1b5b4f
+4180 1b5b49
+5002 6c
+5163 73
+5316 0d
+5470 1b
+5625 1b5b41
+5789 1b5b313b3252
+5951 1b4f52
+6115 1b5b
+6274 03
+6442 c3a9

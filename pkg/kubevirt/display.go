@@ -11,7 +11,9 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -39,6 +41,8 @@ const (
 	hooksAnnotation       = "hooks.kubevirt.io/hookSidecars"
 	displaySocket         = "/var/run/kubevirt-hooks/display/rdp.sock"
 	filesSocket           = "/var/run/kubevirt-hooks/display/files.sock"
+	// idleSocket says when a viewer last used the VM. Not in display 0.3.0.
+	idleSocket = "/var/run/kubevirt-hooks/display/idle.sock"
 	// shareSocket carries HTTP from the guest, for a folder or a printer.
 	shareSocket = "/var/run/kubevirt-hooks/display/folder.sock"
 )
@@ -72,7 +76,7 @@ var (
 )
 
 // displayTemplate reads the running pods of a VM and their display container.
-const displayTemplate = `jsonpath={range .items[*]}{.metadata.name}{" "}{.metadata.annotations.corral\.dev/display}{" "}{.metadata.annotations.corral\.dev/display-allows}{"\n"}{end}`
+const displayTemplate = `jsonpath={range .items[*]}{.metadata.name}{" "}{.spec.nodeName}{" "}{.metadata.annotations.corral\.dev/display}{" "}{.metadata.annotations.corral\.dev/display-allows}{"\n"}{end}`
 
 // Display is where the integrated display of a running VM is.
 type Display struct {
@@ -99,22 +103,30 @@ func (k Kube) FindDisplay(namespace, name string) (d Display, ok bool) {
 	if err != nil {
 		return d, false
 	}
+	var found []Display
+	var nodes []string
 	for _, line := range strings.Split(string(out), "\n") {
-		// Two pods run while a VM migrates. The later line is not certain to
-		// be the newer one, and both show the same screen.
-		// Without a display there is one word, or two spaces between the
-		// first and the list.
+		// Without a display there are two words, or three spaces between the
+		// node and the list.
 		f := strings.Split(strings.TrimSpace(line), " ")
-		if len(f) < 2 || f[1] == "" {
+		if len(f) < 3 || f[2] == "" {
 			continue
 		}
-		d = Display{Pod: f[0], Container: f[1]}
-		if len(f) > 2 {
-			d.Allows = f[2]
+		d = Display{Pod: f[0], Container: f[2]}
+		if len(f) > 3 {
+			d.Allows = f[3]
 		}
-		return d, true
+		found, nodes = append(found, d), append(nodes, f[1])
 	}
-	return d, false
+	if len(found) > 1 {
+		// Two pods run while a VM migrates. Only the one on the VM's node
+		// shows its screen.
+		node, err := k.runPkg("kubectl", "get", "vmi", name, "-n", namespace, "-o", "jsonpath={.status.nodeName}")
+		if i := slices.Index(nodes, string(node)); err == nil && i >= 0 {
+			return found[i], true
+		}
+	}
+	return d, len(found) > 0
 }
 
 // The images that Corral publishes for the display, with a tag of the version of
@@ -122,7 +134,7 @@ func (k Kube) FindDisplay(namespace, name string) (d Display, ok bool) {
 const (
 	displayImage    = "ghcr.io/tuna-os/corral-display"
 	launcherImage   = "ghcr.io/tuna-os/corral-virt-launcher"
-	displayVersion  = "0.3.0"
+	displayVersion  = "0.4.0"
 	displayKubeVirt = "v1.8.2"
 )
 
@@ -300,7 +312,52 @@ func withDisplay(list, container, image string, allow ...string) ([]hookSidecar,
 
 // dialDisplay joins the RDP socket in the display's container.
 func (d RealConsoleDialer) dialDisplay(namespace string, display Display) (net.Conn, error) {
-	return d.dialSocket(namespace, display, displaySocket)
+	conn, err := d.dialSocket(namespace, display, displaySocket)
+	if err != nil {
+		return nil, err
+	}
+	return &displayConn{Conn: conn, dial: func() (net.Conn, error) {
+		return d.dialSocket(namespace, display, idleSocket)
+	}}, nil
+}
+
+// displayConn is a console on the integrated display.
+type displayConn struct {
+	net.Conn
+	dial func() (net.Conn, error) // to idleSocket of the same display
+}
+
+// SinceInput asks the display how long ago a viewer last used a key or the mouse.
+// What passes through the connection is encrypted, so this is the only way to
+// know. It is an error if the display does not say it, as one before 0.4.0.
+func (c *displayConn) SinceInput(ctx context.Context) (time.Duration, error) {
+	conn, err := c.dial()
+	if err != nil {
+		return 0, err
+	}
+	defer logging.Close(conn)
+	defer context.AfterFunc(ctx, func() { logging.Close(conn) })()
+	const enough = 64
+	said, err := io.ReadAll(io.LimitReader(conn, enough))
+	if ctx.Err() != nil {
+		return 0, fmt.Errorf("the VM's display does not answer: %w", ctx.Err())
+	}
+	if err != nil {
+		return 0, err
+	}
+	return readIdle(string(said))
+}
+
+var idleAnswer = regexp.MustCompile(`^idle ([0-9]{1,9})\n$`)
+
+// readIdle reads the answer of the display: "idle", and whole seconds.
+func readIdle(said string) (time.Duration, error) {
+	m := idleAnswer.FindStringSubmatch(said)
+	if m == nil {
+		return 0, fmt.Errorf("the VM's display gave an answer that Corral does not know: %q", said)
+	}
+	seconds, err := strconv.Atoi(m[1])
+	return time.Duration(seconds) * time.Second, err
 }
 
 func (d RealConsoleDialer) dialSocket(namespace string, display Display, socket string, more ...string) (net.Conn, error) {
