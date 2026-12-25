@@ -1,5 +1,5 @@
 # The container beside the VM: D-Bus for QEMU, and RDP on a private socket.
-FROM quay.io/kubevirt/sidecar-shim:v1.8.2@sha256:64f51e1b43c813addb3e251855445e628e8b7714701f1a4b17efe5d82135c294 AS shim
+FROM quay.io/kubevirt/sidecar-shim:v1.10.0@sha256:93d211a7de2a1e47a45da63ec8ea93ef8e84ae2fb6bf2de07f310e7093fa6891 AS shim
 
 FROM docker.io/library/rust:1.100-bookworm@sha256:ee8a3230f0354f37138a93947f3e75893448215e160623e125340aa2da114b1d AS build
 RUN apt-get update && apt-get install -y --no-install-recommends cmake libclang-dev libopus-dev libpixman-1-dev nasm pkg-config

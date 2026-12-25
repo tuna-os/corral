@@ -10,7 +10,7 @@ description = "Virtual machines on this computer and on Corral servers, for GNOM
 # builds two copies of it.
 [dependencies]
 adw = { package = "rune-adwaita", git = "https://github.com/hanthor/rune-adwaita", rev = "03e3e545d1ed407688fe081822634f956308bd66", default-features = false }
-rune = { git = "https://github.com/anomalyco/rune", rev = "6e57ad774e94b3409cd24ba138678b43e7e9ff5a" }
+rune = { git = "https://github.com/anomalyco/rune", rev = "fe9b5cfd5409a32d66958d3ecad4645197ae2c75" }
 png = "0.18"
 base64 = "0.23"
 serde = { version = "1", features = ["derive"] }

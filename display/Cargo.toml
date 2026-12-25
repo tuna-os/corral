@@ -22,7 +22,7 @@ openh264 = { version = "0.9", optional = true }
 opus = "0.4"
 pixman-sys = "0.1"
 qemu-display = "0.3"
-quick-xml = "0.38"
+quick-xml = "0.43"
 rcgen = "0.14"
 rustix = { version = "1", features = ["net", "process", "rand"] }
 serde_bytes = "0.11"
