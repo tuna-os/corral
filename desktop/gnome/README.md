@@ -21,7 +21,8 @@ has the plan for desktop clients.
 - **Clipboard and files**: copy text and pictures both ways, and drop files on
   the console. The guest needs `spice-vdagent`, or the SPICE guest tools on
   Windows. The guest gets the clipboard only when you paste. A KubeVirt VM with
-  Corral's [display](../../display/README.md) copies text only.
+  Corral's [display](../../display/README.md) copies text and pictures; the
+  pictures there have unit tests only so far.
 - **Console**: in the window or full screen, with every key sent to the guest.
   For machines on this computer it is [QEMU's own display](#the-console-of-a-local-machine).
 - **Usage**: graphs of processor, memory and disk.

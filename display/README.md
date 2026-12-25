@@ -213,7 +213,7 @@ in `Cargo.toml` and in that file. A tag that is published does not change.
 | Copies for scrolling | Tested with the apps |
 | H.264 for what moves | See [H.264](#h264). Tested with the client of the apps and QEMU. Not yet with an H.264 build of FreeRDP, nor with Windows |
 | In a cluster | Tested by `.github/workflows/kubevirt-display.yml` |
-| Text and picture clipboard, files | Tested with QEMU and `spice-vdagent` 0.22: FreeRDP, the dashboard, `corral display send`. Text also with our apps, which take no pictures yet. Not tested with a Windows guest |
+| Text and picture clipboard, files | Tested with QEMU and `spice-vdagent` 0.22: FreeRDP, the dashboard, `corral display send`. Text also with our apps. Pictures in our apps have unit tests only, not yet a try with a guest. Not tested with a Windows guest |
 | Size of the window | Tested with QEMU, FreeRDP and a Linux text console. Not yet with GNOME, nor with a Windows guest |
 | A shared folder | `e2e/folder.sh`, with QEMU and `spice-webdavd` 3.0 on Linux: reading, writing with `--write`, a second one is refused, and it goes away with the command. Also the file client of GNOME (gvfs). The GNOME app has it on the Hardware page, and tests cover that it ends when you leave the machine. Not yet in a cluster, with Windows, or in the dashboard and the other app |
 | A printer | `e2e/printer.sh`: a Linux guest prints through `spice-webdavd` on a queue of CUPS 2.4, sees only its own job, and cannot cancel the job of somebody else. It runs on a cluster in the same workflow. Not yet with a real printer, or with Windows |

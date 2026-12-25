@@ -425,20 +425,20 @@ fn tools(s: &State, c: &Console, k: &Kit, layer: &mut Vec<El>) -> El {
                 on(|c| c.ask_for_size()),
             ));
         }
-        if c.guest_text.is_some() {
+        if c.guest_copy().is_some() {
             // K2 in the other direction: the guest's clipboard comes here only when asked.
             bar = bar.child(small(
                 k,
                 "Copy the guest's clipboard",
                 "guest-copy",
                 move |s, tx| {
-                    if let Some(t) = s
+                    if let Some(content) = s
                         .consoles
                         .iter()
                         .find(|c| c.id == id)
-                        .and_then(|c| c.guest_text.clone())
+                        .and_then(|c| c.guest_copy())
                     {
-                        tx.copy(t);
+                        tx.copy_rich(content);
                     }
                 },
             ));
@@ -549,15 +549,14 @@ pub fn paste(s: &mut State, id: u64, tx: &mut Tx) {
     }
 }
 
-/// Puts this computer's text on the guest's clipboard, once.
+/// Puts this computer's text or picture on the guest's clipboard, once.
 fn send_clipboard(id: u64, tx: &mut Tx) {
     tx.read_clipboard(move |s: &mut State, content, _| {
-        let text = content.text().to_string();
-        if text.is_empty() {
-            return s.notify(Tone::Info, "The clipboard has no text", "");
-        }
-        s.on_console(id, |c| c.send(crate::vnc::clipboard(&text)));
-        s.notify(Tone::Info, "The guest has the text", "Paste it inside the guest.");
+        let Some(order) = crate::console::for_guest(content) else {
+            return s.notify(Tone::Info, "The clipboard has no text and no picture", "");
+        };
+        s.on_console(id, |c| c.send(order));
+        s.notify(Tone::Info, "The guest has it", "Paste it inside the guest.");
     });
 }
 

@@ -501,6 +501,7 @@ dependencies = [
  "futures-util",
  "ironrdp",
  "ironrdp-blocking",
+ "ironrdp-cliprdr-format",
  "ironrdp-egfx",
  "ironrdp-rdpdr-native",
  "ironrdp-rdpeai",
@@ -1480,6 +1481,16 @@ dependencies = [
  "ironrdp-pdu",
  "ironrdp-svc",
  "tracing",
+]
+
+[[package]]
+name = "ironrdp-cliprdr-format"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9d79afc6f812f74346821ef5d64fbc8535cd1b26c4c7f0996cefd24c55aa6b8d"
+dependencies = [
+ "ironrdp-core",
+ "png",
 ]
 
 [[package]]

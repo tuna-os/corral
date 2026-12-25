@@ -130,10 +130,12 @@ pub struct Rfb {
     pub name: String,
     /// The guest accepts a new display size.
     pub can_resize: bool,
-    /// It takes text from [`clipboard`].
+    /// It takes text from [`clipboard`] and pictures from [`picture`].
     pub can_paste: bool,
     /// The last text the guest copied. The client shows it only when asked.
     pub guest_text: Option<String>,
+    /// The same for a picture, as a PNG. Only one of the two is there.
+    pub guest_picture: Option<Vec<u8>>,
     screen_id: u32,
 }
 
@@ -169,6 +171,7 @@ impl Default for Rfb {
             can_resize: false,
             can_paste: false,
             guest_text: None,
+            guest_picture: None,
             screen_id: 0,
         }
     }
@@ -176,6 +179,16 @@ impl Default for Rfb {
 
 impl Rfb {
     /// The picture comes from another protocol, which has signed in.
+    /// The guest copied this text. It replaces a picture.
+    pub fn copied_text(&mut self, text: String) {
+        (self.guest_text, self.guest_picture) = (Some(text), None);
+    }
+
+    /// The guest copied this picture, a PNG. It replaces a text.
+    pub fn copied_picture(&mut self, png: Vec<u8>) {
+        (self.guest_text, self.guest_picture) = (None, Some(png));
+    }
+
     pub fn open_as_picture(&mut self) {
         self.stage = Stage::Message;
     }
@@ -278,7 +291,7 @@ impl Rfb {
                         return Err("The guest sent too much clipboard text.".into());
                     }
                     let text = &need!(self.peek(8 + n))[8..];
-                    self.guest_text = Some(text.iter().map(|&b| b as char).collect()); // Latin-1.
+                    self.copied_text(text.iter().map(|&b| b as char).collect()); // Latin-1.
                     self.at += 8 + n;
                 }
                 kind => return Err(format!("The guest's display sent an unknown message ({kind}).")),
@@ -449,6 +462,8 @@ pub enum Act {
     },
     /// The clipboard, because a person asked for it.
     Clipboard(String),
+    /// A picture of the clipboard as a PNG, because a person asked for it.
+    Picture(Vec<u8>),
 }
 
 /// Text for the guest's clipboard. Only for [`acts`]: a VNC server reads other text.
@@ -456,6 +471,14 @@ pub fn clipboard(text: &str) -> Vec<u8> {
     let mut m = vec![6, 0, 0, 0];
     m.extend_from_slice(&(text.len() as u32).to_be_bytes());
     m.extend_from_slice(text.as_bytes());
+    m
+}
+
+/// A PNG for the guest's clipboard. Only for [`acts`], like [`clipboard`].
+pub fn picture(png: &[u8]) -> Vec<u8> {
+    let mut m = vec![252, 0, 0, 0];
+    m.extend_from_slice(&(png.len() as u32).to_be_bytes());
+    m.extend_from_slice(png);
     m
 }
 
@@ -488,6 +511,10 @@ pub fn acts(mut b: &[u8]) -> Vec<Act> {
             6 if b.len() >= 8 && b.len() - 8 >= be32(&b[4..]) as usize => {
                 let end = 8 + be32(&b[4..]) as usize;
                 (end, Act::Clipboard(String::from_utf8_lossy(&b[8..end]).into()))
+            }
+            252 if b.len() >= 8 && b.len() - 8 >= be32(&b[4..]) as usize => {
+                let end = 8 + be32(&b[4..]) as usize;
+                (end, Act::Picture(b[8..end].to_vec()))
             }
             _ => break,
         };
