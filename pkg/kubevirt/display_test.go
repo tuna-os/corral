@@ -244,7 +244,7 @@ func TestDisplayFitsTheCluster(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			k := Kube{pkg: clusterRunner{shell.NewFake(), c.kubevirts, c.args}}
 			image, err := k.PublishedDisplay()
-			if (err == nil) != c.image || (err == nil && image != "ghcr.io/tuna-os/corral-display:v1.8.2-0.1.0") {
+			if (err == nil) != c.image || (err == nil && image != "ghcr.io/tuna-os/corral-display:v1.8.2-0.2.0") {
 				t.Errorf("image = %q, %v", image, err)
 			}
 			unknown, err := k.CheckLauncher()
