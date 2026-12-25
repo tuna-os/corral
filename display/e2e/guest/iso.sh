@@ -1,6 +1,7 @@
 #!/bin/sh
 # Makes the disc OUT from the kernel and initramfs of build.sh, for the guest of
-# a local VM. It needs grub-mkrescue with GRUB's i386-pc modules, and xorriso.
+# a local VM, which starts by BIOS. It needs grub-mkrescue, GRUB's i386-pc
+# modules in /usr/lib/grub, and xorriso.
 # "iso.sh KERNEL INITRD OUT"
 set -eu
 work=$(mktemp -d)
@@ -16,4 +17,6 @@ menuentry guest {
 	initrd /boot/initrd.gz
 }
 CFG
-grub-mkrescue -o "$3" "$work"
+# Only for BIOS: else it makes an image for each platform of GRUB that the host
+# has, and the one for EFI needs mtools.
+grub-mkrescue -d /usr/lib/grub/i386-pc -o "$3" "$work"
