@@ -235,12 +235,12 @@ func (kubeCTCluster) CreateMember(spec CTPoolSpec, member string) error {
 		Name: member, Namespace: spec.Namespace, Image: spec.Source.Image,
 		CPU: spec.Source.CPU, Mem: spec.Source.Mem, Disk: spec.Source.Disk, StorageClass: spec.Source.StorageClass,
 		Privileged: spec.Source.Privileged, Init: spec.Source.Init,
-		Labels: ctMemberLabels(spec, member),
+		Labels: ctMemberLabels(spec, member), PodAnnotations: nodeMarks(),
 	})
 }
 
 func (kubeCTCluster) StartMember(namespace, member string) error {
-	return ct.StartPod(member, namespace)
+	return ct.StartPodWith(member, namespace, nodeMarks())
 }
 
 // DeleteMember removes the pod, the console Service, and the data PVC,

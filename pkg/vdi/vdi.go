@@ -488,6 +488,7 @@ func CreatePool(opts CreateOpts) (Pool, error) {
 				return pool, fmt.Errorf("labeling member %s: %w", name, err)
 			}
 		}
+		holdNode(ns, name)
 		if err := labelMember(ns, name, opts.Name, ""); err != nil {
 			return pool, fmt.Errorf("labeling member %s: %w", name, err)
 		}
@@ -694,6 +695,7 @@ func Claim(namespace, pool, identity string) (string, error) {
 	if err != nil {
 		return m.Name, err
 	}
+	holdNode(namespace, m.Name) // a member of an older release has no marks
 	if m.Home != "" || m.Accounts != "" {
 		err := startWithDisks(m)
 		if err == nil || errors.As(err, new(*StartError)) {
@@ -720,6 +722,7 @@ func Claim(namespace, pool, identity string) (string, error) {
 // startClaimed starts a VM member again for the holder of c.
 func startClaimed(c MemberClaim) error {
 	ns, name := c.Member.Namespace, c.Member.Name
+	holdNode(ns, name)
 	if c.Home == "" && c.Accounts == "" {
 		return kubevirt.NewClient(ns).StartVM(name)
 	}
@@ -1049,6 +1052,7 @@ func recycleVM(namespace, member string, spec memberSpec, exists bool, timeout t
 	if err := markEphemeral(namespace, member, spec.golden); err != nil {
 		return err
 	}
+	holdNode(namespace, member)
 	return labelMember(namespace, member, spec.pool, "")
 }
 

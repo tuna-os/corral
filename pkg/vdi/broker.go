@@ -142,6 +142,8 @@ type MemberState struct {
 	// Integrated is a VM whose screen Corral serves itself, over RDP. VNC
 	// does not work for it.
 	Integrated bool `json:"-"`
+	// Unschedulable is what the scheduler says when the member fits on no node.
+	Unschedulable string `json:"-"`
 }
 
 // Cluster is everything the broker needs from Kubernetes. KubeCluster is
@@ -233,6 +235,11 @@ type Desktop struct {
 	Phase        string    `json:"phase"`
 	Running      bool      `json:"running"`
 	StartError   string    `json:"startError,omitempty"`
+	// Waiting is a desktop that was started and fits on no node yet. WaitReason
+	// is the scheduler's message, for admins only.
+	Waiting    bool   `json:"waiting,omitempty"`
+	WaitReason string `json:"waitReason,omitempty"`
+	waitReason string
 	// Connected reports an open console on this broker.
 	Connected      bool       `json:"connected"`
 	DisconnectedAt *time.Time `json:"disconnectedAt,omitempty"`
@@ -385,7 +392,7 @@ func (b *Broker) Desktops(a Actor, all bool) ([]Desktop, error) {
 		}
 		for _, c := range claims {
 			if all || c.Holder == a.Identity {
-				out = append(out, b.desktop(c))
+				out = append(out, b.desktop(c).forActor(a))
 			}
 		}
 	}
@@ -421,7 +428,7 @@ func (b *Broker) Desktop(a Actor, ref MemberRef) (Desktop, error) {
 	if err != nil {
 		return Desktop{}, err
 	}
-	return b.desktop(c), nil
+	return b.desktop(c).forActor(a), nil
 }
 
 // Start starts a claimed desktop, e.g. after a failed start at claim time.
@@ -515,6 +522,7 @@ func (b *Broker) desktopWithState(c MemberClaim, state MemberState) Desktop {
 		d.ReclaimAt, d.ReclaimReason = &at, reason
 	}
 	d.Phase, d.Running = state.Phase, state.Running
+	d.Waiting, d.waitReason = state.Unschedulable != "", state.Unschedulable
 	d.Home = c.Home != ""
 	d.UpdateReady, d.UpdateAccepted = c.Update.Ready, c.Update.Accepted()
 	return d

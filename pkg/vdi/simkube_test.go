@@ -64,8 +64,9 @@ type simObject = map[string]any
 
 type simVMI struct {
 	volumes  any
-	session  string // UID of the claim that its session disk is from
-	stopping int    // commands until it is gone; 0 while it runs
+	marks    simObject // annotations of the VM's template at the start
+	session  string    // UID of the claim that its session disk is from
+	stopping int       // commands until it is gone; 0 while it runs
 	stuck    bool
 }
 
@@ -171,6 +172,11 @@ func (s *simKube) put(kind string, o simObject) {
 
 func templateSpec(vm simObject) simObject {
 	return vm["spec"].(simObject)["template"].(simObject)["spec"].(simObject)
+}
+
+// templateMarks is a copy of the annotations that KubeVirt gives to the pod.
+func templateMarks(vm simObject) simObject {
+	return maps.Clone(sub(sub(vm["spec"].(simObject)["template"].(simObject), "metadata"), "annotations"))
 }
 
 // homeOf is the home disk in the definition of a VM and in its VMI.
@@ -445,7 +451,7 @@ func (s *simKube) power(verb, name string) error {
 		return fmt.Errorf("VM is already running")
 	case verb == "start":
 		volumes := templateSpec(vm)["volumes"]
-		s.vmis[name] = &simVMI{volumes: volumes, session: s.secretOwner(sessionOf(volumes))}
+		s.vmis[name] = &simVMI{volumes: volumes, marks: templateMarks(vm), session: s.secretOwner(sessionOf(volumes))}
 	case s.vmis[name] == nil:
 		return fmt.Errorf("VM is not running")
 	case s.vmis[name].stopping == 0:
@@ -583,7 +589,7 @@ func (s *simKube) patch(key, body string) error {
 	if err := json.Unmarshal([]byte(body), &p); err != nil {
 		return err
 	}
-	if rv := meta(p)["resourceVersion"]; rv != nil && rv != meta(o)["resourceVersion"] {
+	if rv := sub(p, "metadata")["resourceVersion"]; rv != nil && rv != meta(o)["resourceVersion"] {
 		return errors.New("Error from server (Conflict): the object has been modified")
 	}
 	merge(o, p)
