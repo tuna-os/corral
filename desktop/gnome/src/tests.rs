@@ -723,3 +723,27 @@ fn key_to_picture() {
         );
     }
 }
+
+#[test]
+fn a_machine_on_a_server_opens_a_folder_of_this_computer() {
+    let mut t = tester(crate::scenes::open_remote_folder);
+    assert!(t.reads("/home/me/Report") && t.reads("USB Devices of This Computer"));
+    t.click("unshare-folder");
+    assert!(t.has("share-folder") && t.app().details.folder_shares.is_empty());
+    // One that ended says why, and that of another machine is not shown.
+    t.act(|a, _| {
+        crate::scenes::open_remote_folder(a);
+        a.details.usb_ports = None;
+        let s = &mut a.details.folder_shares[0];
+        (s.active, s.error) = (false, "the VM closed the connection".into());
+    });
+    t.settle();
+    assert!(t.reads("the VM closed the connection") && t.has("share-folder"));
+    t.act(|a, _| a.details.folder_shares[0].name = "database".into());
+    t.settle();
+    assert!(!t.reads("the VM closed the connection"));
+    // Nobody allowed it.
+    t.act(|a, _| a.servers[1].vms[0].display_folder = false);
+    t.settle();
+    assert!(!t.reads("Shared Folder"));
+}

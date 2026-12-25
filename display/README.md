@@ -157,7 +157,7 @@ in `Cargo.toml` and in that file. A tag that is published does not change.
 | In a cluster | Tested by `.github/workflows/kubevirt-display.yml` |
 | Text and picture clipboard, files | Tested with QEMU and `spice-vdagent` 0.22: FreeRDP, the dashboard, `corral display send`. Text also with our apps, which take no pictures yet. Not tested with a Windows guest |
 | Size of the window | Tested with QEMU, FreeRDP and a Linux text console. Not yet with GNOME, nor with a Windows guest |
-| A shared folder | `e2e/folder.sh`, with QEMU and `spice-webdavd` 3.0 on Linux: reading, writing with `--write`, a second one is refused, and it goes away with the command. Also the file client of GNOME (gvfs). Not yet in a cluster, with Windows, or in our apps and the dashboard |
+| A shared folder | `e2e/folder.sh`, with QEMU and `spice-webdavd` 3.0 on Linux: reading, writing with `--write`, a second one is refused, and it goes away with the command. Also the file client of GNOME (gvfs). The GNOME app has it on the Hardware page. Not yet in a cluster, with Windows, or in the dashboard and the other app |
 | Sound | Tested with QEMU 8.2 and 11.1: FreeRDP and the client of our apps. The dashboard plays none |
 | All of that in a cluster | `e2e/agent.sh` in the same workflow. Not run in a cluster yet |
 | VNC of the same VM | Off: QEMU shows the VM in one place |

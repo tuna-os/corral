@@ -24,7 +24,7 @@ import (
 // app asks its own server for this, because that is where the device is. See
 // usb.go for the other end.
 
-type usbTarget struct {
+type remoteTarget struct {
 	// Server is the address of the other Corral server.
 	Server    string `json:"server"`
 	Token     string `json:"token,omitempty"`
@@ -33,14 +33,14 @@ type usbTarget struct {
 	Context   string `json:"context,omitempty"`
 }
 
-func (t usbTarget) path() string {
+func (t remoteTarget) path() string {
 	return relay.Path("usb", t.Namespace, t.Name, t.Context)
 }
 
 // usbShare is a device that a VM elsewhere has, or had until Error.
 type usbShare struct {
 	ID int `json:"id"`
-	usbTarget
+	remoteTarget
 	Device qemu.USBID `json:"device"`
 	// Active is false once it ended. Error says why, if nobody asked for it.
 	Active bool   `json:"active"`
@@ -75,14 +75,14 @@ var openUSBDevice = func(id qemu.USBID) (usbredir.Device, func(), error) {
 	return dev, release, nil
 }
 
-var dialUSBServer = func(ctx context.Context, t usbTarget) (io.ReadWriteCloser, error) {
+var dialUSBServer = func(ctx context.Context, t remoteTarget) (io.ReadWriteCloser, error) {
 	return relay.Dial(ctx, t.Server, t.Token, t.path(), usbRefused)
 }
 
 // share gives a device to a VM, and returns when the VM has it.
-func (u *usbShares) share(t usbTarget, id qemu.USBID) (usbShare, error) {
+func (u *usbShares) share(t remoteTarget, id qemu.USBID) (usbShare, error) {
 	ctx, stop := context.WithCancel(context.Background())
-	s := &usbShare{usbTarget: t, Device: id, Active: true, stop: stop, ended: make(chan struct{})}
+	s := &usbShare{remoteTarget: t, Device: id, Active: true, stop: stop, ended: make(chan struct{})}
 	s.Token = "" // Nobody needs to read it again.
 	u.mu.Lock()
 	for _, other := range u.all {
@@ -125,7 +125,7 @@ func (u *usbShares) share(t usbTarget, id qemu.USBID) (usbShare, error) {
 	return *s, nil
 }
 
-func startUSB(ctx context.Context, t usbTarget, id qemu.USBID) (*usbredir.Session, func(), error) {
+func startUSB(ctx context.Context, t remoteTarget, id qemu.USBID) (*usbredir.Session, func(), error) {
 	// The server first: a person should not answer the desktop's question
 	// about the device for nothing.
 	conn, err := dialUSBServer(ctx, t)
@@ -197,7 +197,7 @@ func handleListRemoteUSB(w http.ResponseWriter, _ *http.Request) {
 
 func handleShareUSB(w http.ResponseWriter, r *http.Request) {
 	var b struct {
-		usbTarget
+		remoteTarget
 		Device qemu.USBID `json:"device"`
 	}
 	if err := decodeSmall(r, &b); err != nil {
@@ -209,7 +209,7 @@ func handleShareUSB(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	done := taskBegin(requestUser(r), "share USB", b.Namespace+"/"+b.Name)
-	s, err := remoteUSB.share(b.usbTarget, b.Device)
+	s, err := remoteUSB.share(b.remoteTarget, b.Device)
 	done(err)
 	if err != nil {
 		errResp(w, http.StatusBadGateway, err)

@@ -4,10 +4,12 @@ import (
 	"bufio"
 	"context"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -125,5 +127,74 @@ func TestFolderRelay_SaysWhyItFailed(t *testing.T) {
 		if _, err := relay.Dial(context.Background(), fx.Server.URL, "", path, "no"); err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s: %v", path, err)
 		}
+	}
+}
+
+// The whole way: the desktop app's server has the folder, another server has the
+// VM.
+func TestShareFolder(t *testing.T) {
+	guests := fakeFolderPort(t, nil)
+	remote := NewTestFixture()
+	defer remote.Close()
+	t.Setenv("CORRAL_DESKTOP", "1")
+	send := func(method, path, body string) (int, string) {
+		w := httptest.NewRecorder()
+		remote.Server.Config.Handler.ServeHTTP(w, httptest.NewRequest(method, path, strings.NewReader(body)))
+		return w.Code, w.Body.String()
+	}
+	const at = "/api/local/folders/remote"
+	body := func(folder string) string {
+		return `{"server":"` + remote.Server.URL + `","token":"secret","namespace":"vms","name":"desk","context":"prod","folder":"` + folder + `"}`
+	}
+	for _, folder := range []string{"", "/does/not/exist"} {
+		if code, answer := send("POST", at, body(folder)); code < 400 {
+			t.Errorf("%q: %d %s", folder, code, answer)
+		}
+	}
+	list := func() (all []folderShare) {
+		_, answer := send("GET", at, "")
+		if strings.Contains(answer, "secret") {
+			t.Errorf("the token must stay here: %s", answer)
+		}
+		if err := json.Unmarshal([]byte(answer), &all); err != nil {
+			t.Fatal(err)
+		}
+		return all
+	}
+	dir := t.TempDir()
+	share := func() net.Conn {
+		t.Helper()
+		if code, answer := send("POST", at, body(dir)); code != 200 {
+			t.Fatalf("%d %s", code, answer)
+		}
+		return <-guests
+	}
+	guest := share()
+	if all := list(); len(all) != 1 || !all[0].Active || all[0].Write || all[0].Folder != dir {
+		t.Fatalf("list = %+v", all)
+	}
+	// The VM goes. The app must be able to say so.
+	_ = guest.Close()
+	for end := time.Now().Add(10 * time.Second); list()[0].Active && time.Now().Before(end); {
+		time.Sleep(time.Millisecond)
+	}
+	if all := list(); all[0].Active || all[0].Error == "" {
+		t.Errorf("list = %+v", all)
+	}
+	// A new one takes its place, and ends when the person says so.
+	guest = share()
+	all := list()
+	if len(all) != 1 || !all[0].Active {
+		t.Fatalf("list = %+v", all)
+	}
+	if code, answer := send("DELETE", at+"/"+jsonNumber(all[0].ID), ""); code != 200 || len(list()) != 0 {
+		t.Errorf("%d %s, list = %+v", code, answer, list())
+	}
+	_ = guest.SetDeadline(time.Now().Add(10 * time.Second))
+	if _, err := io.Copy(io.Discard, guest); err != nil {
+		t.Errorf("the VM still has it: %v", err)
+	}
+	if code, _ := send("DELETE", at+"/99", ""); code != http.StatusNotFound {
+		t.Errorf("code = %d", code)
 	}
 }

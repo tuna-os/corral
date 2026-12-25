@@ -27,6 +27,9 @@ has the plan for desktop clients.
 - **Logs** of the hypervisor and of the guest's serial port, and screenshots.
 - **Servers**: add any `corral web` server. Its machines are in the same list,
   with their console (VNC, terminal or RDP), power and snapshots.
+- **A shared folder for servers**: a KubeVirt machine with Corral's display can open
+  a folder of this computer, if somebody allowed it. See
+  [a shared folder](../../display/README.md#a-shared-folder).
 - **USB devices for servers**: a KubeVirt machine on a server can use a USB
   device of this computer. The server must allow it, see
   [USB devices](../../docs/usb.md).

@@ -649,8 +649,12 @@ impl Corral {
         }))
     }
 
-    /// A machine on a server gets USB devices of this computer.
+    /// A machine on a server gets a folder and USB devices of this computer.
     fn remote_hardware(&self, vm: &Vm) -> Page<Self> {
+        let usb = matches!(&self.details.usb_ports, Some(Ok(p)) if p.allowed || p.enabled);
+        if vm.display_folder && !usb {
+            return Page::new(&vm.name).group(self.shared_folder_group(vm));
+        }
         let usb = StatusPage::new("applications-engineering-symbolic", "Loading…");
         let ports = match &self.details.usb_ports {
             None => return Page::status(&vm.name, usb),
@@ -672,7 +676,11 @@ impl Corral {
                 .active(ports.enabled)
                 .on_toggle(|a: &mut Self, on, _| a.usb_ports(on)),
         );
-        let mut page = Page::new(&vm.name).group(setting);
+        let mut page = Page::new(&vm.name);
+        if vm.display_folder {
+            page = page.group(self.shared_folder_group(vm));
+        }
+        page = page.group(setting);
         if ports.ready && ports.allowed {
             page = page.group(self.shared_usb_group(vm));
         }
@@ -682,6 +690,46 @@ impl Corral {
             return page.banner("Some changes take effect at the next start", Some(restart));
         }
         page
+    }
+
+    fn shared_folder_group(&self, vm: &Vm) -> PreferencesGroup<Self> {
+        let group = PreferencesGroup::new()
+            .title("Shared Folder")
+            .description("Everyone who is signed in to the machine can open the folder, at localhost:9843 there. A Linux guest needs spice-webdavd. It ends when you quit.");
+        let share = self.folder_share();
+        let Some(s) = share.filter(|s| s.active) else {
+            // Why the last one ended.
+            let why = share.map(|s| s.error.clone()).unwrap_or_default();
+            let words = match self.details.folder_waits {
+                true => "Connecting…".to_string(),
+                false if !vm.running => "The machine is off".to_string(),
+                false => why,
+            };
+            return group.row(
+                ActionRow::new("folder", "No Folder").subtitle(words).button(
+                    Button::new("share-folder", "Share…")
+                        .enabled(vm.running && !self.details.folder_waits)
+                        .on_press(|_: &mut Self, ev| {
+                            ev.open_folder("Share a Folder", |a: &mut Self, dir, _| {
+                                a.share_folder(dir.to_string_lossy().into_owned(), false);
+                            })
+                        }),
+                ),
+            );
+        };
+        let folder = s.folder.clone();
+        group.row(
+            SwitchRow::new("folder", &s.folder)
+                .subtitle("Read only")
+                .active(!s.write)
+                .on_toggle(move |a: &mut Self, on, _| a.share_folder(folder.clone(), !on))
+                .suffix(icon(
+                    "unshare-folder",
+                    "list-remove-symbolic",
+                    "Stop Sharing",
+                    |a, _| a.unshare_folder(),
+                )),
+        )
     }
 
     fn shared_usb_group(&self, vm: &Vm) -> PreferencesGroup<Self> {
