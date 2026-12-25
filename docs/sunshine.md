@@ -13,10 +13,10 @@ You need:
 - a network path from your computer to the VM's Sunshine ports. Corral does not
   open ports, in the cluster or in the guest's firewall.
 
-The plugin is not in the marketplace yet. Build it from a checkout:
+Install the plugin from the built-in marketplace (Linux only):
 
 ```bash
-go build -o "${XDG_DATA_HOME:-$HOME/.local/share}/corral/plugins/corral-sunshine" ./cmd/corral-sunshine
+corral plugin install sunshine
 ```
 
 ## Set up the guest

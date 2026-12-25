@@ -15,6 +15,7 @@ curated marketplace.
 | `schedule` | Lifecycle windows | KubeVirt | Kubernetes CronJobs for VM start/stop |
 | `snapsched` | Snapshot retention schedules | KubeVirt | KubeVirt snapshots and pruning CronJobs |
 | `windows` | Windows VM creation | KubeVirt | UEFI, TPM, Hyper-V, installer and virtio media |
+| `sunshine` | Game streams with Sunshine and Moonlight (Experimental) | all (`setup`: package-based Fedora KubeVirt VMs only) | Guest setup over SSH, pairing with no PIN to type, stream start |
 | `vdi` | Desktop pools | KubeVirt | Static and ephemeral VM pools from golden VM clones, Lease claims, CT-backed ephemeral pools, one-click connect |
 
 `corral-vdi` provides static desktop pools for Phase 1 and CT-backed ephemeral
@@ -29,9 +30,9 @@ document them. [docs/vdi-epic-status.md](vdi-epic-status.md) tracks the
 dependency gates of the epic.
 
 `corral-sunshine` is Experimental. It sets up Sunshine in a Fedora VM, pairs
-Moonlight with it
-and starts the game stream ([docs/sunshine.md](sunshine.md)). It is not in the
-marketplace yet.
+Moonlight with it and starts the game stream. Nothing has run against a real VM
+or a GPU. Install it with `corral plugin install sunshine`
+([docs/sunshine.md](sunshine.md)).
 
 `corral-incus` is a compatibility
 binary for older installations. Incus is now a built-in backend, and tuna-os does
