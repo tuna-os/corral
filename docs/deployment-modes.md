@@ -75,7 +75,7 @@ Check the result at `GET /api/whoami`. It shows login, name, admin state, and wh
 
 ### Groups
 
-The gateway can pass on the groups of a person who signs in through OIDC. This is off by default. No access rule in Corral uses the groups yet.
+The gateway can pass on the groups of a person who signs in through OIDC. This is off by default. A desktop pool can name the groups that [may use it](vdi.md#who-may-use-a-pool).
 
 ```bash
 corral-auth --issuer https://idp.example.com ... \
@@ -93,7 +93,7 @@ corral-auth --issuer https://idp.example.com ... \
 - The session is in a cookie of at most 4096 bytes. If the kept groups do not fit, the sign-in stops with an error. List fewer groups then.
 - A person without any of the groups can still sign in. The log of the gateway says why the person has none.
 - Entra leaves the list out for a person in more than 200 groups. The person then has no groups, and the log says so. Let Entra send only the groups that are assigned to the application.
-- Passkey, Basic and Tailscale logins have no groups. This includes a passkey that a person added from an OIDC session.
+- Passkey, Basic and Tailscale logins have no groups. This includes a passkey that a person added from an OIDC session. For them there is a [list of groups in Corral](vdi.md#who-may-use-a-pool).
 
 `GET /api/whoami` shows the groups that arrive. The gateway sends them in the header `Corral-User-Groups`, and removes that header from each request of a client. Tailscale does not know the header and passes it on, so `corral web` believes it only next to an OIDC login (`https://issuer|subject`). If you use a front proxy of your own in place of `corral-auth`, it must remove the header too.
 

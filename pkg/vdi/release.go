@@ -325,7 +325,7 @@ func (b *Broker) endSession(c MemberClaim) error {
 		return &stopEnded{b.stopMarked(marked, r)}
 	}
 	err = b.releaseMarked(marked)
-	b.audit(AuditEvent{Action: "reclaim", Actor: ReclaimActor, Target: c.Member.ID(), Holder: c.Holder, Reason: r.reason, Err: err})
+	b.record(c.poolRef(), AuditEvent{Action: "reclaim", Actor: ReclaimActor, Target: c.Member.ID(), Holder: c.Holder, Reason: r.reason, Err: err})
 	if err != nil {
 		err = fmt.Errorf("reclaim %s (%s): %w", c.Member.ID(), r.reason, err)
 	}
@@ -366,7 +366,7 @@ func (b *Broker) stopMarked(c MemberClaim, r reclaim) error {
 	known := !marks.StoppedAt.IsZero() || r.state.Stopped && !r.takenUp
 	err := b.cluster.StopMember(c)
 	if err != nil || !known {
-		b.audit(AuditEvent{Action: "stop", Actor: ReclaimActor, Target: c.Member.ID(), Holder: c.Holder, Reason: r.reason, Err: err})
+		b.record(c.poolRef(), AuditEvent{Action: "stop", Actor: ReclaimActor, Target: c.Member.ID(), Holder: c.Holder, Reason: r.reason, Err: err})
 	}
 	if err = errors.Join(r.stateErr, err); err != nil {
 		err = fmt.Errorf("stop %s (%s): %w", c.Member.ID(), r.reason, err)
@@ -389,7 +389,7 @@ func (b *Broker) startUnfinished(c MemberClaim) (j *job, mine bool) {
 			return err
 		}
 		err = b.cluster.ReleaseMember(now)
-		b.audit(AuditEvent{Action: "reclaim", Actor: ReclaimActor, Target: c.Member.ID(), Reason: ReclaimUnfinished, Err: err})
+		b.record(c.poolRef(), AuditEvent{Action: "reclaim", Actor: ReclaimActor, Target: c.Member.ID(), Reason: ReclaimUnfinished, Err: err})
 		if err != nil {
 			err = fmt.Errorf("reclaim %s (%s): %w", c.Member.ID(), ReclaimUnfinished, err)
 		}

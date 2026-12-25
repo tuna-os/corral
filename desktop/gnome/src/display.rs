@@ -1,13 +1,15 @@
 //! The console: the guest's screen or terminal, and the keys on their way there.
 
 use crate::console::{Console, Kind, Status};
+use crate::direct::SECOND_WINDOW;
 use crate::idle::Notice;
 use crate::input::{ALT, CTRL, DELETE, Reserved, press_together, terminal_bytes};
 use crate::state::{Corral, paste};
 use crate::term;
 use adw::{Shell, Style};
 use rune::{
-    Color, Cursor, El, Key, KeyEvent, Phase, PointerButton, Span, SurfaceFit, TextStyle, Tx, col, el, text,
+    Color, Cursor, El, Key, KeyEvent, Modifier, Phase, PhysicalInput, PhysicalKeyCode, PointerButton, Span,
+    SurfaceFit, TextStyle, Tx, col, el, text,
 };
 use std::time::Instant;
 
@@ -59,6 +61,18 @@ pub fn surface(app: &Corral, c: &Console, style: &Style) -> El {
     };
     let area = if c.kind == Kind::Display && c.status == Status::Open {
         area.on_drop_files(|s: &mut S, files, _| s.app.send_files(files.to_vec()))
+    } else {
+        area
+    };
+    let area = if c.window == SECOND_WINDOW {
+        area.on_physical_input(|s: &mut S, input, tx| {
+            let mut taken = false;
+            for e in s.app.second_input(input, tx) {
+                taken |= capture(s, &e, tx);
+            }
+            // The toolkit must still hear what the modifiers are.
+            taken && matches!(input, PhysicalInput::Key { .. })
+        })
     } else {
         area
     };
@@ -134,6 +148,8 @@ fn idle_notice(c: &Console, style: &Style) -> Option<El> {
 fn picture(area: El, app: &Corral, c: &Console) -> El {
     let (id, p) = (c.id, c.placement());
     let (look, relative) = (app.look(c), app.is_relative(c));
+    // Full screen and its bar belong to the first window.
+    let first = c.window != SECOND_WINDOW;
     let pointer = look.drawn.map(|((x, y), (w, h), pixels)| {
         el().absolute(p.x + x as f32 * p.scale, p.y + y as f32 * p.scale)
             .size(w as f32 * p.scale, h as f32 * p.scale)
@@ -172,7 +188,7 @@ fn picture(area: El, app: &Corral, c: &Console) -> El {
             }
         })
         .on_pointer_move_local(move |s: &mut S, e, _| {
-            if s.app.full_screen && e.window_y < 2.0 {
+            if first && s.app.full_screen && e.window_y < 2.0 {
                 s.app.edge = Some(std::time::Instant::now());
             }
             if !relative {
@@ -342,11 +358,12 @@ fn terminal(area: El, c: &Console) -> El {
 /// Sees each key before anything else. With the focus in the console, every
 /// key goes to the guest except the reserved ones.
 pub fn capture(s: &mut S, e: &KeyEvent, tx: &mut Tx) -> bool {
+    let second = tx.window_key() == Some(SECOND_WINDOW);
     // A key anywhere in the window says that somebody is there.
     if let Some(id) = s.app.console.as_ref().map(|c| c.id) {
         s.app.idle_here(id);
     }
-    let Some(c) = s.app.console.as_mut().filter(|c| c.focused) else {
+    let Some(c) = s.app.console_in(second).filter(|c| c.focused) else {
         return false;
     };
     let id = c.id;
@@ -381,7 +398,7 @@ pub fn capture(s: &mut S, e: &KeyEvent, tx: &mut Tx) -> bool {
     };
     match reserved {
         Some(Reserved::Release) => tx.blur(),
-        Some(Reserved::FullScreen) => {
+        Some(Reserved::FullScreen) if !second => {
             let on = !s.app.full_screen;
             full_screen(&mut s.app, on, tx);
         }
@@ -391,11 +408,45 @@ pub fn capture(s: &mut S, e: &KeyEvent, tx: &mut Tx) -> bool {
     true
 }
 
-pub fn capture_up(s: &mut S, e: &KeyEvent, _: &mut Tx) -> bool {
+/// A modifier that a person pressed on its own, from the physical keyboard.
+pub fn modifier_event(input: &PhysicalInput) -> Option<KeyEvent> {
+    let PhysicalInput::Key {
+        key,
+        mods,
+        pressed,
+        repeat: false,
+        ..
+    } = input
+    else {
+        return None;
+    };
+    let modifier = match key {
+        PhysicalKeyCode::ShiftLeft => Modifier::ShiftLeft,
+        PhysicalKeyCode::ShiftRight => Modifier::ShiftRight,
+        PhysicalKeyCode::ControlLeft => Modifier::ControlLeft,
+        PhysicalKeyCode::ControlRight => Modifier::ControlRight,
+        PhysicalKeyCode::AltLeft => Modifier::AltLeft,
+        // The right Alt can be AltGr, which the guest must not see as Alt.
+        PhysicalKeyCode::AltRight if !pressed => Modifier::AltRight,
+        PhysicalKeyCode::SuperLeft => Modifier::SuperLeft,
+        PhysicalKeyCode::SuperRight => Modifier::SuperRight,
+        _ => return None,
+    };
+    Some(KeyEvent {
+        key: Key::Modifier {
+            modifier,
+            pressed: *pressed,
+        },
+        mods: *mods,
+    })
+}
+
+pub fn capture_up(s: &mut S, e: &KeyEvent, tx: &mut Tx) -> bool {
     if matches!(e.key, Key::Modifier { .. }) {
         return false;
     }
-    let Some(c) = s.app.console.as_mut().filter(|c| c.focused) else {
+    let second = tx.window_key() == Some(SECOND_WINDOW);
+    let Some(c) = s.app.console_in(second).filter(|c| c.focused) else {
         return false;
     };
     if c.kind.is_picture() {
@@ -422,4 +473,38 @@ pub fn full_screen(app: &mut Corral, on: bool, tx: &mut Tx) {
     app.edge = on.then(std::time::Instant::now);
     tx.set_full_screen(on);
     tx.focus_when_shown(KEY, false);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rune::Mods;
+
+    #[test]
+    fn a_modifier_on_its_own_is_a_key_for_the_guest() {
+        let event = |key, pressed, repeat| {
+            modifier_event(&PhysicalInput::Key {
+                key,
+                mods: Mods::default(),
+                pressed,
+                repeat,
+                text: None,
+                consumed_mods: Mods::default(),
+            })
+            .map(|e| e.key.clone())
+        };
+        let is = |modifier, pressed| Some(Key::Modifier { modifier, pressed });
+        for pressed in [true, false] {
+            let ctrl = event(PhysicalKeyCode::ControlLeft, pressed, false);
+            assert_eq!(ctrl, is(Modifier::ControlLeft, pressed));
+        }
+        // The right Alt can be AltGr: only its release goes.
+        assert_eq!(event(PhysicalKeyCode::AltRight, true, false), None);
+        assert_eq!(
+            event(PhysicalKeyCode::AltRight, false, false),
+            is(Modifier::AltRight, false)
+        );
+        assert_eq!(event(PhysicalKeyCode::ShiftLeft, true, true), None, "a repeat");
+        assert_eq!(event(PhysicalKeyCode::KeyA, true, false), None);
+    }
 }

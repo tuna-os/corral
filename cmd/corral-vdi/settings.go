@@ -52,6 +52,11 @@ func poolSetCmd() *cobra.Command {
 		Long: `Change the settings of a pool. They are in the ConfigMap
 corral-vdi-pool-<name>. An empty value takes a setting away.
 
+--allow says who may use the pool in corral web: a login, or a group such as
+group:design. Give it once for each. The new list takes the place of the old one.
+--everybody opens the pool to everybody who signs in, as a new pool is. The
+groups are those of the OIDC sign-in and those of corral vdi group.
+
 A pool of an older Corral has no settings. The first change makes them.`,
 		Args: cobra.ExactArgs(1),
 	}
@@ -60,9 +65,14 @@ A pool of an older Corral has no settings. The first change makes them.`,
 		values[s.flag] = c.Flags().String(s.flag, "", s.usage)
 		flags = append(flags, s.flag)
 	}
-	c.MarkFlagsOneRequired(flags...)
+	var allow []string
+	var everybody bool
+	c.Flags().StringArrayVar(&allow, "allow", nil, "Who may use the pool: a login or group:NAME; give it once for each")
+	c.Flags().BoolVar(&everybody, "everybody", false, "Open the pool to everybody who signs in")
+	c.MarkFlagsOneRequired(append(flags, "allow", "everybody")...)
+	c.MarkFlagsMutuallyExclusive("allow", "everybody")
 	c.RunE = func(cmd *cobra.Command, args []string) error {
-		_, err := vdi.ChangeSettings(nsOrDefault(), args[0], func(settings *vdi.PoolSettings) error {
+		apply := func(settings *vdi.PoolSettings) error {
 			for _, s := range poolSettings {
 				if !cmd.Flags().Changed(s.flag) {
 					continue
@@ -72,8 +82,17 @@ A pool of an older Corral has no settings. The first change makes them.`,
 				}
 			}
 			return nil
-		})
+		}
+		var err error
+		if cmd.Flags().Changed("allow") || everybody {
+			_, err = vdi.SetAccess(nsOrDefault(), args[0], allow, apply)
+		} else {
+			_, err = vdi.ChangeSettings(nsOrDefault(), args[0], apply)
+		}
 		if err != nil {
+			return err
+		}
+		if err := noteGroups(cmd.OutOrStdout(), allow); err != nil {
 			return err
 		}
 		_, err = fmt.Fprintf(cmd.OutOrStdout(), "pool %q changed\n", args[0])
@@ -119,6 +138,11 @@ func printPool(out io.Writer, p vdi.PoolInfo) error {
 		}
 		line(s.flag, value)
 	}
+	who := "everybody who signs in"
+	if p.Settings != nil && len(p.Settings.Allow) > 0 {
+		who = strings.Join(p.Settings.Allow, "\n"+strings.Repeat(" ", 17)) + "\n" + strings.Repeat(" ", 17) + "and the admins"
+	}
+	line("for", who)
 	from := p.Source.From
 	if from == "" {
 		from = "unknown"

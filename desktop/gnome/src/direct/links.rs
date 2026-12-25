@@ -3,7 +3,7 @@
 
 #[cfg(test)]
 use super::picture::Surface;
-use super::{Change, Link, Seen, Shape, input::motion};
+use super::{Change, Link, SECOND_WINDOW, Seen, Shape, input::motion};
 use crate::api::ApiError;
 use crate::console::{Console, Kind, Status};
 use crate::model::Vm;
@@ -36,6 +36,8 @@ pub struct Direct {
     qmp: Option<(PathBuf, Option<Born>)>,
     /// The guest's mouse reports movement only.
     relative: bool,
+    /// The machine has a second monitor.
+    second: bool,
 }
 
 /// A link, and the socket that it came from.
@@ -63,6 +65,34 @@ pub struct Pointer {
     grab: Option<Grab>,
 }
 
+impl Pointer {
+    /// That of a console that has a link.
+    pub(super) fn of(console: u64) -> Self {
+        Self {
+            console: Some(console),
+            ..Self::default()
+        }
+    }
+
+    /// Lets go of the buttons of a grabbed mouse.
+    pub(super) fn release_buttons(&mut self, c: &mut Console) {
+        if let Some(g) = &mut self.grab
+            && std::mem::take(&mut g.buttons) != 0
+        {
+            c.send(motion(0, 0, 0));
+        }
+    }
+
+    /// The guest has the mouse, with these buttons down.
+    #[cfg(test)]
+    pub(super) fn hold(&mut self, buttons: u8) {
+        self.grab = Some(Grab {
+            buttons,
+            ..Grab::default()
+        });
+    }
+}
+
 /// The guest has the mouse of this computer.
 #[derive(Default)]
 struct Grab {
@@ -86,6 +116,10 @@ impl Corral {
     pub fn keep_links(&mut self) {
         let running: Vec<String> = self.running_here().into_iter().map(|v| v.name).collect();
         self.links.retain(|name, _| running.contains(name));
+        let second = self.second.as_ref().map(|s| &s.console.vm.name);
+        if second.is_some_and(|name| !running.contains(name)) {
+            self.close_second_monitor();
+        }
         for name in running {
             let d = self.links.entry(name.clone()).or_default();
             // Another QEMU runs now.
@@ -131,6 +165,7 @@ impl Corral {
                         handle.update(move |s, _| s.app.link_changed(&name, id, change));
                     });
                 }
+                d.second = link.has_second();
                 d.state = State::Open(link);
             }
             Err(e) => {
@@ -162,7 +197,30 @@ impl Corral {
             })
     }
 
-    fn link_changed(&mut self, name: &str, id: u64, change: Change) {
+    /// The link to a machine here, if it is open.
+    pub(super) fn link(&self, name: &str) -> Option<&Link> {
+        match self.links.get(name).map(|d| &d.state) {
+            Some(State::Open(link)) => Some(link),
+            _ => None,
+        }
+    }
+
+    pub(super) fn has_second(&self, name: &str) -> bool {
+        self.links.get(name).is_some_and(|d| d.second)
+    }
+
+    /// Gives the console on screen a link, without a QEMU.
+    #[cfg(test)]
+    pub(super) fn link_console(&mut self, name: &str, id: u64, second: bool) {
+        self.pointer = Pointer::of(id);
+        let d = Direct {
+            second,
+            ..Direct::default()
+        };
+        self.links.insert(name.to_string(), d);
+    }
+
+    pub(super) fn link_changed(&mut self, name: &str, id: u64, change: Change) {
         let Some(d) = self.links.get_mut(name).filter(|d| d.id == id) else {
             return;
         };
@@ -170,7 +228,10 @@ impl Corral {
             Change::Absolute(on) => d.relative = !on,
             Change::Lost => {
                 // Not again by itself: two programs would take it from each other.
-                d.state = State::Refused;
+                (d.state, d.second) = (State::Refused, false);
+                if self.second.as_ref().is_some_and(|s| s.console.vm.name == name) {
+                    self.close_second_monitor();
+                }
                 if let Some(c) = self.linked_console().filter(|c| c.vm.name == name) {
                     c.status = Status::Closed("QEMU ended the connection.".into());
                     (c.out, c.focused) = (None, false);
@@ -225,7 +286,7 @@ impl Corral {
         self.pointer.console = Some(id);
         // The guest's screen follows the window, as if it were a program here.
         (c.resize_at_start, c.always_follow) = (true, true);
-        c.out = Some(link.show(c.feed.clone(), move |seen| {
+        c.out = Some(link.show(0, c.feed.clone(), move |seen| {
             handle.update(move |s, _| s.app.seen(id, seen));
         }));
         true
@@ -236,33 +297,62 @@ impl Corral {
         self.console.as_mut().filter(|c| c.id == id)
     }
 
-    /// The console on screen has a link.
+    /// The console has a link.
     pub fn is_linked(&self, c: &Console) -> bool {
-        self.pointer.console == Some(c.id)
+        self.pointer_of(c).is_some()
+    }
+
+    fn pointer_of(&self, c: &Console) -> Option<&Pointer> {
+        let second = self.second.as_ref().map(|s| &s.pointer);
+        [Some(&self.pointer), second]
+            .into_iter()
+            .flatten()
+            .find(|p| p.console == Some(c.id))
+    }
+
+    /// The pointer and the console of the window that a handler runs in.
+    fn in_window(&mut self, tx: &Tx) -> (Option<&mut Pointer>, Option<&mut Console>) {
+        if tx.window_key() == Some(SECOND_WINDOW) {
+            return match &mut self.second {
+                Some(s) => (Some(&mut s.pointer), Some(&mut s.console)),
+                None => (None, None),
+            };
+        }
+        (Some(&mut self.pointer), self.console.as_mut())
     }
 
     /// What QEMU told about the screen on screen.
     pub fn seen(&mut self, id: u64, seen: Seen) {
-        if self.linked_console().is_none_or(|c| c.id != id) {
-            return;
-        }
+        let first = self.linked_console().is_some_and(|c| c.id == id);
+        let second = self.second.as_mut().filter(|s| s.console.id == id);
+        let pointer = match second {
+            Some(s) => &mut s.pointer,
+            None if first => &mut self.pointer,
+            None => return,
+        };
         match seen {
             Seen::Picture => self.on_console(id, take_frame),
             Seen::Gpu(surface) => {
-                self.pointer.gpu = surface.map(|s| s.0);
+                pointer.gpu = surface.map(|s| s.0);
                 self.on_console(id, take_frame);
             }
             Seen::Shape(s) => {
-                self.pointer.pixels.set(s.size.0, s.size.1, s.rgba.clone());
-                self.pointer.shape = Some(s);
-                self.pointer.hidden = false;
+                pointer.pixels.set(s.size.0, s.size.1, s.rgba.clone());
+                pointer.shape = Some(s);
+                pointer.hidden = false;
             }
             Seen::Place { x, y, on } => {
-                self.pointer.at = (x, y);
-                self.pointer.hidden = !on;
+                pointer.at = (x, y);
+                pointer.hidden = !on;
+            }
+            // The window goes, and the first one says why.
+            Seen::Failed(why) if !first => {
+                self.close_second_monitor();
+                self.say(why);
             }
             Seen::Failed(why) => {
                 self.pointer.gpu = None;
+                self.close_second_monitor();
                 self.on_console(id, |c| {
                     // The first reason is the real one.
                     if !matches!(c.status, Status::Closed(_)) {
@@ -276,7 +366,7 @@ impl Corral {
 
     /// What to draw in place of the console's picture.
     pub fn gpu_screen(&self, c: &Console) -> Option<&NativeSurface> {
-        self.pointer.gpu.as_ref().filter(|_| self.is_linked(c))
+        self.pointer_of(c)?.gpu.as_ref()
     }
 
     // ── The pointer ─────────────────────────────────────────────
@@ -287,11 +377,10 @@ impl Corral {
     }
 
     pub fn look(&self, c: &Console) -> Look {
-        let p = &self.pointer;
         let look = |cursor| Look { cursor, drawn: None };
-        if !self.is_linked(c) {
+        let Some(p) = self.pointer_of(c) else {
             return look(Cursor::Crosshair);
-        }
+        };
         if self.is_relative(c) {
             let shape = p.shape.as_ref().filter(|_| !p.hidden);
             return Look {
@@ -318,38 +407,54 @@ impl Corral {
 
     /// Gives the mouse to the guest, until a person takes it back.
     pub fn grab(&mut self, tx: &mut Tx) {
-        if self.pointer.grab.is_some() {
+        let (Some(p), c) = self.in_window(tx) else {
+            return;
+        };
+        if p.grab.is_some() {
             return;
         }
-        self.pointer.grab = Some(Grab::default());
+        p.grab = Some(Grab::default());
+        let name = c.map(|c| c.vm.name.clone());
         tx.set_pointer_mode(PointerMode::locked());
-        if let Some(c) = &self.console {
+        if let Some(name) = name {
             let keys = crate::input::Release::default().label();
-            let name = c.vm.name.clone();
             self.say(format!("{name} has the mouse. Press {keys} to take it back"));
         }
     }
 
     pub fn let_go(&mut self, tx: &mut Tx) {
-        if let Some(g) = self.pointer.grab.take() {
-            tx.set_pointer_mode(PointerMode::FREE);
-            if let Some(c) = self.linked_console().filter(|_| g.buttons != 0) {
-                c.send(motion(0, 0, 0));
-            }
+        let (p, c) = self.in_window(tx);
+        let Some((p, g)) = p.and_then(|p| p.grab.take().map(|g| (p, g))) else {
+            return;
+        };
+        tx.set_pointer_mode(PointerMode::FREE);
+        if let Some(c) = c.filter(|c| p.console == Some(c.id) && g.buttons != 0) {
+            c.send(motion(0, 0, 0));
         }
     }
 
     /// Sends what the mouse did since the last picture.
     pub fn poll_pointer(&mut self, tx: &mut Tx) {
-        if self.pointer.grab.is_none() {
+        let second = tx.window_key() == Some(SECOND_WINDOW);
+        let (p, c) = self.in_window(tx);
+        if p.is_none_or(|p| p.grab.is_none()) {
             return;
         }
-        let good = |c: &&Console| self.is_relative(c) && c.status == Status::Open;
-        if self.console.as_ref().filter(good).is_none() {
+        let open = c.as_ref().is_some_and(|c| c.status == Status::Open);
+        let name = c.map(|c| c.vm.name.clone());
+        let relative = name.and_then(|n| self.links.get(&n)).is_some_and(|d| d.relative);
+        if !open || !relative {
             return self.let_go(tx);
         }
         let ([dx, dy], clicks) = (tx.take_raw_pointer_motion(), tx.take_raw_pointer_buttons());
-        let (Some(g), Some(c)) = (&mut self.pointer.grab, &self.console) else {
+        let (p, c) = match &mut self.second {
+            Some(s) if second => (&mut s.pointer, &s.console),
+            _ => match &self.console {
+                Some(c) => (&mut self.pointer, c),
+                None => return,
+            },
+        };
+        let Some(g) = &mut p.grab else {
             return;
         };
         let mut whole = |i: usize, v: f32| {
