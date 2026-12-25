@@ -27,7 +27,7 @@ func bridgeConsolePTY(ws *websocket.Conn, cmd *exec.Cmd) {
 
 	done := make(chan struct{}, 2)
 	input := measured(ws, consoleinput.NewTerminal)
-	go func() { io.Copy(f, input); done <- struct{}{} }()
+	go func() { copyConsole(f, input); done <- struct{}{} }()
 	go func() { io.Copy(ws, f); done <- struct{}{} }()
 	<-done
 }
