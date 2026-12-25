@@ -21,6 +21,7 @@ use crate::console::Feed;
 use crate::wire::Outgoing;
 use futures_util::{StreamExt, future::Either, future::select};
 use qemu_display::{Console, Display, zbus};
+use std::collections::HashMap;
 use std::io::{BufRead, BufReader, IoSlice};
 use std::net::Shutdown;
 use std::os::fd::AsFd;
@@ -29,6 +30,7 @@ use std::path::Path;
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+use zbus::OwnedVariant;
 
 /// QEMU answers in milliseconds. The engine can use the same socket for a
 /// moment, and it takes one program at a time.
@@ -209,27 +211,36 @@ struct Screen {
 /// The consoles of a display, in the order of their numbers.
 fn screens(display: &Display<'_>) -> Vec<Screen> {
     let objects = display.managed_objects();
-    let screen = |id| {
+    let found = |id| {
         let path = format!("/org/qemu/Display1/Console_{id}");
         let properties = objects
             .iter()
             .find(|(p, _)| p.as_str() == path)
             .and_then(|(_, i)| i.iter().find(|(n, _)| n.as_str() == "org.qemu.Display1.Console"))
             .map(|(_, p)| p);
-        let get = |name| properties.and_then(|p| p.get(name));
-        let text = |name| {
-            get(name)
-                .and_then(|v| <&str>::try_from(v).ok())
-                .unwrap_or_default()
-        };
-        Screen {
-            id,
-            graphic: text("Type") == "Graphic",
-            head: get("Head").and_then(|v| u32::try_from(v).ok()).unwrap_or(0),
-            device: format!("{} {}", text("DeviceAddress"), text("Label")),
-        }
+        screen(id, properties)
     };
-    display.consoles().iter().map(|c| screen(c.id)).collect()
+    display.consoles().iter().map(|c| found(c.id)).collect()
+}
+
+/// One console, from its D-Bus properties.
+fn screen(id: u32, properties: Option<&HashMap<String, OwnedVariant>>) -> Screen {
+    let get = |name| properties.and_then(|p| p.get(name));
+    let text = |name| {
+        get(name)
+            .and_then(|v| <&str>::try_from(v).ok())
+            .unwrap_or_default()
+    };
+    let head = get("Head").and_then(|v| u32::try_from(v).ok()).unwrap_or(0);
+    // On a card with more than one head, QEMU ends each label with the head.
+    let label = text("Label");
+    let card = label.strip_suffix(&format!(".{head}")).unwrap_or(label);
+    Screen {
+        id,
+        graphic: text("Type") == "Graphic",
+        head,
+        device: format!("{} {card}", text("DeviceAddress")),
+    }
 }
 
 /// The first screen, and the second monitor of the same card. Text consoles can
@@ -298,25 +309,34 @@ fn give(qmp: &Path, end: &UnixStream) -> Result<(), String> {
 mod tests {
     use super::*;
 
-    fn screen(id: u32, graphic: bool, head: u32, device: &str) -> Screen {
-        Screen {
-            id,
-            graphic,
-            head,
-            device: device.into(),
-        }
+    use zbus::Str;
+
+    /// A console as QEMU reports it.
+    fn console(id: u32, kind: &str, head: u32, label: &str) -> Screen {
+        let text = |v: &str| OwnedVariant::from(Str::from(v));
+        let properties = HashMap::from([
+            ("Type".to_string(), text(kind)),
+            ("Head".to_string(), OwnedVariant::from(head)),
+            ("Label".to_string(), text(label)),
+            // QEMU gives an address to PCI devices only, and virtio-gpu is not one.
+            ("DeviceAddress".to_string(), text("")),
+        ]);
+        screen(id, Some(&properties))
     }
 
     #[test]
     fn the_second_monitor_is_head_1_of_the_first_card() {
+        // A card with more than one head has the head at the end of its label.
         let list = [
-            screen(0, true, 0, "vga"),
-            screen(1, false, 1, "vga"),
-            screen(2, true, 1, "other"),
-            screen(3, true, 1, "vga"),
+            console(0, "Graphic", 0, "virtio-gpu-device.0"),
+            console(1, "Text", 0, "vc1"),
+            console(2, "Graphic", 1, "other-gpu.1"),
+            console(3, "Graphic", 1, "virtio-gpu-device.1"),
         ];
         assert_eq!(heads(&list), Some((0, Some(3))));
         assert_eq!(heads(&list[..3]), Some((0, None)));
+        let one = [console(0, "Graphic", 0, "virtio-gpu-device")];
+        assert_eq!(heads(&one), Some((0, None)));
         assert_eq!(heads(&[]), None);
     }
 }
