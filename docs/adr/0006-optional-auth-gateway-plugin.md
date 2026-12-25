@@ -19,6 +19,13 @@ signed Gorilla cookies, and the server refuses a cookie older than 8 hours.
 It removes client-supplied identity headers and sets the existing identity contract only after authentication. Go's reverse proxy keeps
 API streams and WebSocket upgrades intact.
 
+The gateway can also send the groups of an OIDC sign-in, in
+`Corral-User-Groups`, a JSON array of names. An admin lists the groups to keep,
+and the gateway sends no others. Tailscale passes this header on as the client
+sent it, so `corral web` believes it only next to a login of the form
+`issuer|subject` where the issuer is a URL. Groups are as old as the session, at
+most 8 hours.
+
 Tailscale ingress remains a supported identity adapter, and it is
 first-class. Deployments choose either a trusted Tailscale-only path or the
 auth gateway; KubeVirt and the core web server remain ingress-agnostic.
