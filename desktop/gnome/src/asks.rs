@@ -218,6 +218,26 @@ impl Corral {
                     move |a, _| a.snapshot("DELETE", &format!("/{}", crate::api::escape(&name)), None),
                 )
             }
+            Ask::UpdateDesktop(server, id, member) => {
+                let (server, id, member) = (server.clone(), id.clone(), member.clone());
+                question(
+                    format!("Update {member}?"),
+                    "The desktop restarts. Save your work first. If you do nothing, it updates after you give it back.",
+                    "Restart and Update",
+                    Suggested,
+                    move |a, _| a.update_desktop(&server, &id, &member),
+                )
+            }
+            Ask::ReleaseDesktop(server, id, member) => {
+                let (server, id, member) = (server.clone(), id.clone(), member.clone());
+                question(
+                    format!("Give back {member}?"),
+                    "You lose this desktop. The pool can reset it and what you saved on it.",
+                    "Give Back",
+                    Destructive,
+                    move |a, _| a.release_desktop(&server, &id, &member),
+                )
+            }
             Ask::ForgetServer(url) => {
                 let (id, name) = (url.clone(), self.server(url).map_or(url.as_str(), |s| &s.name));
                 question(

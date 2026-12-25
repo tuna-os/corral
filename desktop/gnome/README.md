@@ -27,6 +27,10 @@ has the plan for desktop clients.
 - **Logs** of the hypervisor and of the guest's serial port, and screenshots.
 - **Servers**: add any `corral web` server. Its machines are in the same list,
   with their console (VNC, terminal or RDP), power and snapshots.
+- **Desktops**: a server with a [VDI broker](../../docs/vdi.md#self-service-broker) has a Desktops
+  page. Get a desktop from a pool, start it, connect to it, update it and give it
+  back. After Get or Start, its console opens as soon as it runs, unless you went
+  to something else. A container desktop opens its terminal.
 - **USB devices for servers**: a KubeVirt machine on a server can use a USB
   device of this computer. The server must allow it, see
   [USB devices](../../docs/usb.md).
@@ -148,6 +152,7 @@ cargo run -- --snap hardware.png --settle --scene hardware   # a picture of a pa
 | `engine.rs` | The app's own `corral web` |
 | `ui.rs`, `asks.rs`, `graph.rs` | Pages, dialogs and graphs |
 | `display.rs` | The console, its keys and full screen |
+| `vdi.rs` | Desktops from a server's VDI broker |
 | `direct.rs`, `direct/` | QEMU's D-Bus display: picture, input and sound |
 | `hardware.rs` | Types of the [local hardware API](../../docs/api.md) |
 | `scenes.rs` | Pages with made-up machines, for pictures and tests |
