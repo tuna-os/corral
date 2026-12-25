@@ -534,6 +534,9 @@ The rules are the same everywhere:
    ([ADR-0002](adr/0002-browser-rdp-via-ironrdp.md)).
 4. If RDP does not answer, the VM offers VNC (noVNC in the browser) when it
    has a graphics device. Its serial console comes last.
+5. A desktop with [accounts](#accounts) offers only its screen: the display of
+   Corral, or VNC. RDP in the guest and the terminal ask for a password, and
+   its account has none.
 
 The first protocol on the list is the target. The others are the fallbacks,
 in order. The answer also says why it skipped a protocol, for example
