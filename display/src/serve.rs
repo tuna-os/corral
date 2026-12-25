@@ -4,7 +4,7 @@ use crate::agent::{self, Agent};
 use crate::clipboard::Clipboard;
 use crate::display::DisplayHandler;
 use crate::graphics::Graphics;
-use crate::input::InputHandler;
+use crate::input::{InputHandler, LastInput};
 use crate::peer::Keys;
 use crate::sound::SoundHandler;
 use anyhow::{Context, Result, bail};
@@ -72,6 +72,9 @@ pub async fn run(
 
     let listener =
         agent::listen(&socket).with_context(|| format!("listen on {}", socket.display()))?;
+    // Beside the screen. A connection to it hears how long nobody typed.
+    let idle = socket.with_file_name("idle.sock");
+    let idle = agent::listen(&idle).with_context(|| format!("listen on {}", idle.display()))?;
     println!("ready");
 
     // Once for all sessions: QEMU takes one listener, and keeps it.
@@ -79,18 +82,34 @@ pub async fn run(
         .await
         .map_err(|e| info!("no sound: {e:#}"))
         .ok();
+    // One for all sessions, so a new viewer does not start the time anew.
+    let last = LastInput::default();
     let guest = Guest {
         vm: &vm,
         keys: &keys,
         agent: agent.as_ref(),
         sound: sound.as_ref(),
         allow,
+        last: &last,
     };
 
     let mut gone = vm.inner_proxy().receive_owner_changed().await?;
     tokio::select! {
         _ = gone.next() => { info!("the VM is gone"); Ok(()) }
         r = accept(guest, &listener) => r,
+        r = tell_idle(idle, last.clone()) => r,
+    }
+}
+
+/// Says to each connection for how long no key and no pointer was used, in
+/// milliseconds. The word in front is the version of the answer.
+async fn tell_idle(listener: UnixListener, last: LastInput) -> Result<()> {
+    loop {
+        let mut asks = listener.accept().await?.0;
+        let answer = format!("idle-v1 {}\n", last.idle().as_millis());
+        if let Err(e) = asks.write_all(answer.as_bytes()).await {
+            warn!("could not tell the idle time: {e}");
+        }
     }
 }
 
@@ -102,6 +121,7 @@ struct Guest<'a> {
     agent: Option<&'a Agent>,
     sound: Option<&'a SoundHandler>,
     allow: Allow,
+    last: &'a LastInput,
 }
 
 /// One viewer at a time. A new one takes the place of the one before, so a
@@ -127,6 +147,7 @@ async fn session(guest: Guest<'_>, tls: TlsAcceptor, stream: UnixStream) -> Resu
         agent,
         sound,
         allow,
+        last,
     } = guest;
     let clipboard = agent.filter(|_| allow.clipboard).map(Clipboard::new);
     let graphics = Graphics::default();
@@ -135,7 +156,7 @@ async fn session(guest: Guest<'_>, tls: TlsAcceptor, stream: UnixStream) -> Resu
         .with_addr(([127, 0, 0, 1], 0))
         // TLS only because RDP clients insist. The socket is the protection.
         .with_tls(tls)
-        .with_input_handler(InputHandler::connect(vm, agent.cloned()).await?)
+        .with_input_handler(InputHandler::connect(vm, agent.cloned(), last.clone()).await?)
         .with_display_handler(DisplayHandler::connect(vm, graphics.clone(), keys.clone()).await?)
         .with_gfx_factory(Some(Box::new(graphics)))
         .with_cliprdr_factory(clipboard.map(|h| Box::new(h) as _))
@@ -205,7 +226,8 @@ async fn hold(socket: &Path, patience: Duration) -> Result<std::fs::File> {
 mod tests {
     use std::time::Duration;
 
-    use super::{Allow, hold};
+    use super::{Allow, hold, tell_idle};
+    use crate::input::LastInput;
 
     #[tokio::test]
     async fn one_folder_at_a_time() {
@@ -220,6 +242,22 @@ mod tests {
         });
         assert!(hold(&socket, Duration::from_secs(20)).await.is_ok());
         let _ = std::fs::remove_file(socket.with_extension("lock"));
+    }
+
+    #[tokio::test]
+    async fn the_idle_time_is_told_without_the_key() {
+        use tokio::io::AsyncReadExt;
+        let socket = std::env::temp_dir().join(format!("idle-{}", std::process::id()));
+        let listener = crate::agent::listen(&socket).unwrap();
+        tokio::spawn(tell_idle(listener, LastInput::default()));
+        for _ in 0..2 {
+            let mut said = String::new();
+            let mut ask = tokio::net::UnixStream::connect(&socket).await.unwrap();
+            ask.read_to_string(&mut said).await.unwrap();
+            let time = said.strip_prefix("idle-v1 ").and_then(|s| s.strip_suffix('\n'));
+            assert!(time.unwrap().parse::<u64>().unwrap() < 60_000, "{said:?}");
+        }
+        let _ = std::fs::remove_file(socket);
     }
 
     #[test]

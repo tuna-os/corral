@@ -60,6 +60,33 @@ kill "$client"
 C
 EVIDENCE=$evidence xvfb-run -a -s "-screen 0 1280x900x24" sh -eu "$evidence/client.sh"
 
+# The display says how long ago the last key was, and no more. The sleep keeps
+# the input of kubectl open until the answer is there.
+pod=$(kubectl get pods -n $ns -l vm.kubevirt.io/name=screen --field-selector=status.phase=Running -o 'jsonpath={.items[0].metadata.name}')
+idle() {
+	sleep 10 | kubectl exec -i -n $ns "$pod" -c hook-sidecar-0 -- \
+		corral-display connect --socket /var/run/kubevirt-hooks/display/idle.sock
+}
+sleep 15
+before=$(idle)
+echo "without input: $before"
+echo "$before" | grep -Eqx 'idle-v1 [0-9]+'
+[ "${before#* }" -ge 15000 ]
+# A key starts the time anew.
+cat >"$evidence/key.sh" <<'C'
+xfreerdp3 /v:127.0.0.1:3390 /u:x /p:x /cert:ignore /size:1024x768 >"$EVIDENCE/idle-freerdp.txt" 2>&1 &
+client=$!
+trap 'kill $client 2>/dev/null || true' EXIT
+sleep 10
+xdotool mousemove 300 200 click 1 key shift
+sleep 1
+C
+EVIDENCE=$evidence xvfb-run -a -s "-screen 0 1280x900x24" sh -eu "$evidence/key.sh"
+after=$(idle)
+echo "after a key: $after"
+echo "$after" | grep -Eqx 'idle-v1 [0-9]+'
+[ "${after#* }" -lt "${before#* }" ]
+
 # Nobody allowed files for this VM.
 if corral display send screen "$evidence/status.txt" 2>"$evidence/refused.txt"; then exit 1; fi
 grep -q "does not take files" "$evidence/refused.txt"
