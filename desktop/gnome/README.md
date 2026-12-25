@@ -62,6 +62,18 @@ computers have on. Machines run slowly without it.
 USB devices need write access to `/dev/bus/usb`, which is usually for root
 only. A udev rule can give it to you. Machines keep running after you quit.
 
+## The serial port of a local machine
+
+This is a prototype and it is off by default. Start the app with
+`CORRAL_QEMU_SERIAL=1` (in the Flatpak:
+`flatpak run --env=CORRAL_QEMU_SERIAL=1 io.github.tuna_os.Corral`). A machine
+that you make then has **Terminal** in its menu, on its serial port. The log of
+the serial port stays as it is. Machines that you made before do not change.
+
+- The guest needs a login on the port. On Linux, the kernel argument
+  `console=ttyS0` gives one.
+- One terminal at a time gets the port.
+
 ## The console of a local machine
 
 The app talks to QEMU's D-Bus display. There is no bus and no network: the app
