@@ -927,10 +927,14 @@ the login; somebody else has the ID 1000; the home disk does not mount; or the
 home folder belongs to somebody else. The reason is in
 `journalctl -u corral-session`.
 
-**Shared folders and printers.** The desktop opens a
-[shared folder](../display/README.md#a-shared-folder) or a printer only if the
-image has `spice-webdavd`. The build says when it does not. Fedora Silverblue has
-it. AlmaLinux 10 has no package for it, also not in EPEL.
+**Shared folders and printers.** To open a
+[shared folder](../display/README.md#a-shared-folder) or a printer, the desktop
+needs `spice-webdavd`. Fedora Silverblue has it. AlmaLinux 10 has no package for
+it, also not in EPEL. For an image without it, the build adds a small program of
+Corral's own, which needs `python3` in the image, and no `avahi-daemon` or
+download. The build says when the image has neither. The program is tested against
+Corral's side of the port over a Unix socket. It has not been tried in a real
+AlmaLinux desktop.
 
 **The image.** `--image` passes `--session-disk` to `corral bootc create`. A VM for
 `--from` must be built with that flag. The image must have GDM, and no account and
