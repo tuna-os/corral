@@ -240,11 +240,29 @@ func dataVolumeStatus(r shell.Runner, name, ns string) string {
 	}
 }
 
+// failed adds to err why the command says it failed. Without it a person sees
+// only "exit status 1". kubectl and virtctl say why on their last line, and one
+// that crashes says it above its trace.
+func failed(err error, out []byte) error {
+	lines := strings.Split(strings.TrimSpace(string(out)), "\n")
+	why := lines[len(lines)-1]
+	for _, line := range lines {
+		if strings.HasPrefix(line, "panic: ") || strings.HasPrefix(line, "fatal error: ") {
+			why = line
+			break
+		}
+	}
+	if why != "" {
+		return fmt.Errorf("%w: %s", err, why)
+	}
+	return err
+}
+
 // ListVMs returns all KubeVirt VMs with status information.
 func (c *Client) ListVMs() ([]types.VM, error) {
 	out, err := c.runner().Run("kubectl", "get", "vms", "-A", "-o", "json")
 	if err != nil {
-		return nil, err
+		return nil, failed(err, out)
 	}
 	runner := c.runner()
 	li := launcherRunningIndexWithRunner(runner)

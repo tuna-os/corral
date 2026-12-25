@@ -45,7 +45,7 @@ func (k Kube) USB(namespace, name string) (USBState, error) {
 	var state USBState
 	out, err := k.runPkg("kubectl", "get", "vm", name, "-n", namespace, "-o", "json")
 	if err != nil {
-		return state, fmt.Errorf("reading VM %s/%s: %w", namespace, name, err)
+		return state, fmt.Errorf("reading VM %s/%s: %w", namespace, name, failed(err, out))
 	}
 	var vm struct {
 		Spec struct {
@@ -60,7 +60,7 @@ func (k Kube) USB(namespace, name string) (USBState, error) {
 	state.Enabled = vm.Spec.Template.Spec.on()
 	out, err = k.runPkg("kubectl", "get", "vmi", name, "-n", namespace, "--ignore-not-found", "-o", "json")
 	if err != nil {
-		return state, fmt.Errorf("reading the running VM %s/%s: %w", namespace, name, err)
+		return state, fmt.Errorf("reading the running VM %s/%s: %w", namespace, name, failed(err, out))
 	}
 	if strings.TrimSpace(string(out)) == "" {
 		return state, nil // It is off.
@@ -87,8 +87,8 @@ func (k Kube) SetUSB(namespace, name string, on bool) error {
 		value = "{}"
 	}
 	patch := `{"spec":{"template":{"spec":{"domain":{"devices":{"clientPassthrough":` + value + `}}}}}}`
-	if _, err := k.runPkg("kubectl", "patch", "vm", name, "-n", namespace, "--type", "merge", "-p", patch); err != nil {
-		return fmt.Errorf("changing VM %s/%s: %w", namespace, name, err)
+	if out, err := k.runPkg("kubectl", "patch", "vm", name, "-n", namespace, "--type", "merge", "-p", patch); err != nil {
+		return fmt.Errorf("changing VM %s/%s: %w", namespace, name, failed(err, out))
 	}
 	return nil
 }
