@@ -43,13 +43,15 @@ on:
         description: "Required desktop display manager unit"
         default: gdm.service
   pull_request:
-    # The `layer` job runs here; `boot` does not (see its own condition).
+    # The `layer` and `serial` jobs run here; `boot` does not (see its own condition).
     paths:
       - "pkg/vmtest/**"
       - "pkg/image/**"
       - "pkg/qemu/**"
       - "pkg/bootc/**"
       - "cmd/vmtest.go"
+      - "pkg/web/console.go"
+      - "pkg/web/serial_guest_test.go"
       - ".github/workflows/vmtest.yml"
 
 permissions:
@@ -111,6 +113,81 @@ jobs:
           CORRAL_LAYER_ENGINE: podman
           CORRAL_VMTEST_IMAGE: ${{ inputs.image || 'quay.io/fedora/fedora-bootc:41' }}
         run: go test -tags e2elayer -count=1 -timeout 15m -v ./pkg/vmtest/
+
+  # A signed stock guest under Secure Boot, and a sign-in on its serial port
+  # through the web bridge that the app's Terminal uses (#929). One cloud image
+  # and KVM, so it runs on a pull request.
+  serial:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      # Restore only: the Go caches are saved elsewhere, on main (#854).
+      - name: Locate Go caches
+        id: go-env
+        shell: bash
+        run: |
+          echo "modcache=$(go env GOMODCACHE)" >> "$GITHUB_OUTPUT"
+          echo "buildcache=$(go env GOCACHE)" >> "$GITHUB_OUTPUT"
+
+      - name: Restore Go caches
+        uses: actions/cache/restore@v6.1.0
+        with:
+          path: |
+            ${{ steps.go-env.outputs.modcache }}
+            ${{ steps.go-env.outputs.buildcache }}
+          key: go-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('go.mod', 'go.sum') }}
+          restore-keys: go-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules || true
+          sudo udevadm trigger --name-match=kvm || true
+          [ -e /dev/kvm ] && sudo chmod 0666 /dev/kvm || true
+          ls -l /dev/kvm || true
+
+      - name: Install QEMU, the firmware and xorriso
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-system-x86 qemu-utils ovmf xorriso
+
+      - name: Download the Ubuntu cloud image and check it
+        working-directory: ${{ runner.temp }}
+        shell: bash
+        env:
+          BASE: https://cloud-images.ubuntu.com/noble/current
+          FILE: noble-server-cloudimg-amd64.img
+        run: |
+          curl -fsSL --retry 3 --proto '=https' -O "$BASE/$FILE" -O "$BASE/SHA256SUMS"
+          grep " \*\?$FILE\$" SHA256SUMS | sha256sum -c -
+
+      # A skipped test passes, so the job asks for the pass by name.
+      - name: Start it with Secure Boot and sign in on the serial port
+        shell: bash
+        env:
+          CORRAL_SERIAL_IMAGE: ${{ runner.temp }}/noble-server-cloudimg-amd64.img
+          CORRAL_SERIAL_CONSOLE: ${{ runner.temp }}/serial-console.log
+        run: |
+          go test -count=1 -timeout 15m -v -run '^TestLocalSecureBootSerialLogin$' ./pkg/web/ | tee "$RUNNER_TEMP/serial-test.log"
+          grep -q -- '^--- PASS: TestLocalSecureBootSerialLogin ' "$RUNNER_TEMP/serial-test.log"
+
+      - name: Upload the serial log
+        if: always()
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: serial-console
+          path: ${{ runner.temp }}/serial-console.log
+          retention-days: 14
 
   # The whole harness against a real image: pull, layer, disk, boot, assert.
   #

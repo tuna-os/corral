@@ -8,6 +8,7 @@ use crate::input::{ALT, CTRL, DELETE, f_key};
 use crate::model::Vm;
 use crate::state::{Ask, Corral, HERE, NewServer, Server, Tab, paste, status};
 use adw::prelude::*;
+use adw::style::COLLAPSE_WIDTH;
 use adw::{Build, Raw, Shell};
 use rune::{Color, El, SurfaceFit, col, el, row, text};
 
@@ -41,6 +42,15 @@ impl App for Corral {
                         },
                         None => self.overview(cx),
                     },
+                };
+                // Back in a narrow window leaves the machine, not only hides it.
+                let page = if self.selected.is_some() && cx.width < COLLAPSE_WIDTH {
+                    page.back(|a: &mut Self, ev| {
+                        ev.show_content(false);
+                        a.select(None);
+                    })
+                } else {
+                    page
                 };
                 let page = match &self.toast {
                     Some((words, _)) => page.top_bar(Toast(words.clone())),
@@ -730,7 +740,7 @@ impl Corral {
     fn shared_folder_group(&self, vm: &Vm) -> PreferencesGroup<Self> {
         let group = PreferencesGroup::new()
             .title("Shared Folder")
-            .description("Everyone who is signed in to the machine can open the folder, at localhost:9843 there. A Linux guest needs spice-webdavd. It ends when you quit.");
+            .description("Everyone who is signed in to the machine can open the folder, at localhost:9843 there. A Linux guest needs spice-webdavd. It ends when you leave the machine or quit.");
         let share = self.folder_share();
         let Some(s) = share.filter(|s| s.active) else {
             // Why the last one ended.
@@ -744,9 +754,12 @@ impl Corral {
                 ActionRow::new("folder", "No Folder").subtitle(words).button(
                     Button::new("share-folder", "Share…")
                         .enabled(vm.running && !self.details.folder_waits)
-                        .on_press(|_: &mut Self, ev| {
-                            ev.open_folder("Share a Folder", |a: &mut Self, dir, _| {
-                                a.share_folder(dir.to_string_lossy().into_owned(), false);
+                        .on_press(|a: &mut Self, ev| {
+                            // A window that gets narrow keeps the machine, not the list.
+                            ev.show_content(true);
+                            let visit = a.visit;
+                            ev.open_folder("Share a Folder", move |a: &mut Self, dir, _| {
+                                a.folder_chosen(visit, dir.to_string_lossy().into_owned());
                             })
                         }),
                 ),
