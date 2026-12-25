@@ -48,3 +48,32 @@ func TestTwoMonitorsComeFromTheEnvironment(t *testing.T) {
 		}
 	}
 }
+
+func TestClone_KeepsTheSourcesMonitors(t *testing.T) {
+	for _, two := range []bool{true, false} {
+		fakeHost(t)
+		t.Setenv("CORRAL_QEMU_GPU", "")
+		t.Setenv("CORRAL_QEMU_MONITORS", map[bool]string{true: "2"}[two])
+		if err := Create(types.CreateOpts{Name: "source", Arch: types.ArchAMD64}); err != nil {
+			t.Fatal(err)
+		}
+		// The process that clones can have the other setting.
+		t.Setenv("CORRAL_QEMU_MONITORS", map[bool]string{false: "2"}[two])
+		if err := Clone("source", "copy"); err != nil {
+			t.Fatal(err)
+		}
+		for _, name := range []string{"source", "copy"} {
+			meta, err := readMetadata(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd, err := readLaunchCommand(name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if meta.TwoMonitors != two || strings.Contains(strings.Join(cmd.Args, " "), "max_outputs=2") != two {
+				t.Errorf("%s of a VM with two=%v: metadata says %v, and it runs %v", name, two, meta.TwoMonitors, cmd.Args)
+			}
+		}
+	}
+}

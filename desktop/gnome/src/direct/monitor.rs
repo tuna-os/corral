@@ -10,7 +10,7 @@ use crate::display;
 use crate::model::Vm;
 use crate::state::Corral;
 use adw::{App, Preferences, Shell, Style};
-use rune::{Cx, El, SharedWindowSpec, Tx, WindowHandle, el};
+use rune::{Cx, El, Key, KeyEvent, Modifier, Mods, PhysicalInput, SharedWindowSpec, Tx, WindowHandle, el};
 
 /// The key of the window, as the toolkit names it.
 pub const SECOND_WINDOW: &str = "second-monitor";
@@ -18,6 +18,8 @@ pub const SECOND_WINDOW: &str = "second-monitor";
 pub struct Second {
     pub console: Console,
     pub(super) pointer: Pointer,
+    /// The modifiers as the computer last told them.
+    mods: Mods,
     window: Option<WindowHandle>,
 }
 
@@ -30,6 +32,7 @@ impl Second {
         Self {
             console,
             pointer: Pointer::of(id),
+            mods: Mods::default(),
             window: None,
         }
     }
@@ -91,6 +94,28 @@ impl Corral {
         }
     }
 
+    /// The physical keyboard of the second window. The toolkit gives only the
+    /// first window a modifier pressed on its own as a key, and releases it
+    /// there when its key-up does not come.
+    pub fn second_input(&mut self, input: &PhysicalInput, tx: &mut Tx) -> Vec<KeyEvent> {
+        let Some(second) = &mut self.second else {
+            return Vec::new();
+        };
+        match *input {
+            PhysicalInput::FocusLost => {
+                second.mods = Mods::default();
+                second.console.release();
+                second.pointer.release_buttons(&mut second.console);
+                Vec::new()
+            }
+            PhysicalInput::Modifiers(now) => ended(std::mem::replace(&mut second.mods, now), now),
+            _ => display::modifier_event(input)
+                .filter(|_| tx.key_fallback().is_none())
+                .into_iter()
+                .collect(),
+        }
+    }
+
     /// The console of the first window, or of the second monitor's.
     pub fn console_in(&mut self, second: bool) -> Option<&mut Console> {
         if second {
@@ -99,6 +124,29 @@ impl Corral {
             self.console.as_mut()
         }
     }
+}
+
+/// The releases of the modifiers that were on and are off now. One that was
+/// never on says nothing: AltGr is down without Alt.
+fn ended(was: Mods, now: Mods) -> Vec<KeyEvent> {
+    use Modifier::*;
+    [
+        (was.shift && !now.shift, [ShiftLeft, ShiftRight]),
+        (was.ctrl && !now.ctrl, [ControlLeft, ControlRight]),
+        (was.alt && !now.alt, [AltLeft, AltRight]),
+        (was.logo && !now.logo, [SuperLeft, SuperRight]),
+    ]
+    .into_iter()
+    .filter(|(off, _)| *off)
+    .flat_map(|(_, both)| both)
+    .map(|modifier| KeyEvent {
+        key: Key::Modifier {
+            modifier,
+            pressed: false,
+        },
+        mods: now,
+    })
+    .collect()
 }
 
 fn view(s: &Shell<Corral>, cx: &mut Cx<Shell<Corral>>) -> El {
@@ -114,10 +162,12 @@ fn view(s: &Shell<Corral>, cx: &mut Cx<Shell<Corral>>) -> El {
 mod tests {
     use super::*;
     use crate::config::Config;
-    use crate::direct::Change;
+    use crate::direct::{Change, input::motion};
     use crate::scenes::fill;
     use crate::state::HERE;
+    use crate::vnc;
     use crate::wire::Outgoing;
+    use rune::{Env, PhysicalKeyCode, Runtime};
     use std::sync::mpsc::Receiver;
 
     /// An open console over a link, without a QEMU.
@@ -190,6 +240,83 @@ mod tests {
         a.server_mut(HERE).unwrap().vms[0].running = false;
         a.keep_links();
         assert!(a.second.is_none() && released(&rx), "the machine stopped");
+    }
+
+    /// The second window without a desktop, with its console focused.
+    fn window(mut a: Corral) -> Runtime<Shell<Corral>> {
+        // QEMU sent a picture, so the console takes what a person does.
+        a.second.as_mut().unwrap().console.status = Status::Open;
+        let mut rt = Runtime::new(Shell::new(a), view, (1024.0, 768.0), Env::new(false, 1.0));
+        rt.set_window_key(Some(SECOND_WINDOW));
+        rt.window_focus(true);
+        rt.frame(0.0);
+        rt.update(|_, tx| tx.focus(display::KEY, false));
+        rt.frame(0.0);
+        rt
+    }
+
+    fn key(key: PhysicalKeyCode, pressed: bool) -> PhysicalInput {
+        PhysicalInput::Key {
+            key,
+            mods: Mods::default(),
+            pressed,
+            repeat: false,
+            text: None,
+            consumed_mods: Mods::default(),
+        }
+    }
+
+    fn sent(rt: &mut Runtime<Shell<Corral>>, rx: &Receiver<Vec<u8>>, input: PhysicalInput) -> Vec<Vec<u8>> {
+        rt.physical_input(input);
+        rt.frame(0.0);
+        rx.try_iter().collect()
+    }
+
+    const CTRL: u32 = 0xffe3;
+
+    #[test]
+    fn the_second_window_leaves_no_modifier_down_when_it_is_left() {
+        let (a, rx) = with_second();
+        let mut rt = window(a);
+        let down = sent(&mut rt, &rx, key(PhysicalKeyCode::ControlLeft, true));
+        assert_eq!(down, [vnc::key(CTRL, true)]);
+        rt.window_focus(false);
+        rt.frame(0.0);
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), [vnc::key(CTRL, false)]);
+    }
+
+    #[test]
+    fn a_modifier_that_ends_without_its_key_up_is_released() {
+        let (a, rx) = with_second();
+        let mut rt = window(a);
+        let ctrl = Mods {
+            ctrl: true,
+            ..Mods::default()
+        };
+        sent(&mut rt, &rx, key(PhysicalKeyCode::ControlLeft, true));
+        assert!(sent(&mut rt, &rx, PhysicalInput::Modifiers(ctrl)).is_empty());
+        let up = sent(&mut rt, &rx, PhysicalInput::Modifiers(Mods::default()));
+        assert_eq!(up, [vnc::key(CTRL, false)]);
+    }
+
+    #[test]
+    fn a_button_of_a_grabbed_mouse_does_not_stay_down_when_the_window_is_left() {
+        let (mut a, rx) = with_second();
+        a.second.as_mut().unwrap().pointer.hold(1);
+        let mut rt = window(a);
+        rt.window_focus(false);
+        rt.frame(0.0);
+        assert_eq!(rx.try_iter().collect::<Vec<_>>(), [motion(0, 0, 0)]);
+    }
+
+    #[test]
+    fn the_second_window_does_not_show_the_bar_of_the_first() {
+        let (mut a, _rx) = with_second();
+        a.full_screen = true;
+        let mut rt = window(a);
+        rt.pointer_move(500.0, 1.0);
+        rt.frame(0.0);
+        assert!(rt.state.app.edge.is_none());
     }
 
     #[test]

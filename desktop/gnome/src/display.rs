@@ -62,11 +62,14 @@ pub fn surface(app: &Corral, c: &Console, style: &Style) -> El {
     } else {
         area
     };
-    // Only the first window gets a modifier pressed on its own as a key.
     let area = if c.window == SECOND_WINDOW {
         area.on_physical_input(|s: &mut S, input, tx| {
-            let e = modifier_event(input).filter(|_| tx.key_fallback().is_none());
-            e.is_some_and(|e| capture(s, &e, tx))
+            let mut taken = false;
+            for e in s.app.second_input(input, tx) {
+                taken |= capture(s, &e, tx);
+            }
+            // The toolkit must still hear what the modifiers are.
+            taken && matches!(input, PhysicalInput::Key { .. })
         })
     } else {
         area
@@ -81,6 +84,8 @@ pub fn surface(app: &Corral, c: &Console, style: &Style) -> El {
 fn picture(area: El, app: &Corral, c: &Console) -> El {
     let (id, p) = (c.id, c.placement());
     let (look, relative) = (app.look(c), app.is_relative(c));
+    // Full screen and its bar belong to the first window.
+    let first = c.window != SECOND_WINDOW;
     let pointer = look.drawn.map(|((x, y), (w, h), pixels)| {
         el().absolute(p.x + x as f32 * p.scale, p.y + y as f32 * p.scale)
             .size(w as f32 * p.scale, h as f32 * p.scale)
@@ -119,7 +124,7 @@ fn picture(area: El, app: &Corral, c: &Console) -> El {
             }
         })
         .on_pointer_move_local(move |s: &mut S, e, _| {
-            if s.app.full_screen && e.window_y < 2.0 {
+            if first && s.app.full_screen && e.window_y < 2.0 {
                 s.app.edge = Some(std::time::Instant::now());
             }
             if !relative {
@@ -336,7 +341,7 @@ pub fn capture(s: &mut S, e: &KeyEvent, tx: &mut Tx) -> bool {
 }
 
 /// A modifier that a person pressed on its own, from the physical keyboard.
-fn modifier_event(input: &PhysicalInput) -> Option<KeyEvent> {
+pub fn modifier_event(input: &PhysicalInput) -> Option<KeyEvent> {
     let PhysicalInput::Key {
         key,
         mods,
@@ -400,4 +405,38 @@ pub fn full_screen(app: &mut Corral, on: bool, tx: &mut Tx) {
     app.edge = on.then(std::time::Instant::now);
     tx.set_full_screen(on);
     tx.focus_when_shown(KEY, false);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rune::Mods;
+
+    #[test]
+    fn a_modifier_on_its_own_is_a_key_for_the_guest() {
+        let event = |key, pressed, repeat| {
+            modifier_event(&PhysicalInput::Key {
+                key,
+                mods: Mods::default(),
+                pressed,
+                repeat,
+                text: None,
+                consumed_mods: Mods::default(),
+            })
+            .map(|e| e.key.clone())
+        };
+        let is = |modifier, pressed| Some(Key::Modifier { modifier, pressed });
+        for pressed in [true, false] {
+            let ctrl = event(PhysicalKeyCode::ControlLeft, pressed, false);
+            assert_eq!(ctrl, is(Modifier::ControlLeft, pressed));
+        }
+        // The right Alt can be AltGr: only its release goes.
+        assert_eq!(event(PhysicalKeyCode::AltRight, true, false), None);
+        assert_eq!(
+            event(PhysicalKeyCode::AltRight, false, false),
+            is(Modifier::AltRight, false)
+        );
+        assert_eq!(event(PhysicalKeyCode::ShiftLeft, true, true), None, "a repeat");
+        assert_eq!(event(PhysicalKeyCode::KeyA, true, false), None);
+    }
 }

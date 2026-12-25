@@ -73,6 +73,24 @@ impl Pointer {
             ..Self::default()
         }
     }
+
+    /// Lets go of the buttons of a grabbed mouse.
+    pub(super) fn release_buttons(&mut self, c: &mut Console) {
+        if let Some(g) = &mut self.grab
+            && std::mem::take(&mut g.buttons) != 0
+        {
+            c.send(motion(0, 0, 0));
+        }
+    }
+
+    /// The guest has the mouse, with these buttons down.
+    #[cfg(test)]
+    pub(super) fn hold(&mut self, buttons: u8) {
+        self.grab = Some(Grab {
+            buttons,
+            ..Grab::default()
+        });
+    }
 }
 
 /// The guest has the mouse of this computer.
