@@ -25,7 +25,9 @@ rights, and a server without `CORRAL_ADMINS` refuses the feature.
 
 `corral vdi pool create --ephemeral --autologin` labels the members
 `corral.dev/vdi-autologin`. These are the **marked desktops**. `--autologin`
-without `--ephemeral`, or for a CT pool, is an error. A release keeps the label
+without `--ephemeral`, or for a CT pool, is an error. So is a pool in a
+namespace named `local`, `libvirt`, `incus` or `talos`, or starting with
+`peer-`, which console routes read as another backend. A release keeps the label
 on the recreated member, also when a failed recycle is retried.
 
 A claim on a marked pool fails, and takes no member, when `CORRAL_ADMINS` is
@@ -44,25 +46,48 @@ routes. They refuse a marked desktop, for the holder and for admins, when:
 - setup has not succeeded for the current claim (see below), or there is no
   claim.
 
-After that, only the holder and admins pass. The check reads the label from the
-VM in the cluster that the request names (`context`). It does not depend on
+After that, only the holder and admins pass. The check does not depend on
 `CORRAL_VDI_BROKER` or `CORRAL_VDI_NAMESPACES`; `vdiConsoleGate` today passes
-everything when the broker is off. If the VM cannot be read, the route refuses.
+everything when the broker is off.
+
+The label check applies only to KubeVirt targets. It reads the label from the VM
+in the cluster that the request names (`context`):
+
+- A CT, or any other name with no VM, counts as unmarked. So does every name in
+  a cluster that has no VirtualMachine resource type.
+- The namespaces `local`, `libvirt`, `incus`, `talos` and `peer-…` skip the
+  check. No marked pool can be in them.
+- Any other error from the lookup makes the route refuse.
+
+A peer console is gated by the peer's own server, if that server has the gate.
+The VNC and RDP relay can instead dial the guest's address directly. That reaches
+a server inside the guest, not the VM's screen, and no Corral gate covers it.
 
 ### Delivery: cloud-init, once per claim
 
 The claim does not start a marked desktop. The broker sets it up first:
 
 1. Stop the member if it runs, and wait until its VMI is gone. A clone is
-   usually running, with the golden VM's config.
-2. Write a cloud-config to a Secret owned by the VM.
-3. In one patch, point `cloudInitNoCloud.secretRef` at the Secret and record
-   the holder's hash on the VM (`corral.dev/vdi-provisioned-for`). This
-   replaces the golden VM's cloud-init volume and any password in it.
+   usually running, and has booted with the golden VM's config.
+2. Write a cloud-config to a Secret owned by the VM (create, or patch on a
+   retry).
+3. In one patch:
+   - point `cloudInitNoCloud.secretRef` at the Secret. This replaces the golden
+     VM's cloud-init volume and any password in it;
+   - set `spec.template.spec.domain.firmware.uuid` to a new random UUID;
+   - record on the VM the holder's hash (`corral.dev/vdi-provisioned-for`) and
+     the account name (`corral.dev/vdi-account`).
 4. Check that no VMI from before step 3 exists (something else may have
    started the member), then record on the claim's Lease that setup succeeded
    (`corral.dev/vdi-setup-done`).
 5. Start the member.
+
+The new UUID is what makes cloud-init run again on a member that has booted.
+KubeVirt uses the firmware UUID as the NoCloud `instance-id`, and by default
+derives it from the VM name, so it stays the same across boots. cloud-init skips
+`users-groups` and `runcmd` for an instance that it knows, also when the
+`secretRef` changed. Every setup, including a retry, sets a new UUID. A later
+restart keeps it, so the setup does not run again.
 
 **Set up** means that the Lease has the mark of step 4 and the VM has the
 holder's hash of step 3. Both survive a restart of `corral web`.
@@ -97,9 +122,11 @@ before each step that the claim is still the same.
   order: the verified email before `@` (`gatewayEmail`), then
   `Tailscale-User-Name` if it is not the login itself, then `user`.
 - The UID and the home directory (`/home/u-<hash>`) come from the hash alone.
-  A new email or display name changes the account name, but not the owner or
-  the path of the home disk of #925. If the guest already uses the UID, the
-  account is not created.
+  A new email or display name changes the account name of a later desktop, but
+  not the owner or the path of the home disk of #925. A retry on the same member
+  takes the name from `corral.dev/vdi-account` if the holder's hash matches,
+  because the account may already exist. If another account of the guest uses
+  the UID, the account is not created.
 - The login comes from the trusted identity contract (ADR-0003, ADR-0006),
   and so do the email and name headers. Nothing comes from a request body. The
   config is built with a YAML encoder.
@@ -122,7 +149,8 @@ anonymous either.
 
 The account name is new, and the guest agent reports it. So
 `GET /api/vms/{ns}/{name}/guestinfo` leaves out `users` for a marked desktop,
-except for its holder and admins.
+except for its holder and admins. It also leaves them out if the label cannot be
+read.
 
 ### Connect
 
@@ -152,7 +180,8 @@ from the holder's own request.
 Corral cannot see inside the guest. A successful setup means that the VM has
 the config, not that the guest applied it. So the golden image must not sign
 anybody in by itself: if cloud-init does not run, the guest then shows its
-sign-in screen.
+sign-in screen. A golden image must also not run a server that shows the
+signed-in session over the network without asking for a credential.
 
 ### Scope
 
@@ -178,13 +207,17 @@ design has no gate.
 ## Rollout
 
 1. Account name and cloud-config, as code with unit tests.
-2. The gate, with tests for each route and refusal.
+2. The gate, with tests for each route and refusal. They also show that these
+   consoles still open: a CT, a cluster without KubeVirt, `local`, libvirt,
+   Incus, Talos and a peer.
 3. The pool label, the claim refusals and the broker setup, with tests on the
    fake cluster. Nothing can mark a pool before the gate exists.
 4. An end-to-end check on a cluster, and `docs/vdi.md`. It must show that
-   cloud-init runs the config on a clone of a golden VM that had booted
-   before, and before the display manager starts. If it does not run, marked
-   pools need a golden VM that never ran (`pool create --image`).
+   cloud-init runs the new config on a member that has booted since it was
+   cloned: a new clone, a recycled member, and a retry after the member ran with
+   an earlier config. An image that keeps cloud-init's cache across instances
+   (`manual_cache_clean`) is not supported. If the config runs after the display
+   manager has started, it must restart the display manager.
 
 To turn it off, delete the marked pool and create it without `--autologin`. Do
 this before a downgrade of Corral. No data moves, and other pools do not
