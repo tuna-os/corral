@@ -1024,10 +1024,13 @@ The guest needs no driver. It can print on each of your CUPS queues, see and
 cancel its own jobs, and do no administration of CUPS. It does not see the jobs
 of other people. Everyone who is signed in to the guest can print.
 
-This is tested with a small Linux guest that uses `ipptool`: it asks about the
-printer, prints, lists its jobs, and cannot cancel another person's job. A
-desktop distribution that adds the queue with `lpadmin -m everywhere`, a Windows
-guest and a physical printer are **not yet tested**.
+This is tested with two Linux guests. A small guest that uses `ipptool` asks
+about the printer, prints, lists its jobs, and cannot cancel another person's
+job. An Ubuntu 24.04 cloud image adds the queue with `lpadmin -m everywhere`
+and prints a short text file with `lp`. In both tests the queue of this computer
+is stopped, so no page comes out of a printer. Other distributions, the print
+dialog of a desktop, a Windows guest and a physical printer are **not yet
+tested**. The guest does not add the printers by itself.
 
 ### 3. Bootable Container Images (`bootc`)
 
