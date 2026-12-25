@@ -54,7 +54,7 @@ docs/vdi-ct-pools.md).`,
 	}
 	root.PersistentFlags().StringVarP(&namespace, "namespace", "n", "", "Namespace (default: corral's default)")
 	root.PersistentFlags().StringVar(&contextName, "context", "", "Corral context to act on (default: the selected context)")
-	root.AddCommand(poolCmd(), assignCmd(), unassignCmd(), connectCmd(), usbCmd(), ctPoolCmd())
+	root.AddCommand(poolCmd(), assignCmd(), unassignCmd(), connectCmd(), usbCmd(), homeCmd(), ctPoolCmd())
 	return root
 }
 
@@ -63,16 +63,16 @@ func poolCmd() *cobra.Command {
 		Use:   "pool",
 		Short: "Manage desktop pools",
 	}
-	pool.AddCommand(poolCreateCmd(), poolListCmd(), poolDeleteCmd())
+	pool.AddCommand(poolCreateCmd(), poolUpdateCmd(), poolListCmd(), poolDeleteCmd())
 	return pool
 }
 
 func poolCreateCmd() *cobra.Command {
 	var from string
 	var size int
-	var ephemeral bool
-	var homeSize string
+	var ephemeral, accounts bool
 	var golden goldenImage
+	var home vdi.HomeSettings
 	c := &cobra.Command{
 		Use:   "create <name>",
 		Short: "Create a pool from an existing VM or a bootc image",
@@ -83,7 +83,17 @@ ID and its SSH host keys.
 
 --image builds a VM named <name>-golden from a bootc image and clones that. It
 never runs, so each member gets its own identity. Keep it: --ephemeral makes
-members again from it. This needs the bootc plugin.`,
+members again from it. This needs the bootc plugin.
+
+--home-size gives each person a disk of their own. It is on whichever desktop
+the person gets, as the home folders. With --image, Corral prepares the image
+for that. A VM for --from must mount the disk itself: docs/vdi.md, "Home disks".
+
+--accounts gives each person an account of their own, which the desktop signs in
+by itself, without a password. Who may open the console of a desktop is then all
+that protects it. The broker refuses such a pool until CORRAL_ADMINS is set. It
+needs --ephemeral and an image with GDM. A VM for --from must be built with
+corral bootc create --session-disk: docs/vdi.md, "Accounts".`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
 			name := args[0]
@@ -91,14 +101,26 @@ members again from it. This needs the bootc plugin.`,
 			if size < 1 {
 				return fmt.Errorf("--size must be >= 1") // before a build that takes minutes
 			}
+			opts := vdi.CreateOpts{Name: name, Namespace: ns, Size: size, Ephemeral: ephemeral, Accounts: accounts}
+			if accounts && !ephemeral {
+				return fmt.Errorf("--accounts needs --ephemeral: %w", vdi.ErrAccountsPersistent)
+			}
+			golden.accounts = accounts
+			if home != (vdi.HomeSettings{}) {
+				if err := home.Validate(); err != nil {
+					return err
+				}
+				opts.Home, golden.homeDisk = &home, true
+			}
 			if golden.image != "" {
-				var err error
-				if from, err = golden.build(name, ns); err != nil {
+				from = goldenName(name)
+				if err := golden.build(from, ns); err != nil {
 					return err
 				}
 			}
+			opts.From = from
 			fmt.Fprintf(os.Stderr, "cloning %q → %d pool members in ns/%s...\n", from, size, ns)
-			p, err := vdi.CreatePool(vdi.CreateOpts{Name: name, Namespace: ns, From: from, Size: size, Ephemeral: ephemeral, HomeSize: homeSize})
+			p, err := vdi.CreatePool(opts)
 			if err != nil {
 				return err
 			}
@@ -120,15 +142,13 @@ members again from it. This needs the bootc plugin.`,
 		},
 	}
 	c.Flags().StringVar(&from, "from", "", "Existing VM to clone as the pool template")
-	c.Flags().StringVar(&golden.image, "image", "", "Bootc image to build the pool template from: a catalog name or an OCI ref")
-	c.Flags().StringVar(&golden.disk, "disk", "80Gi", "With --image: disk size")
-	c.Flags().StringVar(&golden.mem, "mem", "4G", "With --image: memory")
-	c.Flags().IntVar(&golden.cpu, "cpu", 2, "With --image: vCPUs")
-	c.Flags().StringVar(&golden.storageClass, "storage-class", "", "With --image: StorageClass for the disk (default: cluster preference)")
-	c.Flags().StringVar(&golden.sshKey, "ssh-key", "", "With --image: SSH public key (default: ~/.ssh/*.pub)")
+	golden.addFlags(c, "80Gi", "4G", 2, "")
 	c.Flags().IntVar(&size, "size", 1, "Number of pool members")
 	c.Flags().BoolVar(&ephemeral, "ephemeral", false, "Recreate each member from its template when its claim ends (default: keep the member's disks)")
-	c.Flags().StringVar(&homeSize, "home-size", "", "Preview: give each person a home disk of this size (such as 20Gi) that follows them between members")
+	c.Flags().BoolVar(&accounts, "accounts", false, "Sign each person in by itself, with an account of their own and no password (needs --ephemeral)")
+	c.Flags().StringVar(&home.Size, "home-size", "", "Give each person a home disk of this size, such as 20Gi (default: no home disks)")
+	c.Flags().StringVar(&home.StorageClass, "home-storage-class", "", "With --home-size: StorageClass, one that every node can reach (default: the default of the cluster)")
+	c.Flags().StringVar(&home.AccessMode, "home-access-mode", "", "With --home-size: ReadWriteOnce, ReadWriteOncePod or ReadWriteMany (default: ReadWriteOnce)")
 	c.MarkFlagsOneRequired("from", "image")
 	c.MarkFlagsMutuallyExclusive("from", "image")
 	return c
@@ -169,7 +189,7 @@ func poolListCmd() *cobra.Command {
 func poolDeleteCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "delete <name>",
-		Short: "Delete a pool and all its members",
+		Short: "Delete a pool and all its members (home disks stay)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
 			return vdi.DeletePool(nsOrDefault(), args[0])

@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
 import {
-  consoleSelection, freeText, sessionText, updateState, vdiClaimURL, vdiDesktopsURL, vdiDesktopURL, vdiPoolsURL,
+  consoleSelection, freeText, poolGives, sessionText, updateState, vdiClaimURL, vdiDesktopsURL, vdiDesktopURL, vdiPoolsURL,
 } from '../static/vdi.js';
 
 const vm = (over = {}) => ({ namespace: 'vdi', name: 'desk-1', ...over });
@@ -90,5 +90,14 @@ describe('updates that wait', () => {
   test('say why a pool has fewer free desktops', () => {
     assert.equal(freeText({ free: 2, members: 3 }), '2 of 3');
     assert.equal(freeText({ free: 1, members: 3, reserved: 2 }), '1 of 3, 2 updating');
+  });
+});
+
+describe('poolGives', () => {
+  test('names the home disk and the account that the pool has', () => {
+    assert.equal(poolGives({}), '');
+    assert.equal(poolGives({ home: '20Gi' }), '20Gi home disk');
+    assert.equal(poolGives({ accounts: true }), 'own account, signed in without a password');
+    assert.equal(poolGives({ home: '20Gi', accounts: true }), '20Gi home disk · own account, signed in without a password');
   });
 });

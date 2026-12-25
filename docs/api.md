@@ -470,8 +470,8 @@ takes the caller only from the identity headers. See
 
 | Route | Result |
 |---|---|
-| `GET /api/vdi/pools` | Served pools: `id`, `kind`, `namespace`, `name`, `mode`, `members`, `claimed`, `free`. |
-| `POST /api/vdi/pools/{kind}/{ns}/{pool}/claim` | The caller's desktop (below). 409 when no member is free. |
+| `GET /api/vdi/pools` | Served pools: `id`, `kind`, `namespace`, `name`, `mode`, `members`, `claimed`, `free`, and `home`: the size of the [home disk](vdi.md#home-disks) that each person gets, if the pool has them. `accounts` is true if its desktops [sign their person in](vdi.md#accounts). |
+| `POST /api/vdi/pools/{kind}/{ns}/{pool}/claim` | The caller's desktop (below). 409 when no member is free, when the caller's home disk is on another desktop, or when the pool has accounts and the server has no `CORRAL_ADMINS`. |
 | `GET /api/vdi/desktops[?all=1]` | The caller's desktops; `all=1` lists every user's (admin only). |
 | `GET /api/vdi/desktops/{kind}/{ns}/{member}` | One desktop (holder or admin). |
 | `POST /api/vdi/desktops/{kind}/{ns}/{member}/start` | Starts it (holder or admin). |
@@ -489,7 +489,8 @@ A desktop:
 ```
 
 `startError` is set when the claim succeeded and the start failed.
-`claimExpired` is set when the Lease expired. The session fields come from
+`claimExpired` is set when the Lease expired. `home` is true when the owner's
+files are on a home disk, which the next desktop has too. The session fields come from
 the reclaim policy (#228): `connected` (the user has a console open), `disconnectedAt`,
 and `reclaimAt` with `reclaimReason` (`disconnect-grace` or `max-duration`). Status codes: 401 without an
 identity, 403 for another user's desktop or a peer service identity, 404 for
@@ -519,7 +520,8 @@ When the broker is on, the console websockets (`/api/vnc`, `/api/tty`,
 ### `GET /api/vms/{ns}/{name}/guestinfo`
 
 Guest-agent info (OS, hostname, users, filesystems). Returns `503` if the
-agent isn't reachable.
+agent isn't reachable. For a VDI desktop with [accounts](vdi.md#accounts), only its
+holder and the admins get all of it. Others get `os.os` and `os.guestAgentVersion`.
 
 ### `GET /api/vms/{ns}/{name}/events`
 

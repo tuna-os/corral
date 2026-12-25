@@ -57,6 +57,7 @@ jobs:
       qemu: ${{ steps.scope.outputs.qemu }}
       image: ${{ steps.scope.outputs.image }}
       desktop: ${{ steps.scope.outputs.desktop }}
+      vdi: ${{ steps.scope.outputs.vdi }}
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -563,6 +564,82 @@ jobs:
         run: |
           govulncheck ./...
           govulncheck -tags bootc ./...
+
+  # Signs a person in to a real GNOME desktop as a VDI pool with accounts does.
+  # scripts/e2e-desktop.sh says what each of its boots must show. The images are
+  # from https://bootables.org. Each job loads 2 to 3 GB and boots five VMs.
+  vdi-desktop:
+    needs: changes
+    if: needs.changes.outputs.vdi == 'true' && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    # Not 26.04: there `bootc install` fails for some of these images ("root
+    # partition 3 has type <none>"), as Bootables found.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        # One of Fedora and one of AlmaLinux.
+        id: [silverblue-main, yellowfin-gnome]
+    env:
+      # The same versions as e2e-kind.
+      KUBEVIRT_VERSION: v1.8.2
+      CDI_VERSION: v1.62.0
+      KIND_VERSION: v0.30.0
+      IMAGE_ID: ${{ matrix.id }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+
+      - name: Make room
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+            /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          df -h / /mnt
+
+      - name: Install QEMU
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils ovmf xorriso
+
+      - name: Open /dev/kvm
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo udevadm settle
+
+      - name: Test the desktop
+        env:
+          DESKTOP_E2E_DIR: ${{ runner.temp }}/desktop
+          DESKTOP_E2E_OUT: ${{ runner.temp }}/desktop-out
+        run: scripts/e2e-desktop.sh "$IMAGE_ID"
+
+      - name: Install kind and virtctl
+        run: |
+          curl -fsSLo kind "https://kind.sigs.k8s.io/dl/${KIND_VERSION}/kind-linux-amd64"
+          curl -fsSLo virtctl "https://github.com/kubevirt/kubevirt/releases/download/${KUBEVIRT_VERSION}/virtctl-${KUBEVIRT_VERSION}-linux-amd64"
+          sudo install kind virtctl /usr/local/bin/
+
+      - name: Test a pool of it in a cluster
+        env:
+          DESKTOP_E2E_DIR: ${{ runner.temp }}/desktop
+          DESKTOP_E2E_OUT: ${{ runner.temp }}/desktop-out
+        run: scripts/e2e-desktop/cluster.sh "$IMAGE_ID"
+
+      # The pictures, what each guest answered, and its serial console.
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: vdi-desktop-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/desktop-out
+          if-no-files-found: warn
+          retention-days: 14
 
   publish-image:
     # corral-web image: the web UI served on the cluster (deploy/corral-web.yaml)
@@ -1219,7 +1296,7 @@ jobs:
           kubectl create -f "https://github.com/kubevirt/kubevirt/releases/download/${KUBEVIRT_VERSION}/kubevirt-operator.yaml"
           kubectl create -f "https://github.com/kubevirt/kubevirt/releases/download/${KUBEVIRT_VERSION}/kubevirt-cr.yaml"
           kubectl -n kubevirt patch kubevirt kubevirt --type merge \
-            -p '{"spec":{"configuration":{"developerConfiguration":{"useEmulation":true}}}}'
+            -p '{"spec":{"configuration":{"developerConfiguration":{"useEmulation":true,"featureGates":["Snapshot"]}}}}'
           kubectl -n kubevirt wait kv/kubevirt --for condition=Available --timeout=10m
 
       - name: Install CDI

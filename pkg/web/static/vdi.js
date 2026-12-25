@@ -46,6 +46,14 @@ export function freeText(p) {
   return `${p.free} of ${p.members}${p.reserved ? `, ${p.reserved} updating` : ''}`;
 }
 
+// poolGives is what each person gets in a pool, besides a desktop. Empty: nothing.
+export function poolGives(p) {
+  const gives = [];
+  if (p.home) gives.push(`${p.home} home disk`);
+  if (p.accounts) gives.push('own account, signed in without a password');
+  return gives.join(' · ');
+}
+
 function minutesUntil(at, now) {
   const mins = Math.round((Date.parse(at) - now) / 60000);
   return mins < 1 ? 'now' : `in ${mins} min`;
