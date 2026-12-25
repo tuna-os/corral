@@ -102,6 +102,19 @@ Only one program can hold the port of the agent. The container holds it, does
 the clipboard, and passes on what is about files between the guest and Corral.
 Corral reaches that through a second `kubectl exec`.
 
+## When somebody last used the VM
+
+A [VDI pool](../docs/vdi.md#idle-time) can have an idle time. What a client sends is
+encrypted up to the container, so Corral asks the container. It answers on a second
+socket, `idle.sock`, with one line: `idle` and the whole seconds since a client
+last pressed a key or a button, scrolled, touched, or moved the pointer to another
+place. It says never which key. All clients count together, whichever way they
+came. What a client sends by itself does not count, such as the state of Caps Lock.
+
+The socket is in the container only. The guest cannot read it or change its answer,
+and Corral needs the same right as for the screen: `pods/exec`. Images before 0.4.0
+do not have it. Corral then cannot measure the use, and such a desktop is never idle.
+
 ## A shared folder
 
 The guest can open a folder of your own computer while you want it to. The folder

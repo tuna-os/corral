@@ -477,7 +477,7 @@ takes the caller only from the identity headers. See
 | `POST /api/vdi/desktops/{kind}/{ns}/{member}/start` | Starts it (holder or admin). |
 | `POST /api/vdi/desktops/{kind}/{ns}/{member}/update` | The owner agrees that the update in `updateReady` restarts the desktop now (holder or admin). 409 when no update waits. |
 | `POST /api/vdi/desktops/{kind}/{ns}/{member}/release` | 202 `{"task": "...", "desktop": "..."}`; poll `GET /api/tasks/{id}`. |
-| `GET /api/vdi/desktops/{kind}/{ns}/{member}/idle` | When the consoles close because nobody uses the desktop: `after` (the idle time of the pool), `noticeIn`, `closesIn` during the notice, `closed` after it, `grace` and `released`. Times are seconds. `{"desktop": false, …}` for a guest that is no claimed desktop. |
+| `GET /api/vdi/desktops/{kind}/{ns}/{member}/idle` | When the consoles close because nobody uses the desktop: `after` (the idle time of the pool), `noticeIn`, `closesIn` during the notice, `closed` after it, `grace` and `released`. Times are seconds. The browser and both apps ask it. `{"desktop": false, …}` for a guest that is no claimed desktop. |
 | `POST /api/vdi/desktops/{kind}/{ns}/{member}/idle` | Somebody is there: cancels the notice (holder or admin). |
 | `GET /api/vdi/desktops/{kind}/{ns}/{member}/connect` | The console to open (holder or admin), below. 409 for a stopped desktop or an expired claim. |
 
@@ -498,7 +498,8 @@ and `reclaimAt` with `reclaimReason` (`disconnect-grace` or `max-duration`) and
 `reclaimAction`: `stop` for a desktop that keeps its files and stays with its
 owner, `release` for an ephemeral one. `stoppedAt` is there after such a stop,
 until the desktop starts again. While a console is open, `lastInputAt` is when a
-key or the mouse was last used, or `inputUnknown` is true. Status codes: 401 without an
+key or the mouse was last used, or `inputUnknown` is true. The latter is normal for
+a desktop that is open in an app over RDP (see [idle time](vdi.md#idle-time)). Status codes: 401 without an
 identity, 403 for another user's desktop or a peer service identity, 404 for
 an unknown or unclaimed desktop.
 

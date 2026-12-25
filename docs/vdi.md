@@ -357,15 +357,23 @@ Shift+F3 and for "the cursor is in row 1, column 2". Those count.)
 | Console | Measured |
 |---|---|
 | VNC in the browser, and the console page | yes |
-| RDP in the browser, and Corral's integrated display | yes |
+| RDP in the browser, also to Corral's integrated display | yes |
 | Terminal | yes |
-| Raw RDP through `corral web` | no: the client and the guest encrypt it |
+| Raw RDP to Corral's integrated display, as in both apps | the display says it, when Corral asks |
+| The same, with a display image before 0.4.0 | no |
+| Raw RDP to the guest's own server | no: the client and the guest encrypt it |
 | A console that a Corral peer relays | no |
 | A console that Corral does not understand, for example a damaged one | no, until it closes |
 | A native client that does not go through `corral web` | the broker does not see it |
 
 A desktop with an open console that cannot be measured has `inputUnknown: true`
 in place of a time. It counts as used.
+
+Corral does not ask a display all the time, but only when the desktop may have
+passed its [idle time](#idle-time). So a desktop that is open in an app normally has
+`inputUnknown: true`, although Corral can measure it. The display answers with the
+seconds since the last use and nothing else: see
+[its README](../display/README.md#when-somebody-last-used-the-vm).
 
 ### Idle time
 
@@ -380,9 +388,9 @@ It is from `1m` to `168h`, and `corral web` uses a new one within 30 seconds.
 When nobody used a key or the mouse in any console of a desktop
 for that long:
 
-1. Every console of the desktop in the browser shows a notice for two minutes.
-   A key, a movement of the mouse, a touch or **Stay connected** cancels it, in
-   any of them.
+1. Every console of the desktop in the browser and in both apps shows a notice for
+   two minutes. A key, a movement of the mouse, a touch or **Stay connected**
+   cancels it, in any of them.
 2. Without that, the broker closes the consoles.
 3. The time to come back starts, as after any disconnect
    (`CORRAL_VDI_DISCONNECT_GRACE`). Then the session ends: a persistent desktop
@@ -395,11 +403,29 @@ Give a pool for such work no idle time, or a long one.
 
 A desktop with a console that cannot be measured is never idle: the
 [table](#when-a-desktop-was-last-used) says which ones those are. So one raw RDP
-connection keeps a desktop on. A native client that does not go through `corral
-web` is the other way round: the broker does not see it. If its person also has
-a console open in the browser and does not use that, the desktop is idle.
+connection to a guest's own server keeps a desktop on.
 
-A page asks `GET /api/vdi/desktops/{kind}/{ns}/{member}/idle` when the notice
+For a console on Corral's integrated display:
+
+- Corral asks when the idle time may be over, during the notice, and before it
+  closes the console. No answer within 10 seconds, a strange one, or a display
+  image before 0.4.0 means that the desktop is in use.
+- The display counts the input of all its clients. One that connects again, or is
+  only open, is not a use of the display, but Corral counts a new console as one.
+- When `corral web` starts again, the consoles close, and a desktop has its whole
+  idle time from the next one.
+
+**A connection with no Corral server in between** is one that the broker does not
+see: `corral display listen`, a native client that goes straight to the guest, or
+the machines of this computer in the GNOME app. It gets no notice, and the broker
+does not close it. A desktop with only such a connection counts as one with no
+console open, so it stops after `CORRAL_VDI_DISCONNECT_GRACE` if its person had one
+open through the server before. If its person also has a console open through the
+server and does not use that, the desktop can be idle. Only input on Corral's
+integrated display counts then too, and only while one of the consoles that the
+broker sees is an app on that display.
+
+A page or an app asks `GET /api/vdi/desktops/{kind}/{ns}/{member}/idle` when the notice
 comes, and says with `POST` that somebody is there. The
 [console page](api.md) does not connect again by itself after this; it waits for a
 key or a click. A program that keeps a console open without input should send a
