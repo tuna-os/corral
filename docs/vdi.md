@@ -477,6 +477,8 @@ session of the person, not a sign-in screen.
 - In `corral web`, only the holder and the admins can open it. Another Corral
   server with the [peer token](user-guide.md#backends-contexts-and-peers) cannot,
   because that server may let everybody in.
+- An admin can open a person's signed-in desktop at any time, and this gate does
+  not ask or tell the person, so tell your users.
 - Only the holder and the admins see the whole guest info. Everybody else gets the
   OS and the version of the guest agent, without the name of the account.
 - The broker needs `CORRAL_ADMINS`. Without it, everybody may open every console.
@@ -509,6 +511,11 @@ unknown version or a login that is not allowed; the system has an account with
 the login; somebody else has the ID 1000; the home disk does not mount; or the
 home folder belongs to somebody else. The reason is in
 `journalctl -u corral-session`.
+
+**Shared folders and printers.** The desktop opens a
+[shared folder](../display/README.md#a-shared-folder) or a printer only if the
+image has `spice-webdavd`. The build says when it does not. Fedora Silverblue has
+it. AlmaLinux 10 has no package for it, also not in EPEL.
 
 **The image.** `--image` passes `--session-disk` to `corral bootc create`. A VM for
 `--from` must be built with that flag. The image must have GDM, and no account and

@@ -1,6 +1,7 @@
 # ADR-0015: A VDI desktop creates its holder's account and signs them in
 
-**Status:** proposed. Nothing here is built yet.
+**Status:** superseded by [RFC-0006](../rfc/0006-desktop-accounts.md). The
+cloud-init design below was not built.
 **Date:** 2026-12-25
 
 ## Context
