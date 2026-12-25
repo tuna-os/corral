@@ -25,8 +25,46 @@ const IdleNotice = 2 * time.Minute
 // a desktop that nobody used.
 const DisconnectIdle = "idle"
 
+// An idle time is at least idleMin, because a person who reads does not touch
+// anything for a while. idleMax finds typing errors.
+const (
+	idleMin = time.Minute
+	idleMax = 7 * 24 * time.Hour
+)
+
+// IdleTime reads the setting Idle. It is 0 for a pool without one.
+func (s PoolSettings) IdleTime() (time.Duration, error) {
+	if s.Idle == "" {
+		return 0, nil
+	}
+	after, err := time.ParseDuration(s.Idle)
+	if err != nil || after < idleMin || after > idleMax {
+		return 0, fmt.Errorf("the idle time %q must be a time from 1m to 168h, such as 30m", s.Idle)
+	}
+	return after, nil
+}
+
+// PoolIdleTimes reads the idle times from the settings of the VM pools. CT pools
+// have no such setting. A pool whose settings cannot be read is in the error and
+// not in the map, so nobody loses a console because of a guess.
+func PoolIdleTimes(namespace string) (map[PoolRef]time.Duration, error) {
+	configs, err := ListPoolSettings(namespace)
+	if configs == nil && err != nil {
+		return nil, err
+	}
+	times := map[PoolRef]time.Duration{}
+	for _, c := range configs {
+		// Validate has checked it.
+		if after, idleErr := c.Settings.IdleTime(); idleErr == nil && after > 0 {
+			times[PoolRef{Kind: PoolKindVM, Namespace: c.Namespace, Name: c.Name}] = after
+		}
+	}
+	return times, err
+}
+
 // IdleTimes returns the pools of namespace that have an idle time, and that
-// time. A pool that is not in the map, or has zero, has none.
+// time. A pool that is not in the map, or has zero, has none. With an error, a
+// map has what could be read, and no map means that nothing could.
 type IdleTimes func(namespace string) (map[PoolRef]time.Duration, error)
 
 // Console is one open console of a desktop.
@@ -129,25 +167,34 @@ type idlePools struct {
 
 	mu    sync.Mutex
 	after map[string]map[PoolRef]time.Duration // by namespace
+	said  map[string]string                    // the last error of each namespace
 }
 
-// readIdleTimes reads the idle times of the pools in namespace. If that fails,
-// the last ones stay.
+// readIdleTimes reads the idle times of the pools in namespace. If that fails for
+// all of them, the last ones stay. It returns an error once and not at each pass:
+// a server that may not read the settings would fill its log.
 func (b *Broker) readIdleTimes(namespace string) error {
 	if b.idle.times == nil {
 		return nil
 	}
 	times, err := b.idle.times(namespace)
-	if err != nil {
-		return fmt.Errorf("read the idle times in ns/%s: %w", namespace, err)
-	}
 	b.idle.mu.Lock()
 	defer b.idle.mu.Unlock()
 	if b.idle.after == nil {
-		b.idle.after = map[string]map[PoolRef]time.Duration{}
+		b.idle.after, b.idle.said = map[string]map[PoolRef]time.Duration{}, map[string]string{}
 	}
-	b.idle.after[namespace] = maps.Clone(times)
-	return nil
+	if err == nil || times != nil {
+		b.idle.after[namespace] = maps.Clone(times)
+	}
+	if err == nil {
+		delete(b.idle.said, namespace)
+		return nil
+	}
+	if b.idle.said[namespace] == err.Error() {
+		return nil
+	}
+	b.idle.said[namespace] = err.Error()
+	return fmt.Errorf("read the idle times in ns/%s: %w", namespace, err)
 }
 
 // idleAfter returns the idle time of c's pool, or 0.

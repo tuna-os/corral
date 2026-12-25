@@ -400,21 +400,47 @@ func TestIdle_SettingsThatCannotBeRead(t *testing.T) {
 	})
 	mustClaim(t, env.broker, alice, vmPool)
 	console := env.open("desk-1")
-	pass := func(d time.Duration) {
+	pass := func(d time.Duration, says bool) {
+		t.Helper()
 		env.clk.Advance(d)
-		if err := env.broker.Reconcile(); (err != nil) != fail {
+		if err := env.broker.Reconcile(); (err != nil) != says {
 			t.Fatalf("Reconcile = %v", err)
 		}
 	}
-	pass(time.Hour)
-	pass(time.Hour)
+	pass(time.Hour, true)
+	pass(time.Hour, false) // it says so once
 	env.wantNotice(t, desk1, false)
 	fail = false
-	pass(time.Second)
+	pass(time.Second, false)
 	env.wantNotice(t, desk1, true)
 	fail = true
-	pass(vdi.IdleNotice)
+	pass(vdi.IdleNotice, true)
 	if !console.ended {
 		t.Fatal("the last known settings do not hold")
 	}
+}
+
+// One pool that cannot be read does not count as idle, and does not take the
+// setting of another one away.
+func TestIdle_OnePoolCannotBeRead(t *testing.T) {
+	env := newSessionEnv(t, 0)
+	ok := true
+	env.withIdle(func(string) (map[vdi.PoolRef]time.Duration, error) {
+		if ok {
+			return map[vdi.PoolRef]time.Duration{vmPool: idleAfter, ctPool: idleAfter}, nil
+		}
+		return map[vdi.PoolRef]time.Duration{ctPool: idleAfter}, errors.New("desk cannot be read")
+	})
+	mustClaim(t, env.broker, alice, vmPool)
+	env.open("desk-1")
+	env.pass(t, time.Second)
+	if s := env.idle(t, desk1); s.After == 0 {
+		t.Fatalf("before: %+v", s)
+	}
+	ok = false
+	if err := env.broker.Reconcile(); err == nil {
+		t.Fatal("nobody hears of it")
+	}
+	env.pass(t, 5*time.Hour)
+	env.wantNotice(t, desk1, false)
 }

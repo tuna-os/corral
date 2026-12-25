@@ -5,6 +5,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tuna-os/corral/pkg/shell"
 )
@@ -299,5 +300,32 @@ func TestPoolSettings_NamesDoNotMeet(t *testing.T) {
 				t.Errorf("VM pool %s and CT pool %s share %s", pool, other, poolConfigName(pool))
 			}
 		}
+	}
+}
+
+func TestPoolIdleTimes(t *testing.T) {
+	s := settingsPool(t, CreateOpts{Size: 1})
+	idle := func(value string) error {
+		_, err := ChangeSettings(simNS, "desk", func(p *PoolSettings) error { p.Idle = value; return nil })
+		return err
+	}
+	for _, wrong := range []string{"30", "0", "-5m", "30s", "200h", "soon"} {
+		if err := idle(wrong); err == nil {
+			t.Errorf("an idle time of %q is accepted", wrong)
+		}
+	}
+	desk := PoolRef{Kind: PoolKindVM, Namespace: simNS, Name: "desk"}
+	for value, want := range map[string]time.Duration{"30m": 30 * time.Minute, "1h30m": 90 * time.Minute, "": 0} {
+		if err := idle(value); err != nil {
+			t.Fatal(err)
+		}
+		times, err := PoolIdleTimes(simNS)
+		if err != nil || times == nil || times[desk] != want {
+			t.Errorf("%q = %v, %v", value, times, err)
+		}
+	}
+	s.setData("spec", `{"version":1,"idle":"soon","source":{"mode":"persistent"}}`)
+	if times, err := PoolIdleTimes(simNS); !errors.Is(err, ErrPoolSettings) || times[desk] != 0 {
+		t.Errorf("a wrong idle time in the ConfigMap = %v, %v", times, err)
 	}
 }

@@ -369,8 +369,15 @@ in place of a time. It counts as used.
 
 ### Idle time
 
-A pool can have an idle time, such as 30 minutes. No pool has one unless an
-admin sets it. When nobody used a key or the mouse in any console of a desktop
+A VM pool can have an idle time. No pool has one unless an admin sets it:
+
+```bash
+corral vdi pool set devpool --idle 30m
+corral vdi pool set devpool --idle ""     # take it away
+```
+
+It is from `1m` to `168h`, and `corral web` uses a new one within 30 seconds.
+When nobody used a key or the mouse in any console of a desktop
 for that long:
 
 1. Every console of the desktop in the browser shows a notice for two minutes.
@@ -447,7 +454,8 @@ namespace. It has the label `corral.dev/vdi-pool=<pool>` and two keys:
 | `status` | Corral, after it changed the pool | What it did, when, the count of the desktops at that moment, and the errors |
 
 `pool set` accepts only settings that something acts on, or that are for people,
-such as the description. Later versions add more.
+such as the description. One of them is the [idle time](#idle-time). Later
+versions add more.
 
 - **The marks on the VMs win.** A claim and a release go by them, and `pool show`
   prints what they say. `source` is for what they do not say, for example the
@@ -463,7 +471,8 @@ such as the description. Later versions add more.
 - A CT pool with the same name has a ConfigMap of its own.
 
 An admin needs `get`, `list`, `create`, `patch` and `delete` of `configmaps` in the
-namespace. `corral web` does not read these settings yet.
+namespace. `corral web` needs `list`, for the idle time. If it cannot read the
+settings of a pool, no desktop of that pool counts as idle, and its log says why.
 
 ## A new image for a pool
 

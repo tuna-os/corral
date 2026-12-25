@@ -37,8 +37,8 @@ const vdiReclaimInterval = 30 * time.Second
 var vdiNow = time.Now
 
 // vdiIdleTimes returns the idle time of each pool in a namespace that has one
-// (#957). Nil: no pool has one. It will read the settings of the pools (#952).
-var vdiIdleTimes vdi.IdleTimes
+// (#957). Nil: no pool has one.
+var vdiIdleTimes vdi.IdleTimes = vdi.PoolIdleTimes
 
 // newVDIBroker builds the broker from the environment:
 //
