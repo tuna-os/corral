@@ -31,6 +31,8 @@ var (
 type vdiFixture struct {
 	*TestFixture
 	cluster *vditest.Cluster
+	// displayOf changes the connection of the next consoleTo.
+	displayOf func(net.Conn) net.Conn
 }
 
 // The settings of the pools are in a real cluster. A test of the idle time sets

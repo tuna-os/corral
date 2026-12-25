@@ -11,7 +11,9 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -36,6 +38,8 @@ const (
 	hooksAnnotation         = "hooks.kubevirt.io/hookSidecars"
 	displaySocket           = "/var/run/kubevirt-hooks/display/rdp.sock"
 	filesSocket             = "/var/run/kubevirt-hooks/display/files.sock"
+	// idleSocket says when a viewer last used the VM. Not in display 0.3.0.
+	idleSocket = "/var/run/kubevirt-hooks/display/idle.sock"
 	// shareSocket carries HTTP from the guest, for a folder or a printer.
 	shareSocket = "/var/run/kubevirt-hooks/display/folder.sock"
 )
@@ -127,7 +131,7 @@ func (k Kube) FindDisplay(namespace, name string) (d Display, ok bool) {
 const (
 	displayImage    = "ghcr.io/tuna-os/corral-display"
 	launcherImage   = "ghcr.io/tuna-os/corral-virt-launcher"
-	displayVersion  = "0.3.0"
+	displayVersion  = "0.4.0"
 	displayKubeVirt = "v1.8.2"
 )
 
@@ -292,7 +296,52 @@ func withDisplay(list, container, image string, allow ...string) ([]hookSidecar,
 
 // dialDisplay joins the RDP socket in the display's container.
 func (d RealConsoleDialer) dialDisplay(namespace string, display Display) (net.Conn, error) {
-	return d.dialSocket(namespace, display, displaySocket)
+	conn, err := d.dialSocket(namespace, display, displaySocket)
+	if err != nil {
+		return nil, err
+	}
+	return &displayConn{Conn: conn, dial: func() (net.Conn, error) {
+		return d.dialSocket(namespace, display, idleSocket)
+	}}, nil
+}
+
+// displayConn is a console on the integrated display.
+type displayConn struct {
+	net.Conn
+	dial func() (net.Conn, error) // to idleSocket of the same display
+}
+
+// SinceInput asks the display how long ago a viewer last used a key or the mouse.
+// What passes through the connection is encrypted, so this is the only way to
+// know. It is an error if the display does not say it, as one before 0.4.0.
+func (c *displayConn) SinceInput(ctx context.Context) (time.Duration, error) {
+	conn, err := c.dial()
+	if err != nil {
+		return 0, err
+	}
+	defer logging.Close(conn)
+	defer context.AfterFunc(ctx, func() { logging.Close(conn) })()
+	const enough = 64
+	said, err := io.ReadAll(io.LimitReader(conn, enough))
+	if ctx.Err() != nil {
+		return 0, fmt.Errorf("the VM's display does not answer: %w", ctx.Err())
+	}
+	if err != nil {
+		return 0, err
+	}
+	return readIdle(string(said))
+}
+
+var idleAnswer = regexp.MustCompile(`^idle ([0-9]{1,9})\n$`)
+
+// readIdle reads the answer of the display: "idle", and whole seconds.
+func readIdle(said string) (time.Duration, error) {
+	m := idleAnswer.FindStringSubmatch(said)
+	if m == nil {
+		return 0, fmt.Errorf("the VM's display gave an answer that Corral does not know: %q", said)
+	}
+	seconds, err := strconv.Atoi(m[1])
+	return time.Duration(seconds) * time.Second, err
 }
 
 func (d RealConsoleDialer) dialSocket(namespace string, display Display, socket string, more ...string) (net.Conn, error) {

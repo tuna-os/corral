@@ -15,6 +15,7 @@ macro_rules! shared {
 shared!(
     api "../../src/api.rs",
     console "../../src/console.rs",
+    idle "../../src/idle.rs",
     input "../../src/input.rs",
     layouts "../../src/layouts.rs",
     model "../../src/model.rs",
