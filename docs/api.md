@@ -492,7 +492,10 @@ A desktop:
 `claimExpired` is set when the Lease expired. `home` is true when the owner's
 files are on a home disk, which the next desktop has too. The session fields come from
 the reclaim policy (#228): `connected` (the user has a console open), `disconnectedAt`,
-and `reclaimAt` with `reclaimReason` (`disconnect-grace` or `max-duration`). Status codes: 401 without an
+and `reclaimAt` with `reclaimReason` (`disconnect-grace` or `max-duration`) and
+`reclaimAction`: `stop` for a desktop that keeps its files and stays with its
+owner, `release` for an ephemeral one. `stoppedAt` is there after such a stop,
+until the desktop starts again. Status codes: 401 without an
 identity, 403 for another user's desktop or a peer service identity, 404 for
 an unknown or unclaimed desktop.
 

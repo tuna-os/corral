@@ -144,8 +144,8 @@ The broker serves pools of VMs and [CT-backed pools](vdi-ct-pools.md).
 | `CORRAL_VDI_NAMESPACES` | Comma-separated namespaces whose pools the broker serves. Default: Corral's default namespace. The broker ignores pool labels in any other namespace. |
 | `CORRAL_ADMINS` | The admin allowlist of [ADR-0003](adr/0003-identity-source.md). Admins may inspect, start, and release any user's desktop. Pools with [accounts](#accounts) need it. |
 | `CORRAL_AUTH_REQUIRED=1` | Recommended. Refuses every anonymous call to `/api`, `/api2` and `/metrics`, not only the broker's. `/api2` accepts `CORRAL_PROXMOX_TOKEN` instead, and `/metrics` accepts `CORRAL_METRICS_TOKEN`. |
-| `CORRAL_VDI_DISCONNECT_GRACE` | How long a desktop stays claimed after its last console closes. Default `15m`; `0` turns off disconnect reclaim. See [Sessions and reclaim](#sessions-and-reclaim). |
-| `CORRAL_VDI_MAX_SESSION` | The maximum age of a claim, such as `8h`. Default `0`: no maximum. |
+| `CORRAL_VDI_DISCONNECT_GRACE` | How long a desktop runs on after its last console closes. Default `15m`; `0` turns this off. See [Sessions and reclaim](#sessions-and-reclaim). |
+| `CORRAL_VDI_MAX_SESSION` | The longest session, such as `8h`, from the claim or the last start. Default `0`: no maximum. |
 
 ### Permissions
 
@@ -226,39 +226,63 @@ start and end of each connected period on the desktop's Lease, in the
 `corral.dev/vdi-connected-at` and `corral.dev/vdi-disconnected-at`
 annotations. Every 30 seconds it applies this policy:
 
-1. **Explicit release** reclaims at once.
+1. **Explicit release** ends the claim at once.
 2. **Disconnect grace.** When the last console of a desktop closes, the
    grace period starts (`CORRAL_VDI_DISCONNECT_GRACE`). A reconnect within
-   it cancels the reclaim. The next disconnect starts a new grace period.
-3. **Maximum duration.** When you set `CORRAL_VDI_MAX_SESSION`, the broker
-   reclaims a claim that old, also when the user has a console open.
+   it cancels this. The next disconnect starts a new grace period. At its end,
+   the session ends.
+3. **Maximum duration.** When you set `CORRAL_VDI_MAX_SESSION`, a session
+   that old ends, also when the user has a console open.
 
-A reclaim does the same as a release. A persistent VM member stops and
-keeps its disks. The broker destroys an ephemeral member and creates it again
-from its source: a VM from its golden VM, a CT from its image. To make a VM pool
-ephemeral, create it with `corral vdi pool create --ephemeral`.
+What happens at the end of a session depends on the pool:
+
+| Pool | At the end of a session | At a release |
+|---|---|---|
+| Persistent VM pool | The desktop **stops**. It stays with its person, with all its disks. | It stops, and the next person can get it, with the files on it. |
+| Ephemeral VM pool (`corral vdi pool create --ephemeral`), CT pool | As at a release. | The broker destroys the member and creates it again from its source: a VM from its golden VM, a CT from its image. |
+
+**Unsaved work is lost when a desktop stops.** The files on its disks are not.
+
+The person starts a stopped desktop again with **Start**, or with a new claim,
+which returns the same desktop. The policy then counts from that start. The
+broker writes the times on the Lease, in `corral.dev/vdi-stopped-at` and
+`corral.dev/vdi-started-at`. It stops a desktop once, and keeps the Lease renewed
+while the desktop is stopped.
+
+A stopped desktop still takes a place in its pool. Only a release by its person
+or an admin gives it to somebody else: in the dashboard, with the API, or with
+`corral vdi unassign`. An admin sees the desktops of all people on the Desktops
+page, and `corral vdi pool list` shows who has each member and whether it runs.
 
 If the stop or the recreate fails, the user keeps the desktop, the task log
-records the failure, and the next pass tries again. Before the recreate starts, the broker
-writes the golden VM on the claim. Thus the next pass also recreates the
-member when the failed recreate left a clone without the ephemeral mark.
+records the failure, and the next pass tries again. If the cluster does not say
+whether a desktop is ephemeral, the broker stops it and does not release it.
+Before the recreate starts, the broker writes the golden VM on the claim. Thus
+the next pass also recreates the member when the failed recreate left a clone
+without the ephemeral mark.
 
-**Many releases at once.** A release can take minutes, because it waits for the
-VM to stop and for a clone. The broker does releases beside its 30-second pass,
-at most 4 at the same time. The others wait for their turn, also one that a
-person asked for. A slow or failed release does not delay the renewal of
-claims, and does not delay other releases while fewer than 4 run. When a
-person opens a console before the turn of a disconnect reclaim, the reclaim does
-not happen.
+**Many at once.** A release can take minutes, because it waits for the
+VM to stop and for a clone. The broker does stops and releases beside its
+30-second pass, at most 4 at the same time. The others wait for their turn, also
+a release that a person asked for. A slow or failed one does not delay the
+renewal of claims, and does not delay others while fewer than 4 run. When a
+person opens a console before the turn of a disconnect stop or reclaim, it does
+not happen. A stop also does not happen when the person claims or starts the
+desktop again before its turn. A new session then begins.
 
-A desktop has one release at a time. While it is asked for or runs, a claim, a
-start, or an update of this desktop answers 409. A second release of it waits
-for the first one. The broker marks the claim for this, in the
-`corral.dev/vdi-release` annotation of the Lease. The mark says which broker
-process does it, and until when no other one may touch the desktop.
+A desktop has one stop or release at a time. While it runs, a claim, a start, or
+an update of this desktop answers 409. For a release that a person asked for, this
+is so from the moment they ask. A second release waits for the first one, and a
+release that is asked for during a stop comes after the stop. The broker marks the
+claim for this, in the `corral.dev/vdi-release` annotation of the Lease. The mark
+says which broker process does it, whether it is a stop or a release, and until
+when no other process may touch the desktop. After a stop the mark goes, and the
+claim stays.
 
 A desktop response shows the session: `connected`, `disconnectedAt`, and
-`reclaimAt` with `reclaimReason` (`disconnect-grace` or `max-duration`).
+`reclaimAt` with `reclaimReason` (`disconnect-grace` or `max-duration`) and
+`reclaimAction` (`stop` or `release`). A desktop that the policy stopped has
+`stoppedAt`.
 
 The broker does not do these things:
 
@@ -267,12 +291,14 @@ The broker does not do these things:
   mouse. The broker never treats the age of a connection as idleness.
   True input-idle reclaim needs a signal from a guest agent or the display
   protocol. Corral does not have that signal.
-- **No reclaim without a console.** A user can use a native client, which
+- **No grace period without a console.** A user can use a native client, which
   the broker cannot see. Only an explicit release or the maximum duration
-  ends such a claim.
+  ends such a session. This also holds after a start: until the first console
+  opens, the desktop runs on.
 
 **Renewal.** While the broker runs, it renews the Lease of every claim in
-its namespaces. A claim then ends only by a release or by this policy.
+its namespaces. A claim then ends only by a release, or by this policy for an
+ephemeral desktop.
 Without a broker, a Lease expires if nobody renews it for an hour, as
 before.
 
@@ -286,15 +312,16 @@ the claim. To give the member to a different user, release it first, with
 Leases. A desktop that was connected when the old process stopped gets
 a full grace period from the restart, because the restart closed its
 consoles. A desktop that was already disconnected keeps its recorded time.
-A restart therefore never reclaims a desktop at once only because the
+A restart therefore never stops a desktop at once only because the
 broker restarted.
 
-The restart also stops the releases that run. Their marks stay on the Leases,
-and the new broker takes these releases up. It waits until 15 minutes after
-the release began (10 minutes for a CT), because the old process could still
-be at work. A release that waited for its turn is taken up at once. To free a
-desktop earlier, use `corral vdi unassign`, but only when no other
-`corral web` runs.
+The restart also ends the stops and releases that run. Their marks stay on the
+Leases, and the new broker takes them up: a stop as a stop, a release as a
+release. It waits until 15 minutes after the work began (10 minutes for the
+release of a CT), because the old process could still be at work. A release that waited for its turn is taken up at once. If a
+mark does not say what it was, the broker releases an ephemeral desktop, and only
+stops each other one. To free a desktop earlier, use `corral vdi unassign`, but
+only when no other `corral web` runs.
 
 Run one replica of `corral web` with the broker. Each
 process counts only its own consoles.
@@ -309,8 +336,10 @@ with an open console; its consoles close when the member stops. The task log
 | `vdi start` | the caller | a start through the API |
 | `vdi release` | the holder | the holder released the desktop |
 | `vdi force-release` | the admin | an admin released another user's desktop; the target names the holder |
-| `vdi reclaim (disconnect-grace)`, `vdi reclaim (max-duration)` | `corral-vdi/broker` | the policy reclaimed the desktop; an error status means that the next pass retries |
-| `vdi reclaim (unfinished-release)` | `corral-vdi/broker` | the broker took up a release that a restart stopped |
+| `vdi stop (disconnect-grace)`, `vdi stop (max-duration)` | `corral-vdi/broker` | the policy stopped a desktop of a persistent pool, which stays with its person; an error status means that the next pass retries |
+| `vdi stop (unfinished-stop)` | `corral-vdi/broker` | the broker took up a stop that did not end |
+| `vdi reclaim (disconnect-grace)`, `vdi reclaim (max-duration)` | `corral-vdi/broker` | the policy released an ephemeral desktop; an error status means that the next pass retries |
+| `vdi reclaim (unfinished-release)` | `corral-vdi/broker` | the broker took up a release that did not end |
 
 ### Example
 
@@ -668,9 +697,8 @@ When a golden VM asks for host devices or GPUs (via `gpus` or `hostDevices` in i
 
 ## Current limitations (by design, not bugs)
 
-- **No input-idle reclaim.** The broker reclaims after a console disconnect
-  or a maximum duration (see [Sessions and reclaim](#sessions-and-reclaim)).
-  It cannot see whether a connected user types.
+- **Nothing happens when a connected user does not type.** A session ends after a
+  console disconnect or a maximum duration (see [Sessions and reclaim](#sessions-and-reclaim)).
 - **No live resize.** To grow or shrink a pool, delete and recreate it. Or
   clone one more member manually and label it by hand.
 - **No update of persistent pools.** `pool update` is for ephemeral ones.

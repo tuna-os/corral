@@ -17,7 +17,8 @@
   `pkg/web`/`pkg/demo` change (`scripts/ui-smoke.mjs`).
 - **VDI broker e2e** (`scripts/e2e-vdi.sh`, in the cluster e2e job): a
   second `corral web` runs the broker on real Leases and VMs. It claims desktops, checks ownership, resolves connect, and releases.
-  Then it waits for a reclaim at the maximum session duration. Last, it
+  Then it waits until a desktop stops at the maximum session duration, and
+  checks that its person keeps it. Last, it
   builds `corral-vdi` from the v0.6.0 tag. It checks that an assignment of
   that release carries over (see the
   [upgrade path](enterprise-readiness.md#upgrade-path)).

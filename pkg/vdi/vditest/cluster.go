@@ -43,6 +43,7 @@ type Cluster struct {
 	startFailures   map[string]int
 	releaseFailures map[string]int
 	updateFailures  int
+	stateFailures   int
 	updates         int
 	starts          map[string]int
 	stops           map[string]int
@@ -85,7 +86,7 @@ func (c *Cluster) FailStarts(ref vdi.MemberRef, n int) {
 	c.startFailures[ref.ID()] = n
 }
 
-// FailReleases makes the next n releases of member fail.
+// FailReleases makes the next n releases or stops of member fail.
 func (c *Cluster) FailReleases(ref vdi.MemberRef, n int) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -209,7 +210,7 @@ func (c *Cluster) ClaimMember(ref vdi.PoolRef, identity string) (string, error) 
 		return "", fmt.Errorf("%w: %s", vdi.ErrPoolExhausted, ref.ID())
 	}
 	if c.claims[chosen].Release.Asked() {
-		return "", fmt.Errorf("%s: %w", chosen, vdi.ErrReleasing)
+		return "", fmt.Errorf("%s: %w", chosen, c.claims[chosen].Release.Busy())
 	}
 	m := c.members[chosen]
 	if _, held := c.claims[chosen]; !held {
@@ -248,10 +249,15 @@ func (c *Cluster) MemberState(cl vdi.MemberClaim) (vdi.MemberState, error) {
 	if !ok {
 		return vdi.MemberState{Phase: "Missing"}, nil
 	}
+	if c.stateFailures > 0 {
+		c.stateFailures--
+		return vdi.MemberState{}, fmt.Errorf("the API server timed out")
+	}
 	s := vdi.MemberState{Phase: "Stopped", VNC: !m.noVNC && m.ref.Kind == vdi.PoolKindVM, Terminal: !m.noTerminal}
 	if m.running {
 		s.Phase, s.Running = "Running", true
 	}
+	s.Stopped, s.Ephemeral = !m.running, c.ephemeral(m)
 	return s, nil
 }
 
@@ -283,6 +289,38 @@ func (c *Cluster) StartMember(cl vdi.MemberClaim) error {
 		return fmt.Errorf("no member %s", cl.Member.ID())
 	}
 	return c.startLocked(m)
+}
+
+func (c *Cluster) ephemeral(m *member) bool {
+	p := c.pools[vdi.PoolRef{Kind: m.ref.Kind, Namespace: m.ref.Namespace, Name: m.pool}.ID()]
+	return p != nil && p.mode == vdi.PoolModeEphemeral
+}
+
+// FailStates makes the next n MemberState calls fail.
+func (c *Cluster) FailStates(n int) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.stateFailures = n
+}
+
+// StopMember implements vdi.Cluster.
+func (c *Cluster) StopMember(cl vdi.MemberClaim) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	id := cl.Member.ID()
+	m, ok := c.members[id]
+	if !ok || c.claims[id].Holder != cl.Holder {
+		return fmt.Errorf("%s has no claim of %q", id, cl.Holder)
+	}
+	if c.releaseFailures[id] > 0 {
+		c.releaseFailures[id]--
+		return fmt.Errorf("stop %s: the API server timed out", id)
+	}
+	if m.running {
+		m.running = false
+		c.stops[id]++
+	}
+	return nil
 }
 
 // UpdateClaim implements vdi.Cluster.
@@ -342,7 +380,7 @@ func (c *Cluster) ReleaseMember(cl vdi.MemberClaim) error {
 	if m, ok := c.members[id]; ok {
 		m.running = false
 		c.stops[id]++
-		if p := c.pools[vdi.PoolRef{Kind: m.ref.Kind, Namespace: m.ref.Namespace, Name: m.pool}.ID()]; p != nil && p.mode == vdi.PoolModeEphemeral {
+		if c.ephemeral(m) {
 			c.recreates[id]++
 		}
 	}
