@@ -501,7 +501,8 @@ the reclaim policy (#228): `connected` (the user has a console open), `disconnec
 and `reclaimAt` with `reclaimReason` (`disconnect-grace` or `max-duration`) and
 `reclaimAction`: `stop` for a desktop that keeps its files and stays with its
 owner, `release` for an ephemeral one. `stoppedAt` is there after such a stop,
-until the desktop starts again. While a console is open, `lastInputAt` is when a
+until the desktop starts again. `updating` is true while
+[another program updates it](vdi.md#updates-that-wait-for-people); a start and a console then answer 409. While a console is open, `lastInputAt` is when a
 key or the mouse was last used, or `inputUnknown` is true. The latter is normal for
 a desktop that is open in an app over RDP (see [idle time](vdi.md#idle-time)). Status codes: 401 without an
 identity, 403 for another user's desktop, a peer service identity, or a desktop whose

@@ -126,7 +126,7 @@ func TestRelease_AndPoolUpdate(t *testing.T) {
 
 func TestReleaseMark_OnTheLease(t *testing.T) {
 	until := time.Date(2026, 12, 25, 10, 0, 0, 123, time.UTC)
-	for _, mark := range []ReleaseMark{{}, {By: "a"}, {By: "b", Until: until}, {By: "c", Until: until, Action: ActionStop}, {By: "d", Until: until, Action: ActionRelease}} {
+	for _, mark := range []ReleaseMark{{}, {By: "a"}, {By: "b", Until: until}, {By: "c", Until: until, Action: ActionStop}, {By: "d", Until: until, Action: ActionRelease}, {By: "e", Until: until, Action: ActionUpdate}} {
 		c := claimOf("vdi", claimLease(MemberClaim{Member: MemberRef{Kind: PoolKindVM, Namespace: "vdi", Name: "desk-1"}, Release: mark}))
 		if c.Release.By != mark.By || !c.Release.Until.Equal(mark.Until) || c.Release.Action != mark.Action {
 			t.Errorf("%+v came back as %+v", mark, c.Release)
