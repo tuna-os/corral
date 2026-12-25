@@ -30,12 +30,17 @@ const (
 	// copies it from the VM to the pod.
 	displayAnnotation = "corral.dev/display"
 	// displayAllowsAnnotation lists what a viewer may do besides seeing and
-	// typing: AllowClipboard, AllowFiles and AllowFolder.
+	// typing: AllowClipboard, AllowFiles, AllowFolder and
+	// AllowPrinter.
 	displayAllowsAnnotation = "corral.dev/display-allows"
-	hooksAnnotation         = "hooks.kubevirt.io/hookSidecars"
-	displaySocket           = "/var/run/kubevirt-hooks/display/rdp.sock"
-	filesSocket             = "/var/run/kubevirt-hooks/display/files.sock"
-	folderSocket            = "/var/run/kubevirt-hooks/display/folder.sock"
+	// displayHeldAnnotation lists what somebody allowed for the VM and
+	// LimitDisplay took away. It comes back when the limit goes.
+	displayHeldAnnotation = "corral.dev/display-held-back"
+	hooksAnnotation       = "hooks.kubevirt.io/hookSidecars"
+	displaySocket         = "/var/run/kubevirt-hooks/display/rdp.sock"
+	filesSocket           = "/var/run/kubevirt-hooks/display/files.sock"
+	// shareSocket carries HTTP from the guest, for a folder or a printer.
+	shareSocket = "/var/run/kubevirt-hooks/display/folder.sock"
 )
 
 // What SetDisplay can allow. Nothing of it is on by itself: more than one
@@ -44,6 +49,7 @@ const (
 	AllowClipboard = "clipboard"
 	AllowFiles     = "files"
 	AllowFolder    = "folder"
+	AllowPrinter   = "printer"
 )
 
 // MaxGuestFile is the largest file that Corral sends into a guest.
@@ -59,6 +65,8 @@ var (
 	ErrFilesOff = errors.New("this VM does not take files: turn it on with `corral display on --files`")
 	// ErrFolderOff means that nobody allowed a shared folder for the VM.
 	ErrFolderOff = errors.New("this VM takes no shared folder: turn it on with `corral display on --folder`")
+	// ErrPrinterOff means that nobody allowed a printer for the VM.
+	ErrPrinterOff = errors.New("this VM takes no printer: turn it on with `corral display on --printer`")
 	// ErrFileTooLarge means that a file is larger than MaxGuestFile.
 	ErrFileTooLarge = fmt.Errorf("the file is larger than %d GiB", MaxGuestFile>>30)
 )
@@ -114,7 +122,7 @@ func (k Kube) FindDisplay(namespace, name string) (d Display, ok bool) {
 const (
 	displayImage    = "ghcr.io/tuna-os/corral-display"
 	launcherImage   = "ghcr.io/tuna-os/corral-virt-launcher"
-	displayVersion  = "0.2.0"
+	displayVersion  = "0.3.0"
 	displayKubeVirt = "v1.8.2"
 )
 
@@ -188,9 +196,37 @@ type hookSidecar = map[string]json.RawMessage
 // is empty. allow says what a viewer may do besides seeing and typing. It
 // changes at the next start of the VM.
 func (k Kube) SetDisplay(namespace, name, image string, allow ...string) error {
+	version, annotations, err := k.templateAnnotations(namespace, name)
+	if err != nil {
+		return err
+	}
+	sidecars, err := withDisplay(annotations[hooksAnnotation], annotations[displayAnnotation], image, allow...)
+	if err != nil {
+		return err
+	}
+	// null removes a key in a merge patch.
+	patch := map[string]any{hooksAnnotation: nil, displayAnnotation: nil, displayAllowsAnnotation: nil, displayHeldAnnotation: nil}
+	if len(sidecars) > 0 {
+		list, err := json.Marshal(sidecars)
+		if err != nil {
+			return err
+		}
+		patch[hooksAnnotation] = string(list)
+	}
+	if image != "" {
+		patch[displayAnnotation] = sidecarName(len(sidecars) - 1)
+		if len(allow) > 0 {
+			patch[displayAllowsAnnotation] = strings.Join(allow, ",")
+		}
+	}
+	return k.annotateTemplate(namespace, name, version, patch)
+}
+
+// templateAnnotations reads the annotations that the next start of a VM gets.
+func (k Kube) templateAnnotations(namespace, name string) (version string, annotations map[string]string, err error) {
 	out, err := k.runPkg("kubectl", "get", "vm", name, "-n", namespace, "-o", "json")
 	if err != nil {
-		return fmt.Errorf("reading VM %s/%s: %w", namespace, name, err)
+		return "", nil, fmt.Errorf("reading VM %s/%s: %w", namespace, name, err)
 	}
 	var vm struct {
 		Metadata struct {
@@ -205,38 +241,23 @@ func (k Kube) SetDisplay(namespace, name, image string, allow ...string) error {
 		} `json:"spec"`
 	}
 	if err := json.Unmarshal(out, &vm); err != nil {
-		return fmt.Errorf("reading VM %s/%s: %w", namespace, name, err)
+		return "", nil, fmt.Errorf("reading VM %s/%s: %w", namespace, name, err)
 	}
-	annotations := vm.Spec.Template.Metadata.Annotations
-	sidecars, err := withDisplay(annotations[hooksAnnotation], annotations[displayAnnotation], image, allow...)
-	if err != nil {
-		return err
-	}
-	// null removes a key in a merge patch.
-	patch := map[string]any{hooksAnnotation: nil, displayAnnotation: nil, displayAllowsAnnotation: nil}
-	if len(sidecars) > 0 {
-		list, err := json.Marshal(sidecars)
-		if err != nil {
-			return err
-		}
-		patch[hooksAnnotation] = string(list)
-	}
-	if image != "" {
-		patch[displayAnnotation] = sidecarName(len(sidecars) - 1)
-		if len(allow) > 0 {
-			patch[displayAllowsAnnotation] = strings.Join(allow, ",")
-		}
-	}
+	return vm.Metadata.ResourceVersion, vm.Spec.Template.Metadata.Annotations, nil
+}
+
+// annotateTemplate changes those annotations. null removes one.
+func (k Kube) annotateTemplate(namespace, name, version string, annotations map[string]any) error {
 	body, err := json.Marshal(map[string]any{
 		// The list is written whole, so somebody else's change must not be lost.
-		"metadata": map[string]any{"resourceVersion": vm.Metadata.ResourceVersion},
-		"spec":     map[string]any{"template": map[string]any{"metadata": map[string]any{"annotations": patch}}},
+		"metadata": map[string]any{"resourceVersion": version},
+		"spec":     map[string]any{"template": map[string]any{"metadata": map[string]any{"annotations": annotations}}},
 	})
 	if err != nil {
 		return err
 	}
-	if _, err := k.runPkg("kubectl", "patch", "vm", name, "-n", namespace, "--type", "merge", "-p", string(body)); err != nil {
-		return fmt.Errorf("changing VM %s/%s: %w", namespace, name, err)
+	if out, err := k.runPkg("kubectl", "patch", "vm", name, "-n", namespace, "--type", "merge", "-p", string(body)); err != nil {
+		return fmt.Errorf("changing VM %s/%s: %w", namespace, name, commandError(out, err))
 	}
 	return nil
 }
@@ -332,14 +353,23 @@ const ready = "ready\n"
 // DialFolder connects to the port of a running VM that takes a shared folder.
 // See package davshare. A VM takes one folder at a time.
 func (k Kube) DialFolder(ctx context.Context, namespace, name string) (net.Conn, error) {
+	return k.dialShare(ctx, namespace, name, AllowFolder, ErrFolderOff)
+}
+
+// DialPrinter connects to the same port for a printer. See package ippshare.
+func (k Kube) DialPrinter(ctx context.Context, namespace, name string) (net.Conn, error) {
+	return k.dialShare(ctx, namespace, name, AllowPrinter, ErrPrinterOff)
+}
+
+func (k Kube) dialShare(ctx context.Context, namespace, name, what string, off error) (net.Conn, error) {
 	display, ok := k.FindDisplay(namespace, name)
 	if !ok {
 		return nil, ErrNoDisplay
 	}
-	if !display.Allowed(AllowFolder) {
-		return nil, ErrFolderOff
+	if !display.Allowed(what) {
+		return nil, off
 	}
-	conn, err := RealConsoleDialer{Context: k.context}.dialSocket(namespace, display, folderSocket, "--exclusive")
+	conn, err := RealConsoleDialer{Context: k.context}.dialSocket(namespace, display, shareSocket, "--exclusive")
 	if err != nil {
 		return nil, err
 	}
@@ -358,7 +388,7 @@ func waitReady(ctx context.Context, conn net.Conn) error {
 	word := make([]byte, len(ready))
 	_, err := io.ReadFull(conn, word)
 	if err == nil && string(word) != ready {
-		err = errors.New("the VM's display is too old for shared folders")
+		err = errors.New("the VM's display is too old for shared folders and printers")
 	}
 	if !stop() {
 		err = errors.New("the VM's display does not answer")

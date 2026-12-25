@@ -137,7 +137,7 @@ func TestDialFolder(t *testing.T) {
 		"--field-selector=status.phase=Running", "-o", displayTemplate}
 	dial := func(allows, program string) (net.Conn, error) {
 		consoleCommand = func(_ string, _ string, args ...string) *exec.Cmd {
-			if all := strings.Join(args, " "); !strings.HasSuffix(all, "connect --socket "+folderSocket+" --exclusive") {
+			if all := strings.Join(args, " "); !strings.HasSuffix(all, "connect --socket "+shareSocket+" --exclusive") {
 				t.Errorf("args = %q", all)
 			}
 			return exec.Command("sh", "-c", program)
@@ -167,6 +167,22 @@ func TestDialFolder(t *testing.T) {
 		if conn, err := dial(c.allows, c.program); err == nil || conn != nil || !strings.Contains(err.Error(), c.want) {
 			t.Errorf("%q: conn = %v, err = %v, want %q", c.allows, conn, err, c.want)
 		}
+	}
+	// A printer goes through the same port, and has a permission of its own.
+	for allows, want := range map[string]error{"files,folder": ErrPrinterOff, "printer": nil} {
+		consoleCommand = func(_ string, _ string, _ ...string) *exec.Cmd { return exec.Command("sh", "-c", "echo ready; cat") }
+		fake := shell.NewFake()
+		fake.AddResponseKV("kubectl", args, "pod-a hook-sidecar-0 "+allows+"\n", nil)
+		conn, err := Kube{pkg: fake}.DialPrinter(context.Background(), "vms", "desk")
+		if !errors.Is(err, want) {
+			t.Errorf("printer with %q: %v, want %v", allows, err, want)
+		}
+		if conn != nil {
+			_ = conn.Close()
+		}
+	}
+	if _, err := dial("hook-sidecar-0 printer", "echo ready"); !errors.Is(err, ErrFolderOff) {
+		t.Errorf("a folder where only a printer is allowed: %v", err)
 	}
 	oldPatience := agentPatience
 	t.Cleanup(func() { agentPatience = oldPatience })
@@ -244,7 +260,7 @@ func TestDisplayFitsTheCluster(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			k := Kube{pkg: clusterRunner{shell.NewFake(), c.kubevirts, c.args}}
 			image, err := k.PublishedDisplay()
-			if (err == nil) != c.image || (err == nil && image != "ghcr.io/tuna-os/corral-display:v1.8.2-0.2.0") {
+			if (err == nil) != c.image || (err == nil && image != "ghcr.io/tuna-os/corral-display:v1.8.2-0.3.0") {
 				t.Errorf("image = %q, %v", image, err)
 			}
 			unknown, err := k.CheckLauncher()

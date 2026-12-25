@@ -47,6 +47,7 @@ corral-auth --addr 127.0.0.1:8443 \
 | `--cookie-secret` | 32+ byte session key (the gateway refuses short ones) |
 | `--basic-htpasswd` | Apache htpasswd file for simple logins |
 | `--issuer`, `--client-id`, `--client-secret`, `--redirect-url` | OIDC provider settings |
+| `--groups-claim`, `--groups`, `--groups-scope` | Groups of an OIDC sign-in. See [Groups](#groups) |
 | `--passkey-store`, `--passkey-rp-id`, `--passkey-origin` | Passkey settings |
 | `--revocation-store` | File that keeps logged-out sessions revoked across gateway restarts (`CORRAL_AUTH_REVOCATION_STORE`). Defaults to `<passkey-store>.revoked` when a passkey store is set. Unset otherwise, so revocations live in memory and a cookie copied before logout works again after a restart until its 8-hour cap. Set it on OIDC and Basic-auth gateways |
 | `--passkey-enroll-token` | Bootstrap token for the first passkey of a new user (16+ characters) |
@@ -71,6 +72,30 @@ CORRAL_ADMINS="alice@github,bob@github" corral web --addr 127.0.0.1:8006
 ```
 
 Check the result at `GET /api/whoami`. It shows login, name, admin state, and whether the allowlist applies.
+
+### Groups
+
+The gateway can pass on the groups of a person who signs in through OIDC. This is off by default. A desktop pool can name the groups that [may use it](vdi.md#who-may-use-a-pool).
+
+```bash
+corral-auth --issuer https://idp.example.com ... \
+  --groups-claim groups --groups "design,ops"
+```
+
+| Flag | Variable | Use |
+|---|---|---|
+| `--groups-claim` | `CORRAL_OIDC_GROUPS_CLAIM` | Claim of the ID token that lists the groups. Its value is a list of names, or one name |
+| `--groups` | `CORRAL_OIDC_GROUPS` | Names of the groups to keep, separated by commas or line breaks. Required. Put a name with a comma in double quotes |
+| `--groups-scope` | `CORRAL_OIDC_GROUPS_SCOPE` | Extra scopes to ask for, if the provider needs one for the claim |
+
+- The gateway keeps only the groups in `--groups`. Names must match exactly, with the same upper and lower case. Entra sends object IDs by default, and Keycloak can send full paths such as `/design`.
+- **A change of groups can take 8 hours, the length of a session.** The gateway reads the groups at the sign-in only. The change applies sooner if the person signs out and in again. A group that you remove from `--groups` is gone for everybody after a restart of the gateway.
+- The session is in a cookie of at most 4096 bytes. If the kept groups do not fit, the sign-in stops with an error. List fewer groups then.
+- A person without any of the groups can still sign in. The log of the gateway says why the person has none.
+- Entra leaves the list out for a person in more than 200 groups. The person then has no groups, and the log says so. Let Entra send only the groups that are assigned to the application.
+- Passkey, Basic and Tailscale logins have no groups. This includes a passkey that a person added from an OIDC session. For them there is a [list of groups in Corral](vdi.md#who-may-use-a-pool).
+
+`GET /api/whoami` shows the groups that arrive. The gateway sends them in the header `Corral-User-Groups`, and removes that header from each request of a client. Tailscale does not know the header and passes it on, so `corral web` believes it only next to an OIDC login (`https://issuer|subject`). If you use a front proxy of your own in place of `corral-auth`, it must remove the header too.
 
 ### In the cluster
 
@@ -145,7 +170,7 @@ systemctl reload caddy
 |---|---|
 | Direct hits on port 8006 skip the login | Bind `--addr` to loopback and filter the port |
 | Basic-auth over plain HTTP leaks passwords | End TLS at the edge proxy first |
-| Fake `Tailscale-User-Login` headers | The gateway drops client headers and sets its own |
+| Fake `Tailscale-User-Login` or `Corral-User-Groups` headers | The gateway drops client headers and sets its own |
 | Stolen session cookie | 32+ byte secret, HTTPS at the edge, 8h sessions |
 | Open mutations for each visitor | Set `CORRAL_ADMINS` so guests stay read-only |
 

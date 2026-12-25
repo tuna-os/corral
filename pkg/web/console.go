@@ -49,17 +49,22 @@ func vncBridge(ws *websocket.Conn) {
 	if err != nil {
 		return
 	}
-	bridgeConsoleConn(ws, conn)
+	bridgeConsoleInput(ws, conn, vncInput(ws))
 }
 
 // bridgeConsoleConn copies between ws and conn until one of them ends, and
 // closes conn.
 func bridgeConsoleConn(ws *websocket.Conn, conn io.ReadWriteCloser) {
+	bridgeConsoleInput(ws, conn, ws)
+}
+
+// bridgeConsoleInput is bridgeConsoleConn with input as what the client sends.
+func bridgeConsoleInput(ws *websocket.Conn, conn io.ReadWriteCloser, input io.Reader) {
 	defer func() { _ = conn.Close() }()
 
 	ws.PayloadType = websocket.BinaryFrame
 	done := make(chan struct{}, 2)
-	go func() { _, _ = io.Copy(conn, ws); done <- struct{}{} }()
+	go func() { _, _ = io.Copy(conn, input); done <- struct{}{} }()
 	go func() { _, _ = io.Copy(ws, conn); done <- struct{}{} }()
 	<-done
 }

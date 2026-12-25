@@ -61,10 +61,15 @@ type VM struct {
 	// DisplayFiles says that this display also takes files for the guest.
 	DisplayFiles bool `json:"displayFiles,omitempty"`
 	// DisplayFolder says that who opens the console can share a folder.
-	DisplayFolder bool     `json:"displayFolder,omitempty"`
-	IsTemplate    bool     `json:"isTemplate"`     // labeled corral.dev/template=true
-	Bootc         bool     `json:"bootc"`          // kernel-boot VM (built by the bootc plugin)
-	Tags          []string `json:"tags,omitempty"` // from corral.dev/tag.<name>=true labels
+	DisplayFolder bool `json:"displayFolder,omitempty"`
+	// RulesOff is what the desktop pool of the VM turns off: clipboard, files,
+	// folders, usb, printers. Pool and PoolRules are the labels behind it.
+	RulesOff   []string `json:"rulesOff,omitempty"`
+	Pool       string   `json:"-"`
+	PoolRules  string   `json:"-"`
+	IsTemplate bool     `json:"isTemplate"`     // labeled corral.dev/template=true
+	Bootc      bool     `json:"bootc"`          // kernel-boot VM (built by the bootc plugin)
+	Tags       []string `json:"tags,omitempty"` // from corral.dev/tag.<name>=true labels
 	// TagValues is every corral.dev/tag.<key> label, key to value: the
 	// key=value tags `corral create --tag` writes, plus the =true ones above.
 	TagValues map[string]string `json:"tagValues,omitempty"`

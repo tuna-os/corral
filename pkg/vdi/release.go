@@ -207,7 +207,7 @@ func (b *Broker) startReclaim(c MemberClaim) (j *job, mine bool) {
 			return nil
 		})
 		if began {
-			b.audit(AuditEvent{Action: "reclaim", Actor: ReclaimActor, Target: c.Member.ID(), Holder: c.Holder, Reason: reason, Err: err})
+			b.record(c.poolRef(), AuditEvent{Action: "reclaim", Actor: ReclaimActor, Target: c.Member.ID(), Holder: c.Holder, Reason: reason, Err: err})
 			if err != nil {
 				err = fmt.Errorf("reclaim %s (%s): %w", c.Member.ID(), reason, err)
 			}
@@ -229,7 +229,7 @@ func (b *Broker) startUnfinished(c MemberClaim) (j *job, mine bool) {
 			return err
 		}
 		err = b.cluster.ReleaseMember(now)
-		b.audit(AuditEvent{Action: "reclaim", Actor: ReclaimActor, Target: c.Member.ID(), Reason: ReclaimUnfinished, Err: err})
+		b.record(c.poolRef(), AuditEvent{Action: "reclaim", Actor: ReclaimActor, Target: c.Member.ID(), Reason: ReclaimUnfinished, Err: err})
 		if err != nil {
 			err = fmt.Errorf("reclaim %s (%s): %w", c.Member.ID(), ReclaimUnfinished, err)
 		}

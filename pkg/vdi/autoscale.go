@@ -653,7 +653,7 @@ func (b *Broker) startScaleJob(cluster PoolScaler, p *scaledPool, step scaleStep
 		said := p.ended(step.name, state, err, b.now())
 		b.scaled.mu.Unlock()
 		if err == nil || said != nil {
-			b.audit(AuditEvent{Action: action, Actor: ReclaimActor, Target: member.ID(), Reason: runScale, Err: err})
+			b.record(p.ref, AuditEvent{Action: action, Actor: ReclaimActor, Target: member.ID(), Reason: runScale, Err: err})
 		}
 		if err == nil || said != nil || errors.As(err, new(*deviceLimit)) {
 			b.scaled.wake() // there may be more to do, or something to report
@@ -710,7 +710,7 @@ func (b *Broker) afterClaim(a Actor, pool PoolRef, err error) error {
 	answer, first := p.claimEnded(a.Identity, err, none, b.id, b.now())
 	b.scaled.mu.Unlock()
 	if first {
-		b.audit(AuditEvent{Action: "claim", Actor: a.Identity, Target: pool.ID(), Reason: "waits for a new desktop"})
+		b.record(pool, AuditEvent{Action: "claim", Actor: a.Identity, Target: pool.ID(), Reason: "waits for a new desktop"})
 	}
 	if first || !none { // the pool may need the next desktop
 		b.scaled.wake()

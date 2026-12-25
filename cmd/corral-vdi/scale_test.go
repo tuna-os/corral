@@ -72,6 +72,7 @@ func TestPoolScale_ByItself(t *testing.T) {
 	fake.AddPrefixResponse("kubectl get lease -n ns1", `{"items":[]}`, nil)
 	fake.AddPrefixResponse("kubectl get vm -n ns1 -o json -l", `{"items":[{"metadata":{"name":"desk-1","labels":{"corral.dev/vdi-pool":"desk"}}}]}`, nil)
 	fake.AddPrefixResponse("kubectl patch configmap", "", nil)
+	fake.AddPrefixResponse("kubectl annotate vm desk-1", "", nil)
 	for _, c := range []struct{ args, want string }{
 		{"--size 3", "--fixed --size 3"},
 		{"--max 5 --size 3", "do not go with"},

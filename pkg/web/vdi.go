@@ -86,7 +86,9 @@ func startVDIReclaim(ctx context.Context) {
 }
 
 // vdiConsoleGate keeps the console of a claimed desktop to its holder and
-// to admins (#229). A desktop that signs its person in without a password has
+// to admins (#229), and to the holder only while the pool lets them in (#960).
+// Every route that reaches into a desktop has it: console_routes_test.go lists
+// them, and fails for a route that is not on its list. A desktop that signs its person in without a password has
 // more rules, see authorizeAccounts. Consoles of other VMs and CTs pass
 // unchanged.
 func vdiConsoleGate(next http.Handler) http.Handler {
@@ -108,7 +110,10 @@ func vdiConsoleGate(next http.Handler) http.Handler {
 
 func vdiActor(r *http.Request) vdi.Actor {
 	login, _ := caller(r)
-	return vdi.Actor{Identity: login, Admin: isAdmin(r)}
+	return vdi.Actor{
+		Identity: login, Admin: isAdmin(r), Email: gatewayEmail(r, login), Groups: callerGroups(r),
+		Service: r.Header.Get("Corral-Service-Identity") != "",
+	}
 }
 
 // signsPersonIn reports whether a VM signs its person in without a password.
@@ -186,7 +191,11 @@ func auditVDI(e vdi.AuditEvent) {
 	if e.Reason != "" {
 		action += " (" + e.Reason + ")"
 	}
-	taskBegin(e.Actor, action, target)(e.Err)
+	begin := taskBegin
+	if e.Restricted {
+		begin = privateTaskBegin
+	}
+	begin(e.Actor, action, target)(e.Err)
 }
 
 func registerVDIRoutes(mux *http.ServeMux) {
@@ -230,14 +239,14 @@ func vdiStatus(err error) int {
 	switch {
 	case errors.Is(err, vdi.ErrUnauthenticated):
 		return http.StatusUnauthorized
-	case errors.Is(err, vdi.ErrForbidden):
+	case errors.Is(err, vdi.ErrForbidden), errors.Is(err, vdi.ErrNoAccess):
 		return http.StatusForbidden
 	case errors.Is(err, vdi.ErrNotFound), errors.Is(err, vdi.ErrPoolNotFound):
 		return http.StatusNotFound
 	case errors.Is(err, vdi.ErrPoolExhausted), errors.Is(err, vdi.ErrPersistentCTPool),
 		errors.Is(err, vdi.ErrNotRunning), errors.Is(err, vdi.ErrClaimExpired), errors.Is(err, vdi.ErrUnreachable),
 		errors.Is(err, vdi.ErrNoUpdate), errors.Is(err, vdi.ErrReleasing), errors.Is(err, vdi.ErrHomeBusy), errors.Is(err, vdi.ErrAccountsNeedAdmins),
-		errors.Is(err, vdi.ErrAccountsNeedBroker),
+		errors.Is(err, vdi.ErrAccountsNeedBroker), errors.Is(err, vdi.ErrAccessNeedsAdmins),
 		errors.Is(err, vdi.ErrAccountsPersistent):
 		return http.StatusConflict
 	}
@@ -248,9 +257,9 @@ func memberRef(r *http.Request) vdi.MemberRef {
 	return vdi.MemberRef{Kind: vdi.PoolKind(r.PathValue("kind")), Namespace: r.PathValue("ns"), Name: r.PathValue("member")}
 }
 
-// GET /api/vdi/pools — the pools the broker serves, with free counts.
+// GET /api/vdi/pools — the pools that the caller may use, with free counts.
 func handleVDIPools(w http.ResponseWriter, _ *http.Request, b *vdi.Broker, a vdi.Actor) {
-	pools, err := b.Pools()
+	pools, err := b.Pools(a)
 	if err != nil {
 		errResp(w, vdiStatus(err), err)
 		return
@@ -366,7 +375,7 @@ func vdiRDPProbe(c vdi.MemberClaim) (string, error) {
 // fallbacks in order, and why other protocols were skipped. 409 tells the
 // caller what to do first: start the desktop, or claim it again.
 func handleVDIConnect(w http.ResponseWriter, r *http.Request, b *vdi.Broker, a vdi.Actor) {
-	t, err := b.Connect(a, memberRef(r), vdiRDPProbe)
+	t, err := b.Connect(a, memberRef(r), ruledRDPProbe(r))
 	if err != nil {
 		errResp(w, vdiStatus(err), err)
 		return

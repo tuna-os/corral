@@ -23,6 +23,7 @@ func listFleet(ctx context.Context) fleet.Result {
 	for name, msg := range result.Errors {
 		slog.WarnContext(ctx, "fleet context unavailable", "context", name, "error", logging.Redact(msg))
 	}
+	applyRules(ctx, result.VMs)
 	result.VMs = append(result.VMs, fetchPeerVMs(ctx)...)
 	return result
 }

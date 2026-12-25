@@ -17,6 +17,7 @@ import (
 	"github.com/tuna-os/corral/pkg/kubevirt"
 	"github.com/tuna-os/corral/pkg/logging"
 	"github.com/tuna-os/corral/pkg/types"
+	"github.com/tuna-os/corral/pkg/vdi"
 )
 
 var (
@@ -24,6 +25,7 @@ var (
 	displayClipboard bool
 	displayFiles     bool
 	displayFolder    bool
+	displayPrinter   bool
 )
 
 var displayCmd = &cobra.Command{
@@ -49,6 +51,30 @@ func displayVM(name string) (types.VM, kubevirt.Kube, error) {
 	return vm, kubevirt.InContext(vm.Context), nil
 }
 
+// poolRules reads what the desktop pool of a VM turns off. They are for people
+// who come through Corral: who may change the VM in the cluster can go around.
+func poolRules(vm types.VM, kube kubevirt.Kube) vdi.Rules {
+	return vdi.RulesOf(kube.Runner(), vm.Namespace, vm.Name, nil)
+}
+
+// allowedByPool refuses the switches that the pool of a VM turns off. The names
+// are those of the flags of displayOnCmd.
+func allowedByPool(rules vdi.Rules, allow []string) error {
+	for _, what := range allow {
+		rule := what
+		switch what {
+		case kubevirt.AllowFolder:
+			rule = vdi.RuleFolders
+		case kubevirt.AllowPrinter:
+			rule = vdi.RulePrinters
+		}
+		if err := rules.Err(rule); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func setDisplay(vm types.VM, kube kubevirt.Kube, image string, allow ...string) error {
 	if err := kube.SetDisplay(vm.Namespace, vm.Name, image, allow...); err != nil {
 		return err
@@ -68,10 +94,10 @@ var displayOnCmd = &cobra.Command{
 	Use:   "on <name>",
 	Short: "Add the integrated display to a VM",
 	Long: `Add the integrated display to a VM. It gives the picture, sound, keyboard and
-mouse to everyone who may open the VM's console. The clipboard, files and a
-shared folder reach further into the guest, so each has its own switch and is
-off without it. The first two need the guest agent: spice-vdagent on Linux, the
-SPICE guest tools on Windows. A shared folder needs spice-webdavd in the guest.
+mouse to everyone who may open the VM's console. The clipboard, files, a
+shared folder and a printer reach further into the guest, so each has its own
+switch and is off without it. The first two need the guest agent: spice-vdagent on
+Linux, the SPICE guest tools on Windows. The others need spice-webdavd in the guest.
 
 The image is the one that Corral publishes for the KubeVirt of the cluster, or
 --image. The cluster also needs a virt-launcher with QEMU's D-Bus display.
@@ -91,8 +117,14 @@ Running the command again replaces the image and the switches.`,
 		if displayFolder {
 			allow = append(allow, kubevirt.AllowFolder)
 		}
+		if displayPrinter {
+			allow = append(allow, kubevirt.AllowPrinter)
+		}
 		vm, kube, err := displayVM(args[0])
 		if err != nil {
+			return err
+		}
+		if err := allowedByPool(poolRules(vm, kube), allow); err != nil {
 			return err
 		}
 		image := displayImage
@@ -139,14 +171,14 @@ var displayStatusCmd = &cobra.Command{
 			return json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{
 				"vm": vm.Name, "namespace": vm.Namespace, "display": ok, "pod": d.Pod, "container": d.Container,
 				"clipboard": d.Allowed(kubevirt.AllowClipboard), "files": d.Allowed(kubevirt.AllowFiles),
-				"folder": d.Allowed(kubevirt.AllowFolder),
+				"folder": d.Allowed(kubevirt.AllowFolder), "printer": d.Allowed(kubevirt.AllowPrinter),
 			})
 		}
 		if !ok {
 			_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s does not run with the integrated display.\n", vm.Name)
 			return err
 		}
-		allowed := "Clipboard, files and a shared folder are off."
+		allowed := "Clipboard, files, a shared folder and a printer are off."
 		if d.Allows != "" {
 			allowed = "Allowed: " + strings.ReplaceAll(d.Allows, ",", ", ") + "."
 		}
@@ -162,6 +194,9 @@ var displaySendCmd = &cobra.Command{
 	RunE: func(cmd *cobra.Command, args []string) error {
 		vm, kube, err := displayVM(args[0])
 		if err != nil {
+			return err
+		}
+		if err := poolRules(vm, kube).Err(vdi.RuleFiles); err != nil {
 			return err
 		}
 		ctx, stop := signalContext(cmd.Context())
@@ -202,10 +237,11 @@ can show it. The port is for this computer only, and every program on this
 computer can use it while the command runs.`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		vm, _, err := displayVM(args[0])
+		vm, kube, err := displayVM(args[0])
 		if err != nil {
 			return err
 		}
+		ruled := poolRules(vm, kube).Any()
 		l, err := listenLoopback(displayAddr)
 		if err != nil {
 			return err
@@ -214,7 +250,12 @@ computer can use it while the command runs.`,
 		defer stop()
 		fmt.Fprintf(os.Stderr, "RDP of %s is on %s. Press Ctrl+C to end.\n", vm.Name, l.Addr())
 		dialer := kubevirt.RealConsoleDialer{Context: vm.Context}
-		return forward(ctx, l, func() (net.Conn, error) { return dialer.Dial(vm.Namespace, vm.Name, kubevirt.RDP) })
+		return forward(ctx, l, func() (net.Conn, error) {
+			if ruled { // not to a server in the guest
+				return dialer.DialDisplay(vm.Namespace, vm.Name)
+			}
+			return dialer.Dial(vm.Namespace, vm.Name, kubevirt.RDP)
+		})
 	},
 }
 
@@ -271,7 +312,8 @@ func init() {
 	displayOnCmd.Flags().BoolVar(&displayClipboard, "clipboard", false, "Share the clipboard with the guest: text and pictures")
 	displayOnCmd.Flags().BoolVar(&displayFiles, "files", false, "Let who may open the console put files into the guest")
 	displayOnCmd.Flags().BoolVar(&displayFolder, "folder", false, "Let who may open the console share a folder with the guest")
+	displayOnCmd.Flags().BoolVar(&displayPrinter, "printer", false, "Let who may open the console give the guest a printer")
 	displayShareCmd.Flags().BoolVar(&shareWrite, "write", false, "Let the guest change the folder")
-	displayCmd.AddCommand(displayOnCmd, displayOffCmd, displayStatusCmd, displayListenCmd, displaySendCmd, displayShareCmd)
+	displayCmd.AddCommand(displayOnCmd, displayOffCmd, displayStatusCmd, displayListenCmd, displaySendCmd, displayShareCmd, displayPrintCmd)
 	rootCmd.AddCommand(displayCmd)
 }

@@ -68,6 +68,11 @@ spec:
               value: corral # placeholder
             - name: CORRAL_OIDC_REDIRECT_URL
               value: https://corral.example.com/auth/callback # placeholder
+            # Optional: pass on these groups of a person (docs/deployment-modes.md, "Groups").
+            # - name: CORRAL_OIDC_GROUPS_CLAIM
+            #   value: groups
+            # - name: CORRAL_OIDC_GROUPS
+            #   value: "design,ops"
             # Same file as --revocation-store.
             - name: CORRAL_AUTH_REVOCATION_STORE
               value: /var/lib/corral-auth/revoked.json

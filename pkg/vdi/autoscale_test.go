@@ -275,3 +275,5 @@ func TestShortReason(t *testing.T) {
 		t.Errorf("reason = %q", got)
 	}
 }
+
+func (*slowScaler) Access(PoolRef) (PoolAccess, error) { return PoolAccess{}, nil }

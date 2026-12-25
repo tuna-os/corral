@@ -17,9 +17,14 @@
 #   settings    a pool of the previous release has no ConfigMap and works; `corral
 #               vdi pool set` makes one, and settings that cannot be read are an
 #               error with the name of the pool
+#   rules       `pool set --rule` marks the desktops, `corral web` refuses what is off,
+#               and settings that are gone turn everything off
 #   home        a person gets the same home disk in another desktop, two people
 #               never share one, a release keeps it, and only the admin command
 #               deletes it, not while a desktop has it
+#   access      alice may use one pool and bob another: each sees and claims only
+#               their own; bob leaves the group, keeps the claim and the home disk,
+#               and can only release; a pool whose settings are gone is for admins
 #   update      `corral vdi pool update` makes a free desktop again from the new
 #               template at once, and one in use when its claim ends
 #   scale       `corral vdi pool scale` goes from 1 to 3 to 1 while alice has a
@@ -85,7 +90,7 @@ cleanup() {
   kubectl delete configmap "corral-vdi-pool-$AUTOPOOL" -n "$NS" --ignore-not-found >/dev/null || true
   kubectl delete vm "$AUTOPOOL-1" "$AUTOPOOL-2" -n "$NS" --ignore-not-found --timeout=180s >/dev/null || true
   kubectl delete lease -n "$NS" -l "corral.dev/vdi-pool=$AUTOPOOL" --ignore-not-found >/dev/null || true
-  kubectl delete configmap "corral-vdi-pool-$POOL" "corral-vdi-pool-$UPPOOL" "corral-vdi-pool-$SCALEPOOL" -n "$NS" --ignore-not-found >/dev/null || true
+  kubectl delete configmap "corral-vdi-pool-$POOL" "corral-vdi-pool-$HOMEPOOL" "corral-vdi-pool-$UPPOOL" "corral-vdi-pool-$SCALEPOOL" corral-vdi-groups -n "$NS" --ignore-not-found >/dev/null || true
   git worktree remove --force "$OLD/src" 2>/dev/null || true
   rm -rf "$BODY" "$OLD"
 }
@@ -302,6 +307,22 @@ grep -q "An older Corral" "$BODY" || fail "pool show does not say that $POOL has
 [ "$(spec_of "$config" | jq -r .source.mode)" = persistent ] || fail "the settings do not say what $POOL is: '$(spec_of "$config")'"
 ok "pool show and pool set work on a pool of $OLD_REF"
 
+# ── rules of the pool ────────────────────────────────────────────
+rules_of() { expect 200 "$(call root@e2e GET "/api/vms/$NS/$legacymember/rules")" "read the rules of $legacymember" >&2; jq -c .off "$BODY"; }
+"$OLD/new-vdi" -n "$NS" pool set "$POOL" --rule usb=off || fail "pool set --rule"
+[ "$(kubectl get vm -n "$NS" -l "corral.dev/vdi-pool=$POOL" -o jsonpath='{.items[*].metadata.annotations.corral\.dev/vdi-rules}' | tr ' ' '\n' | sort -u)" = usb ] ||
+  fail "not every desktop of $POOL has the mark of the rule"
+[ "$(rules_of)" = '["usb"]' ] || fail "the rules are $(cat "$BODY")"
+expect 403 "$(call root@e2e GET "/api/usb/$NS/$legacymember")" "a USB device is refused"
+kubectl delete configmap "$config" -n "$NS" >/dev/null
+[ "$(rules_of | jq length)" = 5 ] || fail "without its settings the pool turns off only $(cat "$BODY")"
+if "$OLD/new-vdi" -n "$NS" pool set "$POOL" --rule "" >"$BODY" 2>&1; then fail "pool set makes lost settings again without saying who may use the pool"; fi
+"$OLD/new-vdi" -n "$NS" pool set "$POOL" --everybody || fail "pool set --everybody does not repair the settings"
+[ "$(rules_of)" = '["usb"]' ] || fail "the settings came back without the rule: $(cat "$BODY")"
+"$OLD/new-vdi" -n "$NS" pool set "$POOL" --rule "" || fail "pool set takes no rule away"
+[ "$(rules_of)" = '[]' ] || fail "the rules stay: $(cat "$BODY")"
+ok "the rules of a pool hold, and lost settings turn everything off"
+
 kubectl patch configmap "$config" -n "$NS" --type merge -p '{"data":{"spec":"{\"version\":1,\"limit\":5}"}}' >/dev/null
 if "$OLD/new-vdi" -n "$NS" pool show "$POOL" >"$BODY" 2>&1; then fail "pool show ignores a setting that it does not know"; fi
 grep -q "\"$POOL\"" "$BODY" || fail "the error does not name the pool"
@@ -309,6 +330,8 @@ if "$OLD/new-vdi" -n "$NS" pool set "$POOL" --description x >"$BODY" 2>&1; then 
 [ "$(spec_of "$config" | jq -r .limit)" = 5 ] || fail "pool set lost a setting that it does not know"
 ok "settings that Corral does not know are an error that names the pool"
 kubectl delete configmap "$config" -n "$NS" >/dev/null
+expect 404 "$(call "$ALICE" POST "/api/vdi/pools/vm/$NS/$POOL/claim")" "a pool whose settings are gone is not open"
+"$OLD/new-vdi" -n "$NS" pool set "$POOL" --everybody || fail "pool set --everybody on a pool whose settings are gone"
 
 if "$OLD/new-vdi" -n "$NS" pool scale "$POOL" --size 1 >"$BODY" 2>&1; then fail "pool scale deleted a desktop of $OLD_REF without --delete-used"; fi
 grep -q -- --delete-used "$BODY" || fail "pool scale does not say how to delete desktops that somebody may have had"
@@ -401,6 +424,33 @@ kubectl wait --for=delete "pvc/$alicepvc" -n "$NS" --timeout=60s >/dev/null 2>&1
 kubectl get pvc "$bobpvc" -n "$NS" >/dev/null || fail "the delete took the home disk of bob too"
 ok "the admin deleted the home disk of alice, and only that"
 
+# ── who may use a pool ───────────────────────────────────────────
+"$OLD/new-vdi" -n "$NS" group add e2e-staff "$BOB" || fail "group add"
+"$OLD/new-vdi" -n "$NS" pool set "$POOL" --allow "$ALICE" || fail "pool set --allow"
+"$OLD/new-vdi" -n "$NS" pool set "$HOMEPOOL" --allow group:e2e-staff || fail "pool set --allow group"
+# pools_of WHO: which of the two pools WHO sees.
+pools_of() {
+  call "$1" GET /api/vdi/pools >/dev/null
+  jq -r --arg a "$POOL" --arg b "$HOMEPOOL" '[.[].name | select(. == $a or . == $b)] | sort | join(" ")' "$BODY"
+}
+[ "$(pools_of "$ALICE")" = "$POOL" ] || fail "alice does not see only $POOL"
+[ "$(pools_of "$BOB")" = "$HOMEPOOL" ] || fail "bob does not see only $HOMEPOOL"
+[ "$(pools_of root@e2e)" = "$POOL $HOMEPOOL" ] || fail "the admin does not see both pools"
+ok "each person sees only the pool that they may use"
+expect 404 "$(call "$ALICE" POST "/api/vdi/pools/vm/$NS/$HOMEPOOL/claim")" "alice cannot claim from the pool of bob"
+expect 404 "$(call "$BOB" POST "/api/vdi/pools/vm/$NS/$POOL/claim")" "bob cannot claim from the pool of alice"
+
+claim_home "$BOB"
+"$OLD/new-vdi" -n "$NS" group remove e2e-staff "$BOB" || fail "group remove"
+expect 403 "$(call "$BOB" GET "/api/vdi/desktops/vm/$NS/$member/connect")" "bob left the group and cannot connect"
+expect 403 "$(call "$BOB" GET "/api/vnc/$NS/$member")" "bob left the group and cannot open the console"
+[ "$(holder "$member")" = "$BOB" ] || fail "bob lost his claim"
+release_home "$BOB" "$member" "$pvc"
+ok "bob gave the desktop back, and his home disk is still there"
+"$OLD/new-vdi" -n "$NS" pool set "$HOMEPOOL" --everybody || fail "pool set --everybody"
+[ "$(pools_of "$BOB")" = "$HOMEPOOL" ] || fail "an open pool is not open to bob"
+ok "an admin opened the pool again"
+
 # ── a new image for a pool, and accounts ─────────────────────────
 # From here on, no maximum session: it would end claims during the update.
 for t in old new; do
@@ -439,6 +489,7 @@ ok "pool create wrote the settings"
 start_web "" 0
 expect 409 "$(call "$ALICE" POST "/api/vdi/pools/vm/$NS/$UPPOOL/claim")" "a server without CORRAL_ADMINS refuses a pool with accounts"
 grep -q CORRAL_ADMINS "$BODY" || fail "the refusal does not say what to do"
+expect 409 "$(call "$ALICE" POST "/api/vdi/pools/vm/$NS/$POOL/claim")" "it also refuses a pool that is not for everybody"
 [ -z "$(holder "$UPPOOL-1")$(holder "$UPPOOL-2")" ] || fail "the refused claim left a Lease"
 start_web root@e2e 0
 

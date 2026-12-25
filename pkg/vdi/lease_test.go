@@ -294,6 +294,7 @@ func (r leaseByMember) RunStdin(stdin, name string, args ...string) ([]byte, err
 // devpool-1, the first member in the list, with bob's session in it.
 func TestClaim_AFreeMemberIsGivenNotAnExpiredClaim(t *testing.T) {
 	fake := withFake(t)
+	fake.AddPrefixResponse("kubectl get configmap "+poolConfigPrefix, "", nil)
 	SetRunner(leaseByMember{Fake: fake, held: map[string]string{
 		leaseName("devpool-1"): leaseJSON("bob", "2000-01-01T00:00:00Z", "7"),
 	}})

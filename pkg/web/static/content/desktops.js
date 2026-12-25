@@ -19,7 +19,7 @@ import { registerCapability } from '../ui/capabilities.js';
 import { $, esc, toast } from '../ui/dom.js';
 import { attachContextMenu } from '../ui/menu.js';
 import {
-  canClaim, claimDesktop, consoleSelection, freeText, poolGives, scaleProblem, scaleText, sessionText, updateState, vdiClaimURL, vdiDesktopURL, vdiDesktopsURL, vdiPoolsURL,
+  canClaim, claimDesktop, consoleSelection, freeText, noAccess, oldRules, poolFor, poolGives, poolRules, scaleProblem, scaleText, sessionText, updateState, vdiClaimURL, vdiDesktopURL, vdiDesktopsURL, vdiPoolsURL,
 } from '../vdi.js';
 
 // The caller's desktops, from the last poll. Null while the broker is off.
@@ -82,12 +82,12 @@ function desktopRows(list) {
     ${list.map((d) => `<tr>
       <td><strong>${esc(d.member)}</strong>${state.me.login && d.owner !== state.me.login ? ` <span class="muted">${esc(d.owner)}</span>` : ''}</td>
       <td>${esc(d.pool)} <span class="muted">${esc(d.kind)}</span></td>
-      <td>${esc(d.phase)}${d.startError ? ` <span class="doc-broken" title="${esc(d.startError)}">start failed</span>` : ''}${updateState(d) === 'accepted' ? ' <span class="muted">updating, it restarts by itself</span>' : ''}</td>
+      <td>${esc(d.phase)}${d.startError ? ` <span class="doc-broken" title="${esc(d.startError)}">start failed</span>` : ''}${updateState(d) === 'accepted' ? ' <span class="muted">updating, it restarts by itself</span>' : ''}${oldRules(d) ? `<div class="muted">${esc(oldRules(d))}</div>` : ''}</td>
       <td class="muted">${esc(sessionText(d))}</td>
       <td style="white-space:nowrap">
-        ${d.running ? `<button class="btn sm primary" data-vdi-connect="${esc(d.id)}">${icon('desktop')} Connect</button>`
+        ${noAccess(d) ? `<span class="doc-broken" title="${esc(noAccess(d))}">no access</span>` : d.running ? `<button class="btn sm primary" data-vdi-connect="${esc(d.id)}">${icon('desktop')} Connect</button>`
     : `<button class="btn sm" data-vdi-start="${esc(d.id)}">${icon('play')} Start</button>`}
-        ${updateState(d) === 'ready' ? `<button class="btn sm" data-vdi-update="${esc(d.id)}" title="An update is ready. It needs a restart.">${icon('restart')} Update</button>` : ''}
+        ${updateState(d) === 'ready' && !noAccess(d) ? `<button class="btn sm" data-vdi-update="${esc(d.id)}" title="An update is ready. It needs a restart.">${icon('restart')} Update</button>` : ''}
         <button class="btn sm" data-vdi-release="${esc(d.id)}">Release</button>
       </td>
     </tr>`).join('')}
@@ -95,12 +95,13 @@ function desktopRows(list) {
 }
 
 function poolRows(pools) {
-  if (!pools.length) return '<p class="muted">The broker serves no pools.</p>';
-  return `<table><thead><tr><th>Pool</th><th>Kind</th><th>Mode</th><th>Free</th><th></th></tr></thead><tbody>
+  if (!pools.length) return '<p class="muted">There is no pool that you may use.</p>';
+  return `<table><thead><tr><th>Pool</th><th>Kind</th><th>Mode</th><th>For</th><th>Free</th><th></th></tr></thead><tbody>
     ${pools.map((p) => `<tr>
       <td><strong>${esc(p.name)}</strong> <span class="muted">${esc(p.namespace)}</span></td>
       <td>${esc(p.kind)}</td>
-      <td>${esc(p.mode)}${poolGives(p) ? `<div class="muted">${esc(poolGives(p))}</div>` : ''}</td>
+      <td>${esc(p.mode)}${poolGives(p) ? `<div class="muted">${esc(poolGives(p))}</div>` : ''}${poolRules(p) ? `<div class="muted">${esc(poolRules(p))}</div>` : ''}</td>
+      <td class="muted">${esc(poolFor(p))}</td>
       <td>${esc(scaleText(p) || freeText(p))}${scaleProblem(p) ? `<div class="doc-broken">${esc(scaleProblem(p))}</div>` : ''}</td>
       <td>${waits.get(p.id)?.text
     ? `<span class="muted" title="${esc(waits.get(p.id).text)}">Your desktop is being made…</span> <button class="btn sm" data-vdi-wait-stop="${esc(p.id)}">Stop waiting</button>`

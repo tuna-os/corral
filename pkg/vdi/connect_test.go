@@ -181,7 +181,16 @@ func TestProbeRDP(t *testing.T) {
 	t.Cleanup(func() { vdi.SetRunner(shell.Real{}) })
 	orig := vdi.DialRDP
 	t.Cleanup(func() { vdi.DialRDP = orig })
-	c := vdi.MemberClaim{Member: desk1}
+	c := vdi.MemberClaim{Member: desk1, Pool: "desk"}
+	fake.AddPrefixResponse("kubectl get vm --ignore-not-found desk-1 -n vdi", "", nil)
+	settings := func(rules string) {
+		fake.AddPrefixResponse("kubectl get configmap corral-vdi-pool-desk", `{"metadata":{"labels":{"corral.dev/vdi-pool":"desk"}},"data":{"spec":"{\"version\":1,`+rules+`\"source\":{\"mode\":\"persistent\"}}"}}`, nil)
+	}
+	settings(`\"rules\":{\"usb\":\"off\"},`)
+	if _, err := vdi.ProbeRDP(c); !errors.Is(err, vdi.ErrGuestRDP) {
+		t.Fatalf("a pool with rules: %v", err)
+	}
+	settings("")
 
 	if _, err := vdi.ProbeRDP(c); err == nil || !strings.Contains(err.Error(), "no guest address") {
 		t.Fatalf("no VMI: %v", err)

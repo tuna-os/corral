@@ -75,6 +75,7 @@ type simObject = map[string]any
 
 type simVMI struct {
 	volumes  any
+	marks    any    // the annotations of the template when it started
 	session  string // UID of the claim that its session disk is from
 	stopping int    // commands until it is gone; 0 while it runs
 	stuck    bool
@@ -185,6 +186,13 @@ func (s *simKube) put(kind string, o simObject) {
 
 func templateSpec(vm simObject) simObject {
 	return vm["spec"].(simObject)["template"].(simObject)["spec"].(simObject)
+}
+
+// templateMarks is a copy of the annotations that the next start of a VM gets.
+func templateMarks(vm simObject) simObject {
+	m, _ := vm["spec"].(simObject)["template"].(simObject)["metadata"].(simObject)
+	marks, _ := m["annotations"].(simObject)
+	return maps.Clone(marks)
 }
 
 // homeOf is the home disk in the definition of a VM and in its VMI.
@@ -319,6 +327,9 @@ func (s *simKube) tick() {
 			continue
 		}
 		s.addVM(c.to, nil, nil)
+		if marks := templateMarks(from); marks != nil {
+			sub(s.objects["vm/"+c.to]["spec"].(simObject)["template"].(simObject), "metadata")["annotations"] = marks
+		}
 		s.objects["vm/"+c.to]["madeFrom"] = c.from
 	}
 	s.clones = waiting
@@ -471,7 +482,7 @@ func (s *simKube) power(verb, name string) error {
 		return fmt.Errorf("VM is already running")
 	case verb == "start":
 		volumes := templateSpec(vm)["volumes"]
-		s.vmis[name] = &simVMI{volumes: volumes, session: s.secretOwner(sessionOf(volumes))}
+		s.vmis[name] = &simVMI{volumes: volumes, marks: templateMarks(vm), session: s.secretOwner(sessionOf(volumes))}
 	case s.vmis[name] == nil:
 		return fmt.Errorf("VM is not running")
 	case s.vmis[name].stopping == 0:
@@ -569,7 +580,7 @@ func (s *simKube) get(names []string, flags map[string]string) ([]byte, error) {
 	var o simObject
 	if kind == "vmi" {
 		if vmi := s.vmis[name]; vmi != nil {
-			o = simObject{"metadata": simObject{"name": name}, "spec": simObject{"volumes": vmi.volumes}}
+			o = simObject{"metadata": simObject{"name": name, "annotations": vmi.marks}, "spec": simObject{"volumes": vmi.volumes}}
 		}
 	} else if o = s.objects[kind+"/"+name]; o != nil && kind == "vm" {
 		o = s.status(o, name)
@@ -606,6 +617,8 @@ func merge(into, patch simObject) {
 	for k, v := range patch {
 		if p, ok := v.(simObject); ok {
 			merge(sub(into, k), p)
+		} else if v == nil && strings.HasPrefix(k, "corral.dev/") {
+			delete(into, k)
 		} else {
 			into[k] = v
 		}

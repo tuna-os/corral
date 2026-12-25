@@ -45,7 +45,7 @@ func (kubeBrokerCluster) PoolView(pool PoolRef) (PoolView, error) {
 func (kubeBrokerCluster) ReportScaling(pool PoolRef, r ScaleReport) error {
 	var err error
 	for range 3 { // an admin may change the settings in this moment
-		m, found, readErr := readPoolConfigMap(pool.Namespace, pool.Name)
+		m, found, readErr := readPoolConfigMap(runner, pool.Namespace, pool.Name)
 		if readErr != nil || !found {
 			return readErr
 		}
@@ -86,7 +86,7 @@ func readScaling(namespace, pool string) (*scaler, PoolView, error) {
 	if err != nil {
 		return nil, PoolView{}, err
 	}
-	sc := &scaler{namespace: namespace, pool: pool, source: source, rule: config.Settings.Scale, slots: slots}
+	sc := &scaler{namespace: namespace, pool: pool, source: source, rule: config.Settings.Scale, slots: slots, hasSettings: true, rules: rulesFor(config, items)}
 	v := PoolView{Rule: *config.Settings.Scale, Mode: source.Mode}
 	if config.Status != nil && config.Status.Scaling != nil {
 		v.Report = *config.Status.Scaling

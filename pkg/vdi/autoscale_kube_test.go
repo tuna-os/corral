@@ -17,8 +17,6 @@ import (
 // The tests here run in a bubble of testing/synctest: the time is not real, and
 // goes on when everybody waits. So they do not depend on how busy the machine is.
 
-var deskPool = PoolRef{Kind: PoolKindVM, Namespace: simNS, Name: "desk"}
-
 // simNet is a simKube whose answers take their time, so that the commands of
 // several brokers and people mix. The seed decides how.
 type simNet struct {
@@ -290,7 +288,7 @@ func TestScaling_FailedClones(t *testing.T) {
 		if r.Failures < 12 || !strings.Contains(r.Reason, "KubeVirt could not make the clone") || r.NextTry == nil {
 			t.Errorf("status = %+v", r)
 		}
-		pools, err := b.Pools()
+		pools, err := b.Pools(Actor{Identity: "root", Admin: true})
 		if err != nil || pools[0].Scale == nil || !pools[0].Scale.Failing || pools[0].Scale.Reason != r.Reason {
 			t.Errorf("pools = %+v, %v", pools, err)
 		}
@@ -373,7 +371,10 @@ func TestScaling_WithoutReadableSettings(t *testing.T) {
 				}
 				time.Sleep(time.Hour)
 				s.has("desk-1 desk-2 desk-3")
-				if _, err := b.Claim(Actor{Identity: "d"}, deskPool); !errors.Is(err, ErrPoolExhausted) {
+				if _, err := b.Claim(Actor{Identity: "d"}, deskPool); !errors.Is(err, ErrPoolNotFound) { // see access.go
+					t.Errorf("claim = %v", err)
+				}
+				if _, err := b.Claim(Actor{Identity: "root", Admin: true}, deskPool); !errors.Is(err, ErrPoolExhausted) {
 					t.Errorf("claim = %v", err)
 				}
 			})
@@ -394,19 +395,20 @@ func TestScaling_LeavesOtherPoolsAlone(t *testing.T) {
 	if err := b.Reconcile(); err != nil {
 		t.Fatal(err)
 	}
+	pass := s.log[from:]
 	if _, err := b.Claim(Actor{Identity: "carol"}, deskPool); err == nil || errors.As(err, new(*MakingError)) {
 		t.Errorf("claim = %v", err)
 	}
 	reads := 0
-	for _, cmd := range s.log[from:] {
+	for _, cmd := range pass {
 		if strings.Contains(cmd, "configmap") {
 			reads++
 		}
 	}
 	if reads != 1 {
-		t.Errorf("%d commands about settings:\n%s", reads, strings.Join(s.log[from:], "\n"))
+		t.Errorf("%d commands about settings:\n%s", reads, strings.Join(pass, "\n"))
 	}
-	if pools, err := b.Pools(); err != nil || pools[0].Scale != nil {
+	if pools, err := b.Pools(Actor{Identity: "root", Admin: true}); err != nil || pools[0].Scale != nil {
 		t.Errorf("pools = %+v, %v", pools, err)
 	}
 }

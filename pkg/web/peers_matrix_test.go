@@ -51,6 +51,8 @@ func newPeerStub(t *testing.T, vms ...types.VM) *peerStub {
 			http.NotFound(w, r)
 		case r.URL.Path == "/api/vms":
 			json.NewEncoder(w).Encode(p.vms)
+		case strings.HasSuffix(r.URL.Path, "/rules"): // an older Corral
+			http.NotFound(w, r)
 		case strings.HasPrefix(r.URL.Path, "/api/vms/"):
 			json.NewEncoder(w).Encode(map[string]string{"path": r.URL.Path, "method": r.Method})
 		default:

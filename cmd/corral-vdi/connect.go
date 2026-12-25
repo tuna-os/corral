@@ -110,13 +110,21 @@ func connectViaBroker(ctx context.Context, client *http.Client, broker string, r
 	return t, nil
 }
 
-// connectViaCluster resolves the target with kubeconfig credentials.
+// connectViaCluster resolves the target with kubeconfig credentials. They are
+// the rights of an admin, so it does not ask whom the pool lets in: nobody here
+// knows the groups of user. It only checks that user has the desktop.
 func connectViaCluster(ref vdi.MemberRef, user string) (vdi.ConnectTarget, error) {
 	actor := vdi.Actor{Identity: cliIdentity, Admin: true}
-	if user != "" {
-		actor = vdi.Actor{Identity: user}
-	}
 	b := vdi.NewBroker(vdi.KubeCluster(), vdi.BrokerConfig{Namespaces: []string{ref.Namespace}})
+	if user != "" {
+		d, err := b.Desktop(actor, ref)
+		if err != nil {
+			return vdi.ConnectTarget{}, err
+		}
+		if d.Owner != user {
+			return vdi.ConnectTarget{}, fmt.Errorf("%w: %s", vdi.ErrForbidden, ref.ID())
+		}
+	}
 	return b.Connect(actor, ref, vdi.ProbeRDP)
 }
 
