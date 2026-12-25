@@ -16,8 +16,15 @@ func withFake(t *testing.T) *shell.Fake {
 	return fake
 }
 
+// noPoolSettings answers for a pool without a ConfigMap, and lets Corral make it.
+func noPoolSettings(fake *shell.Fake) {
+	fake.AddPrefixResponse("kubectl get configmap "+poolConfigPrefix, "", nil)
+	fake.AddResponseKV("kubectl", []string{"create", "-f", "-"}, "", nil)
+}
+
 func TestCreatePool_ClonesAndLabelsMembers(t *testing.T) {
 	fake := withFake(t)
+	noPoolSettings(fake)
 	fake.AddResponseKV("kubectl", []string{"get", "vm", "golden", "-n", "corral-vms", "-o", "name"}, "vm/golden", nil)
 	fake.AddResponseKV("kubectl", []string{"apply", "-f", "-"}, "applied", nil)
 	for i := 1; i <= 3; i++ {
@@ -59,6 +66,7 @@ func TestCreatePool_GoldenVMMissing(t *testing.T) {
 // the controller and fails on a real cluster before the VM exists yet.
 func TestCreatePool_WaitsForCloneToProduceVM(t *testing.T) {
 	fake := withFake(t)
+	noPoolSettings(fake)
 	orig, origInterval := poolCloneTimeout, clonePollInterval
 	poolCloneTimeout, clonePollInterval = 50*time.Millisecond, 5*time.Millisecond
 	defer func() { poolCloneTimeout, clonePollInterval = orig, origInterval }()
@@ -77,6 +85,7 @@ func TestCreatePool_WaitsForCloneToProduceVM(t *testing.T) {
 // A clone that failed must not keep the admin waiting for the whole timeout.
 func TestCreatePool_StopsWhenTheCloneFails(t *testing.T) {
 	fake := withFake(t)
+	noPoolSettings(fake)
 	fake.AddResponseKV("kubectl", []string{"get", "vm", "golden", "-n", "corral-vms", "-o", "name"}, "vm/golden", nil)
 	fake.AddResponseKV("kubectl", []string{"apply", "-f", "-"}, "applied", nil)
 	fake.AddResponseKV("kubectl", []string{"get", "vmclone", "-n", "corral-vms", "-l", "corral.dev/vm=devpool-1",
@@ -259,8 +268,13 @@ func TestDeletePool_DeletesAllMembers(t *testing.T) {
 	if err := DeletePool("corral-vms", "devpool"); err != nil {
 		t.Fatalf("DeletePool: %v", err)
 	}
-	if last := fake.LastCall(); !strings.HasSuffix(strings.Join(last.Args, " "), "/leases/corral-vdi-devpool-1 -f -") || !strings.Contains(last.Stdin, `"resourceVersion":"3"`) {
-		t.Errorf("the claim of devpool-1 stays: last command %+v", last)
+	calls := fake.Calls()
+	if last := calls[len(calls)-2]; !strings.HasSuffix(strings.Join(last.Args, " "), "/leases/corral-vdi-devpool-1 -f -") || !strings.Contains(last.Stdin, `"resourceVersion":"3"`) {
+		t.Errorf("the claim of devpool-1 stays: command before the last %+v", last)
+	}
+	// The settings go last, so that a delete that failed can run again.
+	if last := strings.Join(calls[len(calls)-1].Args, " "); !strings.HasPrefix(last, "delete configmap corral-vdi-pool-devpool ") {
+		t.Errorf("the settings stay: last command %s", last)
 	}
 	deleted := map[string]bool{}
 	for _, c := range fake.Calls() {
@@ -276,8 +290,9 @@ func TestDeletePool_DeletesAllMembers(t *testing.T) {
 func TestDeletePool_NotFound(t *testing.T) {
 	fake := withFake(t)
 	fake.AddResponseKV("kubectl", []string{"get", "vm", "-n", "corral-vms", "-o", "json", "-l", labelPool + "=ghost"}, `{"items":[]}`, nil)
+	noPoolSettings(fake)
 
-	if err := DeletePool("corral-vms", "ghost"); err == nil {
+	if err := DeletePool("corral-vms", "ghost"); err == nil || !strings.Contains(err.Error(), "not found") {
 		t.Error("expected an error deleting a pool with no members")
 	}
 }

@@ -453,6 +453,10 @@ func CreatePool(opts CreateOpts) (Pool, error) {
 		}
 		home = opts.Home.mark()
 	}
+	source := PoolSource{From: opts.From, Mode: PoolModePersistent, Home: opts.Home, Accounts: opts.Accounts}
+	if opts.Ephemeral {
+		source.Mode = PoolModeEphemeral
+	}
 	ns := opts.Namespace
 	client := kubevirt.NewClient(ns)
 	if !client.VMExists(opts.From) {
@@ -463,7 +467,20 @@ func CreatePool(opts CreateOpts) (Pool, error) {
 	if _, err := ValidatePoolDeviceCapacity(ns, opts.From, opts.Size); err != nil {
 		return Pool{}, err
 	}
+	// Before the first clone, so that nobody gets a desktop of a pool whose
+	// settings could not be written.
+	if err := recordNewPool(ns, opts.Name, source); err != nil {
+		return Pool{}, err
+	}
+	pool, err := cloneMembers(opts, home, accounts)
+	reportPool(ns, opts.Name, "create", err)
+	return pool, err
+}
 
+// cloneMembers makes the members of a new pool. home and accounts are the marks
+// that they get.
+func cloneMembers(opts CreateOpts, home, accounts string) (Pool, error) {
+	ns, client := opts.Namespace, kubevirt.NewClient(opts.Namespace)
 	pool := Pool{Name: opts.Name, Namespace: ns}
 	for i := 1; i <= opts.Size; i++ {
 		name := memberName(opts.Name, i)
@@ -1071,14 +1088,19 @@ func poolOf(namespace, member string) string {
 	return strings.TrimSpace(string(out))
 }
 
-// DeletePool deletes every member of pool. Home disks stay.
+// DeletePool deletes every member of pool, and its settings last: when it fails
+// before, it can run again. Home disks stay.
 func DeletePool(namespace, pool string) error {
 	items, err := listPoolVMs(namespace, pool)
 	if err != nil {
 		return err
 	}
 	if len(items) == 0 {
-		return fmt.Errorf("pool %q not found (or has no members) in ns/%s", pool, namespace)
+		if _, found, err := readPoolConfigMap(namespace, pool); err != nil {
+			return err
+		} else if !found {
+			return fmt.Errorf("pool %q not found (or has no members) in ns/%s", pool, namespace)
+		}
 	}
 	client := kubevirt.NewClient(namespace)
 	var firstErr error
@@ -1111,7 +1133,10 @@ func DeletePool(namespace, pool string) error {
 			firstErr = err
 		}
 	}
-	return firstErr
+	if firstErr != nil {
+		return firstErr
+	}
+	return deletePoolConfig(namespace, pool)
 }
 
 // USBDevice describes a local USB device available for redirection.
