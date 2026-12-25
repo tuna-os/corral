@@ -20,12 +20,13 @@ import (
 // send them without what the handler needs: 400 then means that the gate let the
 // request through.
 var consoleRoutes = map[string][]string{
-	"GET /api/vnc/{ns}/{name}":    {"/api/vnc/vdi/"},
-	"GET /api/tty/{ns}/{name}":    {"/api/tty/vdi/"},
-	"GET /api/rdp/{ns}/{name}":    {"/api/rdp/vdi/", "/api/rdp/vdi/%s?rdcleanpath=1"},
-	"GET /api/usb/{ns}/{name}":    {"/api/usb/vdi/"},
-	"GET /api/folder/{ns}/{name}": {"/api/folder/vdi/"},
-	"POST /api/files/{ns}/{name}": {"/api/files/vdi/"},
+	"GET /api/vnc/{ns}/{name}":     {"/api/vnc/vdi/"},
+	"GET /api/tty/{ns}/{name}":     {"/api/tty/vdi/"},
+	"GET /api/rdp/{ns}/{name}":     {"/api/rdp/vdi/", "/api/rdp/vdi/%s?rdcleanpath=1"},
+	"GET /api/usb/{ns}/{name}":     {"/api/usb/vdi/"},
+	"GET /api/folder/{ns}/{name}":  {"/api/folder/vdi/"},
+	"POST /api/files/{ns}/{name}":  {"/api/files/vdi/"},
+	"GET /api/printer/{ns}/{name}": {"/api/printer/vdi/"},
 }
 
 // notConsoles are the other routes that name something in their path. Before you
@@ -39,6 +40,8 @@ var notConsoles = map[string][]string{
 		"POST /api/vdi/desktops/{kind}/{ns}/{member}/update",
 		"POST /api/vdi/desktops/{kind}/{ns}/{member}/release",
 		"GET /api/vdi/desktops/{kind}/{ns}/{member}/connect",
+		"GET /api/vdi/desktops/{kind}/{ns}/{member}/idle",
+		"POST /api/vdi/desktops/{kind}/{ns}/{member}/idle",
 	},
 	"only a page, which then opens /api/vnc": {"GET /console/{ns}/{name}"},
 	"a disk, for admins only (requireAdmin)": {"GET /api/vms/{ns}/{name}/export"},

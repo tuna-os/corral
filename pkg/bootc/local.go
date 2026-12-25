@@ -141,10 +141,12 @@ func (b LocalBuilder) Build(req BuildRequest, progress func(string)) (BuildResul
 	if provisionPath != "" {
 		report("applying bootc login-user provisioning")
 		name, args := b.podman(b.provisionArgs(req, provisionPath)...)
-		if out, err := runner.Run(name, args...); err != nil {
+		out, err := runner.Run(name, args...)
+		if err != nil {
 			_ = os.Remove(req.Dest)
 			return BuildResult{}, fmt.Errorf("provisioning the bootc login user: %s", commandError(out, err))
 		}
+		reportNotes(out, report)
 	}
 	if backend.Kind == "composefs" {
 		report("composefs: restoring the kernel and initrd on the ESP")

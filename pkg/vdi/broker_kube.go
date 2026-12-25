@@ -66,6 +66,8 @@ func claimOf(namespace string, l lease) MemberClaim {
 	c.RenewedAt, _ = time.Parse(time.RFC3339Nano, l.Spec.RenewTime)
 	c.Session.ConnectedAt, _ = time.Parse(time.RFC3339Nano, l.Metadata.Annotations[annoConnectedAt])
 	c.Session.DisconnectedAt, _ = time.Parse(time.RFC3339Nano, l.Metadata.Annotations[annoDisconnectedAt])
+	c.Session.StartedAt, _ = time.Parse(time.RFC3339Nano, l.Metadata.Annotations[annoStartedAt])
+	c.Session.StoppedAt, _ = time.Parse(time.RFC3339Nano, l.Metadata.Annotations[annoStoppedAt])
 	c.Golden, c.Home = l.Metadata.Annotations[annoGolden], l.Metadata.Annotations[annoHome]
 	c.Accounts, c.Settings = l.Metadata.Annotations[annoAccounts], l.Metadata.Annotations[annoSettings]
 	c.Release = parseReleaseMark(l.Metadata.Annotations[annoRelease])
@@ -86,11 +88,10 @@ func claimLease(c MemberClaim) lease {
 	l.Spec.RenewTime = leaseTime(c.RenewedAt)
 	l.Spec.LeaseDurationSeconds = int32(c.Duration / time.Second)
 	marks := map[string]string{}
-	if !c.Session.ConnectedAt.IsZero() {
-		marks[annoConnectedAt] = c.Session.ConnectedAt.UTC().Format(time.RFC3339Nano)
-	}
-	if !c.Session.DisconnectedAt.IsZero() {
-		marks[annoDisconnectedAt] = c.Session.DisconnectedAt.UTC().Format(time.RFC3339Nano)
+	for key, at := range map[string]time.Time{annoConnectedAt: c.Session.ConnectedAt, annoDisconnectedAt: c.Session.DisconnectedAt, annoStartedAt: c.Session.StartedAt, annoStoppedAt: c.Session.StoppedAt} {
+		if !at.IsZero() {
+			marks[key] = at.UTC().Format(time.RFC3339Nano)
+		}
 	}
 	for key, value := range map[string]string{annoRelease: c.Release.String(), annoGolden: c.Golden, annoHome: c.Home, annoAccounts: c.Accounts, annoSettings: c.Settings, annoUpdateReady: c.Update.Ready, annoUpdateNow: c.Update.Now} {
 		if value != "" {
@@ -258,16 +259,24 @@ func (kubeBrokerCluster) MemberState(c MemberClaim) (MemberState, error) {
 		for _, m := range members {
 			if m.Name == c.Member.Name {
 				state := m.state()
-				return MemberState{Phase: string(state), Running: state == CTMemberReady, Terminal: true}, nil
+				return MemberState{Phase: string(state), Running: state == CTMemberReady, Terminal: true, Ephemeral: true, Unschedulable: m.waits()}, nil
 			}
 		}
-		return MemberState{Phase: string(CTMemberMissing)}, nil
+		return MemberState{Phase: string(CTMemberMissing), Ephemeral: true}, nil
 	}
 	out, err := run("kubectl", "get", "vm", c.Member.Name, "-n", c.Member.Namespace, "-o", "json")
+	if isNotFound(out, err) && err != nil {
+		// The other members say what it was.
+		spec, err := memberSpecOf(c.Member.Namespace, c.Member.Name, vmListItem{}, false, claimLease(c))
+		return MemberState{Phase: string(CTMemberMissing), Stopped: true, Ephemeral: spec.ephemeral}, err
+	}
 	if err != nil {
 		return MemberState{}, err
 	}
 	var v struct {
+		Metadata struct {
+			Labels map[string]string `json:"labels"`
+		} `json:"metadata"`
 		Spec struct {
 			Template struct {
 				Spec struct {
@@ -281,7 +290,8 @@ func (kubeBrokerCluster) MemberState(c MemberClaim) (MemberState, error) {
 			} `json:"template"`
 		} `json:"spec"`
 		Status struct {
-			PrintableStatus string `json:"printableStatus"`
+			PrintableStatus string        `json:"printableStatus"`
+			Conditions      []vmCondition `json:"conditions"`
 		} `json:"status"`
 	}
 	if err := json.Unmarshal(out, &v); err != nil {
@@ -298,8 +308,10 @@ func (kubeBrokerCluster) MemberState(c MemberClaim) (MemberState, error) {
 		_, integrated = kubevirt.InContext("").FindDisplay(c.Member.Namespace, c.Member.Name)
 	}
 	return MemberState{
-		Phase: phase, Running: running, Integrated: integrated,
-		VNC: devices.Graphics == nil || *devices.Graphics, Terminal: devices.Serial == nil || *devices.Serial,
+		Phase: phase, Running: running, Integrated: integrated, Stopped: phase == "Stopped",
+		Ephemeral:     v.Metadata.Labels[labelMode] == PoolModeEphemeral || c.Golden != "",
+		Unschedulable: unschedulable(phase, v.Status.Conditions),
+		VNC:           devices.Graphics == nil || *devices.Graphics, Terminal: devices.Serial == nil || *devices.Serial,
 	}, nil
 }
 
@@ -308,6 +320,31 @@ func (kubeBrokerCluster) StartMember(c MemberClaim) error {
 		return ctc.StartMember(c.Member.Namespace, c.Member.Name)
 	}
 	return startClaimed(c)
+}
+
+func (kubeBrokerCluster) StopMember(c MemberClaim) error {
+	ns, name := c.Member.Namespace, c.Member.Name
+	if c.Member.Kind != PoolKindVM {
+		return fmt.Errorf("%s: a CT desktop has nothing to keep; release it", c.Member.ID())
+	}
+	unlock, err := lockMember(ns, name)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	switch l, err := readLease(ns, leaseName(name)); {
+	case err != nil:
+		return fmt.Errorf("read claim for %s: %w", name, err)
+	case l.Spec.HolderIdentity != c.Holder:
+		return fmt.Errorf("member %s is claimed by %q, not %q", name, l.Spec.HolderIdentity, c.Holder)
+	}
+	if err := kubevirt.NewClient(ns).StopVM(name); err != nil && !isNotRunning(err) {
+		if _, found, getErr := getVM(ns, name); getErr == nil && !found {
+			return nil // somebody deleted it
+		}
+		return fmt.Errorf("stop %s: %w (its user keeps it)", name, err)
+	}
+	return nil
 }
 
 func (kubeBrokerCluster) UpdateClaim(c MemberClaim) (bool, error) {

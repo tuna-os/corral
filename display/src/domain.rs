@@ -21,7 +21,7 @@ pub const PORT: &str = "/var/run/kubevirt-hooks/hook-sidecar-0/display/agent.soc
 /// The port that the guest agent opens.
 const AGENT: &str = "com.redhat.spice.0";
 
-/// The port of a folder that a person shares. In the guest, spice-webdavd opens it.
+/// The port of a folder or a printer that a person shares. In the guest, spice-webdavd opens it.
 const FOLDER: &str = "org.spice-space.webdav.0";
 const FOLDER_PORT: &str = "/var/run/kubevirt-hooks/hook-sidecar-0/display/folder.sock";
 
@@ -38,7 +38,7 @@ const ALLOWS: &str = "/metadata/annotations/corral.dev~1display-allows";
 /// both, but KubeVirt's libvirt takes one kind of display only for now.
 ///
 /// `vmi` is what the VM asks for, as JSON. If somebody allowed a shared folder
-/// there, the VM gets a port for it. If it does not name a graphics card,
+/// or a printer there, the VM gets a port for it. If it does not name a graphics card,
 /// it gets virtio: the only one that tells a guest the size of the viewer's
 /// window. Without a driver for it, a guest sees a normal VGA card.
 pub fn with_dbus_display(xml: &str, vmi: &str, bus: &str, keys: &str) -> Result<String> {
@@ -46,7 +46,7 @@ pub fn with_dbus_display(xml: &str, vmi: &str, bus: &str, keys: &str) -> Result<
     let chosen = vmi.pointer("/spec/domain/devices/video/type");
     let any_card = chosen.is_none_or(|t| t.as_str().unwrap_or_default().is_empty());
     let allowed = vmi.pointer(ALLOWS).and_then(|a| a.as_str());
-    let mut folder = allowed.is_some_and(|a| a.split(',').any(|w| w == "folder"));
+    let mut folder = allowed.is_some_and(|a| a.split(',').any(|w| w == "folder" || w == "printer"));
     let mut video = false;
     let mut reader = Reader::from_str(xml);
     let mut writer = Writer::new(Vec::new());
@@ -318,7 +318,14 @@ mod tests {
         let vmi = |list: &str| {
             format!(r#"{{"metadata":{{"annotations":{{"corral.dev/display-allows":"{list}"}}}}}}"#)
         };
-        for (list, ports) in [("", 0), ("files", 0), ("folders", 0), ("files,folder", 1)] {
+        for (list, ports) in [
+            ("", 0),
+            ("files", 0),
+            ("folders", 0),
+            ("files,folder", 1),
+            ("printer", 1),
+            ("folder,printer", 1),
+        ] {
             let out = with_dbus_display(VM, &vmi(list), "b", "k").unwrap();
             assert_eq!(out.matches(FOLDER).count(), ports, "{list}: {out}");
             let twice = with_dbus_display(&out, &vmi(list), "b", "k").unwrap();

@@ -30,8 +30,8 @@ images for exactly that version:
 
 | Image | What it is |
 |---|---|
-| `ghcr.io/tuna-os/corral-display:v1.8.2-0.2.0` | The container beside the VM |
-| `ghcr.io/tuna-os/corral-virt-launcher:v1.8.2-0.2.0` | KubeVirt's own launcher with the D-Bus modules that CentOS builds for the same QEMU |
+| `ghcr.io/tuna-os/corral-display:v1.8.2-0.4.0` | The container beside the VM |
+| `ghcr.io/tuna-os/corral-virt-launcher:v1.8.2-0.4.0` | KubeVirt's own launcher with the D-Bus modules that CentOS builds for the same QEMU |
 
 The tag is the version of KubeVirt and the version in `Cargo.toml`. For another
 KubeVirt, see [Build the images](#build-the-images).
@@ -40,7 +40,7 @@ KubeVirt, see [Build the images](#build-the-images).
    VM that starts afterwards:
 
    ```sh
-   kubectl -n kubevirt set env deployment/virt-operator VIRT_LAUNCHER_IMAGE=ghcr.io/tuna-os/corral-virt-launcher:v1.8.2-0.2.0
+   kubectl -n kubevirt set env deployment/virt-operator VIRT_LAUNCHER_IMAGE=ghcr.io/tuna-os/corral-virt-launcher:v1.8.2-0.4.0
    kubectl -n kubevirt patch kubevirt kubevirt --type merge \
      -p '{"spec":{"configuration":{"developerConfiguration":{"featureGates":["Sidecar"]}}}}'
    ```
@@ -68,6 +68,22 @@ Nobody signs in to it. For another RDP client:
 ```sh
 corral display listen desk     # then connect to 127.0.0.1:3390, any user name
 ```
+
+## KubeVirt versions
+
+No KubeVirt release has a launcher that works with the display as it is.
+`qemu-kvm-ui-dbus` is not in the package list of KubeVirt's launcher
+([`hack/rpm-deps.sh`](https://github.com/kubevirt/kubevirt/blob/v1.10.0/hack/rpm-deps.sh))
+in v1.8.2, v1.9.1, v1.10.0 or `main`, looked at on 2026-12-25.
+
+| KubeVirt | Launcher | State |
+|---|---|---|
+| v1.8.2 | Corral's, or one that you build, with the `Sidecar` feature gate | Tested, see [What works](#what-works) |
+| v1.8.2 | KubeVirt's own | Does not work: the VM would not start, and Corral refuses |
+| Any other | Any | Not tested. Corral publishes no images for it |
+
+The [proposal to KubeVirt](../docs/rfc/0005-kubevirt-proposal.md) asks for the
+package. The maintainer has not sent it yet.
 
 ## Clipboard, files and sound
 
@@ -102,6 +118,19 @@ Only one program can hold the port of the agent. The container holds it, does
 the clipboard, and passes on what is about files between the guest and Corral.
 Corral reaches that through a second `kubectl exec`.
 
+## When somebody last used the VM
+
+A [VDI pool](../docs/vdi.md#idle-time) can have an idle time. What a client sends is
+encrypted up to the container, so Corral asks the container. It answers on a second
+socket, `idle.sock`, with one line: `idle` and the whole seconds since a client
+last pressed a key or a button, scrolled, touched, or moved the pointer to another
+place. It says never which key. All clients count together, whichever way they
+came. What a client sends by itself does not count, such as the state of Caps Lock.
+
+The socket is in the container only. The guest cannot read it or change its answer,
+and Corral needs the same right as for the screen: `pods/exec`. Images before 0.4.0
+do not have it. Corral then cannot measure the use, and such a desktop is never idle.
+
 ## A shared folder
 
 The guest can open a folder of your own computer while you want it to. The folder
@@ -134,6 +163,30 @@ Who may open the console may share a folder. A VM takes one at a time. Through a
 It is WebDAV over a port of the VM (`org.spice-space.webdav.0`), the same as in
 `virt-viewer`. The code is in `pkg/davshare`.
 
+## A printer
+
+The guest can print on a printer of your own computer, without a driver:
+
+```sh
+corral display on desk --printer                                  # once, then restart the VM
+corral display printer desk ipp://localhost/printers/office       # until you press Ctrl+C
+```
+
+In a Linux guest with `spice-webdavd` and CUPS, add it once:
+
+```sh
+lpadmin -p corral -E -v ipp://localhost:9843/ipp/print -m everywhere
+```
+
+The guest reaches this one printer. It cannot see your other printers, or the jobs
+of other people in the same queue, and it can cancel only its own. The jobs come
+from `corral-guest`. Everyone who is signed in to the guest can print.
+
+It uses the port of the shared folder, so a VM takes a folder or a printer at a time.
+The switches say what Corral sends through the port. They are not a wall between the
+two for somebody who writes a client of their own: allow neither if nothing may
+leave the VM. The code is in `pkg/ippshare`.
+
 ## Build the images
 
 ```sh
@@ -158,10 +211,11 @@ in `Cargo.toml` and in that file. A tag that is published does not change.
 | Text and picture clipboard, files | Tested with QEMU and `spice-vdagent` 0.22: FreeRDP, the dashboard, `corral display send`. Text also with our apps, which take no pictures yet. Not tested with a Windows guest |
 | Size of the window | Tested with QEMU, FreeRDP and a Linux text console. Not yet with GNOME, nor with a Windows guest |
 | A shared folder | `e2e/folder.sh`, with QEMU and `spice-webdavd` 3.0 on Linux: reading, writing with `--write`, a second one is refused, and it goes away with the command. Also the file client of GNOME (gvfs). The GNOME app has it on the Hardware page. Not yet in a cluster, with Windows, or in the dashboard and the other app |
-| Sound | Tested with QEMU 8.2 and 11.1: FreeRDP and the client of our apps. The dashboard plays none |
-| All of that in a cluster | `e2e/agent.sh` in the same workflow. Not run in a cluster yet |
+| A printer | `e2e/printer.sh`: a Linux guest prints through `spice-webdavd` on a queue of CUPS 2.4, sees only its own job, and cannot cancel the job of somebody else. It runs on a cluster in the same workflow. Not yet with a real printer, or with Windows |
+| Sound | Tested with QEMU 8.2 and 11.1: FreeRDP and the client of our apps. `e2e/agent.sh` checks that the tone of a guest reaches FreeRDP. The dashboard plays none |
+| Clipboard text, files, sound and size of the window in a cluster | `e2e/agent.sh` in the same workflow |
 | VNC of the same VM | Off: QEMU shows the VM in one place |
-| Live migration | Not tested |
+| Live migration | Not tested on a cluster. The dashboard connects again when the display is in another pod. The apps do not yet |
 
 ## H.264
 

@@ -1,7 +1,7 @@
 use std::{
     num::NonZeroUsize,
     os::unix::net::UnixStream,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, mpsc},
     thread,
 };
 
@@ -30,6 +30,8 @@ pub struct DisplayHandler {
     console: Console,
     graphics: Graphics,
     keys: Keys,
+    /// The sizes that clients ask for, on their way to QEMU.
+    layouts: mpsc::Sender<DisplayControlMonitorLayout>,
 }
 
 struct DisplayUpdates {
@@ -42,11 +44,27 @@ struct DisplayUpdates {
 impl DisplayHandler {
     pub async fn connect(display: &Display<'_>, graphics: Graphics, keys: Keys) -> Result<Self> {
         let console = display.console(0).await?;
+        let proxy = console.proxy.clone();
+        let layouts = in_order(move |layout: DisplayControlMonitorLayout| {
+            // TODO: multi-monitor
+            let Some(monitor) = layout.monitors().first() else {
+                return;
+            };
+            let (xoff, yoff) = monitor.position().unwrap_or_default();
+            let (width, height) = monitor.dimensions();
+            let (width_mm, height_mm) = monitor.physical_dimensions().unwrap_or_default();
+            crate::utils::block_on(async {
+                let _ = proxy
+                    .set_ui_info(width_mm as u16, height_mm as u16, xoff, yoff, width, height)
+                    .await;
+            });
+        });
 
         Ok(Self {
             console,
             graphics,
             keys,
+            layouts,
         })
     }
 
@@ -124,23 +142,16 @@ impl RdpServerDisplay for DisplayHandler {
     }
 
     fn request_layout(&mut self, layout: DisplayControlMonitorLayout) {
-        let console = self.console.proxy.clone();
-        // TODO: use a queue and a dedicated task/thread for requests, to preserve order
-        thread::spawn(move || {
-            // TODO: multi-monitor
-            let Some(monitor) = layout.monitors().first() else {
-                return;
-            };
-            let (xoff, yoff) = monitor.position().unwrap_or_default();
-            let (width, height) = monitor.dimensions();
-            let (width_mm, height_mm) = monitor.physical_dimensions().unwrap_or_default();
-            crate::utils::block_on(async move {
-                let _ = console
-                    .set_ui_info(width_mm as u16, height_mm as u16, xoff, yoff, width, height)
-                    .await;
-            });
-        });
+        let _ = self.layouts.send(layout);
     }
+}
+
+/// Gives each request to `apply` on one thread, in the order that they came.
+fn in_order<T: Send + 'static>(apply: impl FnMut(T) + Send + 'static) -> mpsc::Sender<T> {
+    let (requests, queue) = mpsc::channel();
+    // It ends when the sender goes.
+    thread::spawn(move || queue.into_iter().for_each(apply));
+    requests
 }
 
 struct Inner {
@@ -359,5 +370,26 @@ impl ConsoleListenerHandler for Listener {
         } else {
             vec![]
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    #[test]
+    fn size_requests_are_applied_in_order_so_the_last_one_wins() {
+        let (done, applied) = mpsc::channel();
+        let requests = in_order(move |(size, takes)| {
+            thread::sleep(Duration::from_millis(takes));
+            done.send(size).unwrap();
+        });
+        // QEMU is slow to answer the first one.
+        for request in [(1, 200), (2, 0), (3, 0)] {
+            requests.send(request).unwrap();
+        }
+        drop(requests);
+        assert_eq!(applied.iter().collect::<Vec<_>>(), [1, 2, 3]);
     }
 }

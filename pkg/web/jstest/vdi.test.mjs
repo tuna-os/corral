@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
 import {
-  consoleSelection, freeText, noAccess, poolFor, poolGives, sessionText, updateState, vdiClaimURL, vdiDesktopsURL, vdiDesktopURL, vdiPoolsURL,
+  consoleSelection, freeText, noAccess, othersDesktops, poolFor, poolGives, sessionText, updateState, vdiClaimURL, vdiDesktopsURL, vdiDesktopURL, vdiPoolsURL,
 } from '../static/vdi.js';
 
 const vm = (over = {}) => ({ namespace: 'vdi', name: 'desk-1', ...over });
@@ -65,7 +65,9 @@ describe('sessionText', () => {
   test('says connected, and the end of a maximum duration', () => {
     assert.equal(sessionText({ connected: true }, now), 'connected');
     assert.equal(sessionText({ connected: true, reclaimReason: 'max-duration', reclaimAt: '2026-10-15T09:30:00Z' }, now),
-      'connected · ends in 30 min');
+      'connected · released in 30 min');
+    assert.equal(sessionText({ connected: true, reclaimReason: 'max-duration', reclaimAction: 'stop', reclaimAt: '2026-10-15T09:30:00Z' }, now),
+      'connected · stops in 30 min');
   });
 
   test('says when a disconnected desktop is released', () => {
@@ -75,9 +77,20 @@ describe('sessionText', () => {
       'disconnected · released now unless you reconnect');
   });
 
+  test('says that a desktop with files stops, and that nobody else gets it', () => {
+    assert.equal(sessionText({ connected: false, reclaimReason: 'disconnect-grace', reclaimAction: 'stop', reclaimAt: '2026-10-15T09:15:00Z' }, now),
+      'disconnected · stops in 15 min unless you reconnect');
+    assert.equal(sessionText({ connected: false, stoppedAt: '2026-10-15T08:00:00Z' }, now), 'stopped, and kept until it is released');
+  });
+
   test('says not connected when no console ever opened', () => {
     assert.equal(sessionText({ connected: false }, now), 'not connected');
   });
+});
+
+test('an admin sees the desktops of other people apart from their own', () => {
+  const [mine, theirs] = [{ id: 'vm/v/a', owner: 'root@x' }, { id: 'vm/v/b', owner: 'ana@x' }];
+  assert.deepEqual(othersDesktops([mine, theirs], 'root@x'), [theirs]);
 });
 
 describe('updates that wait', () => {

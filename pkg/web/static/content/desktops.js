@@ -18,7 +18,7 @@ import { confirmAction } from '../ui/ask.js';
 import { registerCapability } from '../ui/capabilities.js';
 import { $, esc, toast } from '../ui/dom.js';
 import { attachContextMenu } from '../ui/menu.js';
-import { consoleSelection, freeText, noAccess, poolFor, poolGives, sessionText, updateState, vdiClaimURL, vdiDesktopURL, vdiDesktopsURL, vdiPoolsURL } from '../vdi.js';
+import { consoleSelection, desktopState, freeText, noAccess, othersDesktops, poolFor, poolGives, sessionText, updateState, vdiClaimURL, vdiDesktopURL, vdiDesktopsURL, vdiPoolsURL } from '../vdi.js';
 
 // The caller's desktops, from the last poll. Null while the broker is off.
 let desktops = null;
@@ -47,17 +47,18 @@ async function post(url, done) {
   refresh(true);
 }
 
+const noDesktop = '<p class="muted">You have no desktop. Get one from a pool below.</p>';
+
 function desktopRows(list) {
-  if (!list.length) return '<p class="muted">You have no desktop. Get one from a pool below.</p>';
   return `<table><thead><tr><th>Desktop</th><th>Pool</th><th>State</th><th>Session</th><th></th></tr></thead><tbody>
     ${list.map((d) => `<tr>
       <td><strong>${esc(d.member)}</strong>${state.me.login && d.owner !== state.me.login ? ` <span class="muted">${esc(d.owner)}</span>` : ''}</td>
       <td>${esc(d.pool)} <span class="muted">${esc(d.kind)}</span></td>
-      <td>${esc(d.phase)}${d.startError ? ` <span class="doc-broken" title="${esc(d.startError)}">start failed</span>` : ''}${updateState(d) === 'accepted' ? ' <span class="muted">updating, it restarts by itself</span>' : ''}</td>
+      <td>${esc(desktopState(d))}${d.waitReason ? `<div class="muted">${esc(d.waitReason)}</div>` : ''}${d.startError ? ` <span class="doc-broken" title="${esc(d.startError)}">start failed</span>` : ''}${updateState(d) === 'accepted' ? ' <span class="muted">updating, it restarts by itself</span>' : ''}</td>
       <td class="muted">${esc(sessionText(d))}</td>
       <td style="white-space:nowrap">
         ${noAccess(d) ? `<span class="doc-broken" title="${esc(noAccess(d))}">no access</span>` : d.running ? `<button class="btn sm primary" data-vdi-connect="${esc(d.id)}">${icon('desktop')} Connect</button>`
-    : `<button class="btn sm" data-vdi-start="${esc(d.id)}">${icon('play')} Start</button>`}
+    : d.waiting ? '' : `<button class="btn sm" data-vdi-start="${esc(d.id)}">${icon('play')} Start</button>`}
         ${updateState(d) === 'ready' && !noAccess(d) ? `<button class="btn sm" data-vdi-update="${esc(d.id)}" title="An update is ready. It needs a restart.">${icon('restart')} Update</button>` : ''}
         <button class="btn sm" data-vdi-release="${esc(d.id)}">Release</button>
       </td>
@@ -79,13 +80,13 @@ function poolRows(pools) {
   </tbody></table>`;
 }
 
-function bind(main, list = [], pools = []) {
+function bind(main, list = [], others = [], pools = []) {
   main.querySelectorAll('[data-vdi-connect]').forEach((b) => { b.onclick = () => connect(b.dataset.vdiConnect); });
   const startDesktop = (id) => post(vdiDesktopURL(id, 'start'), (d) => toast(d.startError || `Starting ${d.member}`));
   const releaseDesktop = async (id) => {
     if (!await confirmAction({
       title: `Release ${id}?`,
-      note: 'The desktop stops, and an ephemeral desktop loses its changes.',
+      note: 'The desktop stops and goes back to its pool. The next person can get it with the files that are on it. A home disk stays yours. An ephemeral desktop loses its changes.',
       action: 'Release',
       danger: true,
     })) return;
@@ -114,10 +115,9 @@ function bind(main, list = [], pools = []) {
     b.onclick = () => claimPool(b.dataset.vdiClaim);
   });
 
-  const mineTable = main.querySelector('#vdi-mine table');
-  if (mineTable) {
-    mineTable.querySelectorAll('tbody tr').forEach((tr, idx) => {
-      const d = list[idx];
+  for (const [table, rows] of [['#vdi-mine table', list], ['#vdi-others table', others]]) {
+    main.querySelector(table)?.querySelectorAll('tbody tr').forEach((tr, idx) => {
+      const d = rows[idx];
       if (d) {
         attachContextMenu(tr, () => desktopMenuItems(d, {
           onConnect: connect,
@@ -143,20 +143,29 @@ function bind(main, list = [], pools = []) {
 async function renderDesktops(main, linked) {
   main.innerHTML = `<div class="page-head"><h1>${icon('desktop')} Desktops</h1></div>
     <p class="muted" style="margin-bottom:14px">Get a desktop from a pool and connect to it.
-      Release it when you are done. A desktop with no console open is released after a grace period.</p>
+      Release it when you are done with it for good. A desktop with no console open stops after a grace period.
+      It stays yours, with your files. Only an ephemeral desktop is released then, and loses them.</p>
     <h2 class="section">Your desktops</h2><div id="vdi-mine"><p class="muted">loading…</p></div>
+    <div id="vdi-others"></div>
     <h2 class="section">Pools</h2><div id="vdi-pools"><p class="muted">loading…</p></div>`;
   let pools;
   let mine;
-  try { [pools, mine] = await Promise.all([api(vdiPoolsURL), api(vdiDesktopsURL)]); }
+  let others = [];
+  try {
+    [pools, mine, others] = await Promise.all([
+      api(vdiPoolsURL), api(vdiDesktopsURL),
+      state.me.admin ? api(`${vdiDesktopsURL}?all=1`).then((all) => othersDesktops(all, state.me.login)) : [],
+    ]);
+  }
   catch (e) {
     $('#vdi-mine').innerHTML = `<p class="console-msg">${esc(e.message)}</p>`;
     $('#vdi-pools').innerHTML = '';
     return;
   }
-  $('#vdi-mine').innerHTML = desktopRows(mine);
+  $('#vdi-mine').innerHTML = mine.length ? desktopRows(mine) : noDesktop;
+  if (others.length) $('#vdi-others').innerHTML = `<h2 class="section">Desktops of other people</h2>${desktopRows(others)}`;
   $('#vdi-pools').innerHTML = poolRows(pools);
-  bind(main, mine, pools);
+  bind(main, mine, others, pools);
   // A link from `corral vdi connect --broker` names the desktop to open.
   if (linked && linkTried !== linked) {
     linkTried = linked;

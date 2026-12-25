@@ -61,6 +61,9 @@ type PoolSettings struct {
 	// Allow says who may use the pool: logins, and groups such as
 	// "group:design". Nil: everybody who signs in. See access.go.
 	Allow AllowList `json:"allow,omitempty"`
+	// Idle is how long nobody may use a key or the mouse before the consoles of
+	// a desktop close, such as "30m". Empty: that never happens. See idle.go.
+	Idle string `json:"idle,omitempty"`
 	// Source is what new desktops are made from. `pool create` and `pool
 	// update` write it.
 	Source PoolSource `json:"source"`
@@ -97,6 +100,9 @@ func (s PoolSettings) Validate() error {
 		return fmt.Errorf("the description must be one line of at most %d characters", poolDescriptionMax)
 	}
 	if err := s.Allow.validate(); err != nil {
+		return err
+	}
+	if _, err := s.IdleTime(); err != nil {
 		return err
 	}
 	if s.Source.Mode != PoolModePersistent && s.Source.Mode != PoolModeEphemeral {

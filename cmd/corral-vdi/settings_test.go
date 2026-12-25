@@ -46,6 +46,13 @@ func TestPoolSetAndShow(t *testing.T) {
 		t.Errorf("last command = %s", last)
 	}
 
+	if _, err := runVDI("", "pool", "set", "desk", "--idle", "30m"); err != nil || !strings.Contains(strings.Join(fake.LastCall().Args, " "), `\"idle\":\"30m\"`) {
+		t.Errorf("--idle 30m = %v, %v", err, fake.LastCall().Args)
+	}
+	if _, err := runVDI("", "pool", "set", "desk", "--idle", "30"); err == nil || !strings.Contains(err.Error(), "--idle") {
+		t.Errorf("--idle 30 = %v", err)
+	}
+
 	fake.AddPrefixResponse("kubectl get configmap corral-vdi-pool-desk", fmt.Sprintf(deskSettings, `{"version":9}`), nil)
 	for _, args := range [][]string{{"show", "desk"}, {"set", "desk", "--description", "x"}} {
 		if _, err := runVDI("", append([]string{"pool"}, args...)...); !errors.Is(err, vdi.ErrPoolSettings) || !strings.Contains(err.Error(), `"desk"`) {

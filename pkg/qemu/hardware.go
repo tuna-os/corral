@@ -42,9 +42,12 @@ type Hardware struct {
 	Microphone bool `json:"microphone"`
 	// Clipboard connects the guest agent, for the clipboard and for files. The
 	// guest needs spice-vdagent, or the SPICE guest tools on Windows.
-	Clipboard bool      `json:"clipboard"`
-	Forwards  []Forward `json:"forwards"`
-	Shares    []Share   `json:"shares"`
+	Clipboard bool `json:"clipboard"`
+	// Printers lets the guest print on the CUPS queues of this computer. See
+	// printers.go.
+	Printers bool      `json:"printers"`
+	Forwards []Forward `json:"forwards"`
+	Shares   []Share   `json:"shares"`
 	// USB devices go to the VM whenever they are plugged in and it runs.
 	USB []USBID `json:"usb"`
 }
@@ -451,6 +454,9 @@ func composeArgs(dir string, cmd launchCommand, hw Hardware) []string {
 		case flag == "-netdev" && strings.HasPrefix(value, "user,id=net0"):
 			for _, f := range hw.Forwards {
 				value += fmt.Sprintf(",hostfwd=%s:127.0.0.1:%d-:%d", f.Protocol, f.Host, f.Guest)
+			}
+			if hw.Printers {
+				value += printForward(dir)
 			}
 		case flag == "-display":
 			value = out.display(value, hw.Sound)

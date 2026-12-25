@@ -8,6 +8,7 @@ import { beforeEach, describe, test } from 'node:test';
 
 import '../static/content/desktops.js';
 import { desktopMenuItems } from '../static/menus.js';
+import { state } from '../static/state.js';
 import { capabilities } from '../static/ui/capabilities.js';
 import { $ } from '../static/ui/dom.js';
 
@@ -21,7 +22,10 @@ async function draw(pools, mine) {
   await Promise.all([request('/api/vdi/pools').answer(pools), request('/api/vdi/desktops').answer(mine)]);
   await drawn;
 }
-beforeEach(() => { requests.length = 0; });
+beforeEach(() => {
+  requests.length = 0;
+  state.me = { login: 'bob', admin: false }; // an admin also asks for the desktops of others
+});
 
 describe('the Desktops screen', () => {
   test('says that a pool is open, or for whom it is', async () => {

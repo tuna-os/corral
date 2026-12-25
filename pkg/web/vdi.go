@@ -33,12 +33,19 @@ var vdiBroker *vdi.Broker
 // vdiReclaimInterval is how often the broker applies its reclaim policy.
 const vdiReclaimInterval = 30 * time.Second
 
+// vdiNow is the clock of the broker and of what it knows about consoles.
+var vdiNow = time.Now
+
+// vdiIdleTimes returns the idle time of each pool in a namespace that has one
+// (#957). Nil: no pool has one.
+var vdiIdleTimes vdi.IdleTimes = vdi.PoolIdleTimes
+
 // newVDIBroker builds the broker from the environment:
 //
 //	CORRAL_VDI_BROKER            1/true/yes turns the broker on
 //	CORRAL_VDI_NAMESPACES        namespaces whose pools it serves (default: corral's default namespace)
-//	CORRAL_VDI_DISCONNECT_GRACE  reclaim this long after the last console closes (default 15m; 0 disables)
-//	CORRAL_VDI_MAX_SESSION       reclaim a claim this old, connected or not (default 0: no ceiling)
+//	CORRAL_VDI_DISCONNECT_GRACE  end a session this long after the last console closes (default 15m; 0 disables)
+//	CORRAL_VDI_MAX_SESSION       end a session this old, connected or not (default 0: no ceiling)
 func newVDIBroker() (*vdi.Broker, error) {
 	if !envEnabled("CORRAL_VDI_BROKER") {
 		return nil, nil
@@ -57,7 +64,7 @@ func newVDIBroker() (*vdi.Broker, error) {
 	}
 	return vdi.NewBroker(vdiCluster, vdi.BrokerConfig{
 		Namespaces: namespaces, Audit: auditVDI, DisconnectGrace: grace, MaxSession: maxSession,
-		EveryoneAdmin: len(adminLogins()) == 0,
+		EveryoneAdmin: len(adminLogins()) == 0, IdleTimes: vdiIdleTimes, Now: func() time.Time { return vdiNow() },
 	}), nil
 }
 
@@ -165,8 +172,7 @@ func brokersCluster(r *http.Request) bool {
 func trackConsole(h websocket.Handler) websocket.Handler {
 	return func(ws *websocket.Conn) {
 		if b := vdiBroker; b != nil {
-			closed := b.ConsoleOpened(ws.Request().PathValue("ns"), ws.Request().PathValue("name"))
-			defer closed()
+			defer openDesktopConsole(b, ws)()
 		}
 		h(ws)
 	}
@@ -206,6 +212,8 @@ func registerVDIRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/vdi/desktops/{kind}/{ns}/{member}/update", vdiRoute(handleVDIUpdate))
 	mux.HandleFunc("POST /api/vdi/desktops/{kind}/{ns}/{member}/release", vdiRoute(handleVDIRelease))
 	mux.HandleFunc("GET /api/vdi/desktops/{kind}/{ns}/{member}/connect", vdiRoute(handleVDIConnect))
+	mux.HandleFunc("GET /api/vdi/desktops/{kind}/{ns}/{member}/idle", handleVDIIdle)
+	mux.HandleFunc("POST /api/vdi/desktops/{kind}/{ns}/{member}/idle", vdiRoute(handleVDIActive))
 }
 
 type vdiHandler func(w http.ResponseWriter, r *http.Request, b *vdi.Broker, a vdi.Actor)
@@ -244,7 +252,7 @@ func vdiStatus(err error) int {
 		return http.StatusNotFound
 	case errors.Is(err, vdi.ErrPoolExhausted), errors.Is(err, vdi.ErrPersistentCTPool),
 		errors.Is(err, vdi.ErrNotRunning), errors.Is(err, vdi.ErrClaimExpired), errors.Is(err, vdi.ErrUnreachable),
-		errors.Is(err, vdi.ErrNoUpdate), errors.Is(err, vdi.ErrReleasing), errors.Is(err, vdi.ErrHomeBusy), errors.Is(err, vdi.ErrAccountsNeedAdmins),
+		errors.Is(err, vdi.ErrNoUpdate), errors.Is(err, vdi.ErrReleasing), errors.Is(err, vdi.ErrStopping), errors.Is(err, vdi.ErrHomeBusy), errors.Is(err, vdi.ErrAccountsNeedAdmins),
 		errors.Is(err, vdi.ErrAccountsNeedBroker), errors.Is(err, vdi.ErrAccessNeedsAdmins),
 		errors.Is(err, vdi.ErrAccountsPersistent):
 		return http.StatusConflict
@@ -344,7 +352,7 @@ func handleVDIRelease(w http.ResponseWriter, r *http.Request, b *vdi.Broker, a v
 // vdiRDPProbe asks the guest for RDP the way GET /api/vms/{ns}/{name}/rdp
 // does: TCP 3389 on its address, from this server.
 func vdiRDPProbe(c vdi.MemberClaim) (string, error) {
-	info, ok := vmiIndex()[c.Member.Namespace+"/"+c.Member.Name]
+	info, ok := vmiIndex(defaultRunner)[c.Member.Namespace+"/"+c.Member.Name]
 	if !ok || info.IP == "" {
 		return "", fmt.Errorf("the VM has no guest address yet")
 	}
@@ -368,4 +376,32 @@ func handleVDIConnect(w http.ResponseWriter, r *http.Request, b *vdi.Broker, a v
 		return
 	}
 	jsonResp(w, http.StatusOK, t)
+}
+
+// GET /api/vdi/desktops/{kind}/{ns}/{member}/idle — when the consoles of the
+// desktop close because nobody uses it. A page asks this about every console that
+// it opens, so a guest that is no desktop of this broker is no error: the answer
+// is then {"desktop": false}.
+func handleVDIIdle(w http.ResponseWriter, r *http.Request) {
+	if vdiBroker == nil || vdiActor(r).Identity == "" || !canMeasure(r) {
+		jsonResp(w, http.StatusOK, vdi.IdleStatus{})
+		return
+	}
+	vdiRoute(answerIdle((*vdi.Broker).Idle))(w, r)
+}
+
+// POST says that somebody is at the page, which cancels the notice.
+func handleVDIActive(w http.ResponseWriter, r *http.Request, b *vdi.Broker, a vdi.Actor) {
+	answerIdle((*vdi.Broker).Active)(w, r, b, a)
+}
+
+func answerIdle(ask func(*vdi.Broker, vdi.Actor, vdi.MemberRef) (vdi.IdleStatus, error)) vdiHandler {
+	return func(w http.ResponseWriter, r *http.Request, b *vdi.Broker, a vdi.Actor) {
+		s, err := ask(b, a, memberRef(r))
+		if err != nil {
+			errResp(w, vdiStatus(err), err)
+			return
+		}
+		jsonResp(w, http.StatusOK, s)
+	}
 }

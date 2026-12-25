@@ -113,6 +113,7 @@ class Element extends EventTarget {
   set textContent(v) { this.replaceChildren(); this.text = String(v); }
   focus() {}
   scrollIntoView() {}
+  getBoundingClientRect() { return { top: 0 }; } // nothing has a place here
   get innerHTML() { return this.html ?? ''; }
   set innerHTML(html) {
     this.html = html;
@@ -162,6 +163,7 @@ Object.assign(globalThis, {
   location: { protocol: 'http:', host: 'localhost', pathname: '/', search: '', hash: '' },
   history: { pushState() {}, replaceState() {} },
   screen: { width: 1280, height: 800 },
+  getComputedStyle: () => ({}),
   matchMedia: () => Object.assign(new EventTarget(), { matches: false }),
   sessionStorage: globalThis.localStorage,
   ResizeObserver: class { observe() {} disconnect() {} },

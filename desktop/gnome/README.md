@@ -16,6 +16,8 @@ has the plan for desktop clients.
   it, also while it runs. It gets it again at each start.
 - **Hardware**: processors, memory, disk size, CD/DVD, sound, shared folders and
   forwarded ports.
+- **Printers**: off by default. The guest prints on the printers of this
+  computer. See [printers of this computer](../../docs/user-guide.md#printers-of-this-computer-local-vms).
 - **Clipboard and files**: copy text and pictures both ways, and drop files on
   the console. The guest needs `spice-vdagent`, or the SPICE guest tools on
   Windows. The guest gets the clipboard only when you paste. A KubeVirt VM with
@@ -30,7 +32,8 @@ has the plan for desktop clients.
 - **Desktops**: a server with a [VDI broker](../../docs/vdi.md#self-service-broker) has a Desktops
   page. Get a desktop from a pool, start it, connect to it, update it and give it
   back. After Get or Start, its console opens as soon as it runs, unless you went
-  to something else. A container desktop opens its terminal.
+  to something else. A container desktop opens its terminal. If nobody uses it, the
+  console shows a [notice](../../docs/vdi.md#idle-time) before it closes.
 - **A shared folder for servers**: a KubeVirt machine with Corral's display can open
   a folder of this computer, if somebody allowed it. See
   [a shared folder](../../display/README.md#a-shared-folder).
@@ -51,6 +54,11 @@ flatpak run io.github.tuna_os.Corral
 
 QEMU, the UEFI firmware and the TPM are inside. You need KVM, which most
 computers have on. Machines run slowly without it.
+
+The **Secure Boot** switch of a new machine needs host firmware with enrolled
+keys (`edk2-ovmf` on Fedora, `ovmf` on Debian and Ubuntu). The Flatpak does not
+provide it yet, so there the create fails with "Secure Boot firmware was not
+found".
 
 ### In the Flatpak
 
@@ -89,6 +97,9 @@ shares the memory of the picture; QEMU 8.2 sends a copy.
 
 - The guest gets the size of the window. A Linux guest with `virtio` graphics
   follows it.
+- Other consoles do the same while *Match the Window's Size* is checked in the
+  **Send Keys** menu. It is off when a console opens. This display follows the
+  window whether it is checked or not.
 - Some guests have no tablet and need a mouse that moves. Click the console and
   the guest has the mouse. Left Ctrl and left Alt give it back.
 - A machine that the app starts sends its sound to the app. It can record from
@@ -101,6 +112,11 @@ VNC stays on beside it, for the dashboard and `corral vnc`. The app uses VNC
 itself when QEMU has no D-Bus display, and for a machine that was started
 before Corral had it. On Debian and Ubuntu, the display is in the package
 `qemu-system-modules-opengl`.
+
+A machine with 3D graphics (`CORRAL_QEMU_GPU=1`) has no VNC. Its console works
+only over this display. It draws the guest's buffer on the GPU as it is, so
+the picture can tear. When the window cannot import the buffer, the console says
+why: use SSH or the serial terminal then. Not tried on a real QEMU or GPU.
 
 ### How fast it is
 

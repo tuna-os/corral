@@ -19,6 +19,8 @@ finish-args:
   - --device=kvm
   # The app may ask for a USB device. The desktop then asks the person.
   - --usb=all
+  # The printers of this computer, for a machine whose Printers switch is on.
+  - --socket=cups
   # Tokens of servers.
   - --talk-name=org.freedesktop.secrets
   # Machines are here, and stay in ~/.var/app/io.github.tuna_os.Corral.

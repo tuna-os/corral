@@ -10,6 +10,7 @@ mod console;
 mod create;
 mod form;
 mod guests;
+mod idle;
 mod input;
 mod keys;
 mod layouts;
