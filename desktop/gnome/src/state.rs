@@ -3,7 +3,7 @@
 use crate::api::{self, Client, console_path, vm_path};
 use crate::config::{self, Address, Config, Remote};
 use crate::console::{Console, Kind, Status};
-use crate::direct::{Direct, Pointer};
+use crate::direct::{Direct, Pointer, Second};
 use crate::engine::Engine;
 use crate::hardware::{FolderShare, Hardware, Logs, Stats, Usb, UsbPorts, UsbShare, tag};
 use crate::model::{Contexts, Image, Power, Sample, Snapshot, Vm};
@@ -235,6 +235,8 @@ pub struct Corral {
     /// The displays of the machines here, by name.
     pub links: HashMap<String, Direct>,
     pub pointer: Pointer,
+    /// The window of the second monitor of the console on screen.
+    pub second: Option<Second>,
 }
 
 pub type Answer<T> = api::Result<T>;
@@ -271,6 +273,7 @@ impl Corral {
             leaving: false,
             links: HashMap::new(),
             pointer: Pointer::default(),
+            second: None,
         }
     }
 
@@ -1403,6 +1406,7 @@ impl Corral {
     }
 
     pub fn close_console(&mut self) {
+        self.close_second_monitor();
         if let Some(mut c) = self.console.take() {
             c.release();
         }
@@ -1415,7 +1419,9 @@ impl Corral {
     }
 
     pub fn on_console(&mut self, id: u64, f: impl FnOnce(&mut Console)) {
-        if let Some(c) = self.console.as_mut().filter(|c| c.id == id) {
+        let second = self.second.as_mut().map(|s| &mut s.console);
+        let mut all = self.console.as_mut().into_iter().chain(second);
+        if let Some(c) = all.find(|c| c.id == id) {
             f(c);
         }
     }

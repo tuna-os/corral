@@ -86,7 +86,11 @@ fn main() {
             }
         })
         // This ends the engine too.
-        .on_close(|s, _| s.app = Corral::new(None, config::Config::default()));
+        .on_close(|s, _| {
+            // Its window must not stay behind.
+            s.app.close_second_monitor();
+            s.app = Corral::new(None, config::Config::default());
+        });
     if picture {
         return app
             .init(|| Shell::new(Corral::new(None, config::Config::default())))
