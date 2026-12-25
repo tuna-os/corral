@@ -6,6 +6,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import zlib
 
 SPEC = importlib.util.spec_from_file_location("e2e_usb", Path(__file__).with_name("e2e-usb.py"))
@@ -25,6 +26,24 @@ class Tests(unittest.TestCase):
                 self.assertEqual(padded, content.ljust(len(padded), b"\0"))
                 if zlib.crc32(content) < 1 << 31:
                     self.assertEqual(padded, content)
+
+    def test_the_person_vm_can_resolve_localhost(self):
+        # virtctl usbredir listens on localhost, and the VM has no DNS.
+        def sh(*args, **kwargs):
+            return {"search": "linux-image-1.0-1-generic - Linux", "pkgnames": ""}.get(args[1], "")
+
+        with tempfile.TemporaryDirectory() as work:
+            # What the packages would unpack to.
+            for name in ("bin/busybox", *(f"lib/modules/1.0-1-generic/modules.{i}"
+                                          for i in ("order", "builtin", "builtin.modinfo"))):
+                path = Path(work, "tree", name)
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text("")
+            Path(work, "root/lib/modules/1.0-1-generic").mkdir(parents=True)
+            with mock.patch.object(usb, "sh", sh), mock.patch.object(usb.subprocess, "run") as run:
+                run.return_value.stdout = ""  # The modules are part of the kernel.
+                _, root = usb.fetch(work)
+            self.assertEqual(Path(root, "etc/hosts").read_text(), "127.0.0.1 localhost\n")
 
     def test_an_annotation_is_one_line(self):
         self.assertEqual(usb.annotation("50%\r\nfailed"), "::error title=e2e-usb::50%25%0D%0Afailed")

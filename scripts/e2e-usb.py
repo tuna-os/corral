@@ -170,6 +170,9 @@ def fetch(work):
 
     for d in ("bin", "proc", "sys", "dev", "tmp", "root", "etc"):
         os.makedirs(os.path.join(root, d))
+    # virtctl usbredir listens on localhost, which no DNS server here knows.
+    with open(f"{root}/etc/hosts", "w") as f:
+        f.write("127.0.0.1 localhost\n")
     busybox = next(p for p in (f"{tree}/bin/busybox", f"{tree}/usr/bin/busybox") if os.path.exists(p))
     shutil.copy(busybox, f"{root}/bin/busybox")
     for applet in sh(busybox, "--list").split():

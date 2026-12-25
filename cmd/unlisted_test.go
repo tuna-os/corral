@@ -11,6 +11,7 @@ import (
 	"github.com/tuna-os/corral/pkg/fleet"
 	"github.com/tuna-os/corral/pkg/incus"
 	"github.com/tuna-os/corral/pkg/kubevirt"
+	"github.com/tuna-os/corral/pkg/qemu"
 	"github.com/tuna-os/corral/pkg/shell"
 )
 
@@ -27,6 +28,14 @@ func TestAFailedListingIsNotAnEmptyOne(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("KUBECONFIG", kubeconfig)
+	// Demo-mode tests (demo.Enable) leave their fake fleet behind, which this
+	// test would list. See remoteVMScratch.
+	t.Setenv("CORRAL_INCUS_REMOTE", "")
+	t.Setenv("CORRAL_LIBVIRT_URI", "")
+	t.Setenv("CORRAL_KUBE_CONTEXT", "")
+	qemu.SetStateDirs(t.TempDir(), t.TempDir())
+	t.Cleanup(func() { qemu.SetStateDirs("", "") })
+	config.SetForceKubevirtContext(false)
 	fake := shell.NewFake()
 	fake.AddPrefixResponse("kubectl get vms", "E1225 memcache.go: noise\n"+refused+"\n", errors.New("exit status 1"))
 	kubevirt.SetDefaultRunner(fake)
