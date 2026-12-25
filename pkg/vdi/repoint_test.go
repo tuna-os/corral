@@ -25,15 +25,20 @@ type sim struct {
 	clonedFrom map[string]string // VM → the golden VM of its last clone
 	deleted    []string
 	failClone  map[string]bool
+	failLabel  map[string]bool // the clone works, its pool label does not
+	cloneTakes time.Duration   // how long until a clone shows its VM
+	pending    map[string]time.Time
 	onClone    func(string) // runs once, while the clone of a VM is in flight
 	onGetVM    func(string) // runs once, after a VM was read
+	onList     func()       // runs once, after the VMs were listed
 	version    int
 }
 
 // newSim is an ephemeral pool "devpool" of free, stopped members.
 func newSim(t *testing.T, members ...string) *sim {
 	t.Helper()
-	s := &sim{vms: map[string]*simVM{}, leases: map[string]*lease{}, clonedFrom: map[string]string{}, failClone: map[string]bool{}}
+	s := &sim{vms: map[string]*simVM{}, leases: map[string]*lease{}, clonedFrom: map[string]string{}, failClone: map[string]bool{},
+		failLabel: map[string]bool{}, pending: map[string]time.Time{}}
 	for _, m := range members {
 		s.vms[m] = &simVM{status: "Stopped",
 			labels:      map[string]string{labelPool: "devpool", labelMode: PoolModeEphemeral},
@@ -99,9 +104,18 @@ func (s *sim) Run(_ string, args ...string) ([]byte, error) {
 				items = append(items, s.vmObject(name))
 			}
 		}
-		return json.Marshal(map[string]any{"items": items})
+		out, err := json.Marshal(map[string]any{"items": items})
+		if hook := s.onList; hook != nil {
+			s.onList = nil
+			hook()
+		}
+		return out, err
 	case strings.HasPrefix(all, "get vm "):
 		name := args[2]
+		if at, ok := s.pending[name]; ok && time.Now().After(at) {
+			delete(s.pending, name)
+			s.vms[name] = &simVM{status: "Stopped", labels: map[string]string{}, annotations: map[string]string{}}
+		}
 		var out []byte
 		var err error
 		switch {
@@ -144,7 +158,7 @@ func (s *sim) Run(_ string, args ...string) ([]byte, error) {
 		}
 	case strings.HasPrefix(all, "label vm "), strings.HasPrefix(all, "annotate vm "):
 		v := s.vms[args[2]]
-		if v == nil {
+		if v == nil || s.failLabel[args[2]] && strings.Contains(all, labelPool+"=") {
 			return nil, errors.New("not found")
 		}
 		m := v.labels
@@ -176,7 +190,12 @@ func (s *sim) RunStdin(stdin, _ string, args ...string) ([]byte, error) {
 			s.onClone = nil
 			hook(name)
 		}
-		if !s.failClone[name] {
+		switch {
+		case s.failClone[name]:
+		case s.cloneTakes > 0:
+			s.pending[name] = time.Now().Add(s.cloneTakes)
+			s.clonedFrom[name] = c.Spec.Source.Name
+		default:
 			s.vms[name] = &simVM{status: "Stopped", labels: map[string]string{}, annotations: map[string]string{}}
 			s.clonedFrom[name] = c.Spec.Source.Name
 		}
@@ -374,6 +393,149 @@ func TestCheckRepoint(t *testing.T) {
 	check("pool not found")
 	s.vms["devpool-1"] = &simVM{labels: map[string]string{labelPool: "devpool"}}
 	check("persistent")
+	s.hold("devpool-1", updateHolder, labelReserved)
+	check("") // a failed recreate lost the mode label
+	delete(s.leases, leaseName("devpool-1"))
 	s.vms["devpool-1"].labels[labelMode] = PoolModeEphemeral
 	check("")
+}
+
+// Claims end with their pool: a later pool of the same name must not take its
+// members for ephemeral ones and delete their disks.
+func TestDeletePool_RemovesEveryClaim(t *testing.T) {
+	s := newSim(t, "devpool-1", "devpool-2")
+	s.claim("devpool-1", "alice")
+	s.claim("devpool-2", "carol")
+	if err := repoint(t); err != nil {
+		t.Fatal(err)
+	}
+	delete(s.vms, "devpool-2") // its claim stays without a VM
+	s.hold("other-1", "dave", labelVDIMember)
+	s.leases[leaseName("other-1")].Metadata.Labels[labelPool] = "other"
+	if err := DeletePool("corral-vms", "devpool"); err != nil {
+		t.Fatal(err)
+	}
+	if got := slices.Collect(maps.Keys(s.leases)); !slices.Equal(got, []string{leaseName("other-1")}) {
+		t.Errorf("leases left: %v, want only the other pool's", got)
+	}
+}
+
+// A claim from a deleted pool can survive, for example after `corral delete`.
+func TestRepointPool_StaleClaimDoesNotMakeAPersistentPoolEphemeral(t *testing.T) {
+	s := newSim(t)
+	for _, m := range []string{"devpool-1", "devpool-2"} {
+		s.vms[m] = &simVM{status: "Stopped", labels: map[string]string{labelPool: "devpool"}, annotations: map[string]string{}}
+	}
+	s.claim("devpool-1", "alice")
+	s.leases[leaseName("devpool-1")].Metadata.Annotations = map[string]string{annoGolden: "golden"}
+	s.claim("devpool-2", "bob")
+	if err := CheckRepoint("corral-vms", "devpool"); err == nil || !strings.Contains(err.Error(), "persistent") {
+		t.Errorf("CheckRepoint = %v, want a refusal of the persistent pool", err)
+	}
+	// Also when the pool changed after the check.
+	if err := RepointPool("corral-vms", "devpool", "golden-2"); err != nil {
+		t.Fatal(err)
+	}
+	if g := s.leases[leaseName("devpool-2")].Metadata.Annotations[annoGolden]; g != "" {
+		t.Errorf("the claim on a persistent member got golden %q", g)
+	}
+	if err := Release("corral-vms", "devpool-2", "bob"); err != nil {
+		t.Fatal(err)
+	}
+	if len(s.deleted) != 0 {
+		t.Errorf("deleted %v, want none", s.deleted)
+	}
+}
+
+// A release can finish before the update marks anything that it reads.
+func TestRepointPool_ReleaseFinishesDuringTheUpdate(t *testing.T) {
+	for _, then := range []string{"stays free", "is claimed again", "has no Lease"} {
+		t.Run(then, func(t *testing.T) {
+			s := newSim(t, "devpool-1")
+			s.claim("devpool-1", "alice")
+			identity := "alice"
+			if then == "has no Lease" { // an admin unassigns a Phase 1 claim
+				delete(s.leases, leaseName("devpool-1"))
+				identity = ""
+			}
+			read, resume, released := make(chan struct{}), make(chan struct{}), make(chan error)
+			s.onGetVM = func(string) { close(read); <-resume }
+			go func() { released <- Release("corral-vms", "devpool-1", identity) }()
+			<-read // the release has read the old golden VM
+			// The release runs to its end when the update has listed the member.
+			s.onList = func() {
+				close(resume)
+				if err := <-released; err != nil {
+					t.Errorf("release: %v", err)
+				}
+				if then == "is claimed again" {
+					s.claim("devpool-1", "bob")
+				}
+			}
+			if err := RepointPool("corral-vms", "devpool", "golden-2"); err != nil {
+				t.Fatal(err)
+			}
+			if then == "is claimed again" {
+				if err := Release("corral-vms", "devpool-1", "bob"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			s.wantNew(t, "devpool-1")
+		})
+	}
+}
+
+// A held member has no user who waits, so its clone gets the long timeout.
+func TestRepointPool_WaitsForASlowClone(t *testing.T) {
+	s := newSim(t, "devpool-1")
+	wait := cloneWaitTimeout
+	t.Cleanup(func() { cloneWaitTimeout = wait })
+	cloneWaitTimeout, poolCloneTimeout = time.Millisecond, 5*time.Second
+	s.cloneTakes = 50 * time.Millisecond
+	if err := repoint(t); err != nil {
+		t.Fatal(err)
+	}
+	s.wantNew(t, "devpool-1")
+}
+
+// A recreate can fail after the clone and leave a VM without the pool label.
+func TestDeletePool_RemovesAnUnlabelledMember(t *testing.T) {
+	for _, failed := range []string{"update", "release"} {
+		t.Run(failed, func(t *testing.T) {
+			s := newSim(t, "devpool-1", "devpool-2")
+			s.failLabel["devpool-1"] = true
+			if failed == "update" {
+				_ = repoint(t)
+			} else {
+				s.claim("devpool-1", "alice")
+				_ = Release("corral-vms", "devpool-1", "alice")
+			}
+			if v := s.vms["devpool-1"]; v == nil || v.labels[labelPool] != "" {
+				t.Fatalf("VM = %+v, want an unlabelled clone", v)
+			}
+			if err := DeletePool("corral-vms", "devpool"); err != nil {
+				t.Fatal(err)
+			}
+			if len(s.vms) != 0 || len(s.leases) != 0 {
+				t.Errorf("left: VMs %v, leases %v", slices.Collect(maps.Keys(s.vms)), slices.Collect(maps.Keys(s.leases)))
+			}
+		})
+	}
+}
+
+// A claim writes its Lease before it labels the member. The update must not
+// report such a member as one that keeps the old image.
+func TestRepointPool_SkipsAClaimWithoutLabels(t *testing.T) {
+	s := newSim(t, "devpool-1", "devpool-2")
+	s.claim("devpool-1", "alice")
+	s.onClone = func(string) {
+		delete(s.vms["devpool-1"].labels, labelAssignedTo)
+		delete(s.vms["devpool-1"].annotations, annoAssignedTo)
+	}
+	if err := repoint(t); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(s.deleted, []string{"devpool-2"}) {
+		t.Errorf("deleted %v, want only devpool-2", s.deleted)
+	}
 }

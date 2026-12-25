@@ -149,6 +149,9 @@ Run the update again when the cause is gone. It builds a new template and also
 recovers a member that a failed recreate deleted. `corral vdi unassign <member>`
 recovers one member without a build.
 
+`pool delete` also removes the claims on the members of the pool, so a later
+pool of the same name starts with none.
+
 Only ephemeral pools can be updated. Corral does not delete the old template.
 Give `--disk`, `--mem` and `--cpu` again if the pool does not use the defaults.
 

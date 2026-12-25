@@ -35,9 +35,24 @@ func listUpdateLeases(namespace, pool string) ([]lease, error) {
 	return slices.DeleteFunc(res.Items, func(l lease) bool { return l.Spec.HolderIdentity != updateHolder }), nil
 }
 
+// poolClaimLeases lists the claims on the VM members of pool, also those of
+// members whose VM is gone.
+func poolClaimLeases(namespace, pool string) ([]lease, error) {
+	leases, err := listClaimLeases(namespace)
+	if err != nil {
+		return nil, err
+	}
+	return slices.DeleteFunc(leases, func(l lease) bool {
+		return l.Metadata.Labels[labelPool] != pool || l.Metadata.Labels[labelCTPool] != ""
+	}), nil
+}
+
 // CheckRepoint reports whether pool can change its golden VM. Only the
-// members of an ephemeral pool are ever cloned again. A member that a failed
-// recreate lost is not listed, but its Lease still records a golden VM.
+// members of an ephemeral pool are ever cloned again. A failed recreate can
+// take the mode label from a member, or delete it. A pool with no ephemeral
+// member therefore passes only when an update holds every member that is left,
+// or when no member is left and a Lease records a golden VM. A claim alone
+// proves nothing about a listed member: it can be from a deleted pool.
 func CheckRepoint(namespace, pool string) error {
 	items, err := listPoolVMs(namespace, pool)
 	if err != nil {
@@ -48,23 +63,26 @@ func CheckRepoint(namespace, pool string) error {
 			return nil
 		}
 	}
-	claims, err := listClaimLeases(namespace)
-	if err != nil {
-		return err
-	}
 	held, err := listUpdateLeases(namespace, pool)
 	if err != nil {
 		return err
 	}
-	for _, l := range append(claims, held...) {
-		if l.Metadata.Labels[labelPool] == pool && l.Metadata.Annotations[annoGolden] != "" {
-			return nil
+	if len(items) > 0 {
+		for _, v := range items {
+			if !slices.ContainsFunc(held, func(l lease) bool { return l.Metadata.Labels[labelReserved] == v.Metadata.Name }) {
+				return fmt.Errorf("pool %q is persistent: its members keep their disks", pool)
+			}
 		}
+		return nil
 	}
-	if len(items) == 0 {
-		return fmt.Errorf("%w: %q has no members in ns/%s", ErrPoolNotFound, pool, namespace)
+	claims, err := poolClaimLeases(namespace, pool)
+	if err != nil {
+		return err
 	}
-	return fmt.Errorf("pool %q is persistent: its members keep their disks", pool)
+	if len(held) > 0 || slices.ContainsFunc(claims, func(l lease) bool { return l.Metadata.Annotations[annoGolden] != "" }) {
+		return nil
+	}
+	return fmt.Errorf("%w: %q has no members in ns/%s", ErrPoolNotFound, pool, namespace)
 }
 
 // RepointPool makes golden the template of an ephemeral pool. A free member is
@@ -106,14 +124,48 @@ func RepointPool(namespace, pool, golden string) error {
 			free = append(free, name)
 		}
 	}
-	for _, name := range free {
-		if err := recreateFree(namespace, pool, name, golden); err != nil {
-			errs = append(errs, fmt.Errorf("%s keeps the old image: %w", name, err))
+	recreate := func(names []string) {
+		for _, name := range names {
+			if err := recreateFree(namespace, pool, name, golden); err != nil {
+				errs = append(errs, fmt.Errorf("%s keeps the old image: %w", name, err))
+			}
 		}
 	}
+	recreate(free)
+	// A release can finish before the update marks its Lease, and leave a
+	// free member with the old image.
+	released, err := releasedMembers(namespace, pool, free)
+	errs = append(errs, err)
+	recreate(released)
 	// Recreating takes minutes, and users can claim members meanwhile.
 	errs = append(errs, markClaims(namespace, pool, golden))
 	return errors.Join(errs...)
+}
+
+// releasedMembers lists the ephemeral members of pool that are free now and
+// are not in tried: their claim ended during the update. The annotation of
+// such a VM does not show which image it has, so all of them are recreated.
+func releasedMembers(namespace, pool string, tried []string) ([]string, error) {
+	items, err := listPoolVMs(namespace, pool)
+	if err != nil {
+		return nil, err
+	}
+	var names []string
+	for _, v := range items {
+		name := v.Metadata.Name
+		if v.Metadata.Labels[labelMode] != PoolModeEphemeral || assignedIdentity(v) != "" || slices.Contains(tried, name) {
+			continue
+		}
+		l, found, err := findLease(namespace, leaseName(name))
+		if err != nil {
+			return names, fmt.Errorf("%s: %w", name, err)
+		}
+		// A claimed member changes at its release.
+		if !found || l.Metadata.Labels[labelVDIMember] == "" {
+			names = append(names, name)
+		}
+	}
+	return names, nil
 }
 
 // recreateFree holds an unclaimed member and recreates it from golden,
@@ -141,17 +193,30 @@ func recreateFree(namespace, pool, member, golden string) error {
 
 // markClaims records golden on the Lease of every claim in pool. The Lease
 // overrides the VM's annotation at a release, and a release that runs now
-// reads it again after its clone.
+// reads it again after its clone. The Lease of a persistent member gets no
+// golden VM, because a release would then delete the member's disks. A member
+// that already has one on its Lease lost its mode label in a failed recreate.
 func markClaims(namespace, pool, golden string) error {
-	leases, err := listClaimLeases(namespace)
+	items, err := listPoolVMs(namespace, pool)
+	if err != nil {
+		return err
+	}
+	persistent := map[string]bool{} // by Lease name
+	for _, v := range items {
+		if v.Metadata.Labels[labelMode] != PoolModeEphemeral {
+			persistent[leaseName(v.Metadata.Name)] = true
+		}
+	}
+	leases, err := poolClaimLeases(namespace, pool)
 	if err != nil {
 		return err
 	}
 	var errs []error
 	for _, l := range leases {
-		if l.Metadata.Labels[labelPool] == pool && l.Metadata.Labels[labelCTPool] == "" {
-			errs = append(errs, setLeaseGolden(namespace, l.Metadata.Name, golden))
+		if persistent[l.Metadata.Name] && l.Metadata.Annotations[annoGolden] == "" {
+			continue
 		}
+		errs = append(errs, setLeaseGolden(namespace, l.Metadata.Name, golden))
 	}
 	return errors.Join(errs...)
 }

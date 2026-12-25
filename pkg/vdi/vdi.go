@@ -9,6 +9,7 @@
 package vdi
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -878,28 +879,40 @@ func poolOf(namespace, member string) string {
 	return strings.TrimSpace(string(out))
 }
 
-// DeletePool deletes every member of pool.
+// DeletePool deletes every member of pool, and the Leases on them.
 func DeletePool(namespace, pool string) error {
 	items, err := listPoolVMs(namespace, pool)
 	if err != nil {
 		return err
 	}
-	// A failed pool update leaves Leases, and can leave a member that has no
-	// pool label. A new pool of this name could not claim those members.
+	// A claim that stays would apply to a later pool of this name: it blocks the
+	// member, and its golden VM makes a release delete a persistent disk.
+	claims, claimsErr := poolClaimLeases(namespace, pool)
 	held, heldErr := listUpdateLeases(namespace, pool)
+	leases := append(claims, held...)
 	var names []string
 	for _, v := range items {
 		names = append(names, v.Metadata.Name)
 	}
-	client := kubevirt.NewClient(namespace)
-	for _, l := range held {
-		if name := l.Metadata.Labels[labelReserved]; !slices.Contains(names, name) && client.VMExists(name) {
+	// A failed recreate can leave a member that has no pool label. Its Lease
+	// records the golden VM.
+	for _, l := range leases {
+		name := cmp.Or(l.Metadata.Labels[labelVDIMember], l.Metadata.Labels[labelReserved])
+		if name == "" || l.Metadata.Annotations[annoGolden] == "" || slices.Contains(names, name) {
+			continue
+		}
+		vm, found, err := getVM(namespace, name)
+		if err != nil {
+			return err
+		}
+		if found && vm.Metadata.Labels[labelPool] == "" {
 			names = append(names, name)
 		}
 	}
-	if len(names) == 0 && len(held) == 0 {
-		return fmt.Errorf("pool %q not found (or has no members) in ns/%s", pool, namespace)
+	if len(names) == 0 && len(leases) == 0 {
+		return errors.Join(fmt.Errorf("pool %q not found (or has no members) in ns/%s", pool, namespace), claimsErr, heldErr)
 	}
+	client := kubevirt.NewClient(namespace)
 	var firstErr error
 	for _, name := range names {
 		if err := client.DeleteVM(name); err != nil && firstErr == nil {
@@ -909,12 +922,11 @@ func DeletePool(namespace, pool string) error {
 	if firstErr != nil {
 		return firstErr
 	}
-	for _, l := range held {
-		if err := deleteLease(namespace, l.Metadata.Name, l.Metadata.ResourceVersion); err != nil {
-			return err
-		}
+	errs := []error{claimsErr, heldErr}
+	for _, l := range leases {
+		errs = append(errs, deleteLease(namespace, l.Metadata.Name, l.Metadata.ResourceVersion))
 	}
-	return heldErr
+	return errors.Join(errs...)
 }
 
 // USBDevice describes a local USB device available for redirection.
