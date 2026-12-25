@@ -236,7 +236,7 @@ VM's name.
 | Drop files on the window | Built | Built, off by default for each VM, up to 4 GiB | Guest agent, file transfer |
 | Copy files out of the guest | Shared folder | Shared folder | See below |
 | Shared folder | Built (9p) | WebDAV | `spice-webdavd`, port `org.spice-space.webdav.0` |
-| Window size and more monitors | Window size is built | Not built | D-Bus `SetUIInfo`, guest agent |
+| Window size and more monitors | Window size is built | Window size is built, one monitor | D-Bus `SetUIInfo`, guest agent |
 | USB devices | Built (USB portal) | Built: `corral usb` and the GNOME app, tested with emulated devices only | `clientPassthrough`, and our own usbredir client |
 | Printer | Yes | Yes | IPP, see below |
 | Smartcard, security key | As a USB device | As a USB device | — |

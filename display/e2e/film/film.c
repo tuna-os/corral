@@ -22,7 +22,9 @@ static u32 *screen(void) {
     for (u32 slot = 0; slot < 32; slot++) {
         u32 at = 0x80000000u | slot << 11;
         out32(0xcf8, at);
-        if (in32(0xcfc) == 0x11111234) {
+        u32 id = in32(0xcfc);
+        /* The second is virtio-vga, which is the same until a driver starts it. */
+        if (id == 0x11111234 || id == 0x10501af4) {
             out32(0xcf8, at | 0x10);
             return (u32 *)(in32(0xcfc) & ~15u);
         }

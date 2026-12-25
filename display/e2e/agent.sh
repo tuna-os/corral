@@ -32,7 +32,7 @@ listen=$!
 trap 'kill $listen 2>/dev/null || true' EXIT
 until grep -q "RDP of agent" "$evidence/agent-listen.txt"; do kill -0 $listen; sleep 1; done
 cat >"$evidence/copy.sh" <<'C'
-xfreerdp3 /v:127.0.0.1:3391 /u:x /p:x /cert:ignore /size:1024x768 +clipboard >"$EVIDENCE/agent-freerdp.txt" 2>&1 &
+xfreerdp3 /v:127.0.0.1:3391 /u:x /p:x /cert:ignore /size:1024x768 /dynamic-resolution /t:guest-window +clipboard >"$EVIDENCE/agent-freerdp.txt" 2>&1 &
 client=$!
 trap 'kill $client 2>/dev/null || true' EXIT
 sleep 10
@@ -44,6 +44,14 @@ until [ "$(timeout 5 xclip -selection clipboard -o 2>/dev/null)" = "the guest ha
 	sleep 2
 done
 echo "the viewer has the text of the guest"
+# The guest shows a text console only, which cannot get larger than 1280x800.
+for size in "1100 700" "900 600"; do
+	# shellcheck disable=SC2086 # two words
+	xdotool windowsize "$(xdotool search --name guest-window | tail -n 1)" $size
+	sleep 8
+done
 C
 EVIDENCE=$evidence xvfb-run -a sh -eu "$evidence/copy.sh"
 says 10 "GUEST-CLIPBOARD hello from the viewer: äö"
+says 10 "GUEST-SCREEN 1100x700"
+says 10 "GUEST-SCREEN 900x600"
