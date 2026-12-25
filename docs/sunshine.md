@@ -43,8 +43,9 @@ Setup:
 2. creates the admin account `corral` with a random password, if Sunshine has
    no account. It leaves an existing account alone, unless you give
    `--reset-account`;
-3. enables and starts the Sunshine user service. If no certificate appears, log
-   in to the desktop of the guest and run setup again;
+3. enables and starts the Sunshine user service, and restarts it after it
+   created an account. If no certificate appears, log in to the desktop of the
+   guest and run setup again. It fails if Sunshine does not stay running;
 4. reads the SHA-256 fingerprint of Sunshine's certificate over the SSH
    connection;
 5. saves the account and the fingerprint for this VM in a file in `sunshine/`
@@ -52,6 +53,12 @@ Setup:
    the file (mode 0600), and the password is in it as plain text.
 
 You can run it again. If the guest shows no GPU, setup warns and continues.
+
+If a run stops while it creates the account (the connection drops, you press
+Ctrl-C, or Sunshine cannot save it), the guest may or may not have the new
+password. If it has an account, the next run then asks for `--reset-account`.
+Ctrl-C closes the SSH connection, but a step that already runs in the guest may
+still finish.
 
 The SSH connection pins the guest's host key the first time it sees it
 (trust-on-first-use), as `corral cp` does. The fingerprint is only as good as

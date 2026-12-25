@@ -13,6 +13,10 @@ type Settings struct {
 	User        string `json:"user,omitempty"`
 	Password    string `json:"password,omitempty"`
 	Fingerprint string `json:"fingerprint,omitempty"`
+
+	// What an unfinished Setup leaves for the next run.
+	Unconfirmed bool `json:"unconfirmed,omitempty"` // the guest may have another password
+	Restart     bool `json:"restart,omitempty"`     // the running Sunshine has the old account
 }
 
 // Load reads the settings at path. A file that does not exist gives none.

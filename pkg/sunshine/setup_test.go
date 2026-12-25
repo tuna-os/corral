@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/pem"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -17,11 +18,15 @@ import (
 // fakeGuest answers the scripts of Setup and records them.
 type fakeGuest struct {
 	probe          string
+	fail           string // the script that fails
 	scripts, stdin []string
 }
 
 func (g *fakeGuest) Run(_ context.Context, script, stdin string) ([]byte, error) {
 	g.scripts, g.stdin = append(g.scripts, script), append(g.stdin, stdin)
+	if script == g.fail {
+		return nil, errors.New("connection lost")
+	}
 	switch script {
 	case probeScript:
 		return []byte(g.probe), nil
@@ -148,6 +153,72 @@ func TestSetupLeavesAnExistingAccountAlone(t *testing.T) {
 	}
 }
 
+// A run that fails after it replaced the account leaves a Sunshine that still
+// runs with the old one, so the next run restarts it.
+func TestSetupRestartsOnTheNextRunAfterAFailedRestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "vm.json")
+	existing := freshFedora + "installed=1\naccount=1\n"
+	if _, err := setup(t, &fakeGuest{probe: existing, fail: restartScript}, path, true); err == nil {
+		t.Fatal("no error from a failed restart")
+	}
+	again := &fakeGuest{probe: existing}
+	if _, err := setup(t, again, path, false); err != nil {
+		t.Fatal(err)
+	}
+	if again.ran(restartScript) != 1 || again.ran(accountScript) != 0 {
+		t.Errorf("second run ran:\n%s", strings.Join(again.scripts, "\n"))
+	}
+	third := &fakeGuest{probe: existing}
+	if _, err := setup(t, third, path, false); err != nil {
+		t.Fatal(err)
+	}
+	if third.ran(startScript) != 1 || third.ran(restartScript) != 0 {
+		t.Error("restarted again after a restart that worked")
+	}
+}
+
+// When the account script fails, the guest may or may not have the new account:
+// a later run must not call that a success.
+func TestSetupDoesNotTrustAnUnconfirmedAccount(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "vm.json")
+	if _, err := setup(t, &fakeGuest{probe: freshFedora}, path, false); err != nil {
+		t.Fatal(err)
+	}
+	old, err := Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	existing := freshFedora + "installed=1\naccount=1\n"
+	if _, err := setup(t, &fakeGuest{probe: existing, fail: accountScript}, path, true); err == nil {
+		t.Fatal("no error from a failed account script")
+	}
+	if saved, err := Load(path); err != nil || saved.Password != old.Password {
+		t.Errorf("lost the password that worked: %v", err)
+	}
+	again := &fakeGuest{probe: existing}
+	if _, err := setup(t, again, path, false); err == nil || !strings.Contains(err.Error(), "--reset-account") {
+		t.Errorf("err = %v", err)
+	}
+	if len(again.scripts) != 1 {
+		t.Error("ran more than the probe")
+	}
+	if _, err := setup(t, &fakeGuest{probe: existing}, path, true); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := setup(t, &fakeGuest{probe: existing}, path, false); err != nil {
+		t.Errorf("after --reset-account: %v", err)
+	}
+
+	// With no account in the guest, the next run can just create one.
+	fresh := filepath.Join(t.TempDir(), "vm.json")
+	if _, err := setup(t, &fakeGuest{probe: freshFedora, fail: accountScript}, fresh, false); err == nil {
+		t.Fatal("no error from a failed account script")
+	}
+	if _, err := setup(t, &fakeGuest{probe: freshFedora}, fresh, false); err != nil {
+		t.Error(err)
+	}
+}
+
 // The account and start scripts run here in a real shell, with a fake
 // sunshine and systemctl.
 func TestGuestScripts(t *testing.T) {
@@ -170,9 +241,12 @@ func TestGuestScripts(t *testing.T) {
 		}
 	}
 	write("sunshine/credentials/cacert.pem", string(cert))
-	write("bin/systemctl", "#!/bin/sh\nexit 0\n")
+	// The unit is dead while the file "dead" exists.
+	write("bin/systemctl", "#!/bin/sh\n[ \"$2\" != is-active ] || [ ! -e \"$HOME/dead\" ]\n")
+	write("bin/sleep", "#!/bin/sh\nexit 0\n")
 	// Like Sunshine, it exits 0 whether or not it saved the account.
-	write("bin/sunshine", "#!/bin/sh\n[ \"$3\" = \"se cret\" ] && printf '{\\n    \"username\": \"%s\"\\n}\\n' \"$2\" >\"$XDG_CONFIG_HOME/sunshine/sunshine_state.json\"\nexit 0\n")
+	// A new salt each time it saves, as Sunshine makes one.
+	write("bin/sunshine", "#!/bin/sh\n[ \"$3\" != wrong ] && printf '{\\n    \"username\": \"%s\",\\n    \"salt\": \"%s\"\\n}\\n' \"$2\" \"$$\" >\"$XDG_CONFIG_HOME/sunshine/sunshine_state.json\"\nexit 0\n")
 	run := func(script, stdin string) (string, error) {
 		cmd := exec.Command("sh", "-c", script)
 		cmd.Env = []string{"PATH=" + bin + ":" + os.Getenv("PATH"), "HOME=" + dir, "XDG_CONFIG_HOME=" + dir}
@@ -183,14 +257,26 @@ func TestGuestScripts(t *testing.T) {
 	if out, err := run(accountScript, "wrong\n"); err == nil {
 		t.Errorf("an account that was not saved is not an error: %s", out)
 	}
-	if out, err := run(accountScript, "se cret\n"); err != nil {
-		t.Fatalf("account: %v: %s", err, out)
+	// The second time, an account of the same name is replaced.
+	for range 2 {
+		if out, err := run(accountScript, "se cret\n"); err != nil {
+			t.Fatalf("account: %v: %s", err, out)
+		}
+	}
+	if out, err := run(accountScript, "wrong\n"); err == nil {
+		t.Errorf("keeping the old account is not an error: %s", out)
 	}
 	sum := sha256.Sum256(der)
 	for _, script := range []string{startScript, restartScript} {
 		out, err := run(script, "")
 		if err != nil || !strings.Contains(out, "fingerprint="+hex.EncodeToString(sum[:])) {
 			t.Errorf("start: %v: %q", err, out)
+		}
+	}
+	write("dead", "")
+	for _, script := range []string{startScript, restartScript} {
+		if out, err := run(script, ""); err == nil {
+			t.Errorf("a Sunshine that does not run is not an error: %s", out)
 		}
 	}
 	out, err := run(probeScript, "")

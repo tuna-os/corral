@@ -1,12 +1,14 @@
 package main
 
 import (
+	"context"
 	"io"
 	"os"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 const fingerprint = "0000000000000000000000000000000000000000000000000000000000000000"
@@ -85,6 +87,27 @@ func TestAPIAddress(t *testing.T) {
 		if _, err := apiAddress(host); err == nil {
 			t.Errorf("apiAddress(%q) accepted it", host)
 		}
+	}
+}
+
+// A cancelled setup stops ssh, even when a child of ssh keeps its output open.
+func TestCancelStopsSSH(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs a POSIX shell")
+	}
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "ssh"), []byte("#!/bin/sh\nsleep 20\n:\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if _, err := (sshGuest{}).Run(ctx, "true", ""); err == nil {
+		t.Error("no error")
+	}
+	if d := time.Since(start); d > 10*time.Second {
+		t.Errorf("ran for %s after it was cancelled", d)
 	}
 }
 

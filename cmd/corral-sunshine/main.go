@@ -21,6 +21,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -28,7 +29,6 @@ import (
 	"github.com/tuna-os/corral/pkg/guestssh"
 	"github.com/tuna-os/corral/pkg/kubevirt"
 	"github.com/tuna-os/corral/pkg/plugin/sdk"
-	"github.com/tuna-os/corral/pkg/shell"
 	"github.com/tuna-os/corral/pkg/sunshine"
 	"github.com/tuna-os/corral/pkg/tlspin"
 )
@@ -149,10 +149,17 @@ func newSSHGuest(v vm, user, identity string) (sshGuest, error) {
 	return sshGuest{append(args, "-o", "LogLevel=ERROR", guestssh.Host)}, err
 }
 
-// Run gives the script to sh, whatever the user's login shell is.
+// Run gives the script to sh, whatever the user's login shell is. A cancelled
+// ctx stops ssh; a script that already runs in the guest may still finish.
 func (g sshGuest) Run(ctx context.Context, script, stdin string) ([]byte, error) {
 	command := "sh -c '" + strings.ReplaceAll(script, "'", `'"'"'`) + "'"
-	out, err := shell.Bind(ctx, shell.Real{}).RunStdin(stdin, "ssh", append(slices.Clone(g.args), command)...)
+	cmd := exec.CommandContext(ctx, "ssh", append(slices.Clone(g.args), command)...)
+	cmd.Stdin = strings.NewReader(stdin)
+	// SIGTERM lets ssh stop its ProxyCommand. WaitDelay ends the wait for a
+	// child that still holds the output.
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = 3 * time.Second
+	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return nil, fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
 	}

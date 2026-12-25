@@ -41,10 +41,15 @@ sudo -n dnf -y copr enable lizardbyte/stable
 sudo -n dnf -y install Sunshine`
 
 // accountScript reads the password from stdin. Sunshine takes it only as an
-// argument (docs/sunshine.md), and exits 0 even if it could not save it.
-const accountScript = "set -e\n" + configDir + `IFS= read -r password
+// argument (docs/sunshine.md), and exits 0 even if it could not save it. It
+// makes a new salt each time it saves an account, so an unchanged salt means
+// that it did not: the name alone may be from an earlier account.
+const accountScript = "set -e\n" + configDir + `salt() { sed -n 's/.*"salt": *"\([^"]*\)".*/\1/p' "$conf/sunshine_state.json" 2>/dev/null || true; }
+IFS= read -r password
+old=$(salt)
 sunshine --creds ` + adminUser + ` "$password" >/dev/null 2>&1
-grep -q '"username": *"` + adminUser + `"' "$conf/sunshine_state.json" || {
+new=$(salt)
+[ -n "$new" ] && [ "$new" != "$old" ] && grep -q '"username": *"` + adminUser + `"' "$conf/sunshine_state.json" || {
 	echo "Sunshine did not save the account" >&2
 	exit 1
 }`
@@ -65,13 +70,16 @@ while [ ! -s "$cert" ]; do
 	[ "$i" -le 60 ] || { echo "Sunshine made no certificate: log in to the desktop of the guest and run setup again" >&2; exit 1; }
 	sleep 1
 done
+# systemctl succeeds for a program that stops right after it starts.
+sleep 5
+systemctl --user is-active --quiet "$unit" || { echo "Sunshine does not stay running: see journalctl --user -u $unit in the guest" >&2; exit 1; }
 sum=$(sed -n '/BEGIN CERTIFICATE/,/END CERTIFICATE/{/-----/!p;}' "$cert" | base64 -d | sha256sum)
 echo "fingerprint=${sum%% *}"`
 }
 
 var (
 	startScript   = serviceScript("start")
-	restartScript = serviceScript("restart") // the running one has the old account
+	restartScript = serviceScript("restart")
 )
 
 // Guest runs a shell script in the guest and returns what it printed.
@@ -118,6 +126,10 @@ func (s Setup) Run(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("reading %s: %w", s.Path, err)
 	}
+	if saved.Unconfirmed && has("account=1") && !s.Reset {
+		return errors.New("an earlier run did not confirm that Sunshine saved the new account; " +
+			"run setup again with --reset-account")
+	}
 	if !has("gpu=1") {
 		if _, err := fmt.Fprintln(s.Log, "Warning: the guest shows no GPU; a game stream will be slow or fail."); err != nil {
 			return err
@@ -129,17 +141,27 @@ func (s Setup) Run(ctx context.Context) error {
 		}
 	}
 	create := s.Reset || !has("account=1")
-	service := startScript
 	if create {
 		password := rand.Text()
+		// Recorded first: if the script fails, or the connection drops, the
+		// guest may or may not have the new account.
+		saved.Unconfirmed = true
+		if err := saved.save(s.Path); err != nil {
+			return fmt.Errorf("saving the settings: %w", err)
+		}
 		if _, err := s.Guest.Run(ctx, accountScript, password+"\n"); err != nil {
 			return fmt.Errorf("creating Sunshine's admin account: %w", err)
 		}
-		saved.User, saved.Password, service = adminUser, password, restartScript
+		// The running Sunshine has the old account until it restarts.
+		saved.User, saved.Password, saved.Unconfirmed, saved.Restart = adminUser, password, false, true
 		// Saved now, so that a failure below does not lose the password.
 		if err := saved.save(s.Path); err != nil {
 			return fmt.Errorf("saving the account (run setup again with --reset-account): %w", err)
 		}
+	}
+	service := startScript
+	if saved.Restart {
+		service = restartScript
 	}
 	out, err = s.Guest.Run(ctx, service, "")
 	if err != nil {
@@ -150,7 +172,7 @@ func (s Setup) Run(ctx context.Context) error {
 	if _, err := tlspin.Parse(value); err != nil {
 		return errors.New("the guest gave no certificate fingerprint")
 	}
-	saved.Fingerprint = value
+	saved.Fingerprint, saved.Restart = value, false
 	if err := saved.save(s.Path); err != nil {
 		return err
 	}
