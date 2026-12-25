@@ -185,6 +185,7 @@ var (
 type Actor struct {
 	Identity string
 	Admin    bool
+	Groups   []string // of an OIDC sign-in, by exact name; no rule reads them yet
 }
 
 // AuditEvent records one broker decision.
