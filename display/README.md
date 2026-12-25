@@ -220,7 +220,7 @@ in `Cargo.toml` and in that file. A tag that is published does not change.
 | Sound | Tested with QEMU 8.2 and 11.1: FreeRDP and the client of our apps. `e2e/agent.sh` checks that the tone of a guest reaches FreeRDP. The dashboard plays none |
 | Clipboard text, files, sound and size of the window in a cluster | `e2e/agent.sh` in the same workflow |
 | VNC of the same VM | Off: QEMU shows the VM in one place |
-| Live migration | Not tested on a cluster. The `migration` job of the same workflow is written to test it, with the dashboard console, and has not passed yet. It has shown that `corral display on` without `--image` works with the published images on a kind cluster with two workers. The desktop and GNOME apps do not connect again by themselves |
+| Live migration | The `migration` job of the same workflow moves a VM with the display on to the other worker of a kind cluster with two workers, in software emulation. It uses the published images and `corral display on` without `--image`. The dashboard console connects again by itself, and typing works. The desktop and GNOME apps do not connect again by themselves |
 
 ## H.264
 
