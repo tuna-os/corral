@@ -219,6 +219,54 @@ func TestDialCommand_SaysWhyItEnded(t *testing.T) {
 	}
 }
 
+func TestSinceInput(t *testing.T) {
+	old := consoleCommand
+	t.Cleanup(func() { consoleCommand = old })
+	ask := func(program string, patience time.Duration) (time.Duration, error) {
+		consoleCommand = func(_ string, _ string, _ ...string) *exec.Cmd { return exec.Command("cat") }
+		conn, err := RealConsoleDialer{}.dialDisplay("vms", Display{Pod: "pod-a", Container: "hook-sidecar-0"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = conn.Close() }()
+		consoleCommand = func(_ string, name string, args ...string) *exec.Cmd {
+			// The display of this console, not one that is looked up again.
+			want := "kubectl exec -i -n vms pod-a -c hook-sidecar-0 -- corral-display connect --socket " + idleSocket
+			if got := name + " " + strings.Join(args, " "); got != want {
+				t.Errorf("command = %q, want %q", got, want)
+			}
+			return exec.Command("sh", "-c", program)
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), patience)
+		defer cancel()
+		return conn.(*displayConn).SinceInput(ctx)
+	}
+	for said, want := range map[string]time.Duration{"idle 0": 0, "idle 1801": 1801 * time.Second} {
+		if got, err := ask("echo "+said, time.Minute); err != nil || got != want {
+			t.Errorf("%q: %v, %v", said, got, err)
+		}
+	}
+	for program, want := range map[string]string{
+		"echo the display server is not on idle.sock >&2; exit 1": "is not on idle.sock", // an older version
+		"true":                   "does not know",
+		"echo idle":              "does not know",
+		"echo idle -5":           "does not know",
+		"echo idle 1e9":          "does not know",
+		"echo idle 9999999999":   "does not know",
+		"echo idle 7; echo more": "does not know",
+		"printf 'idle 18'":       "does not know", // cut off
+		"yes":                    "does not know",
+		"echo idle 7; exit 1":    "exit status 1",
+	} {
+		if got, err := ask(program, time.Minute); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: %v, %v, want %q", program, got, err, want)
+		}
+	}
+	if _, err := ask("exec sleep 60", 100*time.Millisecond); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("a display that hangs: %v", err)
+	}
+}
+
 // The program, the images and the command have one version.
 func TestDisplayVersions(t *testing.T) {
 	for path, want := range map[string]string{
@@ -276,7 +324,7 @@ func TestDisplayFitsTheCluster(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			k := Kube{pkg: clusterRunner{shell.NewFake(), c.kubevirts, c.args}}
 			image, err := k.PublishedDisplay()
-			if (err == nil) != c.image || (err == nil && image != "ghcr.io/tuna-os/corral-display:v1.8.2-0.3.0") {
+			if (err == nil) != c.image || (err == nil && image != "ghcr.io/tuna-os/corral-display:v1.8.2-0.4.0") {
 				t.Errorf("image = %q, %v", image, err)
 			}
 			unknown, err := k.CheckLauncher()

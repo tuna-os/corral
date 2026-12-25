@@ -71,6 +71,13 @@ pub const ALL: &[(&str, fn(&mut State))] = &[
             c.more_keys = true;
         }
     }),
+    ("idle-notice", |s| {
+        guest(s, "web-prod", 1);
+        for c in &mut s.consoles {
+            c.status = crate::console::Status::Open;
+            c.idle.nobody();
+        }
+    }),
     ("guests", |s| page(s, Screen::Guests)),
     ("containers", |s| page(s, Screen::Containers)),
     ("storage", |s| page(s, Screen::Storage)),

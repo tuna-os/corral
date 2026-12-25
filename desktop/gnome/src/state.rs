@@ -8,7 +8,7 @@ use crate::engine::Engine;
 use crate::hardware::{FolderShare, Hardware, Logs, Stats, Usb, UsbPorts, UsbShare, tag};
 use crate::model::{Contexts, Image, Power, Sample, Snapshot, Vm};
 use crate::vdi::{Vdi, Waiting};
-use crate::{rdp, wire};
+use crate::{idle, rdp, wire};
 use adw::{Event, Shell};
 use base64::prelude::{BASE64_STANDARD, Engine as _};
 use rune::{AppHandle, Pixels};
@@ -1399,6 +1399,10 @@ impl Corral {
         } else if kind != Kind::Remote {
             self.connect();
         }
+        // The machines of this computer have no broker.
+        if !self.is_here() {
+            self.ask_idle(self.ids, Duration::ZERO);
+        }
     }
 
     pub fn close_console(&mut self) {
@@ -1422,6 +1426,12 @@ impl Corral {
         }
     }
 
+    /// The server of the machine or the container desktop on screen.
+    fn console_server(&self) -> Option<String> {
+        let server = self.selected.as_ref().map(|(s, _)| s);
+        server.or(self.desktops_of.as_ref()).cloned()
+    }
+
     /// Asks a guest that follows the window for its size, once that has settled.
     pub fn follow_later(&mut self, id: u64, change: u64) {
         match self.handle.clone() {
@@ -1436,10 +1446,9 @@ impl Corral {
         if self.show_link() {
             return;
         }
-        let server = self.selected.as_ref().map(|(s, _)| s);
-        let client = server
-            .or(self.desktops_of.as_ref())
-            .and_then(|s| self.server(s)?.client.clone());
+        let client = self
+            .console_server()
+            .and_then(|s| self.server(&s)?.client.clone());
         let (Some(c), Some(client), Some(handle)) = (&mut self.console, client, self.handle.clone()) else {
             return;
         };
@@ -1485,9 +1494,131 @@ impl Corral {
                     }
                     c.focused = false;
                 }));
+                handle.update(move |s, _| s.app.idle_ended(id));
             }
             reply
         }));
+    }
+
+    // ── A desktop that nobody uses ──────────────────────────────
+
+    /// Asks the broker about the console after `wait`. An earlier question ends.
+    fn ask_idle(&mut self, id: u64, wait: Duration) {
+        let Some(c) = self.console.as_mut().filter(|c| c.id == id) else {
+            return;
+        };
+        let turn = c.idle.turn();
+        // Without a window a job runs at once, and would wait here.
+        if self.handle.is_none() {
+            return;
+        }
+        self.after(wait, move |s| s.send_idle(id, turn));
+    }
+
+    fn send_idle(&mut self, id: u64, turn: u64) {
+        let Some(c) = self
+            .console
+            .as_mut()
+            .filter(|c| c.id == id && c.idle.is_turn(turn))
+        else {
+            return;
+        };
+        let (method, path) = (c.idle.method(), api::idle_path(&c.vm));
+        let Some(path) = path else { return };
+        let asked = self.ask_about_console(
+            move |c| idle::ask(c, method, &path),
+            move |s, answer| {
+                let mut next = None;
+                s.on_console(id, |c| next = c.idle.answer(turn, method, answer, Instant::now()));
+                s.count_down(id);
+                if let Some(wait) = next {
+                    s.ask_idle(id, wait);
+                }
+            },
+        );
+        if !asked {
+            self.ask_idle(id, Duration::from_secs(5));
+        }
+    }
+
+    fn after(&mut self, wait: Duration, then: impl FnOnce(&mut Corral) + Send + 'static) {
+        if let Some(handle) = self.handle.clone() {
+            std::thread::spawn(move || {
+                std::thread::sleep(wait);
+                handle.update(move |s, _| then(&mut s.app));
+            });
+        }
+    }
+
+    /// A job for the server of the console on screen. False if there is none now.
+    fn ask_about_console<T: Send + 'static>(
+        &mut self,
+        work: impl FnOnce(&Client) -> Answer<T> + Send + 'static,
+        done: impl FnOnce(&mut Corral, Answer<T>) + Send + 'static,
+    ) -> bool {
+        let server = self.console_server();
+        server.is_some_and(|s| self.job(&s, work, done))
+    }
+
+    /// Draws the notice again each second, while there is one.
+    fn count_down(&mut self, id: u64) {
+        let Some(c) = self.console.as_mut().filter(|c| c.id == id) else {
+            return;
+        };
+        if c.idle.counting || c.idle.notice(Instant::now()).is_none() || self.handle.is_none() {
+            return;
+        }
+        c.idle.counting = true;
+        self.after(Duration::from_secs(1), move |s| {
+            s.on_console(id, |c| c.idle.counting = false);
+            s.count_down(id);
+        });
+    }
+
+    /// Somebody is at this console. The broker hears it at once if there is a notice.
+    pub fn idle_here(&mut self, id: u64) {
+        let mut tell = false;
+        self.on_console(id, |c| tell = c.idle.here(Instant::now()));
+        if tell {
+            self.tell_idle(id);
+        }
+    }
+
+    pub fn idle_moved(&mut self, id: u64, at: (f32, f32)) {
+        let mut tell = false;
+        self.on_console(id, |c| tell = c.idle.moved(at, Instant::now()));
+        if tell {
+            self.tell_idle(id);
+        }
+    }
+
+    fn tell_idle(&mut self, id: u64) {
+        self.count_down(id);
+        self.ask_idle(id, Duration::ZERO);
+    }
+
+    /// A console closed. If the broker did that, its reason takes the place of the
+    /// one of the connection.
+    fn idle_ended(&mut self, id: u64) {
+        let Some(c) = self.console.as_mut().filter(|c| c.id == id) else {
+            return;
+        };
+        let (known, turn, path) = (c.idle.ended(), c.idle.turn(), api::idle_path(&c.vm));
+        let Some(path) = path.filter(|_| known && self.handle.is_some()) else {
+            return;
+        };
+        self.ask_about_console(
+            move |c| idle::ask(c, idle::Method::Get, &path),
+            move |s, answer| {
+                let why = answer.ok().and_then(|a| idle::closed_text(&a));
+                s.on_console(id, |c| {
+                    let closed = matches!(c.status, Status::Closed(_)) && c.idle.is_turn(turn);
+                    if let Some(why) = why.filter(|_| closed) {
+                        c.status = Status::Closed(why);
+                    }
+                });
+            },
+        );
     }
 
     // ── Remote Desktop ──────────────────────────────────────────
@@ -1585,6 +1716,7 @@ impl Corral {
 
     pub fn remote_ended(&mut self, id: u64, end: rdp::End) {
         let changed = !self.remote().certificate.is_empty();
+        let mut closed = false;
         self.on_console(id, |c| {
             c.release();
             c.out = None;
@@ -1598,7 +1730,11 @@ impl Corral {
             if !matches!(c.status, Status::Certificate { .. }) {
                 c.login = None;
             }
+            closed = matches!(c.status, Status::Closed(_));
         });
+        if closed {
+            self.idle_ended(id);
+        }
     }
 
     /// A person accepted the certificate on screen.
