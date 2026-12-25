@@ -53,6 +53,16 @@ export function markRendered() {
   syncRoute();
 }
 
+// redraw draws the tree and the content pane again from the state. A handler
+// must not draw the guest it was bound with and then call markRendered(): a
+// refresh stores the new list before it draws it, so the handler would draw the
+// old guest and mark the new one as drawn, and no poll would correct that.
+export function redraw() {
+  renderTree();
+  renderContent();
+  markRendered();
+}
+
 export function select(sel, openTab = 'summary') {
   disconnectConsoles();
   if (state.selected.type === 'multiview' && sel.type !== 'multiview') disconnectMultiview();

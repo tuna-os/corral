@@ -1,6 +1,7 @@
 package vdi
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -95,6 +96,8 @@ type MemberClaim struct {
 	Home string
 	// Accounts is the mark of a pool whose desktops sign their person in.
 	Accounts string
+	// Release is the mark of a release that a broker began.
+	Release ReleaseMark
 }
 
 // UpdateMarks connect a desktop to the program that updates it, such as the
@@ -169,6 +172,10 @@ type Cluster interface {
 	// UpdateClaim renews c to c.RenewedAt and records c.Session, provided
 	// the claim is still at c.Version. updated is false when it changed.
 	UpdateClaim(c MemberClaim) (updated bool, err error)
+	// UnfinishedReleases lists the members in namespace whose release took
+	// the claim from the user and then stopped, longer ago than any release
+	// takes. ReleaseMember ends such a claim.
+	UnfinishedReleases(namespace string) ([]MemberClaim, error)
 }
 
 // Broker errors. pkg/web maps them to HTTP status codes.
@@ -193,7 +200,7 @@ type AuditEvent struct {
 	Actor  string
 	Target string // a pool or member ID
 	Holder string // the claim holder, when it differs from Actor
-	Reason string // why a reclaim happened: ReclaimDisconnected or ReclaimMaxDuration
+	Reason string // why a reclaim happened, such as ReclaimDisconnected
 	Err    error
 }
 
@@ -213,6 +220,9 @@ type BrokerConfig struct {
 	// MaxSession reclaims a claim this long after it was acquired, whether
 	// or not a console is open. Zero disables the ceiling.
 	MaxSession time.Duration
+	// MaxJobs is how many releases run at the same time (default
+	// DefaultMaxJobs). The others wait.
+	MaxJobs int
 	// EveryoneAdmin says that the server has no list of admins, so every
 	// caller is one. Pools with accounts are then refused.
 	EveryoneAdmin bool
@@ -265,11 +275,15 @@ type Broker struct {
 	presence map[string]*presence // namespace/member → open consoles
 
 	reconcileMu sync.Mutex
+
+	id   string // tells this process apart from others, on a ReleaseMark
+	jobs *jobRunner
 }
 
 // NewBroker returns a broker that serves the pools in cfg.Namespaces.
 func NewBroker(c Cluster, cfg BrokerConfig) *Broker {
-	b := &Broker{cluster: c, now: cfg.Now, audit: cfg.Audit, grace: cfg.DisconnectGrace, maxSession: cfg.MaxSession, everyoneAdmin: cfg.EveryoneAdmin, presence: map[string]*presence{}}
+	b := &Broker{cluster: c, now: cfg.Now, audit: cfg.Audit, grace: cfg.DisconnectGrace, maxSession: cfg.MaxSession, everyoneAdmin: cfg.EveryoneAdmin, presence: map[string]*presence{},
+		id: rand.Text(), jobs: newJobRunner(cfg.MaxJobs)}
 	for _, ns := range cfg.Namespaces {
 		if ns = strings.TrimSpace(ns); ns != "" && !slices.Contains(b.namespaces, ns) {
 			b.namespaces = append(b.namespaces, ns)
@@ -431,6 +445,9 @@ func (b *Broker) Start(a Actor, ref MemberRef) (Desktop, error) {
 	if err != nil {
 		return Desktop{}, err
 	}
+	if c.Release.Asked() {
+		return Desktop{}, fmt.Errorf("%s: %w", ref.ID(), ErrReleasing)
+	}
 	if b.everyoneAdmin && c.Accounts != "" { // claimed while the server had admins
 		return Desktop{}, ErrAccountsNeedAdmins
 	}
@@ -454,6 +471,9 @@ func (b *Broker) Update(a Actor, ref MemberRef) (Desktop, error) {
 		if err != nil {
 			return Desktop{}, err
 		}
+		if c.Release.Asked() {
+			return Desktop{}, fmt.Errorf("%s: %w", ref.ID(), ErrReleasing)
+		}
 		if c.Update.Ready == "" {
 			return Desktop{}, ErrNoUpdate
 		}
@@ -472,19 +492,22 @@ func (b *Broker) Update(a Actor, ref MemberRef) (Desktop, error) {
 
 // BeginRelease authorizes the actor to release ref and returns the release
 // itself, which may run for minutes (an ephemeral member is recreated).
-// Callers run it in the background. The holder keeps the desktop if the
-// release fails, so it can be retried.
+// Callers run it in the background. It waits while MaxJobs others run. The
+// holder keeps the desktop if the release fails, so it can be retried.
 func (b *Broker) BeginRelease(a Actor, ref MemberRef) (func() error, error) {
 	c, err := b.authorize(a, ref)
 	if err != nil {
 		return nil, err
+	}
+	if b.elsewhere(c) {
+		return nil, fmt.Errorf("%s: %w", ref.ID(), ErrReleasing)
 	}
 	action, holder := "release", ""
 	if c.Holder != a.Identity {
 		action, holder = "force-release", c.Holder
 	}
 	return func() error {
-		err := b.cluster.ReleaseMember(c)
+		err := b.releaseNow(c)
 		b.audit(AuditEvent{Action: action, Actor: a.Identity, Target: ref.ID(), Holder: holder, Err: err})
 		return err
 	}, nil

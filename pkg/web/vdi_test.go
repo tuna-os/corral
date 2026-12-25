@@ -540,3 +540,17 @@ func TestVDI_AccountsNeedAdmins(t *testing.T) {
 		}
 	}
 }
+
+// Another corral web releases alice's desktop.
+func TestVDI_DesktopThatIsBeingReleased(t *testing.T) {
+	f := newVDIFixture(t)
+	f.claim(t, "alice@example.com")
+	c, _ := f.cluster.Claim(vdiDesk1)
+	c.Release = vdi.ReleaseMark{By: "another process", Until: time.Now().Add(time.Minute)}
+	f.cluster.SetClaim(c)
+	for _, path := range []string{"/api/vdi/pools/vm/vdi/desk/claim", "/api/vdi/desktops/vm/vdi/desk-1/start", "/api/vdi/desktops/vm/vdi/desk-1/release"} {
+		if code := f.do(t, "POST", path, "alice@example.com", nil, nil); code != http.StatusConflict {
+			t.Errorf("POST %s: HTTP %d, want 409", path, code)
+		}
+	}
+}
