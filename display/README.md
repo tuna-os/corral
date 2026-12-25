@@ -93,6 +93,11 @@ VM has none.
   have 4 GiB. Folders do not go, nor files out of the guest.
 - **Sound**: always on, out of the guest only. There is no microphone.
 
+The size of the guest's screen follows the window of the viewer. That needs a
+virtio graphics card. KubeVirt gives a PC a VGA card, so the container changes it.
+A guest without a driver for virtio sees a normal VGA card and keeps its size. To
+keep the card that you want, name it in `spec.domain.devices.video.type` of the VM.
+
 Only one program can hold the port of the agent. The container holds it, does
 the clipboard, and passes on what is about files between the guest and Corral.
 Corral reaches that through a second `kubectl exec`.
@@ -119,6 +124,7 @@ in `Cargo.toml` and in that file. A tag that is published does not change.
 | H.264 for what moves | See [H.264](#h264). Tested with the client of the apps and QEMU. Not yet with an H.264 build of FreeRDP, nor with Windows |
 | In a cluster | Tested by `.github/workflows/kubevirt-display.yml` |
 | Text and picture clipboard, files | Tested with QEMU and `spice-vdagent` 0.22: FreeRDP, the dashboard, `corral display send`. Text also with our apps, which take no pictures yet. Not tested with a Windows guest |
+| Size of the window | Tested with QEMU, FreeRDP and a Linux text console. Not yet with GNOME, nor with a Windows guest |
 | Sound | Tested with QEMU 8.2 and 11.1: FreeRDP and the client of our apps. The dashboard plays none |
 | All of that in a cluster | `e2e/agent.sh` in the same workflow. Not run in a cluster yet |
 | VNC of the same VM | Off: QEMU shows the VM in one place |
