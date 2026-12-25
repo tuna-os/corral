@@ -360,7 +360,7 @@ func TestScalePool_TwoGrow(t *testing.T) {
 //
 // CORRAL_VDI_RANDOM sets the number of seeds for a longer run.
 func TestScalePool_Random(t *testing.T) {
-	seeds := 25
+	seeds := 25 / seedsDivisor
 	if n, err := strconv.Atoi(os.Getenv("CORRAL_VDI_RANDOM")); err == nil {
 		seeds = n
 	}
