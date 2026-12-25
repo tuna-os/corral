@@ -43,6 +43,13 @@ jobs:
       KIND_VERSION: v0.30.0
       # The Kubernetes version of that kind's node image.
       KUBECTL_VERSION: v1.34.0
+      # The SHA-256 of each download (linux-amd64), as its release publishes
+      # them. Change them together with the three versions.
+      KUBECTL_SHA256: cfda68cba5848bc3b6c6135ae2f20ba2c78de20059f68789c090166d6abc3e2c
+      KIND_SHA256: 517ab7fc89ddeed5fa65abf71530d90648d9638ef0c4cde22c2c11f8097b8889
+      VIRTCTL_SHA256: 745f3c58c6a77be65b828e67b6ad930e9039ab293ed5b2bef6d44c8681af5b75
+      KUBEVIRT_OPERATOR_SHA256: 57e0822062e6617964fd7e1731f9ace531f8ee34a0e48cf8dd0ccce72196e1d6
+      KUBEVIRT_CR_SHA256: 43106136dbce3312bdbfdeae612aacafc6c12da518d233f90645b4685d84a2af
     steps:
       - uses: actions/checkout@v7.0.1
         with:
@@ -73,23 +80,28 @@ jobs:
       - name: Install kubectl
         run: |
           curl -fsSLo kubectl "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl"
-          echo "$(curl -fsSL "https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl.sha256")  kubectl" \
-            | sha256sum --check
+          echo "$KUBECTL_SHA256  kubectl" | sha256sum --check
           sudo install kubectl /usr/local/bin/kubectl
       - name: Create a cluster with KubeVirt
         run: |
           curl -fsSLo kind "https://kind.sigs.k8s.io/dl/${KIND_VERSION}/kind-linux-amd64"
+          echo "$KIND_SHA256  kind" | sha256sum --check
           sudo install kind /usr/local/bin/kind
           kind create cluster --wait 120s
           from="https://github.com/kubevirt/kubevirt/releases/download/${KUBEVIRT_VERSION}"
-          kubectl create -f "$from/kubevirt-operator.yaml"
-          kubectl create -f "$from/kubevirt-cr.yaml"
+          curl -fsSLo kubevirt-operator.yaml "$from/kubevirt-operator.yaml"
+          echo "$KUBEVIRT_OPERATOR_SHA256  kubevirt-operator.yaml" | sha256sum --check
+          curl -fsSLo kubevirt-cr.yaml "$from/kubevirt-cr.yaml"
+          echo "$KUBEVIRT_CR_SHA256  kubevirt-cr.yaml" | sha256sum --check
+          kubectl create -f kubevirt-operator.yaml
+          kubectl create -f kubevirt-cr.yaml
           kubectl -n kubevirt patch kubevirt kubevirt --type merge \
             -p '{"spec":{"configuration":{"developerConfiguration":{"useEmulation":true}}}}'
           kubectl -n kubevirt wait kv/kubevirt --for condition=Available --timeout=10m
       - name: Install virtctl
         run: |
           curl -fsSLo virtctl "https://github.com/kubevirt/kubevirt/releases/download/${KUBEVIRT_VERSION}/virtctl-${KUBEVIRT_VERSION}-linux-amd64"
+          echo "$VIRTCTL_SHA256  virtctl" | sha256sum --check
           sudo install virtctl /usr/local/bin/virtctl
       - name: Give a VM a USB stick
         run: scripts/e2e-usb.py --cluster "$RUNNER_TEMP/corral"
