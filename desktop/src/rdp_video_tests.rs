@@ -1,5 +1,5 @@
 //! H.264 from the integrated display: the decoder, the graphics channel, and
-//! the whole way from a VM.
+//! the whole way from a VM. Also the sound of a VM.
 
 use super::*;
 use crate::vnc;
@@ -438,4 +438,47 @@ fn real_film() {
         drop(out);
         assert_eq!(thread.join().unwrap(), End::Closed("Closed.".into()));
     }
+}
+
+/// A VM that plays a tone, and this client with the guest's sound on.
+/// display/e2e/agent.sh records what this computer plays, and makes the file
+/// `SOUND_STOP` when it has heard the tone.
+#[test]
+#[ignore = "needs a VM with the integrated display and a sound server"]
+fn real_sound() {
+    let url = bridge(std::env::var("DISPLAY_SOCKET").unwrap().into(), Arc::default());
+    let stop = PathBuf::from(std::env::var("SOUND_STOP").unwrap());
+    let target = Target {
+        url,
+        token: None,
+        guest: "vm".into(),
+        login: Login {
+            sound: true,
+            ..Login::default()
+        },
+        trusted: None,
+        integrated: true,
+        size: (1024, 768),
+    };
+    let (tx, rx) = std::sync::mpsc::channel();
+    let out = connect(target, move |e| {
+        match e {
+            Event::Open => println!("open"),
+            Event::Ended(e) => drop(tx.send(e)),
+            _ => {}
+        }
+        Ok(())
+    });
+    let end = Instant::now() + Duration::from_secs(120);
+    while !stop.exists() {
+        assert!(Instant::now() < end, "nobody heard the guest");
+        if let Ok(e) = rx.recv_timeout(Duration::from_millis(200)) {
+            panic!("the connection ended: {e:?}");
+        }
+    }
+    drop(out);
+    assert_eq!(
+        rx.recv_timeout(Duration::from_secs(10)),
+        Ok(End::Closed("Closed.".into()))
+    );
 }
