@@ -2,9 +2,10 @@
 // connections themselves are transports in console/ (VNC, serial TTY, RDP),
 // each opened into a screen element and closed by disconnectConsoles().
 
-import { findVM, vmKey } from './api.js';
+import { api, findVM, vmKey } from './api.js';
 import { markRendered, renderContent } from './router.js';
 import { droppedFiles, sendFiles, takesFiles } from './console/files.js';
+import { idleURL, watchIdle } from './console/idle.js';
 import { openRDP } from './console/rdp.js';
 import { openTTY } from './console/tty.js';
 import { bindChords, RELEASE } from './console/chords.js';
@@ -72,6 +73,13 @@ function stage(kind, vm, controls, { keys = true } = {}) {
 }
 
 let fitWatch = null;
+let idle = null; // says when a VDI desktop closes because nobody uses it
+
+// A console of another Corral has another broker.
+function watchDesktop(kind, guest, el) {
+  idle?.stop();
+  idle = guest.peer ? null : watchIdle({ stage: el, ask: (method) => api(idleURL(kind, guest), { method }) });
+}
 
 function bindStage(kind, session, { cad, vm } = {}) {
   const el = $(`#${kind}-stage`);
@@ -306,7 +314,8 @@ export async function connectVNC(vm, body) {
         </div>
       </details>
       <button class="btn sm" id="vnc-popout" title="Open this console in its own browser window">Pop out</button>`)}`;
-  const { screen, keyBar } = bindStage('vnc', () => vnc, { cad: () => vnc?.ctrlAltDel() });
+  const { el, screen, keyBar } = bindStage('vnc', () => vnc, { cad: () => vnc?.ctrlAltDel() });
+  watchDesktop('vm', vm, el);
   screen.innerHTML = '<p class="console-msg">Connecting…</p>';
   const mine = generation;
   try {
@@ -328,6 +337,7 @@ export async function connectVNC(vm, body) {
     session.on('disconnect', () => {
       if (session !== vnc) return; // closed by us
       connected = false;
+      idle?.ended();
       vnc = null;
       session.close(); // it still holds listeners on the window
       const now = findVM(vmKey(vm)) || vm;
@@ -350,9 +360,10 @@ export function connectTTY(vm, body, { what = 'VM', start = () => vmAction(vm, '
   body.innerHTML = stage('tty', vm, `
       <button class="btn sm" id="tty-reconnect" hidden>${icon('restart')} Reconnect</button>
       <span class="muted">Press Enter if the screen is blank.</span>`);
-  const { screen, keyBar } = bindStage('tty', () => tty);
+  const { el, screen, keyBar } = bindStage('tty', () => tty);
+  watchDesktop(what === 'container' ? 'ct' : 'vm', vm, el);
   tty = openTTY(screen, vm, {
-    onClose: () => { connected = false; $('#tty-reconnect').hidden = false; },
+    onClose: () => { connected = false; idle?.ended(); $('#tty-reconnect').hidden = false; },
   });
   connected = true;
   keyBar.opened();
@@ -378,6 +389,8 @@ export function disconnectConsoles() {
   connected = false;
   fitWatch?.disconnect();
   fitWatch = null;
+  idle?.stop();
+  idle = null;
   const old = vnc;
   vnc = null; // first, so that its disconnect is not reported as a failure
   old?.close();
@@ -399,7 +412,8 @@ export async function connectRDP(vm, body, { username = '' } = {}) {
   body.innerHTML = stage('rdp', vm, `<button class="btn sm" id="rdp-ctrlaltdel">Send Ctrl+Alt+Del</button>
       ${takesFiles(vm) ? `<button class="btn sm" id="rdp-files" title="Put files into the guest. You can also drop them on the screen.">Send files…</button>
       <input type="file" id="rdp-files-input" multiple hidden>` : ''}`, { keys: false });
-  const { screen } = bindStage('rdp', () => rdp, { cad: () => rdp?.ctrlAltDel(), vm });
+  const { el, screen } = bindStage('rdp', () => rdp, { cad: () => rdp?.ctrlAltDel(), vm });
+  watchDesktop('vm', vm, el);
   $('#rdp-ctrlaltdel').onclick = () => { rdp?.ctrlAltDel(); rdp?.focus(); };
   const picker = $('#rdp-files-input');
   if (picker) {
@@ -440,6 +454,7 @@ export async function connectRDP(vm, body, { username = '' } = {}) {
       onEnd: (reason) => {
         if (gone()) return;
         connected = false;
+        idle?.ended();
         rdp = null;
         const now = findVM(vmKey(vm)) || vm;
         if (!now.running) { connectRDP(now, body); return; } // it has stopped

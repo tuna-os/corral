@@ -2,7 +2,9 @@ package web
 
 import (
 	"context"
+	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"slices"
 	"sync"
@@ -50,7 +52,20 @@ func openDesktopConsole(b *vdi.Broker, ws *websocket.Conn) (closed func()) {
 	if slices.Contains(b.Namespaces(), r.PathValue("ns")) && canMeasure(r) {
 		*r = *r.WithContext(context.WithValue(r.Context(), consoleUseKey{}, use))
 	}
-	return b.OpenConsole(r.PathValue("ns"), r.PathValue("name"), vdi.Console{LastInput: use.LastInput})
+	return b.OpenConsole(r.PathValue("ns"), r.PathValue("name"), vdi.Console{
+		LastInput: use.LastInput,
+		Close:     func() { go closeIdleConsole(ws) },
+	})
+}
+
+// closeIdleConsole ends the relay of a console. If the browser does not read any
+// more, the relay waits in a write, and closing would wait for that write. The
+// deadline ends both.
+func closeIdleConsole(ws *websocket.Conn) {
+	err := ws.SetDeadline(time.Now().Add(5 * time.Second))
+	if err = errors.Join(err, ws.Close()); err != nil {
+		slog.InfoContext(ws.Request().Context(), "close the console of an idle desktop", "error", err)
+	}
 }
 
 func canMeasure(r *http.Request) bool {
@@ -64,7 +79,7 @@ func measured(ws *websocket.Conn, meter func(now func() time.Time) *consoleinput
 	if !ok {
 		return ws
 	}
-	m := meter(time.Now)
+	m := meter(vdiNow)
 	use.mu.Lock()
 	use.meter = m
 	use.mu.Unlock()

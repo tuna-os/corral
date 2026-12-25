@@ -16,6 +16,7 @@ import (
 //   - The last console closing starts DisconnectGrace. A reconnect within
 //     it cancels the reclaim.
 //   - MaxSession, when set, ends a session that old, connected or not.
+//   - A pool can have an idle time, which closes the consoles; see idle.go.
 //
 // Only an ephemeral desktop goes back to its pool then. A persistent one has the
 // files of its person: it stops, and stays claimed until somebody releases it
@@ -245,6 +246,9 @@ func (b *Broker) pass() (started []*job, err error) {
 			}
 			continue
 		}
+		if err := b.readIdleTimes(ns); err != nil {
+			errs = append(errs, err)
+		}
 		for _, c := range claims {
 			seen[presenceKey(ns, c.Member.Name)] = true
 			j, err := b.reconcileClaim(c, now)
@@ -294,6 +298,7 @@ func (b *Broker) reconcileClaim(c MemberClaim, now time.Time) (*job, error) {
 	if state == jobRunning || b.elsewhere(c) {
 		return nil, nil
 	}
+	b.applyIdle(c, now)
 	if state == jobNone && b.due(c) {
 		if j, mine := b.startReclaim(c); mine {
 			return j, nil

@@ -33,6 +33,13 @@ var vdiBroker *vdi.Broker
 // vdiReclaimInterval is how often the broker applies its reclaim policy.
 const vdiReclaimInterval = 30 * time.Second
 
+// vdiNow is the clock of the broker and of what it knows about consoles.
+var vdiNow = time.Now
+
+// vdiIdleTimes returns the idle time of each pool in a namespace that has one
+// (#957). Nil: no pool has one. It will read the settings of the pools (#952).
+var vdiIdleTimes vdi.IdleTimes
+
 // newVDIBroker builds the broker from the environment:
 //
 //	CORRAL_VDI_BROKER            1/true/yes turns the broker on
@@ -57,7 +64,7 @@ func newVDIBroker() (*vdi.Broker, error) {
 	}
 	return vdi.NewBroker(vdiCluster, vdi.BrokerConfig{
 		Namespaces: namespaces, Audit: auditVDI, DisconnectGrace: grace, MaxSession: maxSession,
-		EveryoneAdmin: len(adminLogins()) == 0,
+		EveryoneAdmin: len(adminLogins()) == 0, IdleTimes: vdiIdleTimes, Now: func() time.Time { return vdiNow() },
 	}), nil
 }
 
@@ -196,6 +203,8 @@ func registerVDIRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/vdi/desktops/{kind}/{ns}/{member}/update", vdiRoute(handleVDIUpdate))
 	mux.HandleFunc("POST /api/vdi/desktops/{kind}/{ns}/{member}/release", vdiRoute(handleVDIRelease))
 	mux.HandleFunc("GET /api/vdi/desktops/{kind}/{ns}/{member}/connect", vdiRoute(handleVDIConnect))
+	mux.HandleFunc("GET /api/vdi/desktops/{kind}/{ns}/{member}/idle", handleVDIIdle)
+	mux.HandleFunc("POST /api/vdi/desktops/{kind}/{ns}/{member}/idle", vdiRoute(handleVDIActive))
 }
 
 type vdiHandler func(w http.ResponseWriter, r *http.Request, b *vdi.Broker, a vdi.Actor)
@@ -358,4 +367,32 @@ func handleVDIConnect(w http.ResponseWriter, r *http.Request, b *vdi.Broker, a v
 		return
 	}
 	jsonResp(w, http.StatusOK, t)
+}
+
+// GET /api/vdi/desktops/{kind}/{ns}/{member}/idle — when the consoles of the
+// desktop close because nobody uses it. A page asks this about every console that
+// it opens, so a guest that is no desktop of this broker is no error: the answer
+// is then {"desktop": false}.
+func handleVDIIdle(w http.ResponseWriter, r *http.Request) {
+	if vdiBroker == nil || vdiActor(r).Identity == "" || !canMeasure(r) {
+		jsonResp(w, http.StatusOK, vdi.IdleStatus{})
+		return
+	}
+	vdiRoute(answerIdle((*vdi.Broker).Idle))(w, r)
+}
+
+// POST says that somebody is at the page, which cancels the notice.
+func handleVDIActive(w http.ResponseWriter, r *http.Request, b *vdi.Broker, a vdi.Actor) {
+	answerIdle((*vdi.Broker).Active)(w, r, b, a)
+}
+
+func answerIdle(ask func(*vdi.Broker, vdi.Actor, vdi.MemberRef) (vdi.IdleStatus, error)) vdiHandler {
+	return func(w http.ResponseWriter, r *http.Request, b *vdi.Broker, a vdi.Actor) {
+		s, err := ask(b, a, memberRef(r))
+		if err != nil {
+			errResp(w, vdiStatus(err), err)
+			return
+		}
+		jsonResp(w, http.StatusOK, s)
+	}
 }

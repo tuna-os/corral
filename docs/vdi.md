@@ -286,8 +286,8 @@ A desktop response shows the session: `connected`, `disconnectedAt`, and
 
 The broker does not do these things:
 
-- **It does not act on idle input.** It [measures it](#when-a-desktop-was-last-used),
-  and does nothing with the result. The broker never treats the age of a
+- **It does not stop a desktop that somebody only looks at**, unless its pool
+  has an [idle time](#idle-time). The broker never treats the age of a
   connection as idleness.
 - **No grace period without a console.** A user can use a native client, which
   the broker cannot see. Only an explicit release or the maximum duration
@@ -334,6 +334,7 @@ with an open console; its consoles close when the member stops. The task log
 | `vdi start` | the caller | a start through the API |
 | `vdi release` | the holder | the holder released the desktop |
 | `vdi force-release` | the admin | an admin released another user's desktop; the target names the holder |
+| `vdi disconnect (idle)` | `corral-vdi/broker` | nobody used the desktop for the [idle time](#idle-time), and the broker closed its consoles |
 | `vdi stop (disconnect-grace)`, `vdi stop (max-duration)` | `corral-vdi/broker` | the policy stopped a desktop of a persistent pool, which stays with its person; an error status means that the next pass retries |
 | `vdi stop (unfinished-stop)` | `corral-vdi/broker` | the broker took up a stop that did not end |
 | `vdi reclaim (disconnect-grace)`, `vdi reclaim (max-duration)` | `corral-vdi/broker` | the policy released an ephemeral desktop; an error status means that the next pass retries |
@@ -364,6 +365,37 @@ Shift+F3 and for "the cursor is in row 1, column 2". Those count.)
 
 A desktop with an open console that cannot be measured has `inputUnknown: true`
 in place of a time. It counts as used.
+
+### Idle time
+
+A pool can have an idle time, such as 30 minutes. No pool has one unless an
+admin sets it. When nobody used a key or the mouse in any console of a desktop
+for that long:
+
+1. Every console of the desktop in the browser shows a notice for two minutes.
+   A key, a movement of the mouse, a touch or **Stay connected** cancels it, in
+   any of them.
+2. Without that, the broker closes the consoles.
+3. The time to come back starts, as after any disconnect
+   (`CORRAL_VDI_DISCONNECT_GRACE`). Then the session ends: a persistent desktop
+   stops and stays with its person, and an ephemeral one is released. With
+   `CORRAL_VDI_DISCONNECT_GRACE=0` the desktop runs on.
+
+**Unsaved work is lost when the desktop stops.** Corral does not look into the
+guest. **A long job without input, such as a build or a film, counts as idle.**
+Give a pool for such work no idle time, or a long one.
+
+A desktop with a console that cannot be measured is never idle: the
+[table](#when-a-desktop-was-last-used) says which ones those are. So one raw RDP
+connection keeps a desktop on. A native client that does not go through `corral
+web` is the other way round: the broker does not see it. If its person also has
+a console open in the browser and does not use that, the desktop is idle.
+
+A page asks `GET /api/vdi/desktops/{kind}/{ns}/{member}/idle` when the notice
+comes, and says with `POST` that somebody is there. The
+[console page](api.md) does not connect again by itself after this; it waits for a
+key or a click. A program that keeps a console open without input should send a
+key or that `POST`.
 
 ### Example
 
@@ -721,8 +753,6 @@ When a golden VM asks for host devices or GPUs (via `gpus` or `hostDevices` in i
 
 ## Current limitations (by design, not bugs)
 
-- **Nothing happens when a connected user does not type.** A session ends after a
-  console disconnect or a maximum duration (see [Sessions and reclaim](#sessions-and-reclaim)).
 - **No live resize.** To grow or shrink a pool, delete and recreate it. Or
   clone one more member manually and label it by hand.
 - **No update of persistent pools.** `pool update` is for ephemeral ones.
