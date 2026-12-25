@@ -8,6 +8,7 @@ package ct
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"strconv"
@@ -39,6 +40,9 @@ type CreateOpts struct {
 	// in the spec annotation, so a pod recreated by Start carries them too.
 	// They cannot override Corral's own CT labels.
 	Labels map[string]string
+	// PodAnnotations are annotations for the pod only. They are kept in the
+	// spec annotation too.
+	PodAnnotations map[string]string
 }
 
 // CT describes a running or stopped Container as reported by ListCTs.
@@ -69,6 +73,8 @@ type ctSpec struct {
 	Init       bool                `json:"init,omitempty"`
 	Mounts     []DevContainerMount `json:"mounts,omitempty"`
 	Labels     map[string]string   `json:"labels,omitempty"`
+	// PodAnnotations are the annotations of the pod.
+	PodAnnotations map[string]string `json:"podAnnotations,omitempty"`
 }
 
 const (
@@ -164,7 +170,7 @@ func pvcName(name string) string { return name + "-data" }
 // generatePVC builds the CT's persistent data volume, annotated with the
 // spec Start needs to recreate the pod later.
 func generatePVC(opts CreateOpts) (map[string]any, error) {
-	spec := ctSpec{Image: opts.Image, CPU: opts.CPU, Mem: opts.Mem, Privileged: opts.Privileged, Init: opts.Init, Mounts: opts.Mounts, Labels: opts.Labels}
+	spec := ctSpec{Image: opts.Image, CPU: opts.CPU, Mem: opts.Mem, Privileged: opts.Privileged, Init: opts.Init, Mounts: opts.Mounts, Labels: opts.Labels, PodAnnotations: opts.PodAnnotations}
 	specJSON, err := json.Marshal(spec)
 	if err != nil {
 		return nil, err
@@ -258,14 +264,18 @@ func generatePod(name, namespace string, spec ctSpec) map[string]any {
 		ctr["command"] = command // nil = the image's own entrypoint (Init)
 	}
 
+	metadata := map[string]any{
+		"name":      name,
+		"namespace": namespace,
+		"labels":    ctLabels(name, spec.Labels),
+	}
+	if len(spec.PodAnnotations) > 0 {
+		metadata["annotations"] = spec.PodAnnotations
+	}
 	return map[string]any{
 		"apiVersion": "v1",
 		"kind":       "Pod",
-		"metadata": map[string]any{
-			"name":      name,
-			"namespace": namespace,
-			"labels":    ctLabels(name, spec.Labels),
-		},
+		"metadata":   metadata,
 		"spec": map[string]any{
 			"restartPolicy": "Always",
 			"containers":    []map[string]any{ctr},
@@ -383,7 +393,7 @@ func Create(opts CreateOpts) error {
 			return fmt.Errorf("creating mount PVC %s: %w", m.PVCName, err)
 		}
 	}
-	spec := ctSpec{Image: opts.Image, CPU: opts.CPU, Mem: opts.Mem, Privileged: opts.Privileged, Init: opts.Init, Mounts: opts.Mounts, Labels: opts.Labels}
+	spec := ctSpec{Image: opts.Image, CPU: opts.CPU, Mem: opts.Mem, Privileged: opts.Privileged, Init: opts.Init, Mounts: opts.Mounts, Labels: opts.Labels, PodAnnotations: opts.PodAnnotations}
 	if err := apply(generatePod(opts.Name, opts.Namespace, spec)); err != nil {
 		return fmt.Errorf("creating pod: %w", err)
 	}
@@ -588,11 +598,19 @@ func Start(name, namespace string) error {
 // StartPod is Start for a Kubernetes CT only: it never looks for an Incus
 // container of the same name. Callers that manage cluster CTs (VDI pools)
 // use it so a local Incus instance can never stand in for a pool member.
-func StartPod(name, namespace string) error {
+func StartPod(name, namespace string) error { return StartPodWith(name, namespace, nil) }
+
+// StartPodWith is StartPod with more annotations for the pod, for a CT whose
+// spec was written before it had them.
+func StartPodWith(name, namespace string, annotations map[string]string) error {
 	spec, err := specFromPVC(name, namespace)
 	if err != nil {
 		return err
 	}
+	if spec.PodAnnotations == nil {
+		spec.PodAnnotations = map[string]string{}
+	}
+	maps.Copy(spec.PodAnnotations, annotations)
 	return apply(generatePod(name, namespace, spec))
 }
 

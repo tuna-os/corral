@@ -15,10 +15,12 @@ create a pool, hand a member to a user, connect, release it, delete the pool.
 | Surface | Backend | Level | Evidence |
 |---|---|---|---|
 | The [self-service broker](#self-service-broker) on persistent VM pools (members by the `corral.dev/vdi-pool` label): claim, ownership, connect, release, reclaim | KubeVirt | Stable | `scripts/e2e-vdi.sh` in the `e2e-kind` job of [ci.yml](../.github/workflows/ci.yml); the [upgrade test](#upgrade-from-v060); [troubleshooting](troubleshooting.md#vdi-desktops) |
-| The `corral vdi` CLI (`pool create` clones, `assign`, `unassign`, `connect`), ephemeral VM pools (`--ephemeral`), [`pool show` and `pool set`](#settings-of-a-pool), [`pool update`](#a-new-image-for-a-pool), [home disks](#home-disks), [CT-backed pools](vdi-ct-pools.md), [USB redirection](#native-usb-redirection), [device capacity checks](#gpu--host-device-capacity-validation) | KubeVirt | Preview | Unit tests. `scripts/e2e-vdi.sh` has checks for home disks and settings. CI has no end-to-end test of the others yet. |
+| The `corral vdi` CLI (`pool create` clones, `assign`, `unassign`, `connect`), ephemeral VM pools (`--ephemeral`), [`pool show` and `pool set`](#settings-of-a-pool), [`pool scale`](#the-size-of-a-pool), [`pool update`](#a-new-image-for-a-pool), [home disks](#home-disks), [CT-backed pools](vdi-ct-pools.md), [USB redirection](#native-usb-redirection), [device capacity checks](#gpu--host-device-capacity-validation) | KubeVirt | Preview | Unit tests. `scripts/e2e-vdi.sh` has checks for home disks, settings and `pool scale`. CI has no end-to-end test of the others yet. |
 
 This page is about pools of VMs. For pools of ephemeral Linux desktops that
 Corral builds from a container image, see [CT-backed pools](vdi-ct-pools.md).
+For a cluster that adds and removes nodes, and for desktops that wait for a
+machine, see [Desktop pools and nodes](vdi-nodes.md).
 
 ## Install
 
@@ -477,7 +479,7 @@ namespace. It has the label `corral.dev/vdi-pool=<pool>` and two keys:
 | Key | Who writes it | What it holds |
 |---|---|---|
 | `spec` | an admin, with `pool create`, `pool update` and `pool set` | The version of the format, the description, and `source`: the template VM, the mode, the home disks, and whether the pool has accounts |
-| `status` | Corral, after it changed the pool | What it did, when, the count of the desktops at that moment, and the errors |
+| `status` | Corral, after it changed the pool | What it did (`create`, `update` or `scale`), when, the count of the desktops at that moment, and the errors |
 
 `pool set` accepts only settings that something acts on, or that are for people,
 such as the description. One of them is the [idle time](#idle-time). Later
@@ -499,6 +501,40 @@ versions add more.
 An admin needs `get`, `list`, `create`, `patch` and `delete` of `configmaps` in the
 namespace. `corral web` needs `list`, for the idle time. If it cannot read the
 settings of a pool, no desktop of that pool counts as idle, and its log says why.
+
+## The size of a pool
+
+```bash
+corral vdi pool scale devpool --size 8
+```
+
+A pool grows by clones of its template. It shrinks by free desktops: first the
+ones that nobody ever had, and of those the highest number.
+
+- **A desktop that somebody has is never deleted**, also when the claim comes at
+  the same moment. Before Corral deletes a desktop, it reserves it with the Lease
+  that a claim needs too. If too few desktops are free, the pool gets as small as
+  it can. The command then fails and names the ones that stay.
+- **Home disks stay.**
+- **A free desktop of a persistent pool can have files** of the person who had it.
+  Corral deletes only desktops that nobody ever had. `--delete-used` deletes the
+  others too, with their disks. The mark for "nobody" is the annotation
+  `corral.dev/vdi-claimed-at=never`, which Corral writes when it makes the desktop.
+  Each claim, also by an older Corral, writes over it. Desktops from before this
+  mark count as used. The mark knows nothing of an admin who worked in a free
+  desktop.
+- **Graphics cards.** A pool does not grow past the devices that are free. See
+  [the capacity check](#gpu--host-device-capacity-validation). A desktop that is
+  off counts too: it needs its card to start.
+- **The template** of an ephemeral pool is on its desktops. Of a persistent pool,
+  it is in the [settings](#settings-of-a-pool). A pool that an older Corral made
+  does not have it there: name it once with `--from`.
+
+If this stops half way, a desktop can stay reserved. `corral vdi unassign
+<member>` frees it. Then run the command again.
+
+Two admins can do this at the same time. The pool never gets smaller than the
+smaller of the two sizes, and may need one more run to get to the last one.
 
 ## A new image for a pool
 
@@ -764,8 +800,7 @@ for a CT member. The `corral-auth` gateway signs in with a browser, so
   motivated the wait/timeout logic.
 - **`pool has no free members`** — every member already has a user, or
   another claimant won its Lease race. Either `corral vdi unassign` one, or
-  `corral vdi pool create` a bigger pool. There is no live resize yet, so
-  delete and recreate the pool, or create a second pool.
+  make the pool bigger with [`corral vdi pool scale`](#the-size-of-a-pool).
 - **A claim is stuck after a partial failure** — inspect
   `kubectl get lease -n <ns> corral-vdi-<member> -o yaml`. Corral
   intentionally keeps the Lease if the label update or the VM startup fails.
@@ -777,9 +812,9 @@ for a CT member. The `corral-auth` gateway signs in with a browser, so
 - **`insufficient device capacity for "X"` or `device admission failed`** —
   The golden VM asks for host devices (PCI passthrough, mediated vGPU, SR-IOV).
   But the capacity of the cluster cannot satisfy `size * per_vm_devices` across
-  the nodes. `corral vdi pool create` validates the allocatable devices, minus
-  the active VMI allocations. It refuses to create the pool up front, before
-  any partial clones exist.
+  the nodes. `corral vdi pool create` and `pool scale` validate the allocatable devices, minus
+  the active VMI allocations. They refuse up front, before any partial clones
+  exist.
 - **Assigned member won't start** — `corral vdi assign` shows the
   `virtctl start` error directly. Typical causes are a lack of cluster
   capacity, or a feature-gate that the golden VM's spec needs. The claim
@@ -811,7 +846,7 @@ the rules above against the current broker.
 
 ## GPU & Host-Device Capacity Validation
 
-When a golden VM asks for host devices or GPUs (via `gpus` or `hostDevices` in its spec), `corral vdi pool create` does pre-flight capacity admission:
+When a golden VM asks for host devices or GPUs (via `gpus` or `hostDevices` in its spec), `corral vdi pool create` and `corral vdi pool scale` do pre-flight capacity admission:
 1. **Device type classification**: Inspects the KubeVirt configuration. It distinguishes between exclusive PCI passthrough (`pciHostDevices`), mediated vGPU devices (`mediatedDevices`), and external device providers (vGPU/SR-IOV).
 2. **Allocatable vs. Allocated totals**: Queries the allocatable resources per node, and the active VMIs, to compute the actual remaining capacity.
 3. **Concurrency & Topology constraints**: Ensures that the total device count is enough. Also ensures that node placement can satisfy multi-device requirements per VM.
@@ -823,8 +858,8 @@ When a golden VM asks for host devices or GPUs (via `gpus` or `hostDevices` in i
 
 ## Current limitations (by design, not bugs)
 
-- **No live resize.** To grow or shrink a pool, delete and recreate it. Or
-  clone one more member manually and label it by hand.
+- **The size changes only when an admin says so**, with
+  [`pool scale`](#the-size-of-a-pool). Nothing watches the demand.
 - **No update of persistent pools.** `pool update` is for ephemeral ones.
 - **Home disks and accounts are for VM pools on KubeVirt.** CT pools do not have
   them.
