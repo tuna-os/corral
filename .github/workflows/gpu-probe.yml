@@ -1,0 +1,30 @@
+name: GPU probe
+
+# Reports whether the GPU runners can run 3D graphics for a local VM (#922).
+# Run by hand only. Something missing is in the report, not a failure.
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    runs-on: tuna-iso-gpu
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Probe the GPU, Vulkan and QEMU
+        env:
+          GPU_PROBE_INSTALL: "1"
+        run: |
+          scripts/gpu-probe.sh "$RUNNER_TEMP/gpu-probe.md"
+          cat "$RUNNER_TEMP/gpu-probe.md" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7.0.2
+        with:
+          name: gpu-probe
+          path: ${{ runner.temp }}/gpu-probe.md
+          retention-days: 14
