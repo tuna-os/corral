@@ -20,9 +20,10 @@
 #          backend and the CLI paths it drives.
 #   image  web-image-smoke: the container image and the binary it ships.
 #   desktop  the Rust client in desktop/, except its README.
+#   vdi    vdi-desktop: what a desktop does with its session and home disk.
 set -euo pipefail
 
-scopes=(code e2e ui qemu image desktop)
+scopes=(code e2e ui qemu image desktop vdi)
 declare -A hit=()
 
 select_all() { local s; for s in "${scopes[@]}"; do hit[$s]=1; done; }
@@ -65,6 +66,9 @@ else
         case "$f" in
             desktop/*.md) ;;
             desktop/*) hit[desktop]=1 ;;
+        esac
+        case "$f" in
+            pkg/bootc/session.go | pkg/bootc/home.go | pkg/vdi/accounts.go | pkg/vdi/home.go | scripts/e2e-desktop.sh | scripts/e2e-desktop/*) hit[vdi]=1 ;;
         esac
     done
 fi

@@ -1,7 +1,7 @@
 //! The right-click menus of everything that is not a guest.
 
 use super::*;
-use crate::api::escape;
+use crate::api::{escape, vdi_path};
 use crate::form::Form;
 use crate::model::Host;
 use crate::state::Target;
@@ -228,10 +228,7 @@ pub fn target_items(s: &State, t: &Target) -> (String, Vec<Option<Item>>) {
             let Some(p) = s.lists.vdi_pools.iter().flatten().find(|p| p.id == *id) else {
                 return Default::default();
             };
-            let (path, what) = (
-                format!("/api/vdi/pools/{}/claim", escape(id)),
-                format!("Desktop from {}", p.name),
-            );
+            let (path, what) = (vdi_path("pools", id, "claim"), format!("Desktop from {}", p.name));
             out.push(Some(item("Take a desktop", p.free == 0, move |s| {
                 s.change(what.clone(), "POST", path.clone(), None)
             })));
@@ -283,12 +280,12 @@ pub fn target_handler(e: El, t: Target) -> El {
 
 impl State {
     pub fn start_desktop(&mut self, d: &crate::model::VdiDesktop) {
-        let path = format!("/api/vdi/desktops/{}/start", escape(&d.id));
+        let path = vdi_path("desktops", &d.id, "start");
         self.change(format!("Start {}", d.member), "POST", path, None);
     }
 
     pub fn ask_update(&mut self, d: &crate::model::VdiDesktop) {
-        let path = format!("/api/vdi/desktops/{}/update", escape(&d.id));
+        let path = vdi_path("desktops", &d.id, "update");
         self.ask(
             Form::new(format!("Update {}?", d.member), "Restart and update", move |s, _| {
                 s.submit("Update desktop", "POST", path.clone(), None);
@@ -299,13 +296,13 @@ impl State {
     }
 
     pub fn ask_release(&mut self, d: &crate::model::VdiDesktop) {
-        let path = format!("/api/vdi/desktops/{}/release", escape(&d.id));
+        let path = vdi_path("desktops", &d.id, "release");
         self.ask(
             Form::new(format!("Give back {}?", d.member), "Give back", move |s, _| {
                 s.submit("Give back desktop", "POST", path.clone(), None);
                 Ok(())
             })
-            .text("You lose this desktop. The pool can reset it and what you saved on it.")
+            .text(d.release_text())
             .danger(),
         );
     }

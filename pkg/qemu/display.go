@@ -14,8 +14,8 @@ import (
 
 // The display of a local VM for a program on the same computer.
 //
-// QEMU always has VNC, for the dashboard and for `corral vnc`. Where it can, it
-// also offers its D-Bus display: a program hands it one end of a socket through
+// QEMU has VNC, for the dashboard and for `corral vnc`, except for a VM with 3D
+// graphics (see gpuEnabled). Where it can, it also offers its D-Bus display: a program hands it one end of a socket through
 // QMP and gets the picture, the sound and the input over the other end. There
 // is no bus, and nothing listens. Who may use the QMP socket may use it.
 
@@ -34,6 +34,8 @@ type outlets struct {
 	direct bool
 	// audio is QEMU's name for the sound system, or "" for none.
 	audio string
+	// gl is OpenGL in the display, for a VM with the 3D card.
+	gl bool
 }
 
 // qemuOffers reports whether a QEMU knows a display or a sound system. A
@@ -73,14 +75,17 @@ func (o outlets) display(was string, sound bool) string {
 	if was != displayNone && was != displayDBus && !strings.HasPrefix(was, displayDBus+",") {
 		return was
 	}
-	switch {
-	case !o.direct:
+	if !o.direct {
 		return displayNone
-	case sound && o.audio == "dbus":
-		return displayDBus + ",audiodev=" + soundID
-	default:
-		return displayDBus
 	}
+	now := displayDBus
+	if o.gl {
+		now += ",gl=on"
+	}
+	if sound && o.audio == "dbus" {
+		now += ",audiodev=" + soundID
+	}
+	return now
 }
 
 // soundArgs is the sound card of a VM. Without the microphone the card has no
@@ -104,6 +109,7 @@ func (o outlets) soundArgs(microphone bool) []string {
 // withDisplay is a command that nobody changed, with the display of today.
 func withDisplay(args []string, o outlets) []string {
 	args = slices.Clone(args)
+	o.gl = hasGPU(args)
 	for i := 0; i+1 < len(args); i++ {
 		if args[i] == "-display" {
 			args[i+1] = o.display(args[i+1], false)

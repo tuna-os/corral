@@ -529,8 +529,11 @@ func (c *Client) StartVM(name string) error {
 	if err != nil {
 		return err
 	}
-	_, err = c.runner().Run(virtctl, "start", name, "-n", c.Namespace)
-	return err
+	out, err := c.runner().Run(virtctl, "start", name, "-n", c.Namespace)
+	if err != nil {
+		return commandError(out, err)
+	}
+	return nil
 }
 
 // StopVM stops a KubeVirt VirtualMachine.
@@ -539,8 +542,11 @@ func (c *Client) StopVM(name string) error {
 	if err != nil {
 		return err
 	}
-	_, err = c.runner().Run(virtctl, "stop", name, "-n", c.Namespace)
-	return err
+	out, err := c.runner().Run(virtctl, "stop", name, "-n", c.Namespace)
+	if err != nil {
+		return commandError(out, err)
+	}
+	return nil
 }
 
 // DeleteVM deletes a KubeVirt VM and everything corral created for it. See

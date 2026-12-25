@@ -27,6 +27,7 @@ const (
 type lease struct {
 	Metadata struct {
 		Name            string            `json:"name"`
+		UID             string            `json:"uid,omitempty"`
 		ResourceVersion string            `json:"resourceVersion"`
 		Labels          map[string]string `json:"labels,omitempty"`
 		Annotations     map[string]string `json:"annotations,omitempty"`
@@ -199,30 +200,41 @@ func isNotFound(out []byte, err error) bool {
 // Only a release stops or recreates the member, so only a release (the
 // holder's, or an administrator's) ends the claim. CT pools have the same
 // rule.
-//
-// homeSize is the size of the home disk that an older Lease records.
-func acquireLease(namespace, pool, member, identity string) (acquired bool, homeSize string, err error) {
+func acquireLease(namespace, pool, member, identity string) (bool, error) {
+	acquired, _, err := acquireMarkedLease(namespace, pool, member, identity, nil)
+	return acquired, err
+}
+
+// acquireMarkedLease is acquireLease with marks on the Lease: what the pool has
+// for its people. An empty mark is not written. fresh reports a new claim, not
+// one that identity had before.
+func acquireMarkedLease(namespace, pool, member, identity string, marks map[string]string) (acquired, fresh bool, err error) {
 	now := time.Now().UTC()
 	ref := vmLeaseRef(namespace, pool, member)
+	ref.Annotations = map[string]string{}
+	for key, mark := range marks {
+		if mark != "" {
+			ref.Annotations[key] = mark
+		}
+	}
 	created, current, err := createLease(ref, identity, claimDuration, now)
 	if err != nil || created {
-		return created, "", err
+		return created, created, err
 	}
 	if holder := current.Spec.HolderIdentity; holder != "" && holder != identity {
-		return false, "", nil
+		return false, false, nil
 	}
-	homeSize = current.Metadata.Annotations[annoHomeSize]
 	if !leaseExpired(current, now) {
-		return true, homeSize, nil
+		return true, false, nil
 	}
 	// A release that failed after it began to recreate the member left the
 	// golden VM on the Lease. Keep it, or the next release takes the new
-	// clone for a persistent member and keeps its disks.
-	if golden := current.Metadata.Annotations[annoGolden]; golden != "" {
-		ref.Annotations = map[string]string{annoGolden: golden}
-		if homeSize != "" {
-			ref.Annotations[annoHomeSize] = homeSize
+	// clone for a persistent member and keeps its disks. The other marks
+	// are there for the same reason.
+	for _, key := range []string{annoGolden, annoHome, annoAccounts} {
+		if mark := current.Metadata.Annotations[key]; mark != "" {
+			ref.Annotations[key] = mark
 		}
 	}
-	return replaceLease(ref, identity, claimDuration, now, current.Metadata.ResourceVersion), homeSize, nil
+	return replaceLease(ref, identity, claimDuration, now, current.Metadata.ResourceVersion), false, nil
 }

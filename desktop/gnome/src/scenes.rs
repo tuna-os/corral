@@ -164,7 +164,12 @@ pub fn open_desktops(a: &mut Corral) {
         mode: "persistent".into(),
         free,
         members: 5,
-        reserved: 0,
+        home: if name == "office" {
+            "20Gi".into()
+        } else {
+            String::new()
+        },
+        ..VdiPool::default()
     };
     let desktop = VdiDesktop {
         id: "vm/default/build-runner".into(),

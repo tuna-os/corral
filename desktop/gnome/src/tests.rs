@@ -812,6 +812,18 @@ fn each_desktop_action_asks_the_broker() {
 }
 
 #[test]
+fn a_person_knows_what_happens_to_their_files() {
+    for (home, says) in [(true, "Your home folder stays"), (false, "You lose this desktop")] {
+        let mut t = desktops(VdiDesktop {
+            home,
+            ..desktop(false)
+        });
+        t.click(&format!("vdi-release-{DESK}"));
+        assert!(t.reads(says), "{says}");
+    }
+}
+
+#[test]
 fn a_desktop_opens_once_as_soon_as_it_runs() {
     let mut t = desktops(desktop(false));
     t.click("vdi-claim-vm/default/office");

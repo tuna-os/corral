@@ -2,6 +2,8 @@ package web
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -499,4 +501,42 @@ func (d *pipeDialer) Dial(_, _ string, _ kubevirt.Console) (net.Conn, error) {
 		d.ended <- struct{}{}
 	}()
 	return a, nil
+}
+
+func TestVDIStatus_HomeDiskOnAnotherDesktop(t *testing.T) {
+	if code := vdiStatus(fmt.Errorf("claim: %w: it is on desk-2", vdi.ErrHomeBusy)); code != http.StatusConflict {
+		t.Fatalf("HTTP %d, want 409", code)
+	}
+}
+
+// Without a list of admins, everybody may open every console. A desktop that
+// signs its person in by itself is then open to everybody.
+func TestVDI_AccountsNeedAdmins(t *testing.T) {
+	pool := vdi.PoolRef{Kind: vdi.PoolKindVM, Namespace: "vdi", Name: "desk"}
+	f := newVDIFixture(t)
+	f.cluster.SetAccounts(pool)
+	d := f.claim(t, "alice@example.com")
+
+	t.Setenv("CORRAL_ADMINS", "")
+	var err error
+	if vdiBroker, err = newVDIBroker(); err != nil {
+		t.Fatal(err)
+	}
+	if code := f.do(t, "POST", "/api/vdi/pools/vm/vdi/desk/claim", "bob@example.com", nil, nil); code != http.StatusConflict {
+		t.Errorf("claim without admins: %d", code)
+	}
+	claims, err := f.cluster.Claims("vdi")
+	if err != nil || len(claims) != 1 {
+		t.Errorf("the refused claim left something: %v, %v", claims, err)
+	}
+	// Neither can anybody use the desktop that alice got before.
+	f.cluster.SetRunning(vdiDesk1, false)
+	if code := f.do(t, "POST", "/api/vdi/desktops/"+d.ID+"/start", "alice@example.com", nil, nil); code != http.StatusConflict {
+		t.Errorf("start without admins: %d", code)
+	}
+	for _, login := range []string{"alice@example.com", "bob@example.com"} {
+		if err := vdiBroker.AuthorizeConsole(vdi.Actor{Identity: login, Admin: true}, "vdi", d.Member); !errors.Is(err, vdi.ErrAccountsNeedAdmins) {
+			t.Errorf("console for %s: %v", login, err)
+		}
+	}
 }

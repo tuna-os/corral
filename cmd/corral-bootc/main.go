@@ -121,6 +121,13 @@ func buildAndImport(name string, target config.ContextConfig, image, sshKey, dis
 	} else if found {
 		return fmt.Errorf("%s already has a VM named %q; delete it first or use another name", target.Backend, name)
 	}
+	// Also before the build: the import deletes what it made when QEMU cannot
+	// give the 3D graphics that were asked for.
+	if target.Backend == "qemu" {
+		if err := qemu.CheckGPU(""); err != nil {
+			return err
+		}
+	}
 	builder := newBuilder(useSudo)
 	if err := builder.Available(); err != nil {
 		// Report what the target needs too, so one run tells the operator
@@ -187,6 +194,31 @@ type loginOptions struct {
 	passwordHash   string
 	passwordPrompt bool
 	passwordStdin  bool
+	homeDisk       bool
+	sessionDisk    bool
+}
+
+// provisionScript is everything that the installed root gets: the account, or
+// the part that makes one for each person, and the home disk.
+func (o loginOptions) provisionScript(in io.Reader, out io.Writer) (string, error) {
+	if o.sessionDisk && (o.user != "" || o.passwordPrompt || o.passwordStdin || o.passwordHash != "") {
+		return "", fmt.Errorf("--session-disk makes an account for each person, so the image must have none: leave out --user and the password flags")
+	}
+	script, err := loginProvisionScript(o, in, out)
+	if err != nil {
+		return "", err
+	}
+	var parts []string
+	if script != "" {
+		parts = append(parts, script)
+	}
+	if o.homeDisk {
+		parts = append(parts, bootc.HomeDiskProvisionScript())
+	}
+	if o.sessionDisk {
+		parts = append(parts, bootc.SessionDiskProvisionScript())
+	}
+	return strings.Join(parts, "\n"), nil
 }
 
 // loginProvisionScript validates the account flags and, when requested, reads
@@ -330,6 +362,8 @@ func newRootCmd() *cobra.Command {
 		cmd.Flags().BoolVar(&login.passwordPrompt, "password-prompt", false, "Prompt on the terminal for the login user's password (never accepts plaintext in argv)")
 		cmd.Flags().BoolVar(&login.passwordStdin, "password-stdin", false, "Read the login user's password from the first line of stdin, for scripts")
 		cmd.Flags().StringVar(&login.passwordHash, "password-hash", "", "Set the login user's SHA-512 crypt password hash (requires --user)")
+		cmd.Flags().BoolVar(&login.homeDisk, "home-disk", false, "Mount the disk with the serial "+bootc.HomeDiskSerial+" as the home folders, for a VDI pool with home disks")
+		cmd.Flags().BoolVar(&login.sessionDisk, "session-disk", false, "Sign in the person that the disk with the serial "+bootc.SessionDiskSerial+" names, without a password, for a VDI pool with accounts (needs GDM)")
 	}
 
 	create := &cobra.Command{
@@ -367,7 +401,7 @@ func newRootCmd() *cobra.Command {
 					return fmt.Errorf("--dedicated-cpus, --isolate-emulator-thread, and --tag are supported on the KubeVirt backend only, not on backend %s", target.Backend)
 				}
 				image, _ := cmd.Flags().GetString("image")
-				provisionScript, err := loginProvisionScript(login, cmd.InOrStdin(), cmd.ErrOrStderr())
+				provisionScript, err := login.provisionScript(cmd.InOrStdin(), cmd.ErrOrStderr())
 				if err != nil {
 					return err
 				}
@@ -393,8 +427,8 @@ func newRootCmd() *cobra.Command {
 				key = kubevirt.LoadSSHPublicKey()
 			}
 
-			if resume && (login.user != "" || login.passwordPrompt || login.passwordStdin || login.passwordHash != "") {
-				return fmt.Errorf("--resume reuses an already-installed disk and cannot add a login user — rerun without --resume")
+			if resume && (login.user != "" || login.passwordPrompt || login.passwordStdin || login.passwordHash != "" || login.homeDisk || login.sessionDisk) {
+				return fmt.Errorf("--resume reuses an already-installed disk and cannot add a login user, --home-disk or --session-disk — rerun without --resume")
 			}
 			// --resume picks up an interrupted build: a builder VM that
 			// finished installing but never got its final VM created because
@@ -431,7 +465,7 @@ func newRootCmd() *cobra.Command {
 			if size == "" {
 				size = "80Gi"
 			}
-			provisionScript, err := loginProvisionScript(login, cmd.InOrStdin(), cmd.ErrOrStderr())
+			provisionScript, err := login.provisionScript(cmd.InOrStdin(), cmd.ErrOrStderr())
 			if err != nil {
 				return err
 			}
@@ -506,7 +540,7 @@ preserved. Use this to apply image updates.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			img, _ := cmd.Flags().GetString("image")
-			provisionScript, err := loginProvisionScript(login, cmd.InOrStdin(), cmd.ErrOrStderr())
+			provisionScript, err := login.provisionScript(cmd.InOrStdin(), cmd.ErrOrStderr())
 			if err != nil {
 				return err
 			}
@@ -523,7 +557,7 @@ preserved. Use this to apply image updates.`,
 		Short: "Rebuild a bootc VM from the latest of its current image (alias for rebuild)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			provisionScript, err := loginProvisionScript(login, cmd.InOrStdin(), cmd.ErrOrStderr())
+			provisionScript, err := login.provisionScript(cmd.InOrStdin(), cmd.ErrOrStderr())
 			if err != nil {
 				return err
 			}
@@ -542,7 +576,7 @@ preserved. Use this to apply image updates.`,
 			if img == "" {
 				return fmt.Errorf("--image is required (catalog name or OCI ref)")
 			}
-			provisionScript, err := loginProvisionScript(login, cmd.InOrStdin(), cmd.ErrOrStderr())
+			provisionScript, err := login.provisionScript(cmd.InOrStdin(), cmd.ErrOrStderr())
 			if err != nil {
 				return err
 			}

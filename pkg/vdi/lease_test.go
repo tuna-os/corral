@@ -26,7 +26,7 @@ func TestAcquireLease_CreateWins(t *testing.T) {
 	fake := withFake(t)
 	fake.AddResponseKV("kubectl", []string{"create", "-f", "-"}, "", nil)
 
-	ok, _, err := acquireLease("corral-vms", "devpool", "devpool-1", "alice")
+	ok, err := acquireLease("corral-vms", "devpool", "devpool-1", "alice")
 	if err != nil || !ok {
 		t.Fatalf("acquireLease = %v, %v; want true, nil", ok, err)
 	}
@@ -63,7 +63,7 @@ func TestAcquireLease_HeldByOtherIsNotStolen(t *testing.T) {
 	fake.AddResponseKV("kubectl", []string{"create", "-f", "-"}, "", &fakeErr{"AlreadyExists"})
 	fake.AddResponse("kubectl "+leaseGetArgs, leaseJSON("bob", time.Now().UTC().Format(time.RFC3339Nano), "7"), nil)
 
-	ok, _, err := acquireLease("corral-vms", "devpool", "devpool-1", "alice")
+	ok, err := acquireLease("corral-vms", "devpool", "devpool-1", "alice")
 	if err != nil || ok {
 		t.Fatalf("acquireLease = %v, %v; want false, nil", ok, err)
 	}
@@ -79,7 +79,7 @@ func TestAcquireLease_SameHolderIsIdempotent(t *testing.T) {
 	fake.AddResponseKV("kubectl", []string{"create", "-f", "-"}, "", &fakeErr{"AlreadyExists"})
 	fake.AddResponse("kubectl "+leaseGetArgs, leaseJSON("alice", time.Now().UTC().Format(time.RFC3339Nano), "7"), nil)
 
-	ok, _, err := acquireLease("corral-vms", "devpool", "devpool-1", "alice")
+	ok, err := acquireLease("corral-vms", "devpool", "devpool-1", "alice")
 	if err != nil || !ok {
 		t.Fatalf("acquireLease = %v, %v; want true, nil", ok, err)
 	}
@@ -99,7 +99,7 @@ func TestAcquireLease_ExpiredClaimOfAnotherIdentityIsNotTakenOver(t *testing.T) 
 	fake.AddResponse("kubectl "+leaseGetArgs, leaseJSON("bob", "2000-01-01T00:00:00Z", "7"), nil)
 	fake.AddResponseKV("kubectl", []string{"replace", "-f", "-"}, "", nil)
 
-	ok, _, err := acquireLease("corral-vms", "devpool", "devpool-1", "alice")
+	ok, err := acquireLease("corral-vms", "devpool", "devpool-1", "alice")
 	if err != nil || ok {
 		t.Fatalf("acquireLease = %v, %v; want false, nil", ok, err)
 	}
@@ -116,7 +116,7 @@ func TestAcquireLease_HolderRenewsItsExpiredClaimWithResourceVersion(t *testing.
 	fake.AddResponse("kubectl "+leaseGetArgs, leaseJSON("alice", "2000-01-01T00:00:00Z", "7"), nil)
 	fake.AddResponseKV("kubectl", []string{"replace", "-f", "-"}, "", nil)
 
-	ok, _, err := acquireLease("corral-vms", "devpool", "devpool-1", "alice")
+	ok, err := acquireLease("corral-vms", "devpool", "devpool-1", "alice")
 	if err != nil || !ok {
 		t.Fatalf("acquireLease = %v, %v; want true, nil", ok, err)
 	}
@@ -151,7 +151,7 @@ func TestAcquireLease_RenewalKeepsTheGoldenMark(t *testing.T) {
 		`"spec":{"holderIdentity":"alice","renewTime":"2000-01-01T00:00:00Z","leaseDurationSeconds":3600}}`, nil)
 	fake.AddResponseKV("kubectl", []string{"replace", "-f", "-"}, "", nil)
 
-	ok, _, err := acquireLease("corral-vms", "devpool", "devpool-1", "alice")
+	ok, err := acquireLease("corral-vms", "devpool", "devpool-1", "alice")
 	if err != nil || !ok {
 		t.Fatalf("acquireLease = %v, %v; want true, nil", ok, err)
 	}
@@ -174,7 +174,7 @@ func TestAcquireLease_ReplaceConflictLoses(t *testing.T) {
 	fake.AddResponse("kubectl "+leaseGetArgs, leaseJSON("alice", "2000-01-01T00:00:00Z", "7"), nil)
 	fake.AddResponseKV("kubectl", []string{"replace", "-f", "-"}, "", &fakeErr{"Conflict"})
 
-	ok, _, err := acquireLease("corral-vms", "devpool", "devpool-1", "alice")
+	ok, err := acquireLease("corral-vms", "devpool", "devpool-1", "alice")
 	if err != nil || ok {
 		t.Fatalf("acquireLease = %v, %v; want false, nil (lost the race)", ok, err)
 	}
@@ -185,7 +185,7 @@ func TestAcquireLease_UnreadableAfterCreateFailureErrors(t *testing.T) {
 	fake.AddResponseKV("kubectl", []string{"create", "-f", "-"}, "", &fakeErr{"forbidden"})
 	fake.AddResponse("kubectl "+leaseGetArgs, "", &fakeErr{"forbidden"})
 
-	if _, _, err := acquireLease("corral-vms", "devpool", "devpool-1", "alice"); err == nil {
+	if _, err := acquireLease("corral-vms", "devpool", "devpool-1", "alice"); err == nil {
 		t.Fatal("expected an error when the lease can neither be created nor read")
 	}
 }

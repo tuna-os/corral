@@ -446,7 +446,25 @@ func handleGuestInfo(w http.ResponseWriter, r *http.Request) {
 		errResp(w, http.StatusServiceUnavailable, err)
 		return
 	}
+	signsIn, err := signsPersonIn(r, ns, name)
+	if err != nil || signsIn && authorizeAccounts(r, ns, name) != nil {
+		info = publicGuestInfo(info)
+	}
 	jsonResp(w, http.StatusOK, info)
+}
+
+// publicGuestInfo is what everybody may know about a desktop that signs its
+// person in. The name of the account is in the users, in the mount points and
+// in more than one field of the OS, so this names what stays.
+func publicGuestInfo(info map[string]any) map[string]any {
+	all, _ := info["os"].(map[string]any)
+	some := map[string]any{}
+	for _, key := range []string{"os", "guestAgentVersion"} {
+		if v, ok := all[key]; ok {
+			some[key] = v
+		}
+	}
+	return map[string]any{"os": some}
 }
 
 // GET /api/vms/{ns}/{name}/events

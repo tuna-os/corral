@@ -66,6 +66,10 @@ type PoolStatus struct {
 	// Reserved counts members that another program holds for a while, for
 	// example to update them. Nobody can claim one.
 	Reserved int `json:"reserved,omitempty"`
+	// Home is the size of the home disk that each person gets in this pool.
+	Home string `json:"home,omitempty"`
+	// Accounts says that a desktop of this pool signs its person in by itself.
+	Accounts bool `json:"accounts,omitempty"`
 }
 
 // MemberClaim is the cluster-visible claim on a member: its Lease.
@@ -86,8 +90,11 @@ type MemberClaim struct {
 	// recorded on the Lease before it began to recycle the member. Empty
 	// for all other claims.
 	Golden string
-	// HomeSize is kept with Golden, for the same recycle.
-	HomeSize string
+	// Home is the mark with the home disk settings of the pool. It is here
+	// because a member that is made again loses its own marks for a moment.
+	Home string
+	// Accounts is the mark of a pool whose desktops sign their person in.
+	Accounts string
 }
 
 // UpdateMarks connect a desktop to the program that updates it, such as the
@@ -135,9 +142,6 @@ type MemberState struct {
 	// Integrated is a VM whose screen Corral serves itself, over RDP. VNC
 	// does not work for it.
 	Integrated bool `json:"-"`
-	// Home is a member of a pool with home disks. It can run without its
-	// holder's disk, so a start acts on it even when it runs.
-	Home bool `json:"-"`
 }
 
 // Cluster is everything the broker needs from Kubernetes. KubeCluster is
@@ -209,6 +213,9 @@ type BrokerConfig struct {
 	// MaxSession reclaims a claim this long after it was acquired, whether
 	// or not a console is open. Zero disables the ceiling.
 	MaxSession time.Duration
+	// EveryoneAdmin says that the server has no list of admins, so every
+	// caller is one. Pools with accounts are then refused.
+	EveryoneAdmin bool
 }
 
 // Desktop is a claimed member as the API reports it.
@@ -237,6 +244,9 @@ type Desktop struct {
 	// waits for the owner. UpdateAccepted is the owner's yes to it.
 	UpdateReady    string `json:"updateReady,omitempty"`
 	UpdateAccepted bool   `json:"updateAccepted,omitempty"`
+	// Home reports that the owner's files are on a home disk, which the owner
+	// gets again with the next desktop of the pool.
+	Home bool `json:"home,omitempty"`
 }
 
 // Broker is the self-service layer over a Cluster.
@@ -249,6 +259,8 @@ type Broker struct {
 	maxSession time.Duration
 	started    time.Time
 
+	everyoneAdmin bool
+
 	mu       sync.Mutex
 	presence map[string]*presence // namespace/member → open consoles
 
@@ -257,7 +269,7 @@ type Broker struct {
 
 // NewBroker returns a broker that serves the pools in cfg.Namespaces.
 func NewBroker(c Cluster, cfg BrokerConfig) *Broker {
-	b := &Broker{cluster: c, now: cfg.Now, audit: cfg.Audit, grace: cfg.DisconnectGrace, maxSession: cfg.MaxSession, presence: map[string]*presence{}}
+	b := &Broker{cluster: c, now: cfg.Now, audit: cfg.Audit, grace: cfg.DisconnectGrace, maxSession: cfg.MaxSession, everyoneAdmin: cfg.EveryoneAdmin, presence: map[string]*presence{}}
 	for _, ns := range cfg.Namespaces {
 		if ns = strings.TrimSpace(ns); ns != "" && !slices.Contains(b.namespaces, ns) {
 			b.namespaces = append(b.namespaces, ns)
@@ -284,7 +296,7 @@ func checkActor(a Actor) error {
 	switch id := strings.TrimSpace(a.Identity); {
 	case id == "":
 		return ErrUnauthenticated
-	case id == CTReconcilerHolder:
+	case reservedIdentity(id):
 		return fmt.Errorf("%w: identity %q is reserved", ErrForbidden, id)
 	}
 	return nil
@@ -314,6 +326,10 @@ func (b *Broker) Claim(a Actor, pool PoolRef) (Desktop, error) {
 	if !validKind(pool.Kind) || !b.serves(pool.Namespace) || pool.Name == "" {
 		return Desktop{}, fmt.Errorf("%w: %s", ErrPoolNotFound, pool.ID())
 	}
+	if err := b.accountsAllowed(pool); err != nil {
+		b.audit(AuditEvent{Action: "claim", Actor: a.Identity, Target: pool.ID(), Err: err})
+		return Desktop{}, err
+	}
 	member, err := b.cluster.ClaimMember(pool, a.Identity)
 	var startErr *StartError
 	if err != nil && !errors.As(err, &startErr) {
@@ -333,6 +349,24 @@ func (b *Broker) Claim(a Actor, pool PoolRef) (Desktop, error) {
 		d.StartError = startErr.Error()
 	}
 	return d, nil
+}
+
+// accountsAllowed refuses a pool with accounts on a server without admins.
+// There, everybody could open the desktop of everybody, and be that person.
+func (b *Broker) accountsAllowed(pool PoolRef) error {
+	if !b.everyoneAdmin {
+		return nil
+	}
+	pools, err := b.cluster.Pools(pool.Namespace)
+	if err != nil {
+		return fmt.Errorf("read pool %s: %w", pool.ID(), err)
+	}
+	for _, p := range pools {
+		if p.PoolRef == pool && p.Accounts {
+			return ErrAccountsNeedAdmins
+		}
+	}
+	return nil
 }
 
 // Desktops lists the actor's desktops; all lists every user's (admin only).
@@ -391,13 +425,16 @@ func (b *Broker) Desktop(a Actor, ref MemberRef) (Desktop, error) {
 }
 
 // Start starts a claimed desktop, e.g. after a failed start at claim time.
-// A running desktop is left alone, unless it lacks its holder's home disk.
+// A running desktop is left alone.
 func (b *Broker) Start(a Actor, ref MemberRef) (Desktop, error) {
 	c, err := b.authorize(a, ref)
 	if err != nil {
 		return Desktop{}, err
 	}
-	if state, err := b.cluster.MemberState(c); err == nil && state.Running && !state.Home {
+	if b.everyoneAdmin && c.Accounts != "" { // claimed while the server had admins
+		return Desktop{}, ErrAccountsNeedAdmins
+	}
+	if state, err := b.cluster.MemberState(c); err == nil && state.Running {
 		return b.desktop(c), nil
 	}
 	err = b.cluster.StartMember(c)
@@ -478,6 +515,7 @@ func (b *Broker) desktopWithState(c MemberClaim, state MemberState) Desktop {
 		d.ReclaimAt, d.ReclaimReason = &at, reason
 	}
 	d.Phase, d.Running = state.Phase, state.Running
+	d.Home = c.Home != ""
 	d.UpdateReady, d.UpdateAccepted = c.Update.Ready, c.Update.Accepted()
 	return d
 }

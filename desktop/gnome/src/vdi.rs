@@ -27,13 +27,6 @@ pub struct Waiting {
     asked: bool,
 }
 
-/// `/api/vdi/{what}/{kind}/{namespace}/{name}/{action}`. An id has slashes,
-/// and each part of it is a part of the path.
-fn path(what: &str, id: &str, action: &str) -> String {
-    let id: Vec<String> = id.split('/').map(api::escape).collect();
-    format!("/api/vdi/{what}/{}/{action}", id.join("/"))
-}
-
 /// The desktop in the broker's answer.
 fn desktop_in(answer: Value) -> VdiDesktop {
     serde_json::from_value(answer).unwrap_or_default()
@@ -130,7 +123,7 @@ impl Corral {
         self.ask_broker(
             server,
             "POST",
-            path("pools", pool, "claim"),
+            api::vdi_path("pools", pool, "claim"),
             move |app, answer| {
                 app.claimed(ticket, answer.map(desktop_in));
                 app.refresh_vdi(&at);
@@ -146,7 +139,7 @@ impl Corral {
         self.ask_broker(
             server,
             "POST",
-            path("desktops", id, "start"),
+            api::vdi_path("desktops", id, "start"),
             move |app, answer| {
                 app.claimed(ticket, answer.map(desktop_in));
                 app.refresh_vdi(&at);
@@ -229,7 +222,7 @@ impl Corral {
         self.ask_broker(
             &server,
             "GET",
-            path("desktops", &id, "connect"),
+            api::vdi_path("desktops", &id, "connect"),
             move |app, answer| app.desktop_console(ticket, answer),
         );
     }
@@ -268,7 +261,7 @@ impl Corral {
         self.ask_broker(
             server,
             "POST",
-            path("desktops", id, "update"),
+            api::vdi_path("desktops", id, "update"),
             move |app, answer| {
                 app.say(answer.map_or_else(|e| e.message, |_| good));
                 app.refresh_vdi(&at);
@@ -288,7 +281,7 @@ impl Corral {
         self.ask_broker(
             server,
             "POST",
-            path("desktops", id, "release"),
+            api::vdi_path("desktops", id, "release"),
             move |app, answer| {
                 app.say(answer.map_or_else(|e| e.message, |_| good));
                 app.refresh_vdi(&at);
@@ -310,7 +303,7 @@ impl Corral {
         let pools = vdi.pools.iter().map(|p| {
             let (at, pool) = (server.to_string(), p.id.clone());
             ActionRow::new(format!("pool-{}", p.id), &p.name)
-                .subtitle(p.free_text())
+                .subtitle(p.about())
                 .button(
                     Button::new(format!("vdi-claim-{}", p.id), "Get")
                         .enabled(p.free > 0)

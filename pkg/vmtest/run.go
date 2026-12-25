@@ -350,6 +350,11 @@ const (
 // fails the same way every time, and finding that out after a four-gigabyte
 // download is the difference between a useful error and a wasted run.
 func Preflight(spec *Spec) (notes []string, err error) {
+	// First, because a run builds the image and deletes the VM of its name
+	// before it makes the new one.
+	if err := qemu.CheckGPU(""); err != nil {
+		return nil, err
+	}
 	if err := (bootc.LocalBuilder{Sudo: spec.Sudo}).Available(); err != nil {
 		return nil, err
 	}

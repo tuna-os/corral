@@ -26,6 +26,8 @@ type pool struct {
 	ref     vdi.PoolRef
 	mode    string
 	members []string // member IDs, in claim order
+
+	accounts bool
 }
 
 // Cluster is an in-memory vdi.Cluster. The zero value is not usable; call
@@ -67,6 +69,13 @@ func (c *Cluster) AddPool(ref vdi.PoolRef, mode string, size int) {
 		p.members = append(p.members, m.ref.ID())
 	}
 	c.pools[ref.ID()] = p
+}
+
+// SetAccounts makes the desktops of a pool sign their person in.
+func (c *Cluster) SetAccounts(ref vdi.PoolRef) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.pools[ref.ID()].accounts = true
 }
 
 // FailStarts makes the next n starts of member fail.
@@ -124,7 +133,7 @@ func (c *Cluster) Pools(namespace string) ([]vdi.PoolStatus, error) {
 		if p.ref.Namespace != namespace {
 			continue
 		}
-		s := vdi.PoolStatus{ID: p.ref.ID(), PoolRef: p.ref, Mode: p.mode, Members: len(p.members)}
+		s := vdi.PoolStatus{ID: p.ref.ID(), PoolRef: p.ref, Mode: p.mode, Members: len(p.members), Accounts: p.accounts}
 		for _, id := range p.members {
 			if _, held := c.claims[id]; held {
 				s.Claimed++
@@ -190,7 +199,11 @@ func (c *Cluster) ClaimMember(ref vdi.PoolRef, identity string) (string, error) 
 	if _, held := c.claims[chosen]; !held {
 		now := c.now().UTC()
 		c.rv++
-		c.claims[chosen] = vdi.MemberClaim{Member: m.ref, Pool: m.pool, Holder: identity, AcquiredAt: now, RenewedAt: now, Duration: time.Hour, Version: strconv.Itoa(c.rv)}
+		mark := ""
+		if p.accounts {
+			mark = "true"
+		}
+		c.claims[chosen] = vdi.MemberClaim{Accounts: mark, Member: m.ref, Pool: m.pool, Holder: identity, AcquiredAt: now, RenewedAt: now, Duration: time.Hour, Version: strconv.Itoa(c.rv)}
 	}
 	if err := c.startLocked(m); err != nil {
 		return m.ref.Name, &vdi.StartError{Member: m.ref.Name, Err: err}
