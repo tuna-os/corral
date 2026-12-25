@@ -36,6 +36,9 @@ type gateway struct {
 	passkeys  *passkeyManager
 	peerToken string
 
+	groupsClaim string   // the claim that lists a person's groups; empty is off
+	groups      []string // the only groups that the gateway keeps
+
 	revokedMu sync.Mutex
 	revoked   map[string]time.Time // session id -> when its cookie expires anyway
 	// revokeFile, when set, persists revoked so logouts survive a restart.
@@ -55,8 +58,12 @@ func (g *gateway) sessionOptions() *sessions.Options {
 
 // signedIn is the only place a signed-in session's values are minted. The
 // random sid is what logout revokes.
-func signedIn(login, name, email string) map[interface{}]interface{} {
-	return map[interface{}]interface{}{"login": login, "name": name, "email": email, "sid": randomToken()}
+func signedIn(login, name, email string, groups []string) map[interface{}]interface{} {
+	values := map[interface{}]interface{}{"login": login, "name": name, "email": email, "sid": randomToken()}
+	if len(groups) > 0 {
+		values["groups"] = groups
+	}
+	return values
 }
 
 func (g *gateway) revoke(sid string) {
@@ -212,13 +219,14 @@ type identityKey struct{}
 // context, to set on the outbound request.
 type forwardedIdentity struct {
 	login, name, email string
+	groups             []string
 	peer               bool
 }
 
 // identityHeaders are set only by the gateway. They are removed from the
 // outbound request after hop-by-hop processing, so a client Connection
 // header cannot strip the gateway's own values.
-var identityHeaders = []string{"Tailscale-User-Login", "Tailscale-User-Name", "Tailscale-User-Email", "Corral-Service-Identity"}
+var identityHeaders = []string{"Tailscale-User-Login", "Tailscale-User-Name", "Tailscale-User-Email", groupsHeader, "Corral-Service-Identity"}
 
 func newProxy(u *url.URL) *httputil.ReverseProxy {
 	return &httputil.ReverseProxy{Rewrite: func(pr *httputil.ProxyRequest) {
@@ -240,6 +248,9 @@ func newProxy(u *url.URL) *httputil.ReverseProxy {
 		pr.Out.Header.Set("Tailscale-User-Name", id.name)
 		if id.email != "" {
 			pr.Out.Header.Set("Tailscale-User-Email", id.email)
+		}
+		if b, err := json.Marshal(id.groups); err == nil && len(id.groups) > 0 {
+			pr.Out.Header.Set(groupsHeader, string(b))
 		}
 	}}
 }
@@ -374,9 +385,8 @@ func (g *gateway) callback(w http.ResponseWriter, r *http.Request) {
 	if verified(claims["email_verified"]) {
 		email = claim(claims, "email")
 	}
-	s.Values = signedIn(login, name, email)
-	if err := s.Save(r, w); err != nil {
-		http.Error(w, "saving session", 500)
+	s.Values = signedIn(login, name, email, g.signInGroups(claims, login))
+	if !saveSignIn(w, r, s) {
 		return
 	}
 	http.Redirect(w, r, "/", http.StatusFound)
@@ -415,7 +425,7 @@ func (g *gateway) serve(w http.ResponseWriter, r *http.Request) {
 		g.forward(w, r, forwardedIdentity{peer: true})
 		return
 	}
-	login, name, email := g.identity(r)
+	login, name, email, groups := g.identity(r)
 	if login == "" {
 		if g.basicThrottled(r) {
 			http.Error(w, "too many failed sign-in attempts; try again later", http.StatusTooManyRequests)
@@ -429,22 +439,24 @@ func (g *gateway) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	g.forward(w, r, forwardedIdentity{login: login, name: name, email: email})
+	g.forward(w, r, forwardedIdentity{login: login, name: name, email: email, groups: groups})
 }
 
 func (g *gateway) basicThrottled(r *http.Request) bool {
 	user, _, ok := r.BasicAuth()
 	return ok && g.basic != nil && g.basicFailures != nil && g.basicFailures.blocked("basic|"+user)
 }
-func (g *gateway) identity(r *http.Request) (login, name, email string) {
+func (g *gateway) identity(r *http.Request) (login, name, email string, groups []string) {
 	if s, err := g.session(r); err == nil {
 		login, _ = s.Values["login"].(string)
 		name, _ = s.Values["name"].(string)
 		email, _ = s.Values["email"].(string)
+		groups, _ = s.Values["groups"].([]string)
+		groups = g.keepGroups(groups) // --groups may be shorter since the sign-in
 		// A session without a sid predates revocation, and a revoked one
 		// was logged out: neither is a signed-in session.
 		if sid, _ := s.Values["sid"].(string); sid == "" || g.isRevoked(sid) {
-			login, name, email = "", "", ""
+			login, name, email, groups = "", "", "", nil
 		}
 		if login != "" {
 			return
@@ -454,17 +466,17 @@ func (g *gateway) identity(r *http.Request) (login, name, email string) {
 		if user, password, ok := r.BasicAuth(); ok {
 			key := "basic|" + user
 			if g.basicFailures != nil && g.basicFailures.blocked(key) {
-				return "", "", ""
+				return "", "", "", nil
 			}
 			if g.basic.Match(user, password) {
-				return key, user, ""
+				return key, user, "", nil
 			}
 			if g.basicFailures != nil {
 				g.basicFailures.fail(key)
 			}
 		}
 	}
-	return "", "", ""
+	return "", "", "", nil
 }
 func (g *gateway) handler() http.Handler {
 	m := http.NewServeMux()
@@ -533,7 +545,7 @@ func main() {
 	if sdk.HandleMetadata(sdk.Metadata{Name: "auth", Version: "0.2.0", Description: "OIDC, Basic Auth, and passkey gateway", Capabilities: []string{"auth-gateway", "oidc", "basic-auth", "passkeys"}, Permissions: []string{"listen on network", "proxy Corral HTTP traffic", "store signed sessions and passkeys"}, SupportedBackends: []string{"all"}}) {
 		return
 	}
-	var addr, upstream, issuer, clientID, clientSecret, redirectURL, secret, basicFile, passkeyFile, passkeyRPID, passkeyOrigin, enrollToken, peerToken, revokeFile string
+	var addr, upstream, issuer, clientID, clientSecret, redirectURL, secret, basicFile, passkeyFile, passkeyRPID, passkeyOrigin, enrollToken, peerToken, revokeFile, groupsClaim, groups, groupsScope string
 	c := &cobra.Command{Use: "corral-auth", Short: "OIDC authentication gateway for corral web", RunE: func(*cobra.Command, []string) error {
 		secret = secretFlag(secret, "CORRAL_AUTH_COOKIE_SECRET")
 		clientSecret = secretFlag(clientSecret, "CORRAL_OIDC_CLIENT_SECRET")
@@ -545,6 +557,9 @@ func main() {
 		}
 		g, err := newGateway(context.Background(), issuer, clientID, clientSecret, redirectURL, upstream, k)
 		if err != nil {
+			return err
+		}
+		if err := g.useGroups(groupsClaim, groups, groupsScope); err != nil {
 			return err
 		}
 		if basicFile != "" {
@@ -588,6 +603,9 @@ func main() {
 	f.StringVar(&clientID, "client-id", env("CORRAL_OIDC_CLIENT_ID", ""), "OIDC client ID")
 	f.StringVar(&clientSecret, "client-secret", "", "OIDC client secret (prefer the CORRAL_OIDC_CLIENT_SECRET environment variable)")
 	f.StringVar(&redirectURL, "redirect-url", env("CORRAL_OIDC_REDIRECT_URL", ""), "OIDC callback URL")
+	f.StringVar(&groupsClaim, "groups-claim", env("CORRAL_OIDC_GROUPS_CLAIM", ""), "Claim of the ID token that lists the groups of a person (default: no groups)")
+	f.StringVar(&groups, "groups", env("CORRAL_OIDC_GROUPS", ""), "Comma-separated names of the groups to keep; required with --groups-claim")
+	f.StringVar(&groupsScope, "groups-scope", env("CORRAL_OIDC_GROUPS_SCOPE", ""), "Extra scopes that the provider needs to send the groups claim")
 	f.StringVar(&secret, "cookie-secret", "", "32+ byte session signing key (prefer the CORRAL_AUTH_COOKIE_SECRET environment variable)")
 	f.StringVar(&basicFile, "basic-htpasswd", env("CORRAL_BASIC_HTPASSWD", ""), "Apache htpasswd file for HTTP Basic authentication")
 	f.StringVar(&passkeyFile, "passkey-store", env("CORRAL_PASSKEY_STORE", ""), "Passkey credential JSON store")
