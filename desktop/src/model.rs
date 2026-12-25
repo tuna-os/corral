@@ -550,7 +550,9 @@ impl VdiDesktop {
             true => {
                 "The next person gets this desktop. Your home folder stays, and your next desktop has it."
             }
-            false => "You lose this desktop. The pool can reset it and what you saved on it.",
+            false => {
+                "The desktop goes back to its pool. The next person can get it with the files that are on it, or the pool makes it new and they are gone."
+            }
         }
     }
 
@@ -599,7 +601,7 @@ mod tests {
         assert!(
             VdiDesktop::default()
                 .release_text()
-                .contains("You lose this desktop")
+                .contains("The next person can get it with the files")
         );
     }
 
