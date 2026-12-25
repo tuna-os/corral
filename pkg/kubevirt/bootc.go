@@ -596,6 +596,7 @@ write_files:
           echo CORRAL_BUILD_FAIL provision > /dev/ttyS0 2>/dev/null || true
           sync; sleep 2; poweroff; exit 1
         fi
+        grep '^CORRAL_BUILD_NOTE ' /root/provision.out > /dev/ttyS0 2>/dev/null || true
         rm -rf /root/corral-provision
         sync; umount /mnt/root
       fi

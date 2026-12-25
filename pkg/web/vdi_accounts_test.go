@@ -12,7 +12,7 @@ import (
 )
 
 // A desktop with an account signs its person in without a password, so the
-// console gate is all that protects it (ADR-0015).
+// console gate is all that protects it (RFC-0006).
 
 const markedVM = `{"metadata":{"annotations":{"corral.dev/vdi-accounts":"true"}}}`
 
