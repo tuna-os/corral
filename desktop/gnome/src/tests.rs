@@ -476,6 +476,11 @@ struct Machine {
 impl Machine {
     /// Starts one from a disc. `None` without an engine, which CI must have.
     fn start(name: &str, disc: std::path::PathBuf) -> Option<Self> {
+        Self::start_with(name, disc, &[])
+    }
+
+    /// The same, with more in the engine's environment.
+    fn start_with(name: &str, disc: std::path::PathBuf, env: &[(&str, &str)]) -> Option<Self> {
         if std::env::var_os("CORRAL_BIN").is_none() {
             assert!(std::env::var_os("CI").is_none(), "CI must set CORRAL_BIN");
             eprintln!("CORRAL_BIN is not set, so there is no engine to try");
@@ -485,14 +490,14 @@ impl Machine {
         (0..5)
             .find_map(|i| {
                 let name = format!("app-{name}-{}-{i}", std::process::id());
-                Self::try_start(&name, &disc)
+                Self::try_start(&name, &disc, env)
             })
             .expect("no machine started")
             .into()
     }
 
-    fn try_start(name: &str, disc: &std::path::Path) -> Option<Self> {
-        let (engine, client) = crate::engine::Engine::start().unwrap();
+    fn try_start(name: &str, disc: &std::path::Path, env: &[(&str, &str)]) -> Option<Self> {
+        let (engine, client) = crate::engine::Engine::start_with(env).unwrap();
         let mut n = new();
         (n.name, n.cpu, n.memory, n.disk, n.uefi) = (name.into(), 1, 1.0, 1.0, false);
         n.source = Source::File(disc.to_string_lossy().into_owned());
@@ -736,6 +741,109 @@ fn key_to_picture() {
             ms(t.len())
         );
     }
+}
+
+/// What the guest of `display/e2e/guest/iso.sh` said on its serial port.
+fn serial(m: &Machine) -> String {
+    let path = crate::state::local(&m.vm.name, "/logs");
+    m.client.get::<crate::hardware::Logs>(&path).unwrap().serial
+}
+
+/// Waits until the last that the guest said of an output starts like this.
+#[track_caller]
+fn guest_has(m: &Machine, output: &str, state: &str) {
+    let of = format!("GUEST-MONITOR {output} ");
+    within(60, || {
+        let log = serial(m);
+        let last = log.lines().rev().find_map(|l| l.strip_prefix(&of))?;
+        last.starts_with(state).then_some(())
+    });
+}
+
+/// Takes the pictures of a console until it has this size and shows something.
+#[track_caller]
+fn takes(c: &mut Console, size: (u16, u16)) {
+    let end = Instant::now() + Duration::from_secs(60);
+    loop {
+        // As the window does after it has drawn one.
+        c.feed.queued.store(false, Ordering::Release);
+        c.take_frame();
+        if c.screen == (f32::from(size.0), f32::from(size.1)) && lit(c) > 30 {
+            return;
+        }
+        assert!(
+            Instant::now() < end,
+            "the picture is {:?} with {} pixels lit, not {size:?}",
+            c.screen,
+            lit(c)
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Types a line on the first console until the guest says that it got it.
+#[track_caller]
+fn types(m: &Machine, c: &mut Console, word: &str) {
+    let said = format!("GUEST-KEYS {word}");
+    within(60, || {
+        word.chars().for_each(|k| type_key(c, u32::from(k)));
+        type_key(c, 0xff0d);
+        std::thread::sleep(Duration::from_secs(1));
+        serial(m).contains(&said).then_some(())
+    });
+}
+
+/// The second monitor (#921) with a real Linux guest and its virtio-gpu driver.
+/// The window is not drawn. CI makes the disc:
+/// `CORRAL_BIN=… CORRAL_MONITOR_ISO=… cargo test two_monitors -- --ignored`
+#[test]
+#[ignore = "needs a Linux guest"]
+fn a_linux_guest_has_two_monitors() {
+    let disc = std::env::var_os("CORRAL_MONITOR_ISO").expect("CORRAL_MONITOR_ISO");
+    let m =
+        Machine::start_with("monitors", disc.into(), &[("CORRAL_QEMU_MONITORS", "2")]).expect("CORRAL_BIN");
+    // The log goes with the machine, so a copy stays, also after a failure.
+    struct Keep<'a>(&'a Machine);
+    impl Drop for Keep<'_> {
+        fn drop(&mut self) {
+            if let Some(to) = std::env::var_os("CORRAL_MONITOR_SERIAL") {
+                let _ = std::fs::write(to, serial(self.0));
+            }
+        }
+    }
+    let _keep = Keep(&m);
+    let link = m.link().expect("this QEMU has no D-Bus display");
+    assert!(link.has_second());
+    within(120, || serial(&m).contains("GUEST-READY").then_some(()));
+    guest_has(&m, "Virtual-2", "disconnected");
+
+    // Not larger than the first size of the guest: the console of its kernel
+    // keeps the memory that it started with.
+    let (mut first, _) = m.console(Some(&link));
+    first.always_follow = true;
+    first.area = (1024.0, 768.0);
+    first.ask_for_size();
+    takes(&mut first, (1024, 768));
+
+    // As the second window does: its size turns the monitor on.
+    let mut second = Console::new(2, m.vm.clone(), Kind::Display);
+    (second.resize_at_start, second.always_follow) = (true, true);
+    second.area = (800.0, 600.0);
+    let shown = second.feed.clone();
+    second.out = Some(link.show(1, second.feed.clone(), move |seen| match seen {
+        Seen::Failed(e) => panic!("{e}"),
+        _ => shown.queued.store(false, Ordering::Release),
+    }));
+    takes(&mut second, (800, 600));
+    guest_has(&m, "Virtual-2", "connected 800x600");
+    takes(&mut first, (1024, 768));
+    types(&m, &mut first, "both");
+
+    // As closing the second window does.
+    second.out = None;
+    guest_has(&m, "Virtual-2", "disconnected");
+    guest_has(&m, "Virtual-1", "connected");
+    types(&m, &mut first, "one");
 }
 
 const LAB: &str = "https://lab.example:8006";
