@@ -314,8 +314,12 @@ func requireOrPrompt(args []string, action string) (string, error) {
 		activateVMContext(vm)
 		return vm.Name, nil
 	}
-	names := allVMNames()
+	result := fleet.List(context.Background())
+	names := vmNames(result.VMs)
 	if len(names) == 0 {
+		if len(result.Errors) > 0 {
+			return "", fmt.Errorf("no VMs found\n%s", strings.TrimSuffix(unlisted(result), "\n"))
+		}
 		return "", fmt.Errorf("no VMs found. Create one: corral create <name>")
 	}
 	fmt.Fprintf(os.Stderr, "Available VMs to %s:\n", action)
@@ -326,13 +330,17 @@ func requireOrPrompt(args []string, action string) (string, error) {
 }
 
 func allVMNames() []string {
-	result := fleet.List(context.Background())
+	return vmNames(fleet.List(context.Background()).VMs)
+}
+
+// vmNames has the shortest selector of each VM.
+func vmNames(vms []types.VM) []string {
 	counts := map[string]int{}
-	for _, vm := range result.VMs {
+	for _, vm := range vms {
 		counts[vm.Name]++
 	}
 	var names []string
-	for _, vm := range result.VMs {
+	for _, vm := range vms {
 		if counts[vm.Name] == 1 {
 			names = append(names, vm.Name)
 		} else {

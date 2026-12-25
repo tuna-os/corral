@@ -426,6 +426,18 @@ def vmi_state():
     return f"VMI: {done.stdout}"
 
 
+def report(person):
+    """What the person VM sees, for a failure at any step."""
+    found = []
+    # corral attach writes the log, so an earlier step has none.
+    for command in ("[ ! -f /tmp/log ] || cat /tmp/log", "corral list", "kubectl get vms -n vms"):
+        try:
+            found.append(f"$ {command}\n{person.run(f'{command} 2>&1', quiet=True)}")
+        except (OSError, SystemExit):
+            found.append(f"$ {command}\n(the person VM does not answer)")
+    return "\n".join(found)
+
+
 def cluster(corral):
     with tempfile.TemporaryDirectory(prefix="corral-usb-") as work:
         kernel, root = fetch(work)
@@ -460,11 +472,7 @@ def cluster(corral):
         try:
             cluster_scenario(person, disk)
         except SystemExit as error:
-            try:
-                log = person.run("cat /tmp/log 2>&1", quiet=True)
-            except (OSError, SystemExit):
-                log = "(the person VM does not answer)"
-            raise SystemExit(f"{error}\ncorral usb attach says:\n{log}") from error
+            raise SystemExit(f"{error}\n{report(person)}") from error
         finally:
             person.process.kill()
             person.process.wait()

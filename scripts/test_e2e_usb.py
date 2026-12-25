@@ -1,6 +1,8 @@
 """Tests of the parts of e2e-usb.py that need no VM."""
 import importlib.util
+import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -42,6 +44,27 @@ class Tests(unittest.TestCase):
         with self.assertRaises(SystemExit) as failure:
             usb.check("corral restart works", False, "exit=1")
         self.assertIn("exit=1", str(failure.exception))
+
+    def test_a_failure_report_says_what_the_person_vm_sees(self):
+        with tempfile.TemporaryDirectory() as work:
+            # No attach has run yet, and the listing fails on stderr.
+            for name, text in (("corral", "echo No VMs found"), ("kubectl", "echo x509 >&2; exit 1")):
+                program = Path(work, name)
+                program.write_text(f"#!/bin/sh\n{text}\n")
+                program.chmod(0o755)
+
+            class Person:
+                def run(self, command, seconds=60, quiet=False):
+                    command = command.replace("/tmp/log", f"{work}/log")
+                    env = dict(os.environ, PATH=f"{work}:{os.environ['PATH']}")
+                    return subprocess.run(command, shell=True, env=env, stdout=subprocess.PIPE, text=True).stdout
+
+            found = usb.report(Person())
+            self.assertIn("No VMs found", found)
+            self.assertIn("x509", found)
+            self.assertNotIn("No such file", found)
+            Path(work, "log").write_text("the stick is busy")
+            self.assertIn("the stick is busy", usb.report(Person()))
 
 
 if __name__ == "__main__":

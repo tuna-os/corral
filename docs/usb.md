@@ -89,10 +89,10 @@ There was no real USB device for these tests. The devices were those that QEMU
 makes, in a VM that played the person's computer, with the USB drivers of Linux
 6.8 and 7.0.
 
-The workflow `KubeVirt USB` tests the command path against a real KubeVirt
+The workflow `KubeVirt USB` runs the command path against a real KubeVirt
 cluster: kind, with software emulation, and a memory stick that QEMU makes. It
 runs `corral usb on`, `corral restart`, `corral usb status` and `corral usb
-attach`. It fails unless the guest reads the stick with the right checksum and
+attach`. It passes only if the guest reads the stick with the right checksum and
 writes to it, and the computer gets it back with that data.
 `scripts/e2e-usb.py --cluster` is that test.
 

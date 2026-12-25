@@ -2,8 +2,11 @@ package cmd
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"maps"
 	"os"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -68,6 +71,8 @@ func runList() error {
 		return nil
 	}
 	if len(vms) == 0 {
+		// An empty list means little when a context did not answer.
+		fmt.Print(unlisted(result))
 		if listPrefix != "" || len(tags) > 0 {
 			fmt.Println("No VMs match the filter.")
 		} else {
@@ -76,9 +81,7 @@ func runList() error {
 		return nil
 	}
 	printVMList(vms)
-	for target, message := range result.Errors {
-		fmt.Printf("warning: context %s unavailable: %s\n", target, message)
-	}
+	fmt.Print(unlisted(result))
 	return nil
 }
 
@@ -255,7 +258,23 @@ func instanceRef(name string) (types.InstanceRef, error) {
 }
 
 func resolveVM(selector string) (types.VM, error) {
-	return fleet.Resolve(fleet.List(context.Background()).VMs, selector)
+	result := fleet.List(context.Background())
+	vm, err := fleet.Resolve(result.VMs, selector)
+	var notFound fleet.NotFoundError
+	if errors.As(err, &notFound) && len(result.Errors) > 0 {
+		// The VM can be in a context that did not answer.
+		return vm, fmt.Errorf("%w\n%s", err, strings.TrimSuffix(unlisted(result), "\n"))
+	}
+	return vm, err
+}
+
+// unlisted has a warning line for each context that could not be listed.
+func unlisted(result fleet.Result) string {
+	var out strings.Builder
+	for _, target := range slices.Sorted(maps.Keys(result.Errors)) {
+		fmt.Fprintf(&out, "warning: context %s unavailable: %s\n", target, result.Errors[target])
+	}
+	return out.String()
 }
 
 // activateVMContext exports the VM's context for its backend's package-level

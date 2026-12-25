@@ -95,8 +95,10 @@ func (c *Client) virtctlRun(args ...string) error {
 	if err != nil {
 		return err
 	}
-	_, err = c.runner().Run(virtctl, args...)
-	return err
+	if out, err := c.runner().Run(virtctl, args...); err != nil {
+		return failed(err, out)
+	}
+	return nil
 }
 
 func (c *Client) patchVMMerge(name, patch string) error {

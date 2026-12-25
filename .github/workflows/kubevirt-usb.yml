@@ -7,8 +7,12 @@ on:
   pull_request:
     paths:
       - .github/workflows/kubevirt-usb.yml
+      - cmd/commands.go
+      - cmd/list.go
       - cmd/peer.go
       - cmd/usb.go
+      - pkg/fleet/**
+      - pkg/kubevirt/client.go
       - pkg/kubevirt/migration.go
       - pkg/kubevirt/usb*.go
       - pkg/qemu/usb*.go
