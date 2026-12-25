@@ -161,6 +161,16 @@ pub struct Lists {
     pub error: Option<String>,
 }
 
+/// A person who asked a pool for a desktop.
+pub struct Taking {
+    /// Tells a late answer from one that still counts.
+    pub ticket: u64,
+    pub pool: String,
+    pub name: String,
+    /// What the pool says while it makes one for them.
+    pub says: Option<String>,
+}
+
 pub struct State {
     pub handle: Option<AppHandle<State>>,
     pub config: Config,
@@ -168,6 +178,7 @@ pub struct State {
     /// Goes up at each connect and disconnect, so a late answer is dropped.
     epoch: u64,
     next_id: u64,
+    pub taking: Option<Taking>,
     pub connect: Connect,
     pub who: Whoami,
     pub caps: Caps,
@@ -256,6 +267,7 @@ impl State {
             client: None,
             epoch: 0,
             next_id: 0,
+            taking: None,
             who: Whoami::default(),
             caps: Caps::default(),
             contexts: Vec::new(),
@@ -524,6 +536,7 @@ impl State {
         let remember = self.connect.remember;
         let live = self.handle.is_some();
         (self.connect.busy, self.connect.error) = (true, None);
+        self.taking = None;
         self.epoch += 1;
         self.job_with(
             Client::new(base.clone(), None),
@@ -1477,7 +1490,7 @@ impl State {
         );
     }
 
-    fn after(&mut self, wait: Duration, then: impl FnOnce(&mut State) + Send + 'static) {
+    pub fn after(&mut self, wait: Duration, then: impl FnOnce(&mut State) + Send + 'static) {
         self.job(move |_| std::thread::sleep(wait), move |s, ()| then(s));
     }
 

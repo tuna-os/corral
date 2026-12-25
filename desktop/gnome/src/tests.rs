@@ -1,8 +1,9 @@
+use crate::api::Claim;
 use crate::console::{Console, Kind, Status};
 use crate::direct::{Link, Seen};
 use crate::hardware::{Hardware, Share, Stats, UsbPorts, UsbShare, bytes, gib, memory, tag};
 use crate::idle::Method;
-use crate::model::{VdiDesktop, VdiPool, Vm};
+use crate::model::{VdiDesktop, VdiPool, VdiScale, Vm};
 use crate::scenes::{fill, open, vm};
 use crate::state::{Ask, Corral, HERE, NewMachine, NewServer, READY, Source, Tab, status};
 use crate::{api, config, rdp};
@@ -848,6 +849,7 @@ fn a_linux_guest_has_two_monitors() {
 
 const LAB: &str = "https://lab.example:8006";
 const DESK: &str = "vm/default/desk-1";
+const OFFICE: &str = "vm/default/office";
 
 fn broker_off(status: u16) -> api::ApiError {
     api::ApiError {
@@ -1001,6 +1003,85 @@ fn a_desktop_does_not_open_over_something_else() {
     t.act(|a, _| a.select(None));
     t.act(move |a, _| a.desktop_console(ticket, Ok(serde_json::json!({"protocol": "vnc"}))));
     assert!(t.app().selected.is_none());
+}
+
+/// The pool without a free desktop, which makes one for the person.
+fn making() -> Tester<Corral> {
+    let mut t = desktops(desktop(false));
+    t.act(|a, _| {
+        let pool = VdiPool {
+            id: OFFICE.into(),
+            scale: Some(VdiScale {
+                can_grow: true,
+                ..VdiScale::default()
+            }),
+            ..VdiPool::default()
+        };
+        a.vdi_listed(LAB, Ok((vec![pool], Vec::new())));
+    });
+    t.settle();
+    t.click(&format!("vdi-claim-{OFFICE}"));
+    pool_says(
+        &mut t,
+        Ok(Claim::Making("Your desktop is being made".into(), Duration::ZERO)),
+    );
+    t
+}
+
+fn pool_says(t: &mut Tester<Corral>, answer: Result<Claim, api::ApiError>) {
+    let ticket = t.app().waiting.as_ref().unwrap().ticket;
+    t.act(move |a, _| a.pool_answered(ticket, LAB, OFFICE, answer));
+    t.settle();
+}
+
+fn claims(t: &Tester<Corral>) -> usize {
+    t.app().sent.iter().filter(|s| s.ends_with("/claim")).count()
+}
+
+#[test]
+fn a_person_waits_for_a_desktop_that_the_pool_makes() {
+    let mut t = making();
+    assert!(t.reads("Your desktop is being made") && t.app().toast.is_none());
+    let ticket = t.app().waiting.as_ref().unwrap().ticket;
+    t.act(move |a, _| a.ask_again(ticket, LAB, OFFICE));
+    assert_eq!(claims(&t), 2);
+    // The server restarts: they still wait.
+    pool_says(&mut t, Err(broker_off(0)));
+    assert!(t.reads("Your desktop is being made") && t.app().toast.is_none());
+    pool_says(&mut t, Ok(Claim::Desktop(Box::new(desktop(false)))));
+    let w = t.app().waiting.as_ref().unwrap();
+    assert!(w.desktop.as_deref() == Some(DESK) && w.making.is_none());
+    t.act(|a, _| a.vdi_listed(LAB, Ok((Vec::new(), vec![desktop(true)]))));
+    assert!(t.app().sent.iter().any(|s| s.ends_with("/connect")));
+}
+
+#[test]
+fn nobody_asks_for_a_person_who_stopped_waiting() {
+    let mut t = making();
+    let ticket = t.app().waiting.as_ref().unwrap().ticket;
+    t.click(&format!("vdi-stop-waiting-{OFFICE}"));
+    assert!(t.has(&format!("vdi-claim-{OFFICE}")));
+    t.act(move |a, _| a.ask_again(ticket, LAB, OFFICE));
+    assert_eq!(claims(&t), 1);
+    // A pool that refuses says why, and the wait ends.
+    let mut t = making();
+    pool_says(&mut t, Err(broker_off(403)));
+    assert!(t.app().waiting.is_none() && t.app().toast.is_some());
+}
+
+#[test]
+fn a_desktop_that_updates_cannot_be_opened() {
+    for running in [true, false] {
+        let mut t = desktops(VdiDesktop {
+            updating: true,
+            ..desktop(running)
+        });
+        assert!(t.reads("updating while nobody uses it"));
+        for button in ["open", "start", "update"] {
+            assert!(!t.has(&format!("vdi-{button}-{DESK}")), "{button}");
+        }
+        assert!(t.has(&format!("vdi-release-{DESK}")));
+    }
 }
 
 fn container(running: bool) -> VdiDesktop {

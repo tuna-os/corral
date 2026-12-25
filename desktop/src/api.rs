@@ -1,6 +1,6 @@
 //! The HTTP client for `corral web`.
 
-use crate::model::{Ct, Vm};
+use crate::model::{Ct, VdiDesktop, Vm};
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::io::Read;
@@ -186,6 +186,27 @@ fn error_from(status: u16, body: &str) -> ApiError {
     ApiError { message, status }
 }
 
+/// A pool's answer to a person who asks for a desktop.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Claim {
+    Desktop(Box<VdiDesktop>),
+    /// The pool makes one for them: what it says, and when to ask again.
+    Making(String, Duration),
+}
+
+fn claim_from(status: u16, text: &str) -> Result<Claim> {
+    if (200..300).contains(&status) {
+        return parse(text).map(|d| Claim::Desktop(Box::new(d)));
+    }
+    let answer: Value = serde_json::from_str(text).unwrap_or_default();
+    let refused = error_from(status, text);
+    if answer["making"] != true {
+        return Err(refused);
+    }
+    let seconds = answer["retryAfter"].as_u64().unwrap_or(5).clamp(1, 60);
+    Ok(Claim::Making(refused.message, Duration::from_secs(seconds)))
+}
+
 fn unreachable(e: impl std::fmt::Display) -> ApiError {
     ApiError {
         message: format!("Cannot reach the server: {e}"),
@@ -221,6 +242,21 @@ impl Client {
     }
 
     fn send(&self, agent: &ureq::Agent, method: &str, path: &str, body: Option<&Value>) -> Result<String> {
+        let (status, text) = self.exchange(agent, method, path, body)?;
+        if !(200..300).contains(&status) {
+            return Err(error_from(status, &text));
+        }
+        Ok(text)
+    }
+
+    /// The status and the text of the answer, also of a refusal.
+    fn exchange(
+        &self,
+        agent: &ureq::Agent,
+        method: &str,
+        path: &str,
+        body: Option<&Value>,
+    ) -> Result<(u16, String)> {
         let mut req = ureq::http::Request::builder()
             .method(method)
             .uri(format!("{}{path}", self.base))
@@ -246,10 +282,14 @@ impl Client {
             .limit(64 << 20)
             .read_to_string()
             .map_err(unreachable)?;
-        if !(200..300).contains(&status) {
-            return Err(error_from(status, &text));
-        }
-        Ok(text)
+        Ok((status, text))
+    }
+
+    /// Asks a pool for a desktop.
+    pub fn claim(&self, pool: &str) -> Result<Claim> {
+        let path = vdi_path("pools", pool, "claim");
+        let (status, text) = self.exchange(&self.slow, "POST", &path, None)?;
+        claim_from(status, &text)
     }
 
     pub fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
@@ -332,6 +372,23 @@ fn parse<T: DeserializeOwned>(text: &str) -> Result<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pool_that_makes_a_desktop_is_not_a_failure() {
+        let made = claim_from(200, r#"{"id":"vm/lab/desk-1"}"#);
+        assert!(matches!(made, Ok(Claim::Desktop(d)) if d.id == "vm/lab/desk-1"));
+        let making = r#"{"error":"Your desktop is being made","making":true,"retryAfter":7}"#;
+        assert_eq!(
+            claim_from(409, making),
+            Ok(Claim::Making(
+                "Your desktop is being made".into(),
+                Duration::from_secs(7)
+            ))
+        );
+        let none = claim_from(409, r#"{"error":"no free desktop"}"#).unwrap_err();
+        assert_eq!((none.status, &*none.message), (409, "no free desktop"));
+        assert!(claim_from(502, "<html>").is_err());
+    }
 
     #[test]
     fn a_desktop_keeps_the_slashes_of_its_id() {
