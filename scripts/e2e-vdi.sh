@@ -25,6 +25,9 @@
 #               and can only release; a pool whose settings are gone is for admins
 #   update      `corral vdi pool update` makes a free desktop again from the new
 #               template at once, and one in use when its claim ends
+#   scale       `corral vdi pool scale` goes from 1 to 3 to 1 while alice has a
+#               desktop: hers stays as it is, one that nobody had goes, one that
+#               bob had goes only with --delete-used, and his home disk stays
 #   accounts    a desktop has a session disk of its claim, and only while that
 #               lasts; a server without CORRAL_ADMINS refuses the pool
 #
@@ -59,6 +62,7 @@ OLD=$(mktemp -d)
 LEGACY=legacy
 HOMEPOOL=e2ehome
 UPPOOL=e2eupdate
+SCALEPOOL=e2escale
 
 cleanup() {
   [ -n "$PID" ] && kill "$PID" 2>/dev/null || true
@@ -72,7 +76,12 @@ cleanup() {
   # A member that an update was just making has no pool label.
   kubectl delete vm "$UPPOOL-1" "$UPPOOL-2" "$UPPOOL-old" "$UPPOOL-new" -n "$NS" --ignore-not-found --timeout=180s >/dev/null || true
   kubectl delete lease -n "$NS" -l "corral.dev/vdi-pool=$UPPOOL" --ignore-not-found >/dev/null || true
-  kubectl delete configmap "corral-vdi-pool-$POOL" "corral-vdi-pool-$HOMEPOOL" "corral-vdi-pool-$UPPOOL" corral-vdi-groups -n "$NS" --ignore-not-found >/dev/null || true
+  kubectl delete vm -n "$NS" -l "corral.dev/vdi-pool=$SCALEPOOL" --ignore-not-found --timeout=180s >/dev/null || true
+  # A member that a scale was just making has no pool label.
+  kubectl delete vm "$SCALEPOOL-1" "$SCALEPOOL-2" "$SCALEPOOL-3" -n "$NS" --ignore-not-found --timeout=180s >/dev/null || true
+  kubectl delete lease -n "$NS" -l "corral.dev/vdi-pool=$SCALEPOOL" --ignore-not-found >/dev/null || true
+  kubectl delete pvc -n "$NS" -l "corral.dev/vdi-home-pool=$SCALEPOOL" --ignore-not-found --timeout=60s >/dev/null || true
+  kubectl delete configmap "corral-vdi-pool-$POOL" "corral-vdi-pool-$HOMEPOOL" "corral-vdi-pool-$UPPOOL" "corral-vdi-pool-$SCALEPOOL" corral-vdi-groups -n "$NS" --ignore-not-found >/dev/null || true
   git worktree remove --force "$OLD/src" 2>/dev/null || true
   rm -rf "$BODY" "$OLD"
 }
@@ -299,6 +308,11 @@ kubectl delete configmap "$config" -n "$NS" >/dev/null
 expect 404 "$(call "$ALICE" POST "/api/vdi/pools/vm/$NS/$POOL/claim")" "a pool whose settings are gone is not open"
 "$OLD/new-vdi" -n "$NS" pool set "$POOL" --everybody || fail "pool set --everybody on a pool whose settings are gone"
 
+if "$OLD/new-vdi" -n "$NS" pool scale "$POOL" --size 1 >"$BODY" 2>&1; then fail "pool scale deleted a desktop of $OLD_REF without --delete-used"; fi
+grep -q -- --delete-used "$BODY" || fail "pool scale does not say how to delete desktops that somebody may have had"
+[ "$(kubectl get vm -n "$NS" -l "corral.dev/vdi-pool=$POOL" -o name | wc -l)" = 2 ] || fail "$POOL lost a desktop"
+ok "a pool of $OLD_REF does not shrink by desktops that somebody may have had"
+
 # ── home disks ───────────────────────────────────────────────────
 for i in 1 2; do
   kubectl apply -f - >/dev/null <<EOF
@@ -328,9 +342,10 @@ home_of() {
   [ "$1" = vm ] || path='{.spec.volumes[?(@.name=="corral-home")].persistentVolumeClaim.claimName}'
   kubectl get "$1" "$2" -n "$NS" --ignore-not-found -o jsonpath="$path"
 }
-# claim_home WHO: claims a desktop of the home pool; sets $member and $pvc.
+# claim_home WHO [POOL]: claims a desktop of a pool with home disks; sets $member
+# and $pvc.
 claim_home() {
-  expect 200 "$(call "$1" POST "/api/vdi/pools/vm/$NS/$HOMEPOOL/claim")" "$1 claims a desktop with a home disk"
+  expect 200 "$(call "$1" POST "/api/vdi/pools/vm/$NS/${2:-$HOMEPOOL}/claim")" "$1 claims a desktop with a home disk"
   member=$(jq -r .member "$BODY")
   pvc=$(home_of vm "$member")
   [ -n "$pvc" ] || fail "$member has no home disk"
@@ -508,3 +523,37 @@ for _ in $(seq 1 60); do # Kubernetes deletes it, because the claim is gone
 done
 [ -z "$(kubectl get secret "$bobsecret" -n "$NS" --ignore-not-found -o name)" ] || fail "the deleted pool left $bobsecret"
 ok "deleting the pool also ends the session of bob"
+
+# ── another size for a pool ──────────────────────────────────────
+members_of() { kubectl get vm -n "$NS" -l "corral.dev/vdi-pool=$1" -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' | sort | xargs; }
+"$OLD/new-vdi" -n "$NS" pool create "$SCALEPOOL" --from "$UPPOOL-new" --size 1 --home-size 64Mi || fail "pool create"
+claim_home "$ALICE" "$SCALEPOOL"
+hers=$member
+vmuid=$(uid_of "$hers")
+vmiuid=$(kubectl get vmi "$hers" -n "$NS" -o jsonpath='{.metadata.uid}')
+# still_hers WHEN: alice has the same desktop, and it was not restarted.
+still_hers() {
+  [ "$(uid_of "$hers")" = "$vmuid" ] && [ "$(holder "$hers")" = "$ALICE" ] &&
+    [ "$(kubectl get vmi "$hers" -n "$NS" -o jsonpath='{.metadata.uid}')" = "$vmiuid" ] || fail "$1 touched $hers, which alice has"
+}
+
+"$OLD/new-vdi" -n "$NS" pool scale "$SCALEPOOL" --size 3 || fail "pool scale to 3"
+[ "$(members_of "$SCALEPOOL")" = "$SCALEPOOL-1 $SCALEPOOL-2 $SCALEPOOL-3" ] || fail "after the scale to 3: $(members_of "$SCALEPOOL")"
+still_hers "the scale to 3"
+ok "the pool grew from 1 to 3 while alice has $hers"
+
+claim_home "$BOB" "$SCALEPOOL"
+his=$member bobpvc=$pvc
+release_home "$BOB" "$his" "$bobpvc"
+if "$OLD/new-vdi" -n "$NS" pool scale "$SCALEPOOL" --size 1 >"$BODY" 2>&1; then fail "pool scale deleted $his, which bob had, without --delete-used"; fi
+[ "$(members_of "$SCALEPOOL")" = "$(printf '%s\n' "$hers" "$his" | sort | xargs)" ] || fail "want $hers and $his, got: $(members_of "$SCALEPOOL")"
+still_hers "the scale to 1"
+ok "the pool shrank by the desktop that nobody had, and kept the one that bob had"
+
+"$OLD/new-vdi" -n "$NS" pool scale "$SCALEPOOL" --size 1 --delete-used || fail "pool scale to 1 with --delete-used"
+[ "$(members_of "$SCALEPOOL")" = "$hers" ] || fail "after the scale to 1: $(members_of "$SCALEPOOL")"
+still_hers "the scale to 1 with --delete-used"
+kubectl get pvc "$bobpvc" -n "$NS" >/dev/null || fail "the scale deleted the home disk of bob"
+[ -z "$(kubectl get lease -n "$NS" -l "corral.dev/vdi-pool=$SCALEPOOL,corral.dev/vdi-reserved" -o name)" ] || fail "the scale left a reservation"
+ok "the pool is back at 1, alice has $hers, and the home disk of bob is still there"
+"$OLD/new-vdi" -n "$NS" pool delete "$SCALEPOOL" || fail "pool delete"

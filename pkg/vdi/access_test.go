@@ -285,3 +285,24 @@ func TestPoolAccess_PoolOf(t *testing.T) {
 		}
 	}
 }
+
+// A desktop that a scale adds, and its reservation, have the mark too. It can be
+// the only one that is left when the settings get lost.
+func TestPoolAccess_ScaledPoolStaysClosed(t *testing.T) {
+	for _, ephemeral := range []bool{false, true} {
+		s := settingsPool(t, CreateOpts{Size: 1, Ephemeral: ephemeral})
+		setAllow(t, "alice")
+		scaleTo(t, s, ScaleOpts{Size: 3})
+		for _, name := range []string{"desk-1", "desk-2"} {
+			delete(s.objects, "vm/"+name)
+		}
+		delete(s.objects, "configmap/corral-vdi-pool-desk")
+		if letsIn(Actor{Identity: "bob"}) {
+			t.Errorf("ephemeral %v: bob gets in through a desktop that the scale added", ephemeral)
+		}
+		ref := reservationRef(simNS, "desk-3", memberSpec{pool: "desk", settings: settingsOn, leaving: "true"})
+		if ref.Annotations[annoSettings] == "" || ref.Annotations[annoLeaving] == "" {
+			t.Errorf("marks of a reservation = %v", ref.Annotations)
+		}
+	}
+}

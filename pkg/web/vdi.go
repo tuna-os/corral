@@ -244,7 +244,7 @@ func vdiStatus(err error) int {
 		return http.StatusNotFound
 	case errors.Is(err, vdi.ErrPoolExhausted), errors.Is(err, vdi.ErrPersistentCTPool),
 		errors.Is(err, vdi.ErrNotRunning), errors.Is(err, vdi.ErrClaimExpired), errors.Is(err, vdi.ErrUnreachable),
-		errors.Is(err, vdi.ErrNoUpdate), errors.Is(err, vdi.ErrHomeBusy), errors.Is(err, vdi.ErrAccountsNeedAdmins),
+		errors.Is(err, vdi.ErrNoUpdate), errors.Is(err, vdi.ErrReleasing), errors.Is(err, vdi.ErrHomeBusy), errors.Is(err, vdi.ErrAccountsNeedAdmins),
 		errors.Is(err, vdi.ErrAccountsNeedBroker), errors.Is(err, vdi.ErrAccessNeedsAdmins),
 		errors.Is(err, vdi.ErrAccountsPersistent):
 		return http.StatusConflict
