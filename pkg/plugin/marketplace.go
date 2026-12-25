@@ -92,6 +92,8 @@ type Index struct {
 	// Unread names the enabled sources that FetchAll could not read. It is
 	// never read from index JSON.
 	Unread []string `json:"-"`
+	// unreadWhy is the reason for each of them, by name.
+	unreadWhy map[string]error
 }
 
 type Source struct {
@@ -322,7 +324,7 @@ func ValidateIndexFile(path string) error {
 	return nil
 }
 func FetchAll() (*Index, []error) {
-	merged := &Index{SchemaVersion: MarketplaceAPIV2, Name: "merged"}
+	merged := &Index{SchemaVersion: MarketplaceAPIV2, Name: "merged", unreadWhy: map[string]error{}}
 	names := map[string]string{}
 	var errs []error
 	for _, source := range Sources() {
@@ -333,6 +335,7 @@ func FetchAll() (*Index, []error) {
 		if err != nil {
 			errs = append(errs, fmt.Errorf("%s: %w", source.Name, err))
 			merged.Unread = append(merged.Unread, source.Name)
+			merged.unreadWhy[source.Name] = err
 			continue
 		}
 		for _, e := range idx.Plugins {
@@ -445,9 +448,14 @@ var ErrPluginNotFound = errors.New("no such plugin in the marketplace")
 // first source for. So Resolve refuses a bare name until every enabled source
 // is read. A source/name selects one source and does not need the others.
 func (idx *Index) Resolve(name string) (*Entry, error) {
-	if strings.Contains(name, "/") {
+	if source, _, qualified := strings.Cut(name, "/"); qualified {
 		if e := idx.Find(name); e != nil {
 			return e, nil
+		}
+		// A source that is refused, for example for its signature, may well
+		// publish the plugin.
+		if why := idx.unreadWhy[source]; why != nil {
+			return nil, fmt.Errorf("marketplace %s could not be read: %w", source, why)
 		}
 		return nil, fmt.Errorf("%w: %q", ErrPluginNotFound, name)
 	}
