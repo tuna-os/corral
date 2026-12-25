@@ -1,6 +1,7 @@
 #!/usr/bin/busybox sh
-# The guest of the test. It says on the serial console what arrives, and
-# answers each text on the clipboard with one of its own.
+# The guest of the test. It says on the serial console what arrives,
+# answers each text on the clipboard with one of its own, and plays a tone
+# until the first one.
 /usr/bin/busybox --install -s /usr/bin 2>/dev/null
 export PATH=/usr/bin:/usr/sbin HOME=/root DISPLAY=:0 XDG_RUNTIME_DIR=/run/me
 mount -t proc p /proc
@@ -58,6 +59,27 @@ if [ -e /dev/virtio-ports/org.spice-space.webdav.0 ]; then
 fi
 sleep 2
 echo GUEST-READY
+# A second of a square wave of 441 Hz, as "aplay -f cd" reads it, again and again.
+# A variable cannot keep zero bytes, so it keeps the text for printf.
+period=$(i=0; while [ $i -lt 50 ]; do printf '%s' '\000\040\000\040'; i=$((i + 1)); done
+	i=0; while [ $i -lt 50 ]; do printf '%s' '\000\340\000\340'; i=$((i + 1)); done)
+i=0
+# shellcheck disable=SC2059 # it is the format
+while [ $i -lt 441 ]; do printf "$period"; i=$((i + 1)); done >/tmp/tone.raw
+# A card starts muted.
+for control in Master PCM; do amixer -q -c 0 sset $control 80% unmute; done
+# Sound costs an emulated guest much CPU, and the VMs of the test run beside
+# each other. So it stops with the first text on the clipboard, which comes when
+# the test has heard it. The guest of folder.sh, which has the port, plays none.
+tone=
+if [ ! -e /dev/virtio-ports/org.spice-space.webdav.0 ]; then
+	while true; do
+		aplay -q -D plughw:0,0 -f cd /tmp/tone.raw >/tmp/aplay.log 2>&1 ||
+			{ echo "GUEST-NO-SOUND $(head -n 1 /tmp/aplay.log)"; sleep 10; }
+		sleep 1
+	done &
+	tone=$!
+fi
 last=
 screen=
 folder=
@@ -108,5 +130,7 @@ while true; do
 	# Its own answer is not news.
 	case $text in "the guest has: "*) continue ;; esac
 	echo "GUEST-CLIPBOARD $text"
+	[ -z "$tone" ] || kill "$tone"
+	tone=
 	printf 'the guest has: %s' "$text" | xclip -selection clipboard -i >/dev/null 2>&1
 done

@@ -106,7 +106,7 @@ func (s PoolSettings) Validate() error {
 type PoolReport struct {
 	Version    int       `json:"version"`
 	ObservedAt time.Time `json:"observedAt"`
-	// Change is what Corral did: create, update.
+	// Change is what Corral did: create, update, scale.
 	Change string `json:"change"`
 	PoolCount
 	Errors []string `json:"errors"`
@@ -116,7 +116,7 @@ type PoolReport struct {
 type PoolCount struct {
 	Members  int `json:"members"`
 	Claimed  int `json:"claimed"`
-	Reserved int `json:"reserved"` // held by an update
+	Reserved int `json:"reserved"` // held by an update, or on the way out
 	Free     int `json:"free"`
 }
 

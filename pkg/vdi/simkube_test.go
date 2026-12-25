@@ -43,6 +43,10 @@ type simKube struct {
 	inject func(n int, cmd string) simFault
 	calls  int
 
+	// onDelete is called before a VM is deleted.
+	onDelete func(name string)
+	devices  simObject // the devices of each new VM, beside its disks
+
 	noGC bool // Kubernetes deletes no Secret of a claim that is gone
 
 	enter chan chan struct{}
@@ -119,10 +123,12 @@ func (s *simKube) lock(ns, member string) (func(), error) {
 
 // addVM adds a VM with a root disk. A VM with a pool is a member.
 func (s *simKube) addVM(name string, labels, annotations map[string]string) {
+	devices := simObject{"disks": []any{simObject{"name": "rootdisk", "bootOrder": 1, "disk": simObject{"bus": "virtio"}}}}
+	maps.Copy(devices, s.devices)
 	s.put("vm", simObject{
 		"metadata": simObject{"name": name, "namespace": simNS, "labels": anyMap(labels), "annotations": anyMap(annotations)},
 		"spec": simObject{"template": simObject{"spec": simObject{
-			"domain":  simObject{"devices": simObject{"disks": []any{simObject{"name": "rootdisk", "bootOrder": 1, "disk": simObject{"bus": "virtio"}}}}},
+			"domain":  simObject{"devices": devices},
 			"volumes": []any{simObject{"name": "rootdisk", "persistentVolumeClaim": simObject{"claimName": name + "-disk"}}},
 		}}},
 	})
@@ -518,7 +524,7 @@ func (s *simKube) get(names []string, flags map[string]string) ([]byte, error) {
 				continue
 			}
 			for _, name := range slices.Sorted(maps.Keys(s.vmis)) {
-				items = append(items, simObject{"kind": "VirtualMachineInstance", "metadata": simObject{"name": name}, "spec": simObject{"volumes": s.vmis[name].volumes}})
+				items = append(items, simObject{"kind": "VirtualMachineInstance", "metadata": simObject{"name": name}, "spec": simObject{"volumes": s.vmis[name].volumes, "domain": simObject{"devices": s.devices}}, "status": simObject{"nodeName": "node-1"}})
 			}
 		}
 		switch out := flags["-o"]; {
@@ -674,6 +680,9 @@ func (s *simKube) remove(stdin string, names []string, flags map[string]string) 
 		}
 		switch names[0] {
 		case "vm":
+			if s.onDelete != nil {
+				s.onDelete(name)
+			}
 			gone = append(gone, "virtualmachine.kubevirt.io/"+name)
 			if vmi := s.vmis[name]; vmi != nil {
 				meta(o)["deletionTimestamp"] = "now"
