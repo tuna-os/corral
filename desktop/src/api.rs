@@ -136,6 +136,13 @@ pub fn ct_path(ct: &Ct, suffix: &str) -> String {
     format!("/api/cts/{}/{}{suffix}", escape(ns), escape(&ct.name))
 }
 
+/// Where the VDI broker has a pool or a desktop: `what` is `pools` or `desktops`.
+/// An ID is `kind/namespace/name`, and the server takes each part on its own.
+pub fn vdi_path(what: &str, id: &str, action: &str) -> String {
+    let id: Vec<String> = id.split('/').map(escape).collect();
+    format!("/api/vdi/{what}/{}/{action}", id.join("/"))
+}
+
 pub fn console_path(kind: &str, vm: &Vm) -> String {
     let ns = if vm.namespace.is_empty() {
         "-"
@@ -313,6 +320,17 @@ fn parse<T: DeserializeOwned>(text: &str) -> Result<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_desktop_keeps_the_slashes_of_its_id() {
+        // The server's route is /api/vdi/desktops/{kind}/{ns}/{member}/start.
+        let path = vdi_path("desktops", "vm/lab/desk-1", "start");
+        assert_eq!(path, "/api/vdi/desktops/vm/lab/desk-1/start");
+        assert_eq!(
+            vdi_path("pools", "vm/a b/?", "claim"),
+            "/api/vdi/pools/vm/a%20b/%3F/claim"
+        );
+    }
 
     #[test]
     fn an_address_gets_a_scheme() {

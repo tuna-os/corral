@@ -229,10 +229,12 @@ impl Corral {
                 )
             }
             Ask::ReleaseDesktop(server, id, member) => {
+                let vdi = self.server(server).and_then(|s| s.vdi.as_ref());
+                let desktop = vdi.and_then(|v| v.desktops.iter().find(|d| d.id == *id).cloned());
                 let (server, id, member) = (server.clone(), id.clone(), member.clone());
                 question(
                     format!("Give back {member}?"),
-                    "You lose this desktop. The pool can reset it and what you saved on it.",
+                    desktop.unwrap_or_default().release_text(),
                     "Give Back",
                     Destructive,
                     move |a, _| a.release_desktop(&server, &id, &member),

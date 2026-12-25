@@ -1,7 +1,7 @@
 //! The pages other than one guest and its console.
 
 use super::*;
-use crate::api::escape;
+use crate::api::{escape, vdi_path};
 use crate::model::Ct;
 use crate::state::Target;
 use rune_kit::{Callout, Cell, Menu, MenuItem, SegmentedControl, Table, TableColumn, TextInput};
@@ -701,7 +701,6 @@ pub fn desktops(s: &State, k: &Kit) -> El {
     };
     let mut mine = col().w_full().gap(8.0);
     for d in &s.lists.desktops {
-        let id = escape(&d.id);
         let mut buttons = Vec::new();
         if d.running {
             let vm = s
@@ -719,7 +718,7 @@ pub fn desktops(s: &State, k: &Kit) -> El {
             buttons.push(button(
                 "Start",
                 format!("vdi-start-{}", d.id),
-                format!("/api/vdi/desktops/{id}/start"),
+                vdi_path("desktops", &d.id, "start"),
                 format!("Start {}", d.member),
             ));
         }
@@ -757,10 +756,10 @@ pub fn desktops(s: &State, k: &Kit) -> El {
         let b = button(
             "Take a desktop",
             format!("vdi-claim-{}", p.id),
-            format!("/api/vdi/pools/{}/claim", escape(&p.id)),
+            vdi_path("pools", &p.id, "claim"),
             format!("Desktop from {}", p.name),
         );
-        let l = line(k, &p.name, p.free_text(), vec![b]);
+        let l = line(k, &p.name, p.about(), vec![b]);
         from = from.child(target_handler(l, Target::VdiPool(p.id.clone())));
     }
     if pools.is_empty() {
