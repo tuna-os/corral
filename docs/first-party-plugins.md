@@ -30,8 +30,8 @@ document them. [docs/vdi-epic-status.md](vdi-epic-status.md) tracks the
 dependency gates of the epic.
 
 `corral-sunshine` is Experimental. It sets up Sunshine in a Fedora VM, pairs
-Moonlight with it and starts the game stream. Nothing has run against a real VM
-or a GPU. Install it with `corral plugin install sunshine`
+Moonlight with it and starts the game stream. Nothing has run against a GPU.
+Install it with `corral plugin install sunshine`
 ([docs/sunshine.md](sunshine.md)).
 
 `corral-incus` is a compatibility

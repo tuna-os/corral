@@ -5,40 +5,21 @@
 #   /live/corral-sunshine  the plugin
 #   /live/sunshine.test    pkg/sunshine's tests, built with `go test -c`
 #   /logs                  an empty folder for the logs of both programs
+#   /sunshine-moonlight.sh the installer of Moonlight
 #
 # The test is TestLive in pkg/sunshine/live_test.go.
 set -euo pipefail
-
-MOONLIGHT_VERSION=6.2.0
-MOONLIGHT_SHA256=787b0dcbd42ae90620e76fb8d77d7c441ba6473a91c2d7fc3a0fc2466f992437
 
 # The logs are for the runner's user too.
 trap 'chmod -R a+rX /logs' EXIT
 
 # Sunshine from the COPR that `corral sunshine setup` uses; dnf checks the
-# signature. The rest is a virtual display and what Moonlight's AppImage takes
-# from the system.
+# signature.
 dnf -y install dnf5-plugins
 dnf -y copr enable lizardbyte/stable
-dnf -y install Sunshine xorg-x11-server-Xvfb util-linux \
-	libX11 libX11-xcb libxcb libICE libSM libdrm libglvnd-egl libglvnd-glx libglvnd-opengl \
-	mesa-libEGL mesa-libGL mesa-dri-drivers libva fontconfig freetype harfbuzz libxml2 libuuid
+dnf -y install Sunshine util-linux
 rpm -q Sunshine
-
-mkdir /opt/moonlight
-cd /opt/moonlight
-curl -fsSL --retry 3 -o moonlight.AppImage \
-	"https://github.com/moonlight-stream/moonlight-qt/releases/download/v${MOONLIGHT_VERSION}/Moonlight-${MOONLIGHT_VERSION}-x86_64.AppImage"
-echo "${MOONLIGHT_SHA256}  moonlight.AppImage" | sha256sum -c -
-chmod +x moonlight.AppImage
-# A container has no FUSE to mount it with.
-./moonlight.AppImage --appimage-extract >/dev/null
-chmod -R a+rX /opt/moonlight
-# Say which library is missing: Moonlight's own error would look like "not paired".
-if LD_LIBRARY_PATH=squashfs-root/usr/lib ldd squashfs-root/usr/bin/moonlight \
-	squashfs-root/usr/plugins/platforms/libqxcb.so | grep "not found"; then
-	exit 1
-fi
+bash /sunshine-moonlight.sh
 
 # `setup` refuses root, and root could write a read-only file.
 useradd --create-home tester
