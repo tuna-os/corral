@@ -121,6 +121,13 @@ func buildAndImport(name string, target config.ContextConfig, image, sshKey, dis
 	} else if found {
 		return fmt.Errorf("%s already has a VM named %q; delete it first or use another name", target.Backend, name)
 	}
+	// Also before the build: the import deletes what it made when QEMU cannot
+	// give the 3D graphics that were asked for.
+	if target.Backend == "qemu" {
+		if err := qemu.CheckGPU(""); err != nil {
+			return err
+		}
+	}
 	builder := newBuilder(useSudo)
 	if err := builder.Available(); err != nil {
 		// Report what the target needs too, so one run tells the operator

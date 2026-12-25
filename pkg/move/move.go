@@ -26,6 +26,7 @@ import (
 
 	"github.com/tuna-os/corral/pkg/backend"
 	"github.com/tuna-os/corral/pkg/export"
+	"github.com/tuna-os/corral/pkg/qemu"
 	"github.com/tuna-os/corral/pkg/snapshot"
 	"github.com/tuna-os/corral/pkg/types"
 )
@@ -322,6 +323,14 @@ func Preflight(src Source, dst Target) Plan {
 		refuse(fmt.Sprintf("the guest boots via UEFI and the %s backend has no firmware path",
 			to.Backend),
 			"a UEFI guest booted on a BIOS machine shows a blank screen; move it to a backend that can express EFI boot")
+	}
+
+	// A local VM that gets 3D graphics needs a QEMU that can give them. To learn
+	// that at the ingest is too late: the source is stopped and exported by then.
+	if to.Backend == "qemu" {
+		if err := qemu.CheckGPU(""); err != nil {
+			refuse(err.Error(), "install a QEMU with the D-Bus display, or unset CORRAL_QEMU_GPU")
+		}
 	}
 
 	// A name that is taken. Nothing below the ingest may replace an instance:

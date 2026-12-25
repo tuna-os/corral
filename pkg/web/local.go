@@ -118,6 +118,11 @@ func createLocalVM(w http.ResponseWriter, req createRequest) {
 			fmt.Errorf("local VMs need an installer ISO or a qcow2 image — a path on this host, or a URL"))
 		return
 	}
+	// Before a download of gigabytes, which qemu.Create would follow with this.
+	if err := qemu.CheckGPU(""); err != nil {
+		errResp(w, http.StatusInternalServerError, err)
+		return
+	}
 	// Force: the "already exists" check above is the real one. After it,
 	// VMHome/<name> holds only this request's RecordCreating placeholder,
 	// which qemu.Create would otherwise refuse as an existing VM (#501) —
