@@ -28,6 +28,9 @@ type fake struct {
 	refuse    bool
 	others    int   // pairing requests of other clients that appear with ours
 	exit      error // moonlight pair ends at once with this
+	closes    bool  // moonlight pair ends at once with status 0, without a pairing
+	hang      bool  // Sunshine never answers the PIN
+	ended     chan struct{}
 	waiting   string
 	submitted []map[string]string
 	paired    bool
@@ -58,6 +61,12 @@ func (f *fake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		f.submitted = append(f.submitted, body)
+		if f.hang {
+			f.mu.Unlock()
+			<-r.Context().Done()
+			f.mu.Lock()
+			return
+		}
 		ok := !f.refuse && f.waiting != "" && body["pin"] == f.waiting
 		f.paired = f.paired || ok
 		if f.legacy { // old releases send the status as a string
@@ -80,9 +89,12 @@ func (f *fake) Paired(context.Context, string) bool {
 func (f *fake) Pair(ctx context.Context, _, pin string) error {
 	f.mu.Lock()
 	f.waiting = pin
-	exit := f.exit
+	exit, closes, ended := f.exit, f.closes, f.ended
 	f.mu.Unlock()
-	if exit != nil {
+	if ended != nil {
+		defer close(ended)
+	}
+	if exit != nil || closes {
 		return exit
 	}
 	<-ctx.Done()
@@ -154,7 +166,8 @@ func TestRunErrors(t *testing.T) {
 		want string
 	}{
 		"refused PIN":        {f: &fake{refuse: true}, want: "refused the PIN"},
-		"refused PIN legacy": {f: &fake{refuse: true, legacy: true}, want: "refused the PIN"},
+		"refused PIN legacy": {f: &fake{refuse: true, legacy: true}, want: "did not accept the PIN (refused, or Moonlight's request never arrived)"},
+		"no answer legacy":   {f: &fake{hang: true, legacy: true}, want: "no pairing after"},
 		"two clients":        {f: &fake{others: 1}, want: "another client"},
 		"moonlight ends":     {f: &fake{exit: errors.New("exit status 1")}, want: "exit status 1"},
 		"wrong password": {f: &fake{}, want: "user name or password",
@@ -179,5 +192,76 @@ func TestRunErrors(t *testing.T) {
 				t.Error("streamed after a failed pairing")
 			}
 		})
+	}
+}
+
+// afterAnswer runs do once the answer to the request with this method is read.
+type afterAnswer struct {
+	next   http.RoundTripper
+	method string
+	do     func()
+}
+
+func (a afterAnswer) RoundTrip(r *http.Request) (*http.Response, error) {
+	res, err := a.next.RoundTrip(r)
+	if err == nil && r.Method == a.method {
+		res.Body = closeThen{res.Body, a.do}
+	}
+	return res, err
+}
+
+type closeThen struct {
+	io.ReadCloser
+	do func()
+}
+
+func (c closeThen) Close() error {
+	err := c.ReadCloser.Close()
+	c.do()
+	return err
+}
+
+// Moonlight is killed when the person stops the command, so its end and the
+// cancellation reach the pairing loop together. select picks one at random,
+// hence the repetitions.
+func TestRunReportsACancellationAndNotTheEndOfMoonlight(t *testing.T) {
+	for range 40 {
+		f := &fake{legacy: true, refuse: true, ended: make(chan struct{})}
+		s, _ := start(t, f)
+		ctx, cancel := context.WithCancel(context.Background())
+		s.API.client.Transport = afterAnswer{s.API.client.Transport, http.MethodPost, func() {
+			cancel()
+			<-f.ended
+			time.Sleep(time.Millisecond) // for the loop's channel to close
+		}}
+		err := s.Run(ctx)
+		cancel()
+		if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "stopped before") {
+			t.Fatalf("err = %v, want the cancellation", err)
+		}
+	}
+}
+
+// A refusal that Sunshine did send counts, even if the time runs out with it.
+func TestRunKeepsARefusalThatArrivesWithTheCancellation(t *testing.T) {
+	s, _ := start(t, &fake{refuse: true})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	s.API.client.Transport = afterAnswer{s.API.client.Transport, http.MethodPost, cancel}
+	if err := s.Run(ctx); !errors.Is(err, errRefused) {
+		t.Fatalf("err = %v, want %v", err, errRefused)
+	}
+}
+
+func TestRunSaysHowMoonlightEnded(t *testing.T) {
+	s, _ := start(t, &fake{closes: true})
+	err := s.Run(context.Background())
+	if err == nil || !strings.HasSuffix(err.Error(), "moonlight ended without a pairing") {
+		t.Errorf("status 0: err = %v", err)
+	}
+	exit := errors.New("exit status 1")
+	s, _ = start(t, &fake{exit: exit})
+	if err := s.Run(context.Background()); !errors.Is(err, exit) {
+		t.Errorf("err = %v, does not wrap %v", err, exit)
 	}
 }

@@ -27,6 +27,9 @@ const clientName = "Corral"
 
 var errRefused = errors.New("sunshine refused the PIN")
 
+// errNotAccepted is for old servers, whose "false" does not say why.
+var errNotAccepted = errors.New("sunshine did not accept the PIN (refused, or Moonlight's request never arrived)")
+
 // errNoList means the server is too old to list the pairings that wait.
 var errNoList = errors.New("no list of pairing requests")
 
@@ -154,7 +157,8 @@ func (s Session) pair(ctx context.Context) error {
 	ctx, cancel := context.WithTimeout(ctx, s.Timeout)
 	defer cancel()
 	// Ask before moonlight starts: it shows a wrong password or certificate at
-	// once, and tells our request apart from those that wait already.
+	// once, and tells our request apart from those that wait already. It cannot
+	// tell ours from another client's that arrives first (see docs/sunshine.md).
 	before, err := s.API.pending(ctx)
 	legacy := errors.Is(err, errNoList)
 	if err != nil && !legacy {
@@ -173,19 +177,33 @@ func (s Session) pair(ctx context.Context) error {
 
 	tick := time.NewTicker(s.Interval)
 	defer tick.Stop()
-	accepted, refused := false, false
+	accepted, notAccepted := false, false
+	// gaveUp says why ctx ended before the pairing did.
+	gaveUp := func() error {
+		switch {
+		case errors.Is(ctx.Err(), context.Canceled):
+			return fmt.Errorf("stopped before the pairing ended: %w", ctx.Err())
+		case notAccepted && !accepted:
+			return fmt.Errorf("%w after %s: %w", errNotAccepted, s.Timeout, ctx.Err())
+		}
+		return fmt.Errorf("no pairing after %s: %w", s.Timeout, ctx.Err())
+	}
 	for {
 		select {
 		case <-ended:
 			if s.Moonlight.Paired(ctx, s.Host) {
 				return nil
 			}
-			return fmt.Errorf("moonlight ended without a pairing: %v", endErr)
-		case <-ctx.Done():
-			if refused && !accepted {
-				return errRefused
+			// The end of ctx kills moonlight, and select may see that first.
+			if ctx.Err() != nil {
+				return gaveUp()
 			}
-			return fmt.Errorf("no pairing after %s: %w", s.Timeout, ctx.Err())
+			if endErr != nil {
+				return fmt.Errorf("moonlight ended without a pairing: %w", endErr)
+			}
+			return errors.New("moonlight ended without a pairing")
+		case <-ctx.Done():
+			return gaveUp()
 		case <-tick.C:
 		}
 		switch {
@@ -196,11 +214,14 @@ func (s Session) pair(ctx context.Context) error {
 		case legacy:
 			// "false" also means that moonlight's request has not arrived yet.
 			accepted, err = s.API.submit(ctx, pin, "")
-			refused = !accepted
+			if err == nil {
+				notAccepted = !accepted
+			}
 		default:
 			accepted, err = s.submitToNew(ctx, pin, before)
 		}
-		if err != nil && ctx.Err() == nil {
+		// Other errors after the end of ctx come from the request it cut off.
+		if err != nil && (errors.Is(err, errRefused) || ctx.Err() == nil) {
 			return err
 		}
 	}
