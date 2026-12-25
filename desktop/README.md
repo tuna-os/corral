@@ -139,8 +139,10 @@ the guest, so the server never sees the password.
 - **Clipboard**: text and pictures. What the guest copies waits here until a
   person chooses *Copy the guest's clipboard*. The guest gets this computer's
   clipboard only through *Send the clipboard*, once for each click. When there
-  is text and a picture, the text goes. Unit tests cover pictures; nobody has
-  tried them with a guest yet.
+  is text and a picture, the text goes. A very large picture of the guest (more
+  than 64 MiB as a bitmap, about 16 megapixels, or 32 MiB as a PNG) does not
+  arrive, and then there is nothing to copy. Unit tests cover pictures; nobody
+  has tried them with a guest yet.
 - **Shared folder**: off unless a person types a path at sign-in, and never
   remembered. The guest can read, change and delete everything in it. The client
   refuses `/`, the home folder and the folders above it. Links that lead out of

@@ -121,6 +121,16 @@ enum Stage {
     Rects(u16),
 }
 
+/// What a guest copied last.
+#[derive(Debug, PartialEq)]
+pub enum Copied {
+    /// Something that did not arrive, so there is nothing to offer.
+    Nothing,
+    Text(String),
+    /// A PNG.
+    Picture(Vec<u8>),
+}
+
 pub struct Rfb {
     stage: Stage,
     input: Vec<u8>,
@@ -132,10 +142,9 @@ pub struct Rfb {
     pub can_resize: bool,
     /// It takes text from [`clipboard`] and pictures from [`picture`].
     pub can_paste: bool,
-    /// The last text the guest copied. The client shows it only when asked.
-    pub guest_text: Option<String>,
-    /// The same for a picture, as a PNG. Only one of the two is there.
-    pub guest_picture: Option<Vec<u8>>,
+    /// What the guest copied since the client looked. The client shows it only
+    /// when asked.
+    pub copied: Option<Copied>,
     screen_id: u32,
 }
 
@@ -170,8 +179,7 @@ impl Default for Rfb {
             name: String::new(),
             can_resize: false,
             can_paste: false,
-            guest_text: None,
-            guest_picture: None,
+            copied: None,
             screen_id: 0,
         }
     }
@@ -179,16 +187,6 @@ impl Default for Rfb {
 
 impl Rfb {
     /// The picture comes from another protocol, which has signed in.
-    /// The guest copied this text. It replaces a picture.
-    pub fn copied_text(&mut self, text: String) {
-        (self.guest_text, self.guest_picture) = (Some(text), None);
-    }
-
-    /// The guest copied this picture, a PNG. It replaces a text.
-    pub fn copied_picture(&mut self, png: Vec<u8>) {
-        (self.guest_text, self.guest_picture) = (None, Some(png));
-    }
-
     pub fn open_as_picture(&mut self) {
         self.stage = Stage::Message;
     }
@@ -291,7 +289,8 @@ impl Rfb {
                         return Err("The guest sent too much clipboard text.".into());
                     }
                     let text = &need!(self.peek(8 + n))[8..];
-                    self.copied_text(text.iter().map(|&b| b as char).collect()); // Latin-1.
+                    let text = text.iter().map(|&b| b as char).collect(); // Latin-1.
+                    self.copied = Some(Copied::Text(text));
                     self.at += 8 + n;
                 }
                 kind => return Err(format!("The guest's display sent an unknown message ({kind}).")),

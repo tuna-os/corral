@@ -118,8 +118,8 @@ pub struct Console {
     pub can_resize: bool,
     /// The guest's clipboard takes text and pictures from this client.
     pub can_paste: bool,
-    pub guest_text: Option<String>,
-    pub guest_picture: Option<rune::ClipboardImage>,
+    /// What the guest copied last, for the clipboard of this computer.
+    pub guest_copy: Option<rune::ClipboardContent>,
     pub term: Term,
     pub font_size: f32,
     /// The size of one character cell, as the toolkit draws it.
@@ -233,8 +233,7 @@ impl Console {
             screen: (0.0, 0.0),
             can_resize: false,
             can_paste: false,
-            guest_text: None,
-            guest_picture: None,
+            guest_copy: None,
             term: Term::default(),
             font_size: 13.0,
             cell: (0.0, 0.0),
@@ -271,13 +270,14 @@ impl Console {
         }
         self.can_resize = rfb.can_resize;
         self.can_paste = rfb.can_paste;
-        if let Some(t) = rfb.guest_text.take() {
-            (self.guest_text, self.guest_picture) = (Some(t), None);
-        }
-        if let Some(png) = rfb.guest_picture.take()
-            && let Some(picture) = rune::ClipboardImage::from_png(png)
-        {
-            (self.guest_text, self.guest_picture) = (None, Some(picture));
+        if let Some(copied) = rfb.copied.take() {
+            self.guest_copy = match copied {
+                vnc::Copied::Nothing => None,
+                vnc::Copied::Text(t) => Some(rune::ClipboardContent::new(t)),
+                vnc::Copied::Picture(png) => {
+                    rune::ClipboardImage::from_png(png).map(|p| rune::ClipboardContent::new("").with_image(p))
+                }
+            };
         }
         let dirty = std::mem::take(&mut rfb.screen.dirty);
         let (w, h) = (rfb.screen.w as u32, rfb.screen.h as u32);
@@ -294,15 +294,6 @@ impl Console {
         if self.can_resize && self.area.0 > 0.0 && std::mem::take(&mut self.resize_at_start) {
             self.ask_for_size();
         }
-    }
-
-    /// What the guest copied last, for the clipboard of this computer.
-    pub fn guest_copy(&self) -> Option<rune::ClipboardContent> {
-        let text = self.guest_text.clone().map(rune::ClipboardContent::new);
-        text.or_else(|| {
-            let picture = self.guest_picture.clone()?;
-            Some(rune::ClipboardContent::new("").with_image(picture))
-        })
     }
 
     pub fn send(&self, bytes: Vec<u8>) {
@@ -735,6 +726,39 @@ mod tests {
 
     fn sent(rx: &Receiver<Vec<u8>>) -> Vec<u8> {
         rx.try_iter().flatten().collect()
+    }
+
+    #[test]
+    fn the_last_copy_of_the_guest_replaces_the_one_before() {
+        use vnc::Copied;
+        let (mut c, _rx) = console();
+        let red = rune::ClipboardImage::from_rgba(1, 1, &[255, 0, 0, 255]).unwrap();
+        let picture = rune::ClipboardContent::new("").with_image(red.clone());
+        let text = rune::ClipboardContent::new("a");
+        let mut take = |copied| {
+            c.feed.rfb().copied = copied;
+            c.take_frame();
+            c.guest_copy.clone()
+        };
+        let png = || Some(Copied::Picture(red.png().to_vec()));
+        assert!(take(Some(Copied::Text("a".into()))) == Some(text.clone()));
+        assert!(take(png()) == Some(picture.clone()));
+        assert!(take(None) == Some(picture), "nothing new keeps it");
+        assert!(take(Some(Copied::Text("a".into()))) == Some(text));
+        assert!(take(Some(Copied::Nothing)).is_none());
+        assert!(take(png()).is_some());
+        assert!(take(Some(Copied::Picture(vec![1; 50]))).is_none());
+    }
+
+    #[test]
+    fn a_guest_gets_the_text_or_else_the_picture() {
+        let red = rune::ClipboardImage::from_rgba(1, 1, &[255, 0, 0, 255]).unwrap();
+        let png = vnc::picture(red.png());
+        let text = |t| rune::ClipboardContent::new(t);
+        assert_eq!(for_guest(&text("a")), Some(vnc::clipboard("a")));
+        assert_eq!(for_guest(&text("").with_image(red.clone())), Some(png));
+        assert_eq!(for_guest(&text("a").with_image(red)), Some(vnc::clipboard("a")));
+        assert_eq!(for_guest(&text("")), None);
     }
 
     #[test]

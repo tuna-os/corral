@@ -1270,8 +1270,7 @@ impl State {
                         }
                         rdp::Event::CanResize => feed.rfb().can_resize = true,
                         rdp::Event::CanPaste => feed.rfb().can_paste = true,
-                        rdp::Event::Text(t) => feed.rfb().copied_text(t),
-                        rdp::Event::CopiedPicture(png) => feed.rfb().copied_picture(png),
+                        rdp::Event::Copied(c) => feed.rfb().copied = Some(c),
                         rdp::Event::Picture(image, rects) => rdp::copy(&mut feed.rfb().screen, image, rects)?,
                         rdp::Event::Ended(end) => {
                             handle.update(move |s, _| s.remote_ended(id, end));

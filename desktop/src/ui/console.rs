@@ -425,7 +425,7 @@ fn tools(s: &State, c: &Console, k: &Kit, layer: &mut Vec<El>) -> El {
                 on(|c| c.ask_for_size()),
             ));
         }
-        if c.guest_copy().is_some() {
+        if c.guest_copy.is_some() {
             // K2 in the other direction: the guest's clipboard comes here only when asked.
             bar = bar.child(small(
                 k,
@@ -436,7 +436,7 @@ fn tools(s: &State, c: &Console, k: &Kit, layer: &mut Vec<El>) -> El {
                         .consoles
                         .iter()
                         .find(|c| c.id == id)
-                        .and_then(|c| c.guest_copy())
+                        .and_then(|c| c.guest_copy.clone())
                     {
                         tx.copy_rich(content);
                     }

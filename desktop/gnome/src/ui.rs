@@ -1102,7 +1102,7 @@ fn keys(c: &Console, agent: bool) -> MenuButton<Corral> {
             menu = menu.item("Copy the Guest's Clipboard", |a: &mut Corral, _| {
                 a.copy_from_guest()
             });
-        } else if let Some(content) = c.guest_copy() {
+        } else if let Some(content) = c.guest_copy.clone() {
             menu = menu.item("Copy the Guest's Clipboard", move |a: &mut Corral, ev| {
                 ev.tx.copy_rich(content.clone());
                 a.say("Copied");
