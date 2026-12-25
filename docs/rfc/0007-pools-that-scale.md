@@ -164,7 +164,8 @@ The docs and the notice must say so. A pool for long jobs should have no idle ti
   header only next to a login that comes from OIDC, because Tailscale would pass on
   what a client sends.
 - **Groups of Corral** are in a ConfigMap, with the logins in each. They work with each
-  kind of sign-in. A group with the same name in both places has the people of both.
+  kind of sign-in. If a group has the same name in both places, only the list of Corral
+  counts. So nobody gets into a group of Corral through the identity provider.
 - **Admins** may use each pool.
 
 | | On the list | Not on the list | Was on it, has a desktop |
