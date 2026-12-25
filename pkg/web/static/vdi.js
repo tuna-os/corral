@@ -41,6 +41,13 @@ export function updateState(d) {
   return d.updateAccepted ? 'accepted' : 'ready';
 }
 
+// desktopState is what a desktop's row says about its state. A desktop that
+// was started and fits on no node waits for one. Whether something will add a
+// node is not known, so the text does not say it.
+export function desktopState(d) {
+  return d.waiting ? 'waiting for a machine' : d.phase;
+}
+
 // freeText is a pool's free count, and why it can be lower than expected.
 export function freeText(p) {
   return `${p.free} of ${p.members}${p.reserved ? `, ${p.reserved} updating` : ''}`;

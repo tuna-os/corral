@@ -19,6 +19,8 @@ create a pool, hand a member to a user, connect, release it, delete the pool.
 
 This page is about pools of VMs. For pools of ephemeral Linux desktops that
 Corral builds from a container image, see [CT-backed pools](vdi-ct-pools.md).
+For a cluster that adds and removes nodes, and for desktops that wait for a
+machine, see [Desktop pools and nodes](vdi-nodes.md).
 
 ## Install
 
