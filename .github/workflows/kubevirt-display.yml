@@ -201,7 +201,7 @@ jobs:
         run: |
           npm ci
           npx playwright install --with-deps chromium
-          npx playwright test --reporter=line --output="$RUNNER_TEMP/evidence/dashboard"
+          npx playwright test --reporter=line,github --trace=retain-on-failure --output="$RUNNER_TEMP/evidence/dashboard"
       - name: Say what the cluster did
         if: failure()
         run: |
@@ -301,7 +301,7 @@ jobs:
         run: |
           npm ci
           npx playwright install --with-deps chromium
-          npx playwright test -g "live migration" --reporter=line --output="$RUNNER_TEMP/evidence/dashboard"
+          npx playwright test -g "live migration" --reporter=line,github --trace=retain-on-failure --output="$RUNNER_TEMP/evidence/dashboard"
       - name: Say what the cluster did
         if: failure()
         run: |
