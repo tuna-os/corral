@@ -170,9 +170,27 @@ jobs:
           go test ./pkg/qemu -run '^TestLocalDistroPrints$' -count=1 -timeout 20m -v
       # The job must still wait in the queue: the guest has not cancelled it.
       # Ubuntu sends it as PDF with the text as numbers of glyphs, so the page is
-      # read from a picture of it.
+      # read from a picture of it. A failure says what it found in an annotation,
+      # which can be read without the log.
       - name: Find the page in the queue
         run: |
+          explain() {
+            set +e
+            found=$({
+              echo "'$1' failed"
+              sudo lpstat -W all -o hall
+              sudo ls -l /var/spool/cups
+              echo "start of the page:"
+              sudo head -c 64 /var/spool/cups/d00002-001 | tr -c '[:print:]' '.'
+              echo
+              echo "read from the page:"
+              cat "$RUNNER_TEMP/evidence/distro-printer-page.txt"
+            } 2>&1)
+            found=${found//'%'/%25}
+            echo "::error title=Find the page in the queue::${found//$'\n'/%0A}"
+            exit 1
+          }
+          trap 'explain "$BASH_COMMAND"' ERR
           sudo lpstat -W all -o hall | tee "$RUNNER_TEMP/evidence/distro-printer-jobs.txt"
           sudo lpstat -o hall | tee "$RUNNER_TEMP/evidence/distro-printer-queue.txt"
           sudo ls -l /var/spool/cups

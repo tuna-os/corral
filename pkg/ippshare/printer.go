@@ -208,10 +208,19 @@ func failed(status uint16) *message {
 
 // notPassedOn are attributes of a request that name the printer, the job or the
 // person, which this package does itself, that point to another place, or that
-// make the printer leave jobs out before this package takes out the others.
+// make the printer leave jobs out before this package takes out the others. They
+// are taken out of every group: CUPS takes the owner of a job from
+// job-originating-user-name in the attributes of the job.
 var notPassedOn = []string{
 	"attributes-charset", "attributes-natural-language", "printer-uri", "job-uri", "job-id",
-	"requesting-user-name", "requesting-user-uri", "document-uri", "limit", "my-jobs", "job-ids", "first-index",
+	"requesting-user-name", "requesting-user-uri", "job-originating-user-name", "job-originating-host-name",
+	"document-uri", "limit", "my-jobs", "job-ids", "first-index",
+}
+
+// passedOn reports whether the printer gets an attribute of the guest. CUPS
+// finds an attribute by its name without regard to case.
+func passedOn(a attribute) bool {
+	return !slices.ContainsFunc(notPassedOn, func(name string) bool { return strings.EqualFold(name, a.name) })
 }
 
 // request makes the request for the printer, or returns the status of a
@@ -239,7 +248,7 @@ func (p *Printer) request(asked *message) (*message, uint16) {
 	}
 	op.attrs = append(op.attrs, text(tagName, "requesting-user-name", user))
 	for _, a := range from.attrs {
-		if slices.Contains(notPassedOn, a.name) {
+		if !passedOn(a) {
 			continue
 		}
 		if a.name == "requested-attributes" && asked.code == opGetJobs {
@@ -251,6 +260,7 @@ func (p *Printer) request(asked *message) (*message, uint16) {
 	for _, g := range asked.groups[1:] {
 		// Not the subscriptions: they make the printer send messages to an address.
 		if g.tag == groupJob || g.tag == groupDocument {
+			g.attrs = slices.DeleteFunc(slices.Clone(g.attrs), func(a attribute) bool { return !passedOn(a) })
 			made.groups = append(made.groups, g)
 		}
 	}

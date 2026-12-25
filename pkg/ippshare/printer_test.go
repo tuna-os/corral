@@ -110,6 +110,34 @@ func TestPrint(t *testing.T) {
 	}
 }
 
+// The CUPS of a guest names the person in the job too, and a print server takes
+// that name for the owner of the job. It reads the names without regard to
+// case, in every group.
+func TestGuestCannotNameTheOwner(t *testing.T) {
+	q := &queue{answer: func(*message) *message { return ok(job(8)) }}
+	g := newGuest(t, q)
+	g.ask(operation(opCreateJob), "")
+	for _, op := range []uint16{opPrintJob, opValidateJob, opCreateJob, opSendDocument} {
+		claimed := []attribute{
+			text(tagName, "job-originating-user-name", "mallory"), text(tagName, "Job-Originating-User-Name", "mallory"),
+			text(tagName, "job-originating-host-name", "mallory"), text(tagName, "requesting-user-name", "mallory"),
+			text(tagName, "Requesting-User-Name", "mallory"), text(tagURI, "requesting-user-uri", "mailto:mallory@example.com"),
+		}
+		m := operation(op, append([]attribute{integer("job-id", 8)}, claimed...)...)
+		m.groups = append(m.groups,
+			group{groupJob, append([]attribute{integer("copies", 2)}, claimed...)},
+			group{groupDocument, append([]attribute{text(tagName, "document-name", "letter")}, claimed...)})
+		g.ask(m, "")
+		sent := q.asked[len(q.asked)-1]
+		if strings.Contains(string(sent.bytes()), "mallory") {
+			t.Errorf("operation %#x: the printer was told a name of the guest: %+v", op, sent.groups)
+		}
+		if len(sent.groups) != 3 || sent.groups[1].find("copies") == nil || sent.groups[2].find("document-name") == nil {
+			t.Errorf("operation %#x: the rest of the job is lost: %+v", op, sent.groups)
+		}
+	}
+}
+
 // The jobs of other people are not there for the guest.
 func TestOnlyItsOwnJobs(t *testing.T) {
 	q := &queue{answer: func(m *message) *message {
