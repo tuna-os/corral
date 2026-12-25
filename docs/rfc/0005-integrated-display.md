@@ -349,4 +349,5 @@ has an `<audio>` element. The hook writes it.
   early that we want to build on it.
 - KubeVirt's image has QEMU without its D-Bus modules, although CentOS builds
   them (`qemu-kvm-ui-dbus`). The prototype adds them. We should ask KubeVirt to
-  include the package.
+  include the package. The [draft of that request](0005-kubevirt-proposal.md),
+  with the question about Plugins, waits for the maintainer to send it.
