@@ -48,6 +48,11 @@ describe('the Desktops screen', () => {
     const enabled = desktopMenuItems({ ...desktop, accessError: 'ask an admin' }).filter((i) => !i.disabled);
     assert.deepEqual(enabled.map((i) => i.label), ['Release desktop']);
 
+    await draw([], [{ ...desktop, updating: true }]);
+    assert.equal(main.querySelectorAll('[data-vdi-connect], [data-vdi-start], [data-vdi-update]').length, 0);
+    assert.match(main.textContent, /updating while nobody uses it/);
+    assert.deepEqual(desktopMenuItems({ ...desktop, updating: true }).filter((i) => !i.disabled).map((i) => i.label), ['Release desktop']);
+
     await draw([], [desktop]);
     assert.equal(main.querySelectorAll('[data-vdi-connect]').length, 1);
     assert.equal(desktopMenuItems(desktop).length, 3);

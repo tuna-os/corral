@@ -3,12 +3,14 @@ package ippshare
 import (
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 )
 
 // queue is a printer that already has job 7 of somebody else. It answers what
@@ -110,6 +112,143 @@ func TestPrint(t *testing.T) {
 	}
 }
 
+// The CUPS of a guest names the person in the job too, and a print server takes
+// that name for the owner of the job. It reads the names without regard to
+// case, in every group.
+func TestGuestCannotNameTheOwner(t *testing.T) {
+	q := &queue{answer: func(*message) *message { return ok(job(8)) }}
+	g := newGuest(t, q)
+	g.ask(operation(opCreateJob), "")
+	for _, op := range []uint16{opPrintJob, opValidateJob, opCreateJob, opSendDocument} {
+		claimed := []attribute{
+			text(tagName, "job-originating-user-name", "mallory"), text(tagName, "Job-Originating-User-Name", "mallory"),
+			text(tagName, "job-originating-host-name", "mallory"), text(tagName, "requesting-user-name", "mallory"),
+			text(tagName, "Requesting-User-Name", "mallory"), text(tagURI, "requesting-user-uri", "mailto:mallory@example.com"),
+			text(tagURI, "job-originating-user-uri", "mailto:mallory@example.com"), text(tagName, "job-accounting-user-id", "mallory"),
+		}
+		m := operation(op, append([]attribute{integer("job-id", 8)}, claimed...)...)
+		m.groups = append(m.groups,
+			group{groupJob, append([]attribute{integer("copies", 2)}, claimed...)},
+			group{groupDocument, append([]attribute{text(tagName, "document-name", "letter")}, claimed...)})
+		g.ask(m, "")
+		sent := q.asked[len(q.asked)-1]
+		if strings.Contains(string(sent.bytes()), "mallory") {
+			t.Errorf("operation %#x: the printer was told a name of the guest: %+v", op, sent.groups)
+		}
+		if len(sent.groups) != 3 || sent.groups[1].find("copies") == nil || sent.groups[2].find("document-name") == nil {
+			t.Errorf("operation %#x: the rest of the job is lost: %+v", op, sent.groups)
+		}
+	}
+}
+
+// The CUPS of a print server takes job attributes from lines in a PDF or
+// PostScript document, also from one that it unpacks first, so no such document
+// may reach it. It goes by what the document holds, not by its declared format.
+func TestRefusesDocumentWithAJobTicket(t *testing.T) {
+	const ticket = "%cupsJobTicket: requesting-user-name=mallory\n"
+	packed := func(s string) string {
+		var b bytes.Buffer
+		z := gzip.NewWriter(&b)
+		_, _ = z.Write([]byte(s))
+		_ = z.Close()
+		return b.String()
+	}
+	compression := func(how string) attribute { return text(tagKeyword, "compression", how) }
+	octets := text(0x49, "document-format", "application/octet-stream")
+	for _, tc := range []struct {
+		what     string
+		attrs    []attribute
+		job      []attribute
+		document string
+		status   uint16
+	}{
+		{what: "a PDF", document: "%PDF-1.4\n" + ticket, status: statusBadDocument},
+		{what: "PostScript", document: "%!PS-Adobe-3.0\r\n" + ticket, status: statusBadDocument},
+		{what: "no declared PDF", attrs: []attribute{octets}, document: "%PDF-1.4\r" + ticket, status: statusBadDocument},
+		{what: "a long first line", document: "%PDF-" + strings.Repeat("x", 250) + ticket, status: statusBadDocument},
+		{what: "gzip", attrs: []attribute{compression("gzip")}, document: packed("%PDF-1.4\n" + ticket), status: statusBadCompression},
+		{what: "gzip that is not declared", document: packed("%PDF-1.4\n" + ticket), status: statusBadCompression},
+		{what: "a compression in the job", job: []attribute{text(tagKeyword, "Compression", "gzip")}, document: "x", status: statusBadCompression},
+		{what: "a second compression", attrs: []attribute{{"compression", []value{{tagKeyword, []byte("none")}, {tagKeyword, []byte("deflate")}}}}, document: "x", status: statusBadCompression},
+	} {
+		for _, op := range []uint16{opPrintJob, opSendDocument} {
+			q := &queue{answer: func(*message) *message { return ok(job(8)) }}
+			g := newGuest(t, q)
+			g.printer.learn(8)
+			m := operation(op, append([]attribute{integer("job-id", 8)}, tc.attrs...)...)
+			m.groups = append(m.groups, group{groupJob, tc.job})
+			if got := g.ask(m, tc.document); got.code != tc.status {
+				t.Errorf("%s, operation %#x: status %#x, want %#x", tc.what, op, got.code, tc.status)
+			}
+			if len(q.asked) != 0 {
+				t.Errorf("%s, operation %#x: the printer got %q", tc.what, op, q.paper)
+			}
+		}
+	}
+}
+
+// A document with no ticket reaches the printer whole.
+func TestPassesTheWholeDocument(t *testing.T) {
+	q := &queue{answer: func(*message) *message { return ok(job(8)) }}
+	g := newGuest(t, q)
+	document := "%PDF-1.4\n" + strings.Repeat("a page\n", 2000)
+	if got := g.ask(operation(opPrintJob, text(tagKeyword, "compression", "none")), document); got.code != 0 || q.paper != document {
+		t.Errorf("status %#x, %d of %d bytes", got.code, len(q.paper), len(document))
+	}
+}
+
+// A document that breaks off before it was checked is not printed.
+func TestRefusesABrokenDocument(t *testing.T) {
+	q := &queue{answer: func(*message) *message { return ok(job(8)) }}
+	p := newGuest(t, q).printer
+	r := httptest.NewRequest("POST", "http://localhost:9843/ipp/print", io.MultiReader(
+		bytes.NewReader(operation(opPrintJob).bytes()), strings.NewReader("%PDF-"), iotest.ErrReader(io.ErrUnexpectedEOF)))
+	r.Header.Set("Content-Type", "application/ipp")
+	w := httptest.NewRecorder()
+	p.ServeHTTP(w, r)
+	got, err := readMessage(bufio.NewReader(w.Body), 1<<20)
+	if err != nil || got.code != statusBadRequest || len(q.asked) != 0 {
+		t.Errorf("answer %+v, %v, %d requests reached the printer", got, err, len(q.asked))
+	}
+}
+
+// CUPS ends a name at a NUL byte, and it reads on after an end tag in a
+// collection. A request that it reads in another way than this package does
+// would go past the filter, so it is refused.
+func TestRefusesWhatCUPSReadsOtherwise(t *testing.T) {
+	q := &queue{answer: func(*message) *message { return ok(job(8)) }}
+	p := newGuest(t, q).printer
+	start := value{tagBeginCollection, nil}
+	end := value{tagEndCollection, nil}
+	member := value{tagMemberName, []byte("x")}
+	for what, attrs := range map[string][]attribute{
+		"a NUL in a name":                   {text(tagName, "job-originating-user-name\x00x", "mallory")},
+		"an end tag in a collection":        {{"media-col", []value{start}}},
+		"a named attribute in a collection": {{"media-col", []value{start}}, {"job-id", []value{end}}},
+		"the end of no collection":          {{"media-col", []value{end}}},
+		"a member of no collection":         {{"copies", []value{member, {tagName, []byte("mallory")}}}},
+		"an extension tag":                  {{"copies", []value{{tagExtension, nil}}}},
+	} {
+		m := operation(opPrintJob)
+		m.groups = append(m.groups, group{groupJob, attrs})
+		for where, body := range map[string][]byte{
+			"at the end":           m.bytes(),
+			"before another group": (&message{code: m.code, groups: append(m.groups, group{groupDocument, nil})}).bytes(),
+		} {
+			r := httptest.NewRequest("POST", "http://localhost:9843/ipp/print", bytes.NewReader(body))
+			r.Header.Set("Content-Type", "application/ipp")
+			w := httptest.NewRecorder()
+			p.ServeHTTP(w, r)
+			if w.Code != http.StatusBadRequest {
+				t.Errorf("%s, %s: HTTP %d", what, where, w.Code)
+			}
+		}
+	}
+	if len(q.asked) != 0 {
+		t.Errorf("%d requests reached the printer", len(q.asked))
+	}
+}
+
 // The jobs of other people are not there for the guest.
 func TestOnlyItsOwnJobs(t *testing.T) {
 	q := &queue{answer: func(m *message) *message {
@@ -179,7 +318,7 @@ func TestOtherOperationsAreRefused(t *testing.T) {
 
 func TestPrinterAttributes(t *testing.T) {
 	enum := func(n byte) value { return value{tagEnum, []byte{0, 0, 0, n}} }
-	collection := attribute{"media-col-default", []value{{0x34, nil}, {0x4a, []byte("x-dimension")}, {tagInteger, []byte{0, 0, 1, 2}}, {0x37, nil}}}
+	collection := attribute{"media-col-default", []value{{tagBeginCollection, nil}, {tagMemberName, []byte("x-dimension")}, {tagInteger, []byte{0, 0, 1, 2}}, {tagEndCollection, nil}}}
 	g := newGuest(t, &queue{answer: func(*message) *message {
 		return ok(group{groupPrinter, []attribute{
 			{"printer-uri-supported", []value{{tagURI, []byte("ipp://office/a")}, {tagURI, []byte("ipps://office/a")}}},
@@ -187,6 +326,7 @@ func TestPrinterAttributes(t *testing.T) {
 			text(tagURI, "printer-more-info", "http://office/admin"),
 			text(tagName, "requesting-user-name-allowed", "carol"),
 			{"operations-supported", []value{enum(opPrintJob), enum(0x12), enum(opGetJobs)}},
+			{"compression-supported", []value{{tagKeyword, []byte("none")}, {tagKeyword, []byte("gzip")}}},
 			collection, text(tagName, "printer-info", "Hall"),
 		}})
 	}})
@@ -194,7 +334,7 @@ func TestPrinterAttributes(t *testing.T) {
 	if s := string((&message{groups: []group{got}}).bytes()); strings.Contains(s, "office") || strings.Contains(s, "carol") || !strings.Contains(s, "Hall") {
 		t.Errorf("the guest gets %q", s)
 	}
-	for name, want := range map[string]int{"printer-uri-supported": 1, "uri-security-supported": 1, "operations-supported": 2, "media-col-default": 4} {
+	for name, want := range map[string]int{"printer-uri-supported": 1, "uri-security-supported": 1, "operations-supported": 2, "compression-supported": 1, "media-col-default": 4} {
 		if a := got.find(name); a == nil || len(a.values) != want {
 			t.Errorf("%s = %+v, want %d values", name, a, want)
 		}

@@ -132,6 +132,9 @@ func (b *Broker) Connect(a Actor, ref MemberRef, probe RDPProbe) (ConnectTarget,
 	if c.Expired(b.now()) {
 		return ConnectTarget{}, fmt.Errorf("%w: %s", ErrClaimExpired, ref.ID())
 	}
+	if b.updating(c) {
+		return ConnectTarget{}, fmt.Errorf("%s: %w", ref.ID(), ErrUpdating)
+	}
 	state, err := b.cluster.MemberState(c)
 	if err != nil {
 		return ConnectTarget{}, fmt.Errorf("read the state of %s: %w", ref.ID(), err)
@@ -173,6 +176,9 @@ func (b *Broker) AuthorizeConsole(a Actor, namespace, member string) error {
 		}
 		if !a.Admin && (a.Identity == "" || a.Identity != c.Holder) {
 			return fmt.Errorf("%w: %s", ErrForbidden, ref.ID())
+		}
+		if a.Identity == c.Holder && b.updating(c) { // an admin may look at what goes wrong
+			return fmt.Errorf("%s: %w", ref.ID(), ErrUpdating)
 		}
 		return b.mayUse(a, c.poolRef())
 	}

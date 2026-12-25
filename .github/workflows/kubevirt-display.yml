@@ -19,8 +19,13 @@ on:
       - pkg/kubevirt/display.go
       - pkg/qemu/hardware.go
       - pkg/qemu/printers.go
+      - pkg/qemu/printers_distro_test.go
       - pkg/qemu/printers_guest_test.go
       - pkg/vdagent/**
+      - pkg/web/rdp.go
+      - pkg/web/static/console.js
+      - pkg/web/static/console/moved.js
+      - scripts/test_kubevirt_display_workflow.py
   workflow_dispatch:
 
 permissions:
@@ -116,6 +121,94 @@ jobs:
           name: local-printer
           path: ${{ runner.temp }}/evidence
 
+  # The same with a distribution, which adds the printer by the command of the
+  # user guide.
+  distro-printer:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Install QEMU and CUPS
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils genisoimage cups cups-client poppler-utils tesseract-ocr
+          sudo systemctl start cups
+      - name: Open /dev/kvm
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo udevadm settle
+      - name: Build Corral
+        run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/corral" .
+      - name: Download Ubuntu 24.04
+        run: |
+          mkdir "$RUNNER_TEMP/image"
+          cd "$RUNNER_TEMP/image"
+          from=https://cloud-images.ubuntu.com/noble/current
+          curl -fsSL --retry 3 -O "$from/noble-server-cloudimg-amd64.img" -O "$from/SHA256SUMS"
+          grep ' \*noble-server-cloudimg-amd64\.img$' SHA256SUMS | sha256sum --check --strict
+      # A queue of text for a printer that is not there, with a job of somebody
+      # else. It is stopped, so the page of the guest stays in it.
+      - name: Make a queue
+        run: |
+          sudo lpadmin -p hall -E -v socket://127.0.0.1:9 -m drv:///sample.drv/generic.ppd
+          sudo cupsdisable hall
+          echo "a secret of Carol" >"$RUNNER_TEMP/carol.txt"
+          lp -U carol -d hall -t carol-secret "$RUNNER_TEMP/carol.txt" | grep -q "hall-1 "
+      - name: Print from Ubuntu
+        env:
+          CORRAL_PRINT_IMAGE: ${{ runner.temp }}/image/noble-server-cloudimg-amd64.img
+          CORRAL_PRINT_CORRAL: ${{ runner.temp }}/corral
+          CORRAL_PRINT_QUEUE: hall
+          CORRAL_PRINT_CONSOLE: ${{ runner.temp }}/evidence/distro-printer-console.txt
+        run: |
+          mkdir -p "$RUNNER_TEMP/evidence"
+          go test ./pkg/qemu -run '^TestLocalDistroPrints$' -count=1 -timeout 20m -v
+      # The job must still wait in the queue: the guest has not cancelled it.
+      # Ubuntu sends it as PDF with the text as numbers of glyphs, so the page is
+      # read from a picture of it. A failure says what it found in an annotation,
+      # which can be read without the log.
+      - name: Find the page in the queue
+        run: |
+          explain() {
+            set +e
+            found=$({
+              echo "'$1' failed"
+              sudo lpstat -W all -o hall
+              sudo ls -l /var/spool/cups
+              echo "start of the page:"
+              sudo head -c 64 /var/spool/cups/d00002-001 | tr -c '[:print:]' '.'
+              echo
+              echo "read from the page:"
+              cat "$RUNNER_TEMP/evidence/distro-printer-page.txt"
+            } 2>&1)
+            found=${found//'%'/%25}
+            echo "::error title=Find the page in the queue::${found//$'\n'/%0A}"
+            exit 1
+          }
+          trap 'explain "$BASH_COMMAND"' ERR
+          sudo lpstat -W all -o hall | tee "$RUNNER_TEMP/evidence/distro-printer-jobs.txt"
+          sudo lpstat -o hall | tee "$RUNNER_TEMP/evidence/distro-printer-queue.txt"
+          sudo ls -l /var/spool/cups
+          grep -q "^hall-2 .*corral-guest" "$RUNNER_TEMP/evidence/distro-printer-queue.txt"
+          sudo install -m 644 /var/spool/cups/d00002-001 "$RUNNER_TEMP/evidence/distro-printer-page.pdf"
+          pdftoppm -r 150 -png -singlefile "$RUNNER_TEMP/evidence/distro-printer-page.pdf" "$RUNNER_TEMP/page"
+          tesseract "$RUNNER_TEMP/page.png" stdout | tee "$RUNNER_TEMP/evidence/distro-printer-page.txt"
+          grep -q "a letter from the guest" "$RUNNER_TEMP/evidence/distro-printer-page.txt"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: distro-printer
+          path: ${{ runner.temp }}/evidence
+
   cluster:
     runs-on: ubuntu-26.04
     timeout-minutes: 60
@@ -200,7 +293,7 @@ jobs:
         run: |
           npm ci
           npx playwright install --with-deps chromium
-          npx playwright test --reporter=line --output="$RUNNER_TEMP/evidence/dashboard"
+          npx playwright test --reporter=line,github --trace=retain-on-failure --output="$RUNNER_TEMP/evidence/dashboard"
       - name: Say what the cluster did
         if: failure()
         run: |
@@ -214,4 +307,122 @@ jobs:
         if: always()
         with:
           name: kubevirt-display
+          path: ${{ runner.temp }}/evidence
+
+  # A live migration between two nodes, with the display on and the dashboard
+  # open. It uses the images that Corral published, as a user gets them.
+  migration:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 60
+    env:
+      KUBEVIRT_VERSION: v1.8.2
+      KIND_VERSION: v0.30.0
+      # The SHA-256 of each download, as in kubevirt-usb.yml. Change them
+      # together with the two versions.
+      KIND_SHA256: 517ab7fc89ddeed5fa65abf71530d90648d9638ef0c4cde22c2c11f8097b8889
+      VIRTCTL_SHA256: 745f3c58c6a77be65b828e67b6ad930e9039ab293ed5b2bef6d44c8681af5b75
+      KUBEVIRT_OPERATOR_SHA256: 57e0822062e6617964fd7e1731f9ace531f8ee34a0e48cf8dd0ccce72196e1d6
+      KUBEVIRT_CR_SHA256: 43106136dbce3312bdbfdeae612aacafc6c12da518d233f90645b4685d84a2af
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Check that each download is verified
+        run: python3 -m unittest discover -s scripts -p test_kubevirt_display_workflow.py
+      - name: Build Corral
+        run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/corral" .
+      - name: Create a cluster with two workers
+        run: |
+          # Three nodes on one host need more than the default.
+          sudo sysctl fs.inotify.max_user_watches=524288 fs.inotify.max_user_instances=512
+          curl -fsSLo kind "https://kind.sigs.k8s.io/dl/${KIND_VERSION}/kind-linux-amd64"
+          echo "$KIND_SHA256  kind" | sha256sum --check
+          sudo install kind /usr/local/bin/kind
+          printf '%s\n' 'kind: Cluster' 'apiVersion: kind.x-k8s.io/v1alpha4' \
+            'nodes: [{role: control-plane}, {role: worker}, {role: worker}]' |
+            kind create cluster --wait 120s --config -
+      # The nodes pull the published images themselves. Only a change that raises
+      # the version has no image yet, and gets one built here.
+      - name: Find the published images
+        run: |
+          go_string() { sed -n "s/.*$1 *= *\"\(.*\)\"$/\1/p" pkg/kubevirt/display.go; }
+          tag=$(go_string displayKubeVirt)-$(go_string displayVersion)
+          [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "strange tag: $tag"; exit 1; }
+          for name in corral-display corral-virt-launcher; do
+            image=ghcr.io/tuna-os/$name:$tag
+            if answer=$(docker manifest inspect "$image" 2>&1 >/dev/null); then
+              echo "$image is published: the nodes pull it"
+            elif grep -qiE 'manifest unknown|no such manifest' <<<"$answer"; then
+              echo "::warning::$image is NOT PUBLISHED yet: building it here and loading it into the nodes"
+              file=display/Containerfile
+              if [ "$name" = corral-virt-launcher ]; then file=display/Containerfile.launcher; fi
+              docker build -t "$image" -f "$file" display
+              kind load docker-image "$image"
+            else
+              echo "$answer"; exit 1
+            fi
+          done
+          echo "LAUNCHER_IMAGE=ghcr.io/tuna-os/corral-virt-launcher:$tag" >> "$GITHUB_ENV"
+      - name: Install KubeVirt and virtctl
+        run: |
+          from="https://github.com/kubevirt/kubevirt/releases/download/${KUBEVIRT_VERSION}"
+          curl -fsSLo kubevirt-operator.yaml "$from/kubevirt-operator.yaml"
+          echo "$KUBEVIRT_OPERATOR_SHA256  kubevirt-operator.yaml" | sha256sum --check
+          curl -fsSLo kubevirt-cr.yaml "$from/kubevirt-cr.yaml"
+          echo "$KUBEVIRT_CR_SHA256  kubevirt-cr.yaml" | sha256sum --check
+          kubectl create -f kubevirt-operator.yaml
+          kubectl -n kubevirt set env deployment/virt-operator VIRT_LAUNCHER_IMAGE="$LAUNCHER_IMAGE"
+          kubectl create -f kubevirt-cr.yaml
+          kubectl -n kubevirt patch kubevirt kubevirt --type merge \
+            -p '{"spec":{"configuration":{"developerConfiguration":{"useEmulation":true,"featureGates":["Sidecar"]}}}}'
+          kubectl -n kubevirt wait kv/kubevirt --for condition=Available --timeout=10m
+          curl -fsSLo virtctl "$from/virtctl-${KUBEVIRT_VERSION}-linux-amd64"
+          echo "$VIRTCTL_SHA256  virtctl" | sha256sum --check
+          sudo install virtctl /usr/local/bin/virtctl
+          kubectl get nodes --show-labels
+      - name: Turn the display on without --image
+        env:
+          CORRAL_DEFAULT_BACKEND: kubevirt
+        run: |
+          PATH="$RUNNER_TEMP:$PATH"
+          mkdir -p "$RUNNER_TEMP/evidence"
+          kubectl apply -f display/e2e/vm.yaml
+          corral display on screen 2>"$RUNNER_TEMP/evidence/on.txt" || { cat "$RUNNER_TEMP/evidence/on.txt"; exit 1; }
+          cat "$RUNNER_TEMP/evidence/on.txt"
+          # Corral could read which launcher the cluster uses.
+          if grep -q "cannot check" "$RUNNER_TEMP/evidence/on.txt"; then exit 1; fi
+          sh display/e2e/start.sh screen
+          corral display status screen | tee "$RUNNER_TEMP/evidence/status.txt"
+          grep -q "runs with the integrated display" "$RUNNER_TEMP/evidence/status.txt"
+      - name: Migrate the VM under an open console
+        working-directory: e2e
+        env:
+          CORRAL_BIN: ${{ runner.temp }}/corral
+          CORRAL_E2E: display
+          CORRAL_E2E_MIGRATION: "1"
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+          npx playwright test -g "live migration" --reporter=line,github --trace=retain-on-failure --output="$RUNNER_TEMP/evidence/dashboard"
+      - name: Say what the cluster did
+        if: failure()
+        run: |
+          set +e
+          mkdir -p "$RUNNER_TEMP/evidence"
+          {
+            kubectl get nodes --show-labels
+            kubectl get pods -A -o wide
+            kubectl get vmi,vmim -n corral-display -o yaml
+            kubectl describe vmi,vmim,pods -n corral-display
+            kubectl logs -n corral-display -l vm.kubevirt.io/name=screen --all-containers --tail=500 --prefix
+            kubectl logs -n kubevirt -l kubevirt.io=virt-handler --tail=300 --prefix
+          } 2>&1 | tee "$RUNNER_TEMP/evidence/cluster.txt"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: kubevirt-display-migration
           path: ${{ runner.temp }}/evidence

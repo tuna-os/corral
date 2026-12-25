@@ -494,6 +494,8 @@ export function desktopMenuItems(d, opts = {}) {
   const items = [];
   if (d.accessError) {
     items.push({ icon: 'desktop', label: 'Connect', disabled: true, title: d.accessError });
+  } else if (d.updating) {
+    items.push({ icon: 'desktop', label: 'Connect', disabled: true, title: 'The desktop is being updated. Try again in some minutes.' });
   } else if (d.running) {
     items.push({
       icon: 'desktop',
@@ -513,7 +515,7 @@ export function desktopMenuItems(d, opts = {}) {
     });
   }
 
-  if (d.updateReady && !d.updateAccepted && !d.accessError) {
+  if (d.updateReady && !d.updateAccepted && !d.accessError && !d.updating) {
     items.push({
       icon: 'restart',
       label: 'Restart and update…',

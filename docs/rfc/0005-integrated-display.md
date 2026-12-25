@@ -342,8 +342,9 @@ has an `<audio>` element. The hook writes it.
    The **GPU probe** workflow (`scripts/gpu-probe.sh`, run by hand) reports
    which of these the GPU runners have, and whether QEMU starts there.
 4. **KubeVirt**: the `corral-display` plugin with RDP, clipboard and files.
-   **Built** as a hook sidecar. Open: a Windows guest, live migration, a try of the
-   clipboard pictures of our apps, sound in the dashboard, a real USB device.
+   **Built** as a hook sidecar. Open: a Windows guest, automatic reconnect of the
+   desktop and GNOME apps after a live migration, a try of the clipboard pictures
+   of our apps, sound in the dashboard, a real USB device.
 5. **Printers and folders**, for both.
 6. **Games over the network**: Sunshine set up by Corral.
 

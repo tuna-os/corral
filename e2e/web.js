@@ -24,4 +24,4 @@ async function startWeb(port, env, log) {
   throw new Error(`corral web did not start:\n${fs.readFileSync(log, 'utf8')}`);
 }
 
-module.exports = { kubectl, startWeb };
+module.exports = { CORRAL, kubectl, startWeb };
