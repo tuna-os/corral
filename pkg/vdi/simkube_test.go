@@ -47,6 +47,13 @@ type simKube struct {
 	onDelete func(name string)
 	devices  simObject // the devices of each new VM, beside its disks
 
+	// also is a check of a test, after each command.
+	also func(after string)
+	// down makes all commands fail, as for a broker that died.
+	down bool
+	// cloneFault is the chance of a clone to fail.
+	cloneFault float64
+
 	noGC bool // Kubernetes deletes no Secret of a claim that is gone
 
 	enter chan chan struct{}
@@ -77,6 +84,7 @@ type simVMI struct {
 type simClone struct {
 	from, to string
 	delay    int
+	failed   bool
 }
 
 const simNS = "vdi"
@@ -246,6 +254,9 @@ func (s *simKube) claimUIDs() map[string]bool {
 
 // check looks at the promises.
 func (s *simKube) check(after string) {
+	if s.also != nil {
+		s.also(after)
+	}
 	for name, vmi := range s.vmis {
 		if vmi.session == "" {
 			continue
@@ -301,9 +312,15 @@ func (s *simKube) tick() {
 	}
 	var waiting []*simClone
 	for _, c := range s.clones {
-		c.delay--
+		if c.failed {
+			waiting = append(waiting, c)
+			continue
+		}
+		if c.delay--; c.delay <= 0 && s.rng.Float64() < s.cloneFault {
+			c.failed = true
+		}
 		from := s.objects["vm/"+c.from]
-		if c.delay > 0 || s.objects["vm/"+c.to] != nil || from == nil {
+		if c.delay > 0 || c.failed || s.objects["vm/"+c.to] != nil || from == nil {
 			waiting = append(waiting, c)
 			continue
 		}
@@ -389,6 +406,9 @@ func (s *simKube) RunStdin(stdin, name string, args ...string) ([]byte, error) {
 		fault = simCrash
 	}
 	s.tick()
+	if s.down {
+		return nil, errors.New("connection refused")
+	}
 	if fault == simFailBefore {
 		s.log = append(s.log, "FAILED "+cmd)
 		return nil, errors.New("the API server timed out")
@@ -516,7 +536,19 @@ func (s *simKube) get(names []string, flags map[string]string) ([]byte, error) {
 		}
 		return []byte(strings.Join(left, "\n")), nil
 	}
-	if kind == "datavolume" || kind == "vmclone" || kind == "sc" {
+	if kind == "vmclone" {
+		out := ""
+		for _, c := range s.clones {
+			if flags["-l"] == kubevirt.VMLabel+"="+c.to {
+				out = "virtualmachineclone.clone.kubevirt.io/clone-" + c.to
+				if flags["-o"] != "name" {
+					out = map[bool]string{true: "Failed"}[c.failed]
+				}
+			}
+		}
+		return []byte(out), nil
+	}
+	if kind == "datavolume" || kind == "sc" {
 		return nil, nil
 	}
 	if len(names) == 1 {

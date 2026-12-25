@@ -118,7 +118,8 @@ func TestRelease_AndPoolUpdate(t *testing.T) {
 	if err := simBroker(24 * time.Hour).Reconcile(); err != nil {
 		t.Fatal(err)
 	}
-	if s.calls != calls+2 || s.holder(used) != PoolUpdateHolder {
+	// It lists the claims, the unfinished releases, and the pools with settings.
+	if s.calls != calls+3 || s.holder(used) != PoolUpdateHolder {
 		t.Fatalf("the broker touched a desktop that an update has\n%s", strings.Join(s.log[len(s.log)-5:], "\n"))
 	}
 }

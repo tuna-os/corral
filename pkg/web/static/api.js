@@ -29,10 +29,11 @@ export async function api(path, opts = {}) {
   }
   if (!r.ok) {
     let msg = '';
+    let body = null;
     // The server's own words first: it knows why it said no.
     try {
-      const body = await r.json();
-      msg = body.error || body.message || '';
+      body = await r.json();
+      msg = body?.error || body?.message || '';
     } catch { /* not json — fall back to the status */ }
     if (!msg) msg = r.statusText;
     // The code always, because 403 and 500 need different things done, and
@@ -41,6 +42,7 @@ export async function api(path, opts = {}) {
     // Kept as a field too, so a caller can act on the status rather than
     // parse it back out of the message.
     err.status = r.status;
+    err.body = body;
     throw err;
   }
   return r.headers.get('content-type')?.includes('json') ? r.json() : r.text();

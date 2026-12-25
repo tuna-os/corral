@@ -192,26 +192,44 @@ func updateMembers(namespace, pool, golden string) (PoolUpdate, error) {
 	spec := memberSpec{pool: pool, golden: golden, home: homeMark(items), accounts: accountsMark(items), settings: settingsMark(items), rules: rulesMark(items), ephemeral: true}
 	var done PoolUpdate
 	var errs []error
-	for _, v := range items {
-		name := v.Metadata.Name
-		if v.Metadata.Annotations[annoMadeFrom] == golden {
-			done.Current = append(done.Current, name)
-			continue
+	seen := map[string]bool{}
+	for {
+		joined := 0
+		for _, v := range items {
+			name := v.Metadata.Name
+			if seen[name] {
+				continue
+			}
+			seen[name] = true
+			joined++
+			if v.Metadata.Annotations[annoMadeFrom] == golden {
+				done.Current = append(done.Current, name)
+				continue
+			}
+			renewed, err := renewFreeMember(namespace, spec, v)
+			switch {
+			case err != nil:
+				errs = append(errs, err)
+			case renewed:
+				done.Renewed = append(done.Renewed, name)
+			default:
+				done.Later = append(done.Later, name)
+			}
 		}
-		renewed, err := renewFreeMember(namespace, spec, v)
-		switch {
-		case err != nil:
+		if joined == 0 {
+			break
+		}
+		// Again, because a release that began before the marks may have written
+		// the old template back, and a clone that began before them may have
+		// joined the pool since the list was made.
+		if err := markPoolGolden(namespace, pool, golden); err != nil {
 			errs = append(errs, err)
-		case renewed:
-			done.Renewed = append(done.Renewed, name)
-		default:
-			done.Later = append(done.Later, name)
+			break
 		}
-	}
-	// A release that began before the marks may have written the old template
-	// back.
-	if err := markPoolGolden(namespace, pool, golden); err != nil {
-		errs = append(errs, err)
+		if items, err = listPoolVMs(namespace, pool); err != nil {
+			errs = append(errs, err)
+			break
+		}
 	}
 	return done, errors.Join(errs...)
 }

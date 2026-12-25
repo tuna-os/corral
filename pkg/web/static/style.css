@@ -1642,6 +1642,14 @@ dialog.sized pre { max-height: none !important; }
 
   .toast { left: 12px; right: 12px; bottom: calc(52px + env(safe-area-inset-bottom)); max-width: none; animation-name: rise-in; }
 
+  /* Desktops and pools, as cards too: the button to get or open a desktop is in
+     the last column, which nobody would see. */
+  :is(#vdi-mine, #vdi-others, #vdi-pools) :is(table, tbody, tr, td) { display: block; width: 100%; }
+  :is(#vdi-mine, #vdi-others, #vdi-pools) thead { display: none; }
+  :is(#vdi-mine, #vdi-others, #vdi-pools) tr { padding: 10px 0; border-bottom: 1px solid var(--border); }
+  :is(#vdi-mine, #vdi-others, #vdi-pools) td { padding: 2px 12px; border: 0; white-space: normal !important; }
+  :is(#vdi-mine, #vdi-others, #vdi-pools) td:last-child { padding-top: 8px; }
+
   /* The list of guests, as cards: a table this wide shows its first two
      columns and hides the state of the guest behind a sideways scroll. */
   .data-grid:not(.grid-virtual) .grid-scroll { overflow: visible; max-height: none; border: 0; }

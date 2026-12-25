@@ -97,15 +97,21 @@ func leaseManifest(ref leaseRef, holder string, duration time.Duration, now time
 // already exists it returns created=false with the current Lease so the
 // caller can decide whether a takeover is allowed.
 func createLease(ref leaseRef, holder string, duration time.Duration, now time.Time) (bool, lease, error) {
-	_, err := runner.RunStdin(string(leaseManifest(ref, holder, duration, now, "")), "kubectl", "create", "-f", "-")
-	if err == nil {
-		return true, lease{}, nil
+	for try := 1; ; try++ {
+		_, err := runner.RunStdin(string(leaseManifest(ref, holder, duration, now, "")), "kubectl", "create", "-f", "-")
+		if err == nil {
+			return true, lease{}, nil
+		}
+		current, getErr := readLease(ref.Namespace, ref.Name)
+		if getErr == nil {
+			return false, current, nil
+		}
+		// The Lease that was in the way can go before the read: a broker that
+		// made this member gives it back in that moment.
+		if try == 3 || !strings.Contains(getErr.Error(), "(NotFound)") {
+			return false, lease{}, fmt.Errorf("claim %s: lease create failed (%v); read failed: %w", ref.Name, err, getErr)
+		}
 	}
-	current, getErr := readLease(ref.Namespace, ref.Name)
-	if getErr != nil {
-		return false, lease{}, fmt.Errorf("claim %s: lease create failed (%v); read failed: %w", ref.Name, err, getErr)
-	}
-	return false, current, nil
 }
 
 // replaceLease is a compare-and-swap on resourceVersion. Any failure is

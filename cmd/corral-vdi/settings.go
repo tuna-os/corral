@@ -210,7 +210,18 @@ func printPool(out io.Writer, p vdi.PoolInfo) error {
 	}
 	line("accounts", accounts)
 	line("desktops", fmt.Sprintf("%d: %d in use, %d free, %d reserved for an update", p.Members, p.Claimed, p.Free, p.Reserved))
-	if p.Status != nil {
+	if p.Settings != nil && p.Settings.Scale != nil {
+		line("size", "by itself: "+p.Settings.Scale.String())
+		if p.Status != nil && p.Status.Scaling != nil {
+			if r := p.Status.Scaling; r.Reason != "" {
+				line("", "error: "+r.Reason)
+				if r.NextTry != nil {
+					line("", fmt.Sprintf("failed %d times, next try at %s", r.Failures, r.NextTry.Format(time.RFC3339)))
+				}
+			}
+		}
+	}
+	if p.Status != nil && p.Status.Change != "" {
 		line("last change", fmt.Sprintf("%s, %s", p.Status.Change, p.Status.ObservedAt.Format(time.RFC3339)))
 		for _, e := range p.Status.Errors {
 			line("", "error: "+e)

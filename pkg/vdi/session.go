@@ -279,7 +279,8 @@ func (b *Broker) pass() (started []*job, err error) {
 		}
 	}
 	b.mu.Unlock()
-	return started, errors.Join(errs...)
+	sizes, err := b.scalePass()
+	return append(started, sizes...), errors.Join(append(errs, err)...)
 }
 
 func (b *Broker) presenceSnapshot() map[string]bool {
@@ -352,6 +353,7 @@ func (b *Broker) Run(ctx context.Context, interval time.Duration, onError func(e
 		case <-ctx.Done():
 			return
 		case <-t.C:
+		case <-b.scaled.kick: // the size of a pool may have to change
 		}
 	}
 }

@@ -53,6 +53,48 @@ export function freeText(p) {
   return `${p.free} of ${p.members}${p.reserved ? `, ${p.reserved} updating` : ''}`;
 }
 
+// canClaim says whether a person who asks a pool gets a desktop: a free one, or
+// one that the pool makes for them.
+export const canClaim = (p) => p.free > 0 || !!p.scale?.canGrow;
+
+// scaleText counts the desktops of a pool that changes its size by itself.
+// Empty for the others.
+export function scaleText(p) {
+  const s = p.scale;
+  if (!s) return '';
+  const updating = p.reserved && p.reserved > s.making ? `${p.reserved - s.making} updating · ` : '';
+  return `${s.inUse} in use · ${s.free} ready · ${s.making} being made · ${updating}at most ${s.max}`;
+}
+
+// scaleProblem says why such a pool does not have the size that it should have.
+// The server gives the reason to admins only.
+export function scaleProblem(p, now = Date.now()) {
+  const s = p.scale;
+  if (!s || (!s.failing && !s.reason)) return '';
+  const next = s.nextTry ? ` · next try ${minutesUntil(s.nextTry, now)}` : '';
+  return `${s.failing ? 'Making a desktop failed' : 'The size cannot change now'}${s.reason ? `: ${s.reason}` : ''}${next}`;
+}
+
+// claimDesktop asks for a desktop until the person has one. ask is the request.
+// While the pool makes a desktop for them, onWait gets the words of the server,
+// and it asks again after pause(ms). When goOn says no, the result is null.
+export async function claimDesktop({ ask, onWait, goOn, pause }) {
+  let ms = 0;
+  for (;;) {
+    try { return await ask(); }
+    catch (e) {
+      // While they wait, a server that restarts is no reason to give up.
+      if (!e.body?.making && !(ms && !e.status)) throw e;
+      if (e.body?.making) {
+        ms = Math.max(1, e.body.retryAfter || 5) * 1000;
+        onWait(e.body.error);
+      }
+    }
+    await pause(ms);
+    if (!goOn()) return null;
+  }
+}
+
 // poolGives is what each person gets in a pool, besides a desktop. Empty: nothing.
 export function poolGives(p) {
   const gives = [];

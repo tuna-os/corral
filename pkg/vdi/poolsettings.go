@@ -60,6 +60,9 @@ type PoolSettings struct {
 	Version int `json:"version"`
 	// Description says to people what the pool is for.
 	Description string `json:"description,omitempty"`
+	// Scale lets the pool grow and shrink by itself. Nil: it has the size that
+	// an admin gave it. See scalerule.go.
+	Scale *ScaleRule `json:"scale,omitempty"`
 	// Allow says who may use the pool: logins, and groups such as
 	// "group:design". Nil: everybody who signs in. See access.go.
 	Allow AllowList `json:"allow,omitempty"`
@@ -103,6 +106,11 @@ func (s PoolSettings) Validate() error {
 	if utf8.RuneCountInString(s.Description) > poolDescriptionMax || strings.ContainsFunc(s.Description, unicode.IsControl) {
 		return fmt.Errorf("the description must be one line of at most %d characters", poolDescriptionMax)
 	}
+	if s.Scale != nil {
+		if err := s.Scale.Validate(); err != nil {
+			return err
+		}
+	}
 	if err := validateRules(s.Rules); err != nil {
 		return err
 	}
@@ -133,6 +141,8 @@ type PoolReport struct {
 	Change string `json:"change"`
 	PoolCount
 	Errors []string `json:"errors"`
+	// Scaling is the word of the broker, for a pool that scales by itself.
+	Scaling *ScaleReport `json:"scaling,omitempty"`
 }
 
 // PoolCount counts the desktops of a pool.
