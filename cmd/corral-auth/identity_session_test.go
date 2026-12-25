@@ -37,7 +37,7 @@ func sessionCookie(t *testing.T, login, name string) *http.Cookie {
 	store := sessions.NewCookieStore([]byte(testCookieKey))
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
 	s, _ := store.Get(req, "corral_oidc")
-	s.Values = signedIn(login, name, "")
+	s.Values = signedIn(login, name, "", nil)
 	rec := httptest.NewRecorder()
 	if err := s.Save(req, rec); err != nil {
 		t.Fatal(err)
@@ -244,7 +244,7 @@ func TestLogin_DoesNotRenewTheSessionItWasGiven(t *testing.T) {
 	g := testGateway()
 	req := httptest.NewRequest(http.MethodGet, "/auth/login", nil)
 	req.AddCookie(sessionCookie(t, "https://issuer.invalid|alice", "alice"))
-	if login, _, _ := g.identity(req); login == "" {
+	if login, _, _, _ := g.identity(req); login == "" {
 		t.Fatal("the fixture cookie does not sign in, so this test proves nothing")
 	}
 	rec := httptest.NewRecorder()
@@ -257,7 +257,7 @@ func TestLogin_DoesNotRenewTheSessionItWasGiven(t *testing.T) {
 	for _, c := range rec.Result().Cookies() {
 		next.AddCookie(c)
 	}
-	if login, _, _ := g.identity(next); login != "" {
+	if login, _, _, _ := g.identity(next); login != "" {
 		t.Fatalf("the cookie that login set signs in as %q", login)
 	}
 	s, err := g.sessions.Get(next, "corral_oidc")
@@ -288,10 +288,10 @@ func TestSecretFlag(t *testing.T) {
 	}
 }
 
-// oidcCallback drives the real callback against an httptest token endpoint,
+// oidcSignIn drives the real callback against an httptest token endpoint,
 // with the ID token's signature check switched off (that is go-oidc's job);
 // the claim handling after it is what these tests are about.
-func oidcCallback(t *testing.T, extra map[string]any) (login, email string) {
+func oidcSignIn(t *testing.T, g *gateway, extra map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
 	var idToken string
 	tokens := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -300,7 +300,6 @@ func oidcCallback(t *testing.T, extra map[string]any) (login, email string) {
 	}))
 	defer tokens.Close()
 
-	g := testGateway()
 	g.oauth.Endpoint.TokenURL = tokens.URL
 	g.verifier = oidc.NewVerifier("https://issuer.invalid", nil, &oidc.Config{ClientID: "test-client", InsecureSkipSignatureCheck: true})
 
@@ -330,6 +329,14 @@ func oidcCallback(t *testing.T, extra map[string]any) (login, email string) {
 
 	rec2 := httptest.NewRecorder()
 	g.callback(rec2, cb)
+	return rec2
+}
+
+// oidcCallback signs in and returns the identity of the session.
+func oidcCallback(t *testing.T, extra map[string]any) (login, email string) {
+	t.Helper()
+	g := testGateway()
+	rec2 := oidcSignIn(t, g, extra)
 	if rec2.Code != http.StatusFound {
 		t.Fatalf("callback = %d %s, want 302", rec2.Code, rec2.Body.String())
 	}
@@ -337,7 +344,7 @@ func oidcCallback(t *testing.T, extra map[string]any) (login, email string) {
 	for _, c := range rec2.Result().Cookies() {
 		req.AddCookie(c)
 	}
-	login, _, email = g.identity(req)
+	login, _, email, _ = g.identity(req)
 	return login, email
 }
 
