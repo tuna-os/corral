@@ -18,7 +18,7 @@ import { confirmAction } from '../ui/ask.js';
 import { registerCapability } from '../ui/capabilities.js';
 import { $, esc, toast } from '../ui/dom.js';
 import { attachContextMenu } from '../ui/menu.js';
-import { consoleSelection, freeText, othersDesktops, poolGives, sessionText, updateState, vdiClaimURL, vdiDesktopURL, vdiDesktopsURL, vdiPoolsURL } from '../vdi.js';
+import { consoleSelection, desktopState, freeText, othersDesktops, poolGives, sessionText, updateState, vdiClaimURL, vdiDesktopURL, vdiDesktopsURL, vdiPoolsURL } from '../vdi.js';
 
 // The caller's desktops, from the last poll. Null while the broker is off.
 let desktops = null;
@@ -54,11 +54,11 @@ function desktopRows(list) {
     ${list.map((d) => `<tr>
       <td><strong>${esc(d.member)}</strong>${state.me.login && d.owner !== state.me.login ? ` <span class="muted">${esc(d.owner)}</span>` : ''}</td>
       <td>${esc(d.pool)} <span class="muted">${esc(d.kind)}</span></td>
-      <td>${esc(d.phase)}${d.startError ? ` <span class="doc-broken" title="${esc(d.startError)}">start failed</span>` : ''}${updateState(d) === 'accepted' ? ' <span class="muted">updating, it restarts by itself</span>' : ''}</td>
+      <td>${esc(desktopState(d))}${d.waitReason ? `<div class="muted">${esc(d.waitReason)}</div>` : ''}${d.startError ? ` <span class="doc-broken" title="${esc(d.startError)}">start failed</span>` : ''}${updateState(d) === 'accepted' ? ' <span class="muted">updating, it restarts by itself</span>' : ''}</td>
       <td class="muted">${esc(sessionText(d))}</td>
       <td style="white-space:nowrap">
         ${d.running ? `<button class="btn sm primary" data-vdi-connect="${esc(d.id)}">${icon('desktop')} Connect</button>`
-    : `<button class="btn sm" data-vdi-start="${esc(d.id)}">${icon('play')} Start</button>`}
+    : d.waiting ? '' : `<button class="btn sm" data-vdi-start="${esc(d.id)}">${icon('play')} Start</button>`}
         ${updateState(d) === 'ready' ? `<button class="btn sm" data-vdi-update="${esc(d.id)}" title="An update is ready. It needs a restart.">${icon('restart')} Update</button>` : ''}
         <button class="btn sm" data-vdi-release="${esc(d.id)}">Release</button>
       </td>

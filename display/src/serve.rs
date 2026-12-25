@@ -28,6 +28,8 @@ pub struct Allow {
     pub files: bool,
     /// The hook adds the port for it. This program has no part in it.
     pub folder: bool,
+    /// The same port as for the folder.
+    pub printer: bool,
 }
 
 impl Allow {
@@ -39,6 +41,7 @@ impl Allow {
                 "clipboard" => allow.clipboard = true,
                 "files" => allow.files = true,
                 "folder" => allow.folder = true,
+                "printer" => allow.printer = true,
                 other => bail!("nobody can allow {other}"),
             }
         }
@@ -191,7 +194,7 @@ async fn hold(socket: &Path, patience: Duration) -> Result<std::fs::File> {
     let end = tokio::time::Instant::now() + patience;
     while file.try_lock().is_err() {
         if tokio::time::Instant::now() >= end {
-            bail!("somebody shares a folder with this VM already");
+            bail!("somebody shares a folder or a printer with this VM already");
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }

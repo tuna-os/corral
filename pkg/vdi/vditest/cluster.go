@@ -20,6 +20,7 @@ type member struct {
 	running    bool
 	noVNC      bool
 	noTerminal bool
+	waits      string
 }
 
 type pool struct {
@@ -258,6 +259,9 @@ func (c *Cluster) MemberState(cl vdi.MemberClaim) (vdi.MemberState, error) {
 		s.Phase, s.Running = "Running", true
 	}
 	s.Stopped, s.Ephemeral = !m.running, c.ephemeral(m)
+	if m.running && m.waits != "" {
+		s.Phase, s.Running, s.Unschedulable = "ErrorUnschedulable", false, m.waits
+	}
 	return s, nil
 }
 
@@ -268,6 +272,16 @@ func (c *Cluster) SetConsoles(ref vdi.MemberRef, vnc, terminal bool) {
 	defer c.mu.Unlock()
 	if m, ok := c.members[ref.ID()]; ok {
 		m.noVNC, m.noTerminal = !vnc, !terminal
+	}
+}
+
+// SetUnschedulable makes a member that was started fit on no node, with the
+// message of the scheduler. An empty message ends it.
+func (c *Cluster) SetUnschedulable(ref vdi.MemberRef, message string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if m, ok := c.members[ref.ID()]; ok {
+		m.waits = message
 	}
 }
 

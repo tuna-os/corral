@@ -489,6 +489,9 @@ A desktop:
 ```
 
 `startError` is set when the claim succeeded and the start failed.
+`waiting` is true when the desktop was started and fits on no node
+([docs/vdi-nodes.md](vdi-nodes.md)). Then the two routes that read desktops also give an
+admin the scheduler's message in `waitReason`.
 `claimExpired` is set when the Lease expired. `home` is true when the owner's
 files are on a home disk, which the next desktop has too. The session fields come from
 the reclaim policy (#228): `connected` (the user has a console open), `disconnectedAt`,
@@ -721,6 +724,12 @@ the number of a connection (8 bytes), a length (2 bytes), both little-endian, an
 that many bytes of HTTP.
 
 A VM that takes a folder has `"displayFolder": true` in `/api/vms`.
+
+### `GET /api/printer/{ns}/{name}` (WebSocket)
+
+The same for a printer, with a permission of its own (`corral display on --printer`).
+The HTTP is IPP, and the client answers as the printer. The guest's port is the same as
+for a folder, so a VM takes one of them at a time.
 
 The desktop app asks its own server to share, because the folder is there. These
 routes exist only for the app:
