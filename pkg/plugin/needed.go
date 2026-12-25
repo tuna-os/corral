@@ -17,6 +17,7 @@ var firstParty = map[string][]string{
 	"proxmox":   {"kubevirt"},
 	"schedule":  {"kubevirt"},
 	"snapsched": {"kubevirt"},
+	"sunshine":  {"all"},
 	"vdi":       {"kubevirt"},
 	"windows":   {"kubevirt"},
 }
