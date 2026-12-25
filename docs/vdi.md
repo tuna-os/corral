@@ -477,6 +477,8 @@ session of the person, not a sign-in screen.
 - In `corral web`, only the holder and the admins can open it. Another Corral
   server with the [peer token](user-guide.md#backends-contexts-and-peers) cannot,
   because that server may let everybody in.
+- An admin can open a person's signed-in desktop at any time, and this gate does
+  not ask or tell the person, so tell your users.
 - Only the holder and the admins see the whole guest info. Everybody else gets the
   OS and the version of the guest agent, without the name of the account.
 - The broker needs `CORRAL_ADMINS`. Without it, everybody may open every console.
