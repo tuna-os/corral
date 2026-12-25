@@ -17,6 +17,10 @@ import (
 //
 // lp only puts the page into the queue of the guest. CUPS in the guest says
 // cups-waiting-for-job-completed when the printer has all of it.
+//
+// The printer of the test is stopped, so the job stays there, and CUPS in the
+// guest waits for it. A CUPS that stops in order then cancels the job, so the
+// guest powers off with -f, which stops no service.
 const distroUserData = `#cloud-config
 package_update: true
 packages: [cups]
@@ -39,7 +43,8 @@ write_files:
       lpstat -l -p QUEUE
       tail -n 40 /var/log/cups/error_log
       echo GUEST-DONE
-      poweroff
+      sleep 2
+      poweroff -f
 runcmd:
   - [sh, /root/print.sh]
 `

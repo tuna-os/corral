@@ -133,7 +133,7 @@ jobs:
       - name: Install QEMU and CUPS
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils genisoimage cups cups-client
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils genisoimage cups cups-client poppler-utils tesseract-ocr
           sudo systemctl start cups
       - name: Open /dev/kvm
         run: |
@@ -168,12 +168,19 @@ jobs:
         run: |
           mkdir -p "$RUNNER_TEMP/evidence"
           go test ./pkg/qemu -run '^TestLocalDistroPrints$' -count=1 -timeout 20m -v
-      # Ubuntu sends the page as PDF.
+      # The job must still wait in the queue: the guest has not cancelled it.
+      # Ubuntu sends it as PDF with the text as numbers of glyphs, so the page is
+      # read from a picture of it.
       - name: Find the page in the queue
         run: |
+          sudo lpstat -W all -o hall | tee "$RUNNER_TEMP/evidence/distro-printer-jobs.txt"
           sudo lpstat -o hall | tee "$RUNNER_TEMP/evidence/distro-printer-queue.txt"
+          sudo ls -l /var/spool/cups
           grep -q "^hall-2 .*corral-guest" "$RUNNER_TEMP/evidence/distro-printer-queue.txt"
-          sudo head -c 5 /var/spool/cups/d00002-001 | grep -qx '%PDF-'
+          sudo install -m 644 /var/spool/cups/d00002-001 "$RUNNER_TEMP/evidence/distro-printer-page.pdf"
+          pdftoppm -r 150 -png -singlefile "$RUNNER_TEMP/evidence/distro-printer-page.pdf" "$RUNNER_TEMP/page"
+          tesseract "$RUNNER_TEMP/page.png" stdout | tee "$RUNNER_TEMP/evidence/distro-printer-page.txt"
+          grep -q "a letter from the guest" "$RUNNER_TEMP/evidence/distro-printer-page.txt"
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:
