@@ -1001,6 +1001,52 @@ fn a_machine_on_a_server_opens_a_folder_of_this_computer() {
 }
 
 #[test]
+fn a_shared_folder_ends_when_the_person_leaves_the_machine() {
+    let mut a = app();
+    let arrives = |a: &mut Corral, visit, id| a.folder_shared(visit, Ok(serde_json::json!({ "id": id })));
+    let ends = |id| format!("DELETE /api/local/folders/remote/{id}");
+    crate::scenes::open_remote_folder(&mut a);
+    let (machine, visit) = (a.selected.clone(), a.visit);
+    arrives(&mut a, visit, 1);
+    // The other pages of the machine and full screen are the same visit.
+    for tab in [Tab::Console, Tab::Usage, Tab::Hardware] {
+        a.show(tab);
+    }
+    a.full_screen = true;
+    a.keep_console();
+    a.select(machine.clone());
+    assert!(a.sent.is_empty(), "{:?}", a.sent);
+    // Another machine.
+    a.select(here(&a, 0));
+    assert_eq!(a.sent, [ends(1)]);
+    // Back to the list, also after the person left before the folder was there.
+    a.select(machine.clone());
+    let visit = a.visit;
+    arrives(&mut a, visit, 2);
+    a.select(None);
+    assert_eq!(a.sent, [ends(1), ends(2)]);
+    arrives(&mut a, visit, 3);
+    assert_eq!(a.sent, [ends(1), ends(2), ends(3)]);
+    // The same machine again is a new visit.
+    a.select(machine.clone());
+    arrives(&mut a, visit, 4);
+    assert_eq!(a.sent.last(), Some(&ends(4)));
+    // The machine goes away, and then its server.
+    let server = machine.clone().unwrap().0;
+    let visit = a.visit;
+    arrives(&mut a, visit, 5);
+    a.listed(&server, Ok(Vec::new()));
+    assert_eq!(a.sent.last(), Some(&ends(5)));
+    let mut a = app();
+    crate::scenes::open_remote_folder(&mut a);
+    let visit = a.visit;
+    arrives(&mut a, visit, 6);
+    let server = a.selected.clone().unwrap().0;
+    a.forget(&server, false);
+    assert_eq!(a.sent, [ends(6)]);
+}
+
+#[test]
 fn full_screen_says_why_the_picture_ended() {
     let t = tester(|a| {
         fill(a);

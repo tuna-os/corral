@@ -730,7 +730,7 @@ impl Corral {
     fn shared_folder_group(&self, vm: &Vm) -> PreferencesGroup<Self> {
         let group = PreferencesGroup::new()
             .title("Shared Folder")
-            .description("Everyone who is signed in to the machine can open the folder, at localhost:9843 there. A Linux guest needs spice-webdavd. It ends when you quit.");
+            .description("Everyone who is signed in to the machine can open the folder, at localhost:9843 there. A Linux guest needs spice-webdavd. It ends when you leave the machine or quit.");
         let share = self.folder_share();
         let Some(s) = share.filter(|s| s.active) else {
             // Why the last one ended.
