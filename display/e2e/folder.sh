@@ -9,7 +9,7 @@ mkdir -p "$evidence"
 dir=$(mktemp -d)
 share=
 trap 'kill $share 2>/dev/null || true; rm -rf "$dir"' EXIT
-corral display on folder --folder
+corral display on folder --folder --printer # printer.sh goes on with this VM
 kubectl patch vm folder -n $ns --type merge -p '{"spec":{"runStrategy":"Always"}}'
 kubectl wait vmi/folder -n $ns --for=condition=Ready --timeout=5m
 

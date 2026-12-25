@@ -23,7 +23,7 @@ r=$work/root
 mkdir -p "$r/proc" "$r/sys" "$r/dev" "$r/tmp" "$r/run" "$r/root" "$r/etc" "$r/mods" \
 	"$r/usr/bin" "$r/usr/sbin" "$r/usr/lib/x86_64-linux-gnu" "$r/usr/lib64" "$r/usr/share/X11"
 for d in bin sbin lib lib64; do ln -s "usr/$d" "$r/$d"; done
-for f in busybox Xvfb xkbcomp dbus-daemon dbus-run-session xclip aplay amixer spice-vdagentd spice-vdagent spice-webdavd avahi-daemon bash; do
+for f in busybox Xvfb xkbcomp dbus-daemon dbus-run-session xclip aplay amixer spice-vdagentd spice-vdagent spice-webdavd avahi-daemon ipptool bash; do
 	path=$(command -v $f) || { echo "$f is missing" >&2; exit 1; }
 	cp -L "$path" "$r/usr/bin/"
 	ldd "$path" 2>/dev/null | grep -o '/[^ ]*' | while read -r lib; do
@@ -53,4 +53,6 @@ done | awk '!seen[$0]++' | while read -r ko; do
 	esac
 done
 install -m 755 "$src/init" "$r/init"
+mkdir "$r/ipp"
+cp "$src"/*.test "$r/ipp/"
 (cd "$r" && find . | cpio -o -H newc) | gzip -6 >"$out/initrd.gz"
