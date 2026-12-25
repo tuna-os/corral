@@ -31,6 +31,9 @@ has the plan for desktop clients.
   page. Get a desktop from a pool, start it, connect to it, update it and give it
   back. After Get or Start, its console opens as soon as it runs, unless you went
   to something else. A container desktop opens its terminal.
+- **A shared folder for servers**: a KubeVirt machine with Corral's display can open
+  a folder of this computer, if somebody allowed it. See
+  [a shared folder](../../display/README.md#a-shared-folder).
 - **USB devices for servers**: a KubeVirt machine on a server can use a USB
   device of this computer. The server must allow it, see
   [USB devices](../../docs/usb.md).

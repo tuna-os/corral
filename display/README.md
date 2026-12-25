@@ -30,8 +30,8 @@ images for exactly that version:
 
 | Image | What it is |
 |---|---|
-| `ghcr.io/tuna-os/corral-display:v1.8.2-0.1.0` | The container beside the VM |
-| `ghcr.io/tuna-os/corral-virt-launcher:v1.8.2-0.1.0` | KubeVirt's own launcher with the D-Bus modules that CentOS builds for the same QEMU |
+| `ghcr.io/tuna-os/corral-display:v1.8.2-0.2.0` | The container beside the VM |
+| `ghcr.io/tuna-os/corral-virt-launcher:v1.8.2-0.2.0` | KubeVirt's own launcher with the D-Bus modules that CentOS builds for the same QEMU |
 
 The tag is the version of KubeVirt and the version in `Cargo.toml`. For another
 KubeVirt, see [Build the images](#build-the-images).
@@ -40,7 +40,7 @@ KubeVirt, see [Build the images](#build-the-images).
    VM that starts afterwards:
 
    ```sh
-   kubectl -n kubevirt set env deployment/virt-operator VIRT_LAUNCHER_IMAGE=ghcr.io/tuna-os/corral-virt-launcher:v1.8.2-0.1.0
+   kubectl -n kubevirt set env deployment/virt-operator VIRT_LAUNCHER_IMAGE=ghcr.io/tuna-os/corral-virt-launcher:v1.8.2-0.2.0
    kubectl -n kubevirt patch kubevirt kubevirt --type merge \
      -p '{"spec":{"configuration":{"developerConfiguration":{"featureGates":["Sidecar"]}}}}'
    ```
@@ -71,18 +71,18 @@ corral display listen desk     # then connect to 127.0.0.1:3390, any user name
 
 ## Clipboard, files and sound
 
-The clipboard and files reach further into the guest than the screen does. Each
-has its own switch for each VM, and both are off without it:
+The clipboard, files and a [shared folder](#a-shared-folder) reach further into the
+guest than the screen does. Each has its own switch for each VM, and is off without it:
 
 ```sh
 corral display on desk --clipboard --files
 corral restart desk
 ```
 
-Running the command again replaces both switches. The container keeps to them
+Running the command again replaces all switches. The container keeps to them
 itself, whoever connects.
 
-The guest needs the SPICE agent: `spice-vdagent` on Linux, the SPICE guest
+For the clipboard and files, the guest needs the SPICE agent: `spice-vdagent` on Linux, the SPICE guest
 tools on Windows. The container adds its port, and a sound card on x86 if the
 VM has none.
 
@@ -101,6 +101,38 @@ keep the card that you want, name it in `spec.domain.devices.video.type` of the 
 Only one program can hold the port of the agent. The container holds it, does
 the clipboard, and passes on what is about files between the guest and Corral.
 Corral reaches that through a second `kubectl exec`.
+
+## A shared folder
+
+The guest can open a folder of your own computer while you want it to. The folder
+stays where it is, and the guest reads it over the connection of the console:
+
+```sh
+corral display on desk --folder        # once, then restart the VM
+corral display share desk ~/report     # until you press Ctrl+C
+```
+
+The guest needs `spice-webdavd`: the package `spice-webdavd` on Fedora,
+Debian and Ubuntu, or the
+[Windows installer](https://www.spice-space.org/download.html). Its service needs
+`avahi-daemon` on Linux. In the guest, the folder is at:
+
+- `dav://localhost:9843` in Files of GNOME, under *Other Locations*
+- `webdav://localhost:9843` in Dolphin of KDE
+- `net use * http://localhost:9843/` on Windows
+
+**Who can see it.** Everyone who is signed in to the guest can open the folder, and
+so can each program there. Share a folder that you made for this, not your home.
+The guest reads only, unless you add `--write`. Then it can also delete what is
+in the folder. It never gets out of the folder: links that lead elsewhere are not
+there for it.
+
+Who may open the console may share a folder. A VM takes one at a time. Through a
+[peer](../docs/user-guide.md#backends-contexts-and-peers) it is
+`corral display share lab/desk ~/report`.
+
+It is WebDAV over a port of the VM (`org.spice-space.webdav.0`), the same as in
+`virt-viewer`. The code is in `pkg/davshare`.
 
 ## Build the images
 
@@ -125,6 +157,7 @@ in `Cargo.toml` and in that file. A tag that is published does not change.
 | In a cluster | Tested by `.github/workflows/kubevirt-display.yml` |
 | Text and picture clipboard, files | Tested with QEMU and `spice-vdagent` 0.22: FreeRDP, the dashboard, `corral display send`. Text also with our apps, which take no pictures yet. Not tested with a Windows guest |
 | Size of the window | Tested with QEMU, FreeRDP and a Linux text console. Not yet with GNOME, nor with a Windows guest |
+| A shared folder | `e2e/folder.sh`, with QEMU and `spice-webdavd` 3.0 on Linux: reading, writing with `--write`, a second one is refused, and it goes away with the command. Also the file client of GNOME (gvfs). The GNOME app has it on the Hardware page. Not yet in a cluster, with Windows, or in the dashboard and the other app |
 | Sound | Tested with QEMU 8.2 and 11.1: FreeRDP and the client of our apps. The dashboard plays none |
 | All of that in a cluster | `e2e/agent.sh` in the same workflow. Not run in a cluster yet |
 | VNC of the same VM | Off: QEMU shows the VM in one place |

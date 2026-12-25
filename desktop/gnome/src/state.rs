@@ -5,7 +5,7 @@ use crate::config::{self, Address, Config, Remote};
 use crate::console::{Console, Kind, Status};
 use crate::direct::{Direct, Pointer};
 use crate::engine::Engine;
-use crate::hardware::{Hardware, Logs, Stats, Usb, UsbPorts, UsbShare, tag};
+use crate::hardware::{FolderShare, Hardware, Logs, Stats, Usb, UsbPorts, UsbShare, tag};
 use crate::model::{Contexts, Image, Power, Sample, Snapshot, Vm};
 use crate::vdi::{Vdi, Waiting};
 use crate::{rdp, wire};
@@ -95,6 +95,10 @@ pub struct Details {
     /// The device that is on its way to a remote machine. A person may have
     /// to answer a question of the desktop first.
     pub usb_waits: Option<Usb>,
+    /// The folders of this computer that machines on servers can open.
+    pub folder_shares: Vec<FolderShare>,
+    /// A folder is on its way.
+    pub folder_waits: bool,
     pub snapshots: Option<Vec<Snapshot>>,
     pub logs: Option<Logs>,
     pub history: Vec<Use>,
@@ -478,6 +482,7 @@ impl Corral {
             self.load_usb();
         } else if self.tab == Tab::Hardware {
             self.load_remote_usb(self.turns.is_multiple_of(3));
+            self.load_folder_shares();
         }
         if self.tab == Tab::Logs {
             self.load_logs();
@@ -557,6 +562,7 @@ impl Corral {
             self.load_usb();
         } else if vm.is_kubevirt() && self.tab == Tab::Hardware {
             self.load_remote_usb(true);
+            self.load_folder_shares();
         }
         if vm.capabilities.snapshots && self.tab == Tab::Snapshots {
             let path = vm_path(&vm, "/snapshots");
@@ -1010,6 +1016,74 @@ impl Corral {
         );
         if !started {
             self.details.usb_waits = None;
+        }
+    }
+
+    fn load_folder_shares(&mut self) {
+        self.job(
+            HERE,
+            |c| c.get::<Vec<FolderShare>>("/api/local/folders/remote"),
+            |app, answer| {
+                if let Ok(all) = answer {
+                    app.details.folder_shares = all;
+                }
+            },
+        );
+    }
+
+    /// The folder that the remote machine on screen can open, or could.
+    pub fn folder_share(&self) -> Option<&FolderShare> {
+        let ((server, _), vm) = self.selected.as_ref().zip(self.vm())?;
+        self.details.folder_shares.iter().rev().find(|s| {
+            (&s.server, &s.namespace, &s.name, &s.context) == (server, &vm.namespace, &vm.name, &vm.context)
+        })
+    }
+
+    /// Gives the remote machine on screen a folder of this computer, in the place of
+    /// the one that it has. The app's own server does it, as with USB devices.
+    pub fn share_folder(&mut self, folder: String, write: bool) {
+        let Some(((server, _), vm)) = self.selected.clone().zip(self.vm().cloned()) else {
+            return;
+        };
+        let Some(client) = self.server(&server).and_then(|s| s.client.clone()) else {
+            return;
+        };
+        if self.details.folder_waits {
+            return;
+        }
+        let old = self.folder_share().map(|s| s.id);
+        let body = json!({
+            "server": server, "token": client.token().unwrap_or_default(), "namespace": vm.namespace,
+            "name": vm.name, "context": vm.context, "folder": folder, "write": write,
+        });
+        self.details.folder_waits = self.job(
+            HERE,
+            move |c| {
+                if let Some(id) = old {
+                    c.call_slow("DELETE", &format!("/api/local/folders/remote/{id}"), None)?;
+                }
+                c.call_slow("POST", "/api/local/folders/remote", Some(body))
+            },
+            |app, answer| {
+                app.details.folder_waits = false;
+                if let Err(e) = answer {
+                    app.say(e.message);
+                }
+                app.load_folder_shares();
+            },
+        );
+    }
+
+    pub fn unshare_folder(&mut self) {
+        if let Some(id) = self.folder_share().map(|s| s.id) {
+            self.details.folder_shares.retain(|s| s.id != id);
+            self.send(
+                HERE,
+                "DELETE",
+                format!("/api/local/folders/remote/{id}"),
+                None,
+                "",
+            );
         }
     }
 

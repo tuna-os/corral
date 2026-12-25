@@ -41,6 +41,7 @@ func desktopOnly(h http.HandlerFunc) http.HandlerFunc {
 func registerLocalHardware(mux *http.ServeMux) {
 	registerLocalAgent(mux)
 	registerRemoteUSB(mux)
+	registerRemoteFolders(mux)
 	mux.HandleFunc("GET /api/local/usb", desktopOnly(handleUSBDevices))
 	mux.HandleFunc("GET /api/local/vms/{name}/hardware", desktopOnly(handleGetHardware))
 	mux.HandleFunc("PUT /api/local/vms/{name}/hardware", desktopOnly(handleSetHardware))
