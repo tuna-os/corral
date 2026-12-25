@@ -109,6 +109,7 @@ func List() ([]types.VM, error) {
 			Tailscale string `json:"tailscale_ip"`
 			Status    string `json:"status"`
 			Serial    bool   `json:"serial_console"`
+			GPU       bool   `json:"gpu"`
 		}
 		if json.Unmarshal(data, &meta) != nil {
 			continue
@@ -139,6 +140,11 @@ func List() ([]types.VM, error) {
 		caps := types.CapabilitiesForBackend("qemu")
 		caps.TTY = meta.Serial
 
+		vnc := fmt.Sprintf("%d", meta.VncPort)
+		if meta.GPU {
+			vnc, caps.VNC = "", false
+		}
+
 		vms = append(vms, types.VM{
 			Name:    meta.Name,
 			Backend: "qemu",
@@ -148,7 +154,7 @@ func List() ([]types.VM, error) {
 			CPU:     meta.CPU,
 			Mem:     meta.Memory,
 			Disk:    meta.Disk,
-			VNC:     fmt.Sprintf("%d", meta.VncPort),
+			VNC:     vnc,
 			IP:      meta.Tailscale,
 
 			Capabilities: caps,
@@ -401,6 +407,12 @@ func Create(opts types.CreateOpts) error {
 		tpmArgs = TPMArgs(name)
 	}
 
+	// 3D graphics reach the window over the direct display only.
+	gpu := gpuEnabled()
+	if gpu && !qemuOffers(qemuPath, "-display", "dbus") {
+		return fmt.Errorf("3D graphics need a QEMU with the D-Bus display, and %s has none", qemuPath)
+	}
+
 	// Systemd unit
 	acceleration := hostAccelerator(arch)
 	unitOpts := generateUnitOpts{
@@ -424,6 +436,7 @@ func Create(opts types.CreateOpts) error {
 		VsockCID:     vsockCID,
 		VsockArgs:    vsockArgs,
 		TPMArgs:      tpmArgs,
+		GPU:          gpu,
 	}
 	unit, err := generateUnit(unitOpts)
 	if err != nil {
@@ -468,13 +481,16 @@ func Create(opts types.CreateOpts) error {
 		"tpm":          opts.TPM,
 
 		"serial_console": serialSocket != "",
+		"gpu":            gpu,
 	}
 	data, _ := json.MarshalIndent(meta, "", "  ")
 	os.WriteFile(filepath.Join(vmDir, "metadata.json"), data, 0644)
 
 	fmt.Fprintf(os.Stderr, "VM %q created.\n", name)
 	fmt.Fprintf(os.Stderr, "  Start:   corral start %s\n", name)
-	fmt.Fprintf(os.Stderr, "  VNC:     vnc://%s:%d\n", tailscaleIP, vncPort)
+	if !gpu {
+		fmt.Fprintf(os.Stderr, "  VNC:     vnc://%s:%d\n", tailscaleIP, vncPort)
+	}
 	fmt.Fprintf(os.Stderr, "  SSH:     corral ssh %s  (forwarded %s:%d → guest :22)\n", name, tailscaleIP, sshPort)
 	return nil
 }
@@ -747,6 +763,7 @@ type vmMetadata struct {
 	TPM          bool            `json:"tpm,omitempty"`
 
 	SerialConsole bool `json:"serial_console,omitempty"`
+	GPU           bool `json:"gpu,omitempty"`
 }
 
 // readMetadata parses the VM metadata.json file.
@@ -773,7 +790,7 @@ func VNCAddr(name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if meta.VncPort == 0 {
+	if meta.VncPort == 0 || meta.GPU {
 		return "", fmt.Errorf("VM %q has no VNC port", name)
 	}
 	host := meta.Tailscale
@@ -795,6 +812,10 @@ func Viewer(name string) error {
 	meta, err := readMetadata(name)
 	if err != nil {
 		return err
+	}
+
+	if meta.GPU {
+		return fmt.Errorf("VM %q has 3D graphics and no VNC port", name)
 	}
 
 	vncURL := fmt.Sprintf("vnc://%s:%d", meta.Tailscale, meta.VncPort)
@@ -994,6 +1015,7 @@ type generateUnitOpts struct {
 	VsockCID                                            uint32
 	VsockArgs                                           []string
 	TPMArgs                                             []string
+	GPU                                                 bool
 }
 
 // qemuArgs is the VM's argv, one place. The systemd unit renders it into
@@ -1016,14 +1038,25 @@ func qemuArgs(opts generateUnitOpts) []string {
 		acceleration = hostAccelerator(arch)
 	}
 	args = append(args, machineArgs(arch, acceleration, opts.CPU)...)
-	args = append(args,
-		"-drive", fmt.Sprintf("file=%s,if=virtio,format=qcow2", opts.DiskPath),
-		"-vnc", fmt.Sprintf("%s:%d", opts.TailscaleIP, opts.VncDisplay),
-	)
-	if arch == types.ArchARM64 {
-		args = append(args, "-device", "virtio-gpu-pci",
+	if opts.GPU {
+		args[len(args)-1] += ",memory-backend=mem"
+		args = append(args, "-object", sharedMemoryObject(mem))
+	}
+	args = append(args, "-drive", fmt.Sprintf("file=%s,if=virtio,format=qcow2", opts.DiskPath))
+	if !opts.GPU {
+		args = append(args, "-vnc", fmt.Sprintf("%s:%d", opts.TailscaleIP, opts.VncDisplay))
+	}
+	switch {
+	case arch == types.ArchARM64:
+		card := "virtio-gpu-pci"
+		if opts.GPU {
+			card = gpuPCI + gpuOptions
+		}
+		args = append(args, "-device", card,
 			"-device", "qemu-xhci,id=usb,p2=8,p3=8", "-device", "usb-kbd", "-device", "usb-tablet")
-	} else {
+	case opts.GPU:
+		args = append(args, "-vga", "none", "-device", gpuVGA+gpuOptions)
+	default:
 		args = append(args, "-vga", "virtio")
 	}
 	args = append(args,

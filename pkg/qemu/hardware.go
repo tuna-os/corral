@@ -401,6 +401,7 @@ func discOf(args []string) string {
 func composeArgs(dir string, cmd launchCommand, hw Hardware) []string {
 	var args []string
 	base, out := cmd.Args, outletsFor(cmd.Binary)
+	out.gl = hasGPU(base)
 	arm, xhci := false, false
 	for i := 0; i < len(base); i++ {
 		if i+1 >= len(base) || !strings.HasPrefix(base[i], "-") || strings.HasPrefix(base[i+1], "-") {
@@ -417,6 +418,13 @@ func composeArgs(dir string, cmd launchCommand, hw Hardware) []string {
 			if !strings.HasSuffix(value, "M") && !strings.HasSuffix(value, "G") {
 				value += "G"
 			}
+		case flag == "-object" && strings.HasPrefix(value, sharedMemory) && hw.Memory != "":
+			// It is the whole of the guest's memory, so it follows -m.
+			size := hw.Memory
+			if !strings.HasSuffix(size, "M") && !strings.HasSuffix(size, "G") {
+				size += "G"
+			}
+			value = sharedMemoryObject(size)
 		case flag == "-smp" && hw.CPU > 0:
 			value = strconv.Itoa(hw.CPU)
 		case flag == "-netdev" && strings.HasPrefix(value, "user,id=net0"):
