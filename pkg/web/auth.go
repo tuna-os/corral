@@ -2,6 +2,7 @@ package web
 
 import (
 	"crypto/subtle"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -101,16 +102,44 @@ func isAdmin(r *http.Request) bool {
 	return admins[strings.ToLower(login)] || (email != "" && admins[email])
 }
 
+// oidcLogin reports whether corral-auth wrote login for an OIDC sign-in:
+// issuer|subject, where the issuer is a URL. Tailscale never sends such a login,
+// and it replaces the login header of every request. Its logins are names and
+// email addresses, and those can have a "|" too.
+func oidcLogin(login string) bool {
+	issuer, _, ok := strings.Cut(login, "|")
+	return ok && (strings.HasPrefix(issuer, "https://") || strings.HasPrefix(issuer, "http://"))
+}
+
 // gatewayEmail is the verified email that corral-auth sends with an OIDC
 // login. Tailscale does not know the Tailscale-User-Email header and passes on
-// what the client put there, so the header counts only next to a login that
-// Tailscale never sends: corral-auth writes an OIDC login as issuer|subject,
-// and Tailscale replaces the login header of every request.
+// what the client put there, so the header counts only next to such a login.
 func gatewayEmail(r *http.Request, login string) string {
-	if !strings.Contains(login, "|") {
+	if !oidcLogin(login) {
 		return ""
 	}
 	return strings.ToLower(strings.TrimSpace(r.Header.Get("Tailscale-User-Email")))
+}
+
+// callerGroups returns the groups of a caller who signed in through OIDC at
+// corral-auth, and nil for everybody else. It is the only reader of the
+// Corral-User-Groups header. Tailscale does not know that header and passes on
+// what the client put there, so it counts only next to a login that Tailscale
+// never sends: issuer|subject, where the issuer is a URL. The "basic|" and
+// "passkey|" logins have no groups. A header that is there twice, or is not a
+// JSON array of names, counts for nothing.
+func callerGroups(r *http.Request) []string {
+	login, _ := caller(r)
+	isURL := strings.HasPrefix(login, "https://") || strings.HasPrefix(login, "http://")
+	sent := r.Header.Values("Corral-User-Groups")
+	if !isURL || !strings.Contains(login, "|") || len(sent) != 1 {
+		return nil
+	}
+	var groups []string
+	if err := json.Unmarshal([]byte(sent[0]), &groups); err != nil {
+		return nil
+	}
+	return groups
 }
 
 // peerServiceAuth validates the optional machine credential used by another
@@ -302,10 +331,14 @@ func (e *readOnlyError) Error() string {
 // the logged-in user and switch to read-only mode for non-admins.
 func handleWhoami(w http.ResponseWriter, r *http.Request) {
 	login, name := caller(r)
-	jsonResp(w, http.StatusOK, map[string]any{
+	who := map[string]any{
 		"login":    login,
 		"name":     name,
 		"admin":    isAdmin(r),
 		"enforced": authEnforced(),
-	})
+	}
+	if groups := callerGroups(r); len(groups) > 0 {
+		who["groups"] = groups
+	}
+	jsonResp(w, http.StatusOK, who)
 }

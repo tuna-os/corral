@@ -74,6 +74,20 @@ export function oldRules(d) {
 // vmRules says what the pool of a VM turns off, for the summary of the VM.
 export const vmRules = (vm) => (vm.rulesOff?.length ? ruleList(vm.rulesOff) : '');
 
+// poolFor says who may use a pool. The server tells only admins who is on the
+// list, and why only admins or nobody can get in now.
+export function poolFor(p) {
+  if (p.accessError) return `closed: ${p.accessError}`;
+  if (p.open) return 'everybody who signs in';
+  return p.allow?.length ? `${p.allow.join(', ')} and admins` : 'only people on its list';
+}
+
+// noAccess is why the caller cannot open or start their own desktop any more, or
+// ''. They can still release it.
+export function noAccess(d) {
+  return d.accessError || '';
+}
+
 function minutesUntil(at, now) {
   const mins = Math.round((Date.parse(at) - now) / 60000);
   return mins < 1 ? 'now' : `in ${mins} min`;

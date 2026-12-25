@@ -2,6 +2,7 @@ package vdi
 
 import (
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -21,7 +22,11 @@ func withFake(t *testing.T) *shell.Fake {
 func noPoolSettings(fake *shell.Fake) {
 	fake.AddPrefixResponse("kubectl get configmap "+poolConfigPrefix, "", nil)
 	fake.AddResponseKV("kubectl", []string{"create", "-f", "-"}, "", nil)
-	fake.AddPrefixResponse("kubectl get vm -n corral-vms -o json -l corral.dev/vdi-pool=", `{"items":[]}`, nil)
+	// It has no members with the mark of settings, and no claims.
+	for _, ns := range []string{"ns1", "corral-vms"} {
+		fake.AddPrefixResponse("kubectl get vm -n "+ns+" -o json", `{"items":[]}`, nil)
+		fake.AddPrefixResponse("kubectl get lease -n "+ns, `{"items":[]}`, nil)
+	}
 }
 
 func TestCreatePool_ClonesAndLabelsMembers(t *testing.T) {
@@ -34,6 +39,7 @@ func TestCreatePool_ClonesAndLabelsMembers(t *testing.T) {
 		fake.AddResponseKV("kubectl", []string{"get", "vm", name, "-n", "corral-vms", "-o", "name"}, "vm/"+name, nil)
 		fake.AddResponseKV("kubectl", []string{"label", "vm", name, "-n", "corral-vms", labelPool + "=devpool", labelAssignedTo + "-", "--overwrite"}, "", nil)
 		fake.AddResponseKV("kubectl", []string{"annotate", "vm", name, "-n", "corral-vms", annoClaimedAt + "-", annoAssignedTo + "-", "--overwrite"}, "", nil)
+		fake.AddResponseKV("kubectl", []string{"annotate", "vm", name, "-n", "corral-vms", annoSettings + "=true", "--overwrite"}, "", nil)
 	}
 
 	pool, err := CreatePool(CreateOpts{Name: "devpool", Namespace: "corral-vms", From: "golden", Size: 3})
@@ -234,12 +240,14 @@ func TestClaim_RecordsAtomicLease(t *testing.T) {
 	if err != nil || got != "devpool-1" {
 		t.Fatalf("Claim = %q, %v", got, err)
 	}
-	calls := fake.Calls() // the members, the settings of the pool, the Lease
-	if len(calls) < 3 || calls[2].Name != "kubectl" || calls[2].Args[0] != "create" {
+	// Everything before the Lease only reads.
+	calls := fake.Calls()
+	at := slices.IndexFunc(calls, func(c shell.Call) bool { return c.Args[0] != "get" })
+	if at < 0 || calls[at].Name != "kubectl" || calls[at].Args[0] != "create" {
 		t.Fatalf("expected lease create, calls=%+v", calls)
 	}
-	if !strings.Contains(calls[2].Stdin, `"kind":"Lease"`) || !strings.Contains(calls[2].Stdin, `"holderIdentity":"alice"`) || !strings.Contains(calls[2].Stdin, labelPool) {
-		t.Fatalf("lease manifest missing claim state: %s", calls[2].Stdin)
+	if !strings.Contains(calls[at].Stdin, `"kind":"Lease"`) || !strings.Contains(calls[at].Stdin, `"holderIdentity":"alice"`) || !strings.Contains(calls[at].Stdin, labelPool) {
+		t.Fatalf("lease manifest missing claim state: %s", calls[at].Stdin)
 	}
 }
 

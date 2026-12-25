@@ -470,8 +470,8 @@ takes the caller only from the identity headers. See
 
 | Route | Result |
 |---|---|
-| `GET /api/vdi/pools` | Served pools: `id`, `kind`, `namespace`, `name`, `mode`, `members`, `claimed`, `free`, and `home`: the size of the [home disk](vdi.md#home-disks) that each person gets, if the pool has them. `accounts` is true if its desktops [sign their person in](vdi.md#accounts). |
-| `POST /api/vdi/pools/{kind}/{ns}/{pool}/claim` | The caller's desktop (below). 409 when no member is free, when the caller's home disk is on another desktop, or when the pool has accounts and the server has no `CORRAL_ADMINS`. |
+| `GET /api/vdi/pools` | The pools that the caller [may use](vdi.md#who-may-use-a-pool): `id`, `kind`, `namespace`, `name`, `mode`, `members`, `claimed`, `free`, and `home`: the size of the [home disk](vdi.md#home-disks) that each person gets, if the pool has them. `accounts` is true if its desktops [sign their person in](vdi.md#accounts). `open` is true if everybody who signs in may use the pool. Admins see all pools, with `allow`, the logins and groups of the pool, and `accessError`, if the settings cannot be read. |
+| `POST /api/vdi/pools/{kind}/{ns}/{pool}/claim` | The caller's desktop (below). 409 when no member is free, when the caller's home disk is on another desktop, or when the pool has accounts or `allow` and the server has no `CORRAL_ADMINS`. 404 for a pool that the caller may not use, as for one that does not exist. |
 | `GET /api/vdi/desktops[?all=1]` | The caller's desktops; `all=1` lists every user's (admin only). |
 | `GET /api/vdi/desktops/{kind}/{ns}/{member}` | One desktop (holder or admin). |
 | `POST /api/vdi/desktops/{kind}/{ns}/{member}/start` | Starts it (holder or admin). |
@@ -490,11 +490,12 @@ A desktop:
 
 `startError` is set when the claim succeeded and the start failed.
 `claimExpired` is set when the Lease expired. `home` is true when the owner's
-files are on a home disk, which the next desktop has too. The session fields come from
+files are on a home disk, which the next desktop has too. `accessError` is set when the
+pool does not let the owner in any more: they can only release the desktop. The session fields come from
 the reclaim policy (#228): `connected` (the user has a console open), `disconnectedAt`,
 and `reclaimAt` with `reclaimReason` (`disconnect-grace` or `max-duration`). Status codes: 401 without an
-identity, 403 for another user's desktop or a peer service identity, 404 for
-an unknown or unclaimed desktop.
+identity, 403 for another user's desktop, a peer service identity, or a desktop whose
+pool does not let its holder in any more, 404 for an unknown or unclaimed desktop.
 
 A connect target names the protocol (`rdp`, `vnc`, or `terminal`) and the
 console route to open. `direct` is the guest address that answered the RDP
@@ -511,7 +512,8 @@ protocol is missing:
 ```
 
 When the broker is on, the console websockets (`/api/vnc`, `/api/tty`,
-`/api/rdp`) of a claimed desktop accept only its holder and admins.
+`/api/rdp`) and the routes for files, folders and USB devices of a claimed desktop
+accept only its holder and admins, and the holder only while the pool lets them in.
 
 ---
 
@@ -576,6 +578,9 @@ ingress headers; `CORRAL_ADMINS` controls admin (see
 [ADR-0003](adr/0003-identity-source.md)).
 
 **Response**: `{"login": "alice@github", "name": "Alice", "admin": true, "enforced": false}`
+
+`groups` lists the groups of an OIDC sign-in. It is there only if the caller has
+some (see [Groups](deployment-modes.md#groups)).
 
 When an allowlist exists, the server rejects requests that change state
 (non-GET) from non-admins with `403`.

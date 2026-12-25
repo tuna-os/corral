@@ -27,7 +27,9 @@ type pool struct {
 	mode    string
 	members []string // member IDs, in claim order
 
-	accounts bool
+	accounts  bool
+	access    vdi.PoolAccess
+	accessErr error
 }
 
 // Cluster is an in-memory vdi.Cluster. The zero value is not usable; call
@@ -76,6 +78,40 @@ func (c *Cluster) SetAccounts(ref vdi.PoolRef) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.pools[ref.ID()].accounts = true
+}
+
+// SetAccess says who may use a pool.
+func (c *Cluster) SetAccess(ref vdi.PoolRef, access vdi.PoolAccess) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.pools[ref.ID()].access, c.pools[ref.ID()].accessErr = access, nil
+}
+
+// FailAccess makes it unknown who may use a pool.
+func (c *Cluster) FailAccess(ref vdi.PoolRef, err error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.pools[ref.ID()].accessErr = err
+}
+
+// Access implements vdi.Cluster. A pool that is not there has no rule.
+func (c *Cluster) Access(ref vdi.PoolRef) (vdi.PoolAccess, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if p, ok := c.pools[ref.ID()]; ok {
+		return p.access, p.accessErr
+	}
+	return vdi.PoolAccess{}, nil
+}
+
+// PoolOf implements vdi.Cluster.
+func (c *Cluster) PoolOf(ref vdi.MemberRef) (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if m, ok := c.members[ref.ID()]; ok {
+		return m.pool, nil
+	}
+	return "", nil
 }
 
 // FailStarts makes the next n starts of member fail.
@@ -153,11 +189,24 @@ func (c *Cluster) Claims(namespace string) ([]vdi.MemberClaim, error) {
 	defer c.mu.Unlock()
 	var out []vdi.MemberClaim
 	for _, cl := range c.claims {
-		if cl.Member.Namespace == namespace {
+		if cl.Member.Namespace == namespace && cl.Holder != vdi.CTReconcilerHolder {
 			out = append(out, cl)
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Member.ID() < out[j].Member.ID() })
+	return out, nil
+}
+
+// UnfinishedReleases implements vdi.Cluster.
+func (c *Cluster) UnfinishedReleases(namespace string) ([]vdi.MemberClaim, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var out []vdi.MemberClaim
+	for _, cl := range c.claims {
+		if cl.Member.Namespace == namespace && cl.Holder == vdi.CTReconcilerHolder && cl.Expired(c.now()) {
+			out = append(out, cl)
+		}
+	}
 	return out, nil
 }
 
@@ -194,6 +243,9 @@ func (c *Cluster) ClaimMember(ref vdi.PoolRef, identity string) (string, error) 
 	}
 	if chosen == "" {
 		return "", fmt.Errorf("%w: %s", vdi.ErrPoolExhausted, ref.ID())
+	}
+	if c.claims[chosen].Release.Asked() {
+		return "", fmt.Errorf("%s: %w", chosen, vdi.ErrReleasing)
 	}
 	m := c.members[chosen]
 	if _, held := c.claims[chosen]; !held {

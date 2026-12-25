@@ -4,6 +4,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -11,7 +12,8 @@ import (
 )
 
 // Tailscale sets the login header and passes an email header on unread. Only
-// corral-auth, whose OIDC logins hold a "|", speaks for the email.
+// corral-auth, whose OIDC logins begin with the URL of the issuer, speaks for the
+// email.
 func TestIsAdmin_EmailHeaderCountsOnlyFromTheGateway(t *testing.T) {
 	t.Setenv("CORRAL_ADMINS", "alice@example.com")
 	for _, tc := range []struct {
@@ -21,6 +23,10 @@ func TestIsAdmin_EmailHeaderCountsOnlyFromTheGateway(t *testing.T) {
 		{"mallory@github", "alice@example.com", false},
 		{"mallory@example.com", "alice@example.com", false},
 		{"", "alice@example.com", false},
+		{"mal|lory@example.com", "alice@example.com", false},
+		{"basic|mallory", "alice@example.com", false},
+		{"passkey|mallory", "alice@example.com", false},
+		{"https://idp.example.com", "alice@example.com", false},
 		{"alice@example.com", "", true},
 		{"https://idp.example.com|1234", "Alice@example.com", true},
 		{"https://idp.example.com|1234", "bob@example.com", false},
@@ -161,5 +167,82 @@ func TestInjectTheme_BrandingIsText(t *testing.T) {
 	}
 	if !strings.Contains(page, "&lt;script&gt;") {
 		t.Errorf("the branding text is gone: %s", page)
+	}
+}
+
+// Tailscale sets the login header and passes a groups header on unread. Only
+// an OIDC login of corral-auth speaks for the groups.
+func TestCallerGroups_CountOnlyFromTheGateway(t *testing.T) {
+	const oidc = "https://idp.example.com|1234"
+	design := []string{`["design"]`}
+	for _, tc := range []struct {
+		login  string
+		header []string
+		want   []string
+	}{
+		{oidc, design, []string{"design"}},
+		{oidc, []string{`["a,b","büro"]`}, []string{"a,b", "büro"}},
+		{oidc, nil, nil},
+		{"alice@github", design, nil},
+		{"team|desk", design, nil},
+		{"", design, nil}, // a tagged Tailscale device, or no proxy at all
+		{"basic|alice", design, nil},
+		{"passkey|abc", design, nil},
+		{"https://idp.example.com", design, nil},
+		{oidc, []string{`["design"]`, `["ops"]`}, nil},
+		{oidc, []string{"design"}, nil},
+		{oidc, []string{`["design",1]`}, nil},
+		{oidc, []string{""}, nil},
+	} {
+		r := httptest.NewRequest(http.MethodGet, "/api/whoami", nil)
+		if tc.login != "" {
+			r.Header.Set("Tailscale-User-Login", tc.login)
+		}
+		r.Header["Corral-User-Groups"] = tc.header
+		if got := callerGroups(r); !slices.Equal(got, tc.want) {
+			t.Errorf("login %q with groups %q: %q, want %q", tc.login, tc.header, got, tc.want)
+		}
+		if got := vdiActor(r).Groups; !slices.Equal(got, tc.want) {
+			t.Errorf("login %q with groups %q: the broker sees %q, want %q", tc.login, tc.header, got, tc.want)
+		}
+	}
+}
+
+// A peer is a service and has no groups, also when it sends a person's headers.
+func TestCallerGroups_PeerTokenHasNone(t *testing.T) {
+	t.Setenv("CORRAL_PEER_TOKEN", "peer-secret")
+	r := httptest.NewRequest(http.MethodGet, "/api/whoami", nil)
+	r.Header.Set("Authorization", "Bearer peer-secret")
+	r.Header.Set("Tailscale-User-Login", "https://idp.example.com|1234")
+	r.Header.Set("Corral-User-Groups", `["design"]`)
+	peerServiceAuth(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		if a := vdiActor(r); a.Identity != "corral-peer" || a.Groups != nil {
+			t.Errorf("actor = %+v, want the peer without groups", a)
+		}
+	})).ServeHTTP(httptest.NewRecorder(), r)
+}
+
+// The relay to a peer carries the token and no identity of the caller.
+func TestPeerRelay_DoesNotCarryTheCallersIdentity(t *testing.T) {
+	var got http.Header
+	target := relayTo(t, func(_ http.ResponseWriter, r *http.Request) { got = r.Header })
+	req, err := http.NewRequest(http.MethodGet, target("vms"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Tailscale-User-Login", "https://idp.example.com|1234")
+	req.Header.Set("Corral-User-Groups", `["design"]`)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if got == nil {
+		t.Fatal("the request did not reach the peer")
+	}
+	for _, name := range []string{"Corral-User-Groups", "Tailscale-User-Login"} {
+		if v := got.Values(name); len(v) != 0 {
+			t.Errorf("the peer got %s %q", name, v)
+		}
 	}
 }

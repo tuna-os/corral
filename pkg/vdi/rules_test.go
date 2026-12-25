@@ -59,7 +59,7 @@ func displayPool(t *testing.T, ephemeral bool) *simKube {
 	return s
 }
 
-func claimDesk(t *testing.T, who string) string {
+func takeDesk(t *testing.T, who string) string {
 	t.Helper()
 	name, err := Claim(simNS, "desk", who)
 	if err != nil {
@@ -132,27 +132,27 @@ func TestApplyPoolRules_DisplaySwitches(t *testing.T) {
 // that its holder uses goes on, and `pool set` names it.
 func TestClaim_KeepsTheRules(t *testing.T) {
 	s := displayPool(t, false)
-	name := claimDesk(t, "alice")
+	name := takeDesk(t, "alice")
 	if got := s.startedWith(name); got != allThings {
 		t.Fatalf("a pool without rules allows %q", got)
 	}
 	if later := setRules(t, "clipboard=off"); !slices.Equal(later, []string{name}) {
 		t.Errorf("later = %v, want %s", later, name)
 	}
-	if claimDesk(t, "alice"); s.startedWith(name) != allThings {
+	if takeDesk(t, "alice"); s.startedWith(name) != allThings {
 		t.Error("the desktop of alice stopped under her")
 	}
 	if err := s.power("start", "desk-2"); err != nil {
 		t.Fatal(err)
 	}
 	s.vmis["desk-2"].marks = s.vmis[name].marks // it started before the rule
-	if got := s.startedWith(claimDesk(t, "bob")); got != "files,folder,printer" {
+	if got := s.startedWith(takeDesk(t, "bob")); got != "files,folder,printer" {
 		t.Errorf("bob got a desktop that allows %q", got)
 	}
 	if err := Release(simNS, name, "alice"); err != nil {
 		t.Fatal(err)
 	}
-	if got := s.startedWith(claimDesk(t, "carol")); got != "files,folder,printer" {
+	if got := s.startedWith(takeDesk(t, "carol")); got != "files,folder,printer" {
 		t.Errorf("carol got a desktop that allows %q", got)
 	}
 }
@@ -161,7 +161,7 @@ func TestClaim_KeepsTheRules(t *testing.T) {
 func TestRules_WrittenWithoutCorral(t *testing.T) {
 	s := displayPool(t, false)
 	s.setData("spec", `{"version":1,"rules":{"files":"off"},"source":{"from":"golden","mode":"persistent"}}`)
-	name := claimDesk(t, "alice")
+	name := takeDesk(t, "alice")
 	if got := s.startedWith(name); got != "clipboard,folder,printer" {
 		t.Errorf("allows %q", got)
 	}
@@ -198,7 +198,7 @@ func TestRules_WithoutReadableSettings(t *testing.T) {
 				t.Fatalf("off: %v, want %d things", r.List(), want)
 			}
 			want := map[bool]string{true: "", false: allThings}[tt.off]
-			name := claimDesk(t, "alice")
+			name := takeDesk(t, "alice")
 			if got := s.startedWith(name); got != want {
 				t.Errorf("the display allows %q, want %q", got, want)
 			}
@@ -221,7 +221,7 @@ func TestRules_SettingsComeBackWithTheRules(t *testing.T) {
 	s := displayPool(t, false)
 	setRules(t, "clipboard=off,usb=off")
 	delete(s.objects, "configmap/corral-vdi-pool-desk")
-	if _, err := ChangeSettings(simNS, "desk", describe("Design")); err != nil {
+	if _, err := SetAccess(simNS, "desk", nil, describe("Design")); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(s.spec(), `"rules":{"clipboard":"off","usb":"off"}`) {
@@ -280,5 +280,24 @@ func TestClaim_GivesBackWhatItCannotLimit(t *testing.T) {
 	s.isFree("desk-1")
 	if s.vmis["desk-1"] != nil {
 		t.Error("the desktop runs")
+	}
+}
+
+// A desktop that a scale adds has the rules before somebody can claim it.
+func TestRules_OfADesktopThatAScaleAdds(t *testing.T) {
+	s := displayPool(t, true)
+	setRules(t, "clipboard=off,files=off")
+	if _, err := ScalePool(simNS, "desk", ScaleOpts{Size: 3}); err != nil {
+		t.Fatal(err)
+	}
+	v, _, err := getVM(simNS, "desk-3")
+	if err != nil || v.Metadata.Annotations[annoRules] != "clipboard,files" {
+		t.Errorf("the marks are %v, %v", v.Metadata.Annotations, err)
+	}
+	for _, who := range []string{"alice", "bob", "carol"} {
+		name := takeDesk(t, who)
+		if got := s.startedWith(name); got != "folder,printer" {
+			t.Errorf("%s allows %q", name, got)
+		}
 	}
 }

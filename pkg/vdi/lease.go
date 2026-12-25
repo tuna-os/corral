@@ -224,6 +224,9 @@ func acquireMarkedLease(namespace, pool, member, identity string, marks map[stri
 	if holder := current.Spec.HolderIdentity; holder != "" && holder != identity {
 		return false, false, nil
 	}
+	if current.Metadata.Annotations[annoRelease] != "" {
+		return false, false, fmt.Errorf("%s: %w", member, ErrReleasing)
+	}
 	if !leaseExpired(current, now) {
 		return true, false, nil
 	}
@@ -231,7 +234,7 @@ func acquireMarkedLease(namespace, pool, member, identity string, marks map[stri
 	// golden VM on the Lease. Keep it, or the next release takes the new
 	// clone for a persistent member and keeps its disks. The other marks
 	// are there for the same reason.
-	for _, key := range []string{annoGolden, annoHome, annoAccounts} {
+	for _, key := range []string{annoGolden, annoHome, annoAccounts, annoSettings} {
 		if mark := current.Metadata.Annotations[key]; mark != "" {
 			ref.Annotations[key] = mark
 		}

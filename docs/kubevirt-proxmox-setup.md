@@ -229,7 +229,7 @@ that header.
 If you use your own Ingress or VPN, change the policy to admit only its
 pods. The shipped policy blocks pods outside the two sources above. Your proxy
 must also set or remove the `Tailscale-User-Login` header, because corral-web
-trusts it. See
+trusts it, and remove `Corral-User-Groups` and `Tailscale-User-Email`. See
 [ADR-0003](adr/0003-identity-source.md) and
 [Homelab server over VPN](deployment-modes.md#3-homelab-server-over-vpn).
 

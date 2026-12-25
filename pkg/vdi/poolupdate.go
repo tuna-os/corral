@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/tuna-os/corral/pkg/shell"
 )
 
 // A new image for a pool (#928). An ephemeral member is made again from the VM
@@ -187,7 +189,7 @@ func updateMembers(namespace, pool, golden string) (PoolUpdate, error) {
 	if err != nil {
 		return PoolUpdate{}, err
 	}
-	spec := memberSpec{pool: pool, golden: golden, home: homeMark(items), accounts: accountsMark(items), rules: rulesMark(items), ephemeral: true}
+	spec := memberSpec{pool: pool, golden: golden, home: homeMark(items), accounts: accountsMark(items), settings: settingsMark(items), rules: rulesMark(items), ephemeral: true}
 	var done PoolUpdate
 	var errs []error
 	for _, v := range items {
@@ -251,7 +253,11 @@ func markPoolGolden(namespace, pool, golden string) error {
 
 // poolLeases lists the claims and reservations on the members of a VM pool.
 func poolLeases(namespace, pool string) ([]lease, error) {
-	out, err := run("kubectl", "get", "lease", "-n", namespace, "-l", labelPool+"="+pool, "-o", "json")
+	return leasesOfPool(runner, namespace, pool)
+}
+
+func leasesOfPool(r shell.Runner, namespace, pool string) ([]lease, error) {
+	out, err := r.Run("kubectl", "get", "lease", "-n", namespace, "-l", labelPool+"="+pool, "-o", "json")
 	if err != nil {
 		return nil, fmt.Errorf("list the claims of pool %q: %w", pool, err)
 	}
@@ -269,14 +275,7 @@ func poolLeases(namespace, pool string) ([]lease, error) {
 // The marks on it let `corral vdi unassign` repair the member when this stops
 // half way. ok is false when somebody has the member.
 func reserveMember(namespace, member string, spec memberSpec) (l lease, ok bool, err error) {
-	ref := leaseRef{Namespace: namespace, Name: leaseName(member),
-		Labels:      map[string]string{labelReserved: member, labelPool: spec.pool},
-		Annotations: map[string]string{}}
-	for key, mark := range map[string]string{annoGolden: spec.golden, annoHome: spec.home, annoAccounts: spec.accounts, annoRules: spec.rules} {
-		if mark != "" {
-			ref.Annotations[key] = mark
-		}
-	}
+	ref := reservationRef(namespace, member, spec)
 	now := time.Now().UTC()
 	created, current, err := createLease(ref, PoolUpdateHolder, claimDuration, now)
 	if err != nil {
@@ -295,6 +294,21 @@ func reserveMember(namespace, member string, spec memberSpec) (l lease, ok bool,
 		err = fmt.Errorf("the reservation of %s has another holder", member)
 	}
 	return l, err == nil, err
+}
+
+// reservationRef is the Lease of a reservation, with the marks of the member.
+func reservationRef(namespace, member string, spec memberSpec) leaseRef {
+	ref := leaseRef{Namespace: namespace, Name: leaseName(member),
+		Labels:      map[string]string{labelReserved: member, labelPool: spec.pool},
+		Annotations: map[string]string{}}
+	marks := spec.marks()
+	marks[annoLeaving] = spec.leaving
+	for key, mark := range marks {
+		if mark != "" {
+			ref.Annotations[key] = mark
+		}
+	}
+	return ref
 }
 
 // renewFreeMember makes a free member again from the template. renewed is false

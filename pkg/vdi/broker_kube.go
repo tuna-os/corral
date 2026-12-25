@@ -68,7 +68,8 @@ func claimOf(namespace string, l lease) MemberClaim {
 	c.Session.ConnectedAt, _ = time.Parse(time.RFC3339Nano, l.Metadata.Annotations[annoConnectedAt])
 	c.Session.DisconnectedAt, _ = time.Parse(time.RFC3339Nano, l.Metadata.Annotations[annoDisconnectedAt])
 	c.Golden, c.Home = l.Metadata.Annotations[annoGolden], l.Metadata.Annotations[annoHome]
-	c.Accounts, c.Rules = l.Metadata.Annotations[annoAccounts], l.Metadata.Annotations[annoRules]
+	c.Accounts, c.Settings, c.Rules = l.Metadata.Annotations[annoAccounts], l.Metadata.Annotations[annoSettings], l.Metadata.Annotations[annoRules]
+	c.Release = parseReleaseMark(l.Metadata.Annotations[annoRelease])
 	c.Update = UpdateMarks{Ready: l.Metadata.Annotations[annoUpdateReady], Now: l.Metadata.Annotations[annoUpdateNow]}
 	return c
 }
@@ -92,7 +93,7 @@ func claimLease(c MemberClaim) lease {
 	if !c.Session.DisconnectedAt.IsZero() {
 		marks[annoDisconnectedAt] = c.Session.DisconnectedAt.UTC().Format(time.RFC3339Nano)
 	}
-	for key, value := range map[string]string{annoGolden: c.Golden, annoHome: c.Home, annoAccounts: c.Accounts, annoRules: c.Rules, annoUpdateReady: c.Update.Ready, annoUpdateNow: c.Update.Now} {
+	for key, value := range map[string]string{annoRelease: c.Release.String(), annoGolden: c.Golden, annoHome: c.Home, annoAccounts: c.Accounts, annoSettings: c.Settings, annoRules: c.Rules, annoUpdateReady: c.Update.Ready, annoUpdateNow: c.Update.Now} {
 		if value != "" {
 			marks[key] = value
 		}
@@ -188,6 +189,23 @@ func (kubeBrokerCluster) Claims(namespace string) ([]MemberClaim, error) {
 	return out, nil
 }
 
+// UnfinishedReleases finds CT members only: a VM member keeps its holder until
+// the end of the release, with a ReleaseMark.
+func (kubeBrokerCluster) UnfinishedReleases(namespace string) ([]MemberClaim, error) {
+	leases, err := listClaimLeases(namespace)
+	if err != nil {
+		return nil, err
+	}
+	var out []MemberClaim
+	for _, l := range leases {
+		c := claimOf(namespace, l)
+		if c.Member.Kind == PoolKindCT && c.Member.Name != "" && c.Holder == CTReconcilerHolder && leaseExpired(l, ctNow()) {
+			out = append(out, c)
+		}
+	}
+	return out, nil
+}
+
 func claimLeaseName(ref MemberRef) string {
 	if ref.Kind == PoolKindCT {
 		return ctLeasePrefix + ref.Name
@@ -206,6 +224,24 @@ func (kubeBrokerCluster) GetClaim(ref MemberRef) (MemberClaim, bool, error) {
 		return MemberClaim{}, false, nil
 	}
 	return c, true, nil
+}
+
+// Access reads who may use a pool. CT pools have no such setting.
+func (kubeBrokerCluster) Access(pool PoolRef) (PoolAccess, error) {
+	if pool.Kind == PoolKindCT {
+		return PoolAccess{}, nil
+	}
+	if pool.Name == "" {
+		return PoolAccess{}, fmt.Errorf("%w: a claim without the name of its pool", ErrPoolSettings)
+	}
+	return accessOf(pool.Namespace, pool.Name)
+}
+
+func (kubeBrokerCluster) PoolOf(ref MemberRef) (string, error) {
+	if ref.Kind != PoolKindVM {
+		return "", nil
+	}
+	return kubevirt.NewClient(ref.Namespace).VMLabel(ref.Name, labelPool)
 }
 
 func (kubeBrokerCluster) ClaimMember(pool PoolRef, identity string) (string, error) {

@@ -92,6 +92,8 @@ func withClusterFake(t *testing.T) *shell.Fake {
 	fake.AddResponseKV("kubectl", []string{"get", "vm", "desk-1", "-n", "vdi", "-o", "json"}, `{"status":{"printableStatus":"Running"}}`, nil)
 	fake.AddPrefixResponse("kubectl get vm --ignore-not-found desk-1 -n vdi", `{"metadata":{"labels":{"corral.dev/vdi-pool":"desk"}}}`, nil)
 	fake.AddPrefixResponse("kubectl get configmap corral-vdi-pool-", "", nil)
+	fake.AddPrefixResponse("kubectl get vm -n vdi -o json -l", `{"items":[]}`, nil)
+	fake.AddPrefixResponse("kubectl get lease -n vdi", `{"items":[]}`, nil)
 	return fake
 }
 

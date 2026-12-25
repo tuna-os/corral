@@ -199,6 +199,9 @@ func rulesOfMark(items []vmListItem) map[string]string {
 func PoolRules(r shell.Runner, namespace, pool, mark string) Rules {
 	c, err := settingsWith(r, namespace, pool)
 	switch {
+	case errors.Is(err, errSettingsGone) && mark == "":
+		// It had settings and no rules. Only admins get in now: see access.go.
+		return NoRules
 	case err != nil && mark == "" && isForbidden(err):
 		// A server that an older manifest installed has no right to read
 		// settings, and nothing says that this pool has rules. `pool set`
@@ -212,7 +215,7 @@ func PoolRules(r shell.Runner, namespace, pool, mark string) Rules {
 		return UnknownRules(pool, err)
 	case c.Found:
 		return Rules{Pool: pool, off: c.Settings.RulesOff()}
-	case mark != "":
+	case mark != "": // its members have no mark of settings
 		return UnknownRules(pool, fmt.Errorf("%w: ConfigMap %s is gone", ErrPoolSettings, poolConfigName(pool)))
 	}
 	return NoRules

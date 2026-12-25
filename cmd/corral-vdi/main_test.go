@@ -34,7 +34,11 @@ func TestPoolCmd_Subcommands(t *testing.T) {
 func noPoolSettings(fake *shell.Fake) {
 	fake.AddPrefixResponse("kubectl get configmap corral-vdi-pool-", "", nil)
 	fake.AddResponseKV("kubectl", []string{"create", "-f", "-"}, "", nil)
-	fake.AddPrefixResponse("kubectl get vm -n corral-vms -o json -l corral.dev/vdi-pool=", `{"items":[]}`, nil)
+	// It has no members with the mark of settings, and no claims.
+	for _, ns := range []string{"ns1", "corral-vms"} {
+		fake.AddPrefixResponse("kubectl get vm -n "+ns+" -o json", `{"items":[]}`, nil)
+		fake.AddPrefixResponse("kubectl get lease -n "+ns, `{"items":[]}`, nil)
+	}
 }
 
 func TestPoolCreateCmd_RegistryFailureRetainsMembers(t *testing.T) {
@@ -48,6 +52,7 @@ func TestPoolCreateCmd_RegistryFailureRetainsMembers(t *testing.T) {
 				fake.AddResponseKV("kubectl", []string{"get", "vm", name, "-n", "corral-vms", "-o", "name"}, "vm/"+name, nil)
 				fake.AddResponseKV("kubectl", []string{"label", "vm", name, "-n", "corral-vms", "corral.dev/vdi-pool=devpool", "corral.dev/vdi-assigned-to-", "--overwrite"}, "", nil)
 				fake.AddResponseKV("kubectl", []string{"annotate", "vm", name, "-n", "corral-vms", "corral.dev/vdi-claimed-at-", "corral.dev/vdi-assigned-to-", "--overwrite"}, "", nil)
+				fake.AddResponseKV("kubectl", []string{"annotate", "vm", name, "-n", "corral-vms", "corral.dev/vdi-settings=true", "--overwrite"}, "", nil)
 			}
 			vdi.SetRunner(fake)
 			t.Cleanup(func() { vdi.SetRunner(shell.Real{}) })

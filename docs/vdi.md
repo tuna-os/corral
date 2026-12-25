@@ -15,7 +15,7 @@ create a pool, hand a member to a user, connect, release it, delete the pool.
 | Surface | Backend | Level | Evidence |
 |---|---|---|---|
 | The [self-service broker](#self-service-broker) on persistent VM pools (members by the `corral.dev/vdi-pool` label): claim, ownership, connect, release, reclaim | KubeVirt | Stable | `scripts/e2e-vdi.sh` in the `e2e-kind` job of [ci.yml](../.github/workflows/ci.yml); the [upgrade test](#upgrade-from-v060); [troubleshooting](troubleshooting.md#vdi-desktops) |
-| The `corral vdi` CLI (`pool create` clones, `assign`, `unassign`, `connect`), ephemeral VM pools (`--ephemeral`), [`pool show` and `pool set`](#settings-of-a-pool), [`pool update`](#a-new-image-for-a-pool), [home disks](#home-disks), [CT-backed pools](vdi-ct-pools.md), [USB redirection](#native-usb-redirection), [device capacity checks](#gpu--host-device-capacity-validation) | KubeVirt | Preview | Unit tests. `scripts/e2e-vdi.sh` has checks for home disks and settings. CI has no end-to-end test of the others yet. |
+| The `corral vdi` CLI (`pool create` clones, `assign`, `unassign`, `connect`), ephemeral VM pools (`--ephemeral`), [`pool show` and `pool set`](#settings-of-a-pool), [who may use a pool](#who-may-use-a-pool), [`pool scale`](#the-size-of-a-pool), [`pool update`](#a-new-image-for-a-pool), [home disks](#home-disks), [CT-backed pools](vdi-ct-pools.md), [USB redirection](#native-usb-redirection), [device capacity checks](#gpu--host-device-capacity-validation) | KubeVirt | Preview | Unit tests. `scripts/e2e-vdi.sh` has checks for home disks, settings, access and `pool scale`. CI has no end-to-end test of the others yet. |
 
 This page is about pools of VMs. For pools of ephemeral Linux desktops that
 Corral builds from a container image, see [CT-backed pools](vdi-ct-pools.md).
@@ -143,7 +143,7 @@ The broker serves pools of VMs and [CT-backed pools](vdi-ct-pools.md).
 |---|---|
 | `CORRAL_VDI_BROKER=1` | Turns the broker on. When it is off, every `/api/vdi/` route answers 404. |
 | `CORRAL_VDI_NAMESPACES` | Comma-separated namespaces whose pools the broker serves. Default: Corral's default namespace. The broker ignores pool labels in any other namespace. |
-| `CORRAL_ADMINS` | The admin allowlist of [ADR-0003](adr/0003-identity-source.md). Admins may inspect, start, and release any user's desktop. Pools with [accounts](#accounts) need it. |
+| `CORRAL_ADMINS` | The admin allowlist of [ADR-0003](adr/0003-identity-source.md). Admins may inspect, start, and release any user's desktop. Pools with [accounts](#accounts) and pools that are [not for everybody](#who-may-use-a-pool) need it. |
 | `CORRAL_AUTH_REQUIRED=1` | Recommended. Refuses every anonymous call to `/api`, `/api2` and `/metrics`, not only the broker's. `/api2` accepts `CORRAL_PROXMOX_TOKEN` instead, and `/metrics` accepts `CORRAL_METRICS_TOKEN`. |
 | `CORRAL_VDI_DISCONNECT_GRACE` | How long a desktop stays claimed after its last console closes. Default `15m`; `0` turns off disconnect reclaim. See [Sessions and reclaim](#sessions-and-reclaim). |
 | `CORRAL_VDI_MAX_SESSION` | The maximum age of a claim, such as `8h`. Default `0`: no maximum. |
@@ -166,7 +166,9 @@ namespace. `deploy/corral-web.yaml` grants the VM and Lease rules.
 - For ephemeral VM pools: `create`, `delete`, `get` and `list` of
   `clone.kubevirt.io` `virtualmachineclones`, and `delete` of the VM and of
   what belongs to it.
-- For CT pools: `configmaps` `get`/`list`, and the `pods`, `services`, and
+- `configmaps` `get`/`list`, for the [settings](#settings-of-a-pool) of VM pools and
+  for CT pools. Without it, only admins get desktops.
+- For CT pools: the `pods`, `services`, and
   `persistentvolumeclaims` permissions that `corral vdi ct-pool reconcile`
   uses, because a CT release destroys and recreates the member.
 
@@ -179,8 +181,8 @@ the member.
 
 | Route | Who | Result |
 |---|---|---|
-| `GET /api/vdi/pools` | any user | The served pools with member, claimed, and free counts. |
-| `POST /api/vdi/pools/{kind}/{ns}/{pool}/claim` | any user | Claims a member for the caller and starts it. A retry returns the desktop the caller already holds. 409 when the pool has no free member. |
+| `GET /api/vdi/pools` | any user | The pools that the caller [may use](#who-may-use-a-pool), with member, claimed, and free counts. |
+| `POST /api/vdi/pools/{kind}/{ns}/{pool}/claim` | any user | Claims a member for the caller and starts it. A retry returns the desktop the caller already holds. 409 when the pool has no free member. 404 when the caller may not use the pool. |
 | `GET /api/vdi/desktops` | any user | The caller's desktops. `?all=1` lists every user's desktops (admin only). |
 | `GET /api/vdi/desktops/{kind}/{ns}/{member}` | holder or admin | One desktop. |
 | `POST /api/vdi/desktops/{kind}/{ns}/{member}/start` | holder or admin | Starts the desktop; a running desktop is left alone. |
@@ -208,7 +210,8 @@ released another user's desktop).
   [peer token](user-guide.md#backends-contexts-and-peers) is a service identity,
   not a user, and gets 403 from the broker. In the rest of `corral web`, the
   token gives a peer the same access as an admin. This includes the consoles
-  of claimed desktops, but not of desktops with [accounts](#accounts).
+  of claimed desktops, but not of desktops with [accounts](#accounts) or of pools
+  that are [not for everybody](#who-may-use-a-pool).
 - **Ownership is the Lease holder.** Only the holder or an admin may
   inspect, start, or release a desktop. A release names the holder that the
   broker checked. The pool's release primitive refuses a claim that changed
@@ -216,6 +219,8 @@ released another user's desktop).
 - **Open mode has no ownership.** Without `CORRAL_ADMINS`, every caller is
   an admin and may release any desktop. Set an allowlist before you offer
   the broker to more than one person.
+- **A pool can be for some people only.** See
+  [Who may use a pool](#who-may-use-a-pool).
 - **Private consoles.** Only the holder and the admins can open the noVNC,
   terminal, and RDP websockets of a claimed desktop. The
   consoles of other VMs keep their rules: any user who can read the web UI
@@ -249,6 +254,20 @@ records the failure, and the next pass tries again. Before the recreate starts, 
 writes the golden VM on the claim. Thus the next pass also recreates the
 member when the failed recreate left a clone without the ephemeral mark.
 
+**Many releases at once.** A release can take minutes, because it waits for the
+VM to stop and for a clone. The broker does releases beside its 30-second pass,
+at most 4 at the same time. The others wait for their turn, also one that a
+person asked for. A slow or failed release does not delay the renewal of
+claims, and does not delay other releases while fewer than 4 run. When a
+person opens a console before the turn of a disconnect reclaim, the reclaim does
+not happen.
+
+A desktop has one release at a time. While it is asked for or runs, a claim, a
+start, or an update of this desktop answers 409. A second release of it waits
+for the first one. The broker marks the claim for this, in the
+`corral.dev/vdi-release` annotation of the Lease. The mark says which broker
+process does it, and until when no other one may touch the desktop.
+
 A desktop response shows the session: `connected`, `disconnectedAt`, and
 `reclaimAt` with `reclaimReason` (`disconnect-grace` or `max-duration`).
 
@@ -279,7 +298,16 @@ Leases. A desktop that was connected when the old process stopped gets
 a full grace period from the restart, because the restart closed its
 consoles. A desktop that was already disconnected keeps its recorded time.
 A restart therefore never reclaims a desktop at once only because the
-broker restarted. Run one replica of `corral web` with the broker. Each
+broker restarted.
+
+The restart also stops the releases that run. Their marks stay on the Leases,
+and the new broker takes these releases up. It waits until 15 minutes after
+the release began (10 minutes for a CT), because the old process could still
+be at work. A release that waited for its turn is taken up at once. To free a
+desktop earlier, use `corral vdi unassign`, but only when no other
+`corral web` runs.
+
+Run one replica of `corral web` with the broker. Each
 process counts only its own consoles.
 
 **Admin release and audit.** An admin can release any desktop, also one
@@ -293,6 +321,7 @@ with an open console; its consoles close when the member stops. The task log
 | `vdi release` | the holder | the holder released the desktop |
 | `vdi force-release` | the admin | an admin released another user's desktop; the target names the holder |
 | `vdi reclaim (disconnect-grace)`, `vdi reclaim (max-duration)` | `corral-vdi/broker` | the policy reclaimed the desktop; an error status means that the next pass retries |
+| `vdi reclaim (unfinished-release)` | `corral-vdi/broker` | the broker took up a release that a restart stopped |
 
 ### Example
 
@@ -340,16 +369,20 @@ namespace. It has the label `corral.dev/vdi-pool=<pool>` and two keys:
 | Key | Who writes it | What it holds |
 |---|---|---|
 | `spec` | an admin, with `pool create`, `pool update` and `pool set` | The version of the format, the description, the rules, and `source`: the template VM, the mode, the home disks, and whether the pool has accounts |
-| `status` | Corral, after it changed the pool | What it did, when, the count of the desktops at that moment, and the errors |
+| `status` | Corral, after it changed the pool | What it did (`create`, `update` or `scale`), when, the count of the desktops at that moment, and the errors |
 
 `pool set` accepts only settings that something acts on, or that are for people,
-such as the description. Later versions add more.
+such as the description. Later versions add more. `--allow` says
+[who may use the pool](#who-may-use-a-pool).
 
 - **The marks on the VMs win.** A claim and a release go by them, and `pool show`
   prints what they say. `source` is for what they do not say, for example the
   template of a persistent pool.
 - **A pool that an older Corral made has no ConfigMap** and works as before. The
-  first `pool set` makes it.
+  first `pool set` makes it, and marks the VMs of the pool with
+  `corral.dev/vdi-settings`.
+- **A pool with that mark and without its ConfigMap** has lost its settings. That is
+  an error too. `pool set` with `--allow` or `--everybody` makes new settings.
 - **Settings that Corral cannot read are an error** that names the pool, and never
   "no limits". This is so for a field that Corral does not know, too: a newer
   Corral wrote it, or it is a typing error. `pool set` and `pool update` then
@@ -359,7 +392,7 @@ such as the description. Later versions add more.
 - A CT pool with the same name has a ConfigMap of its own.
 
 An admin needs `get`, `list`, `create`, `patch` and `delete` of `configmaps` in the
-namespace.
+namespace. `corral web` needs `get` and `list`.
 
 ## Rules for the clipboard, files and devices
 
@@ -388,8 +421,8 @@ as before.
 - **When Corral cannot read the settings of the pool, everything that a rule can
   turn off is off.** This is also so when the ConfigMap of a pool with rules is
   gone: the annotation `corral.dev/vdi-rules` on the desktops keeps that. To
-  repair it, run `pool set` with a rule. It makes the settings again, with the
-  rules of the annotation.
+  repair it, run `pool set` with `--allow` or `--everybody`. It makes the settings
+  again, with the rules of the annotation.
 - `pool set` writes the rules on the desktops. If you change the ConfigMap with
   another program, the routes obey at once, and the display when Corral starts
   the desktop next. To write them now, run `pool set` with one of the rules.
@@ -421,6 +454,122 @@ What the rules do **not** keep:
 - **The disk.** An admin can export or clone it.
 
 CT pools have no rules: they have only a terminal.
+
+## Who may use a pool
+
+A new pool is open to everybody who signs in. The dashboard says so. To open it to
+some people only, update each `corral web` that serves the pool, and then:
+
+```bash
+corral vdi pool set devpool --allow group:design --allow bob@example.com
+corral vdi pool show devpool
+corral vdi pool set devpool --everybody    # open it again
+```
+
+Each `--allow` is one login or one group. The new list takes the place of the old
+one. This is for VM pools. CT pools are open to everybody who signs in.
+
+| | On the list | Not on the list | Was on it, has a desktop |
+|---|---|---|---|
+| See the pool | Yes | No | No |
+| Claim a desktop | Yes | No, also by its address | No |
+| Open screen | Yes | – | Stays open |
+| Start, update, connect | Yes | – | No |
+| Release | Yes | – | Yes |
+| Home disk | Yes | – | Stays, for an admin to delete |
+
+Admins may use each pool, and see who may use it.
+
+**Logins.** A login is what `GET /api/whoami` shows, or the verified email of an OIDC
+sign-in. Upper and lower case are the same, as in `CORRAL_ADMINS`. For a password it
+is `basic|NAME`, and for a passkey `passkey|ID`.
+
+**Groups** start with `group:`. Their names must match exactly, with the same upper
+and lower case. They come from two places:
+
+- **The OIDC sign-in.** [`corral-auth`](deployment-modes.md#groups) must pass them on.
+- **A list in Corral.** It works with each kind of sign-in, also with Tailscale,
+  passkeys and passwords:
+
+```bash
+corral vdi group add design alice@example.com bob@example.com
+corral vdi group remove design bob@example.com
+corral vdi group list
+```
+
+If a group is on the list of Corral, only the people on the list are in it. A group of
+the sign-in with the same name does not count then. So nobody gets into a group of
+Corral through the identity provider. `group delete` refuses a group that a pool uses,
+because the name would then mean the group of the sign-in. A group without people is
+a group that nobody is in.
+
+The list is the ConfigMap `corral-vdi-groups` in the namespace of the pool. It has one
+key, `spec`: `{"version":1,"groups":{"design":["alice@example.com"]}}`.
+
+**A change of groups is slow for the sign-in.** Its groups are from the moment when
+the person signed in, at most 8 hours ago. A change on the list of Corral counts at
+the next click. A person who left a group keeps the claim until they release it, or the
+time to come back is over, or an admin takes it. To close an open screen, release the
+desktop as an admin.
+
+**When something cannot be read, only admins get in.** This is so for the settings of
+the pool and for the list of groups: Kubernetes does not answer, the ConfigMap is gone,
+or an entry is wrong. The admins see the reason in the dashboard, and the log of
+`corral web` has it.
+
+**`CORRAL_ADMINS` must be set.** Without it, everybody is an admin, and `corral web`
+answers 409 to a claim, a start and a connect in such a pool.
+
+**What this covers.** Each route of `corral web` that reaches into a desktop asks the
+pool: the screen (VNC, RDP, the display of Corral), the terminal, files, folders and
+USB devices. Another Corral server with the
+[peer token](user-guide.md#backends-contexts-and-peers) gets none of them, because it
+may let everybody in.
+
+**What it does not cover:**
+
+- Somebody with rights of their own in the cluster. `corral vdi assign` and
+  `corral vdi connect` without `--broker` use your kubeconfig and do not ask the pool.
+- **Names.** A person who may not use a pool does not see it on the Desktops screen, and
+  a claim answers as if it did not exist. The task log shows its events only to admins
+  and to the person who made them. But everybody who can sign in to `corral web` sees
+  the names of all VMs, also those of the pool: in the list of VMs, in their events and
+  numbers, in tasks such as "share folder", and in `/metrics`. Give a pool a name that
+  is no secret.
+
+## The size of a pool
+
+```bash
+corral vdi pool scale devpool --size 8
+```
+
+A pool grows by clones of its template. It shrinks by free desktops: first the
+ones that nobody ever had, and of those the highest number.
+
+- **A desktop that somebody has is never deleted**, also when the claim comes at
+  the same moment. Before Corral deletes a desktop, it reserves it with the Lease
+  that a claim needs too. If too few desktops are free, the pool gets as small as
+  it can. The command then fails and names the ones that stay.
+- **Home disks stay.**
+- **A free desktop of a persistent pool can have files** of the person who had it.
+  Corral deletes only desktops that nobody ever had. `--delete-used` deletes the
+  others too, with their disks. The mark for "nobody" is the annotation
+  `corral.dev/vdi-claimed-at=never`, which Corral writes when it makes the desktop.
+  Each claim, also by an older Corral, writes over it. Desktops from before this
+  mark count as used. The mark knows nothing of an admin who worked in a free
+  desktop.
+- **Graphics cards.** A pool does not grow past the devices that are free. See
+  [the capacity check](#gpu--host-device-capacity-validation). A desktop that is
+  off counts too: it needs its card to start.
+- **The template** of an ephemeral pool is on its desktops. Of a persistent pool,
+  it is in the [settings](#settings-of-a-pool). A pool that an older Corral made
+  does not have it there: name it once with `--from`.
+
+If this stops half way, a desktop can stay reserved. `corral vdi unassign
+<member>` frees it. Then run the command again.
+
+Two admins can do this at the same time. The pool never gets smaller than the
+smaller of the two sizes, and may need one more run to get to the last one.
 
 ## A new image for a pool
 
@@ -686,22 +835,25 @@ for a CT member. The `corral-auth` gateway signs in with a browser, so
   motivated the wait/timeout logic.
 - **`pool has no free members`** — every member already has a user, or
   another claimant won its Lease race. Either `corral vdi unassign` one, or
-  `corral vdi pool create` a bigger pool. There is no live resize yet, so
-  delete and recreate the pool, or create a second pool.
+  make the pool bigger with [`corral vdi pool scale`](#the-size-of-a-pool).
 - **A claim is stuck after a partial failure** — inspect
   `kubectl get lease -n <ns> corral-vdi-<member> -o yaml`. Corral
   intentionally keeps the Lease if the label update or the VM startup fails.
   This way, a second user does not get a half-configured desktop. The owner can retry
   `corral vdi assign`; after the one-hour expiry an administrator can retry
   and recover the member.
+- **A person does not see a pool, or gets `pool not found`** — the pool is not for
+  them. `corral vdi pool show <pool>` prints who may use it, and `GET /api/whoami` shows
+  the login and the groups of the person. If the settings cannot be read, an admin sees
+  the reason on the Desktops screen. See [Who may use a pool](#who-may-use-a-pool).
 - **`the home disk is in use`** — another desktop has it. The message names
   that desktop. See [Home disks](#home-disks).
 - **`insufficient device capacity for "X"` or `device admission failed`** —
   The golden VM asks for host devices (PCI passthrough, mediated vGPU, SR-IOV).
   But the capacity of the cluster cannot satisfy `size * per_vm_devices` across
-  the nodes. `corral vdi pool create` validates the allocatable devices, minus
-  the active VMI allocations. It refuses to create the pool up front, before
-  any partial clones exist.
+  the nodes. `corral vdi pool create` and `pool scale` validate the allocatable devices, minus
+  the active VMI allocations. They refuse up front, before any partial clones
+  exist.
 - **Assigned member won't start** — `corral vdi assign` shows the
   `virtctl start` error directly. Typical causes are a lack of cluster
   capacity, or a feature-gate that the golden VM's spec needs. The claim
@@ -733,7 +885,7 @@ the rules above against the current broker.
 
 ## GPU & Host-Device Capacity Validation
 
-When a golden VM asks for host devices or GPUs (via `gpus` or `hostDevices` in its spec), `corral vdi pool create` does pre-flight capacity admission:
+When a golden VM asks for host devices or GPUs (via `gpus` or `hostDevices` in its spec), `corral vdi pool create` and `corral vdi pool scale` do pre-flight capacity admission:
 1. **Device type classification**: Inspects the KubeVirt configuration. It distinguishes between exclusive PCI passthrough (`pciHostDevices`), mediated vGPU devices (`mediatedDevices`), and external device providers (vGPU/SR-IOV).
 2. **Allocatable vs. Allocated totals**: Queries the allocatable resources per node, and the active VMIs, to compute the actual remaining capacity.
 3. **Concurrency & Topology constraints**: Ensures that the total device count is enough. Also ensures that node placement can satisfy multi-device requirements per VM.
@@ -748,8 +900,8 @@ When a golden VM asks for host devices or GPUs (via `gpus` or `hostDevices` in i
 - **No input-idle reclaim.** The broker reclaims after a console disconnect
   or a maximum duration (see [Sessions and reclaim](#sessions-and-reclaim)).
   It cannot see whether a connected user types.
-- **No live resize.** To grow or shrink a pool, delete and recreate it. Or
-  clone one more member manually and label it by hand.
+- **The size changes only when an admin says so**, with
+  [`pool scale`](#the-size-of-a-pool). Nothing watches the demand.
 - **No update of persistent pools.** `pool update` is for ephemeral ones.
 - **Home disks and accounts are for VM pools on KubeVirt.** CT pools do not have
   them.

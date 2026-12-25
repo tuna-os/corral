@@ -269,7 +269,7 @@ func (g *gateway) passkeyLoginFinish(w http.ResponseWriter, r *http.Request) {
 	display := matched.displayName()
 	g.passkeys.mu.Unlock()
 	s, _ := g.session(r) // a fresh session when the old cookie does not decode
-	s.Values = signedIn("passkey|"+base64.RawURLEncoding.EncodeToString(matched.ID), display, "")
+	s.Values = signedIn("passkey|"+base64.RawURLEncoding.EncodeToString(matched.ID), display, "", nil)
 	if err := s.Save(r, w); err != nil {
 		http.Error(w, "saving session", 500)
 		return
@@ -285,7 +285,7 @@ var errEnrollThrottled = fmt.Errorf("too many wrong enrollment tokens; try again
 // display name is whatever the identity provider, or its user, says it is. A
 // passkey session adds keys only to its own user.
 func (g *gateway) enrollmentIdentity(r *http.Request) (name, display string, viaToken bool, err error) {
-	if login, dn, _ := g.identity(r); login != "" {
+	if login, dn, _, _ := g.identity(r); login != "" {
 		if id, isPasskey := strings.CutPrefix(login, "passkey|"); isPasskey {
 			if name, ok := g.passkeys.nameByID(id); ok {
 				return name, "", false, nil

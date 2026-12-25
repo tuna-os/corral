@@ -2,7 +2,7 @@
 
 import { registerScreen } from '../ui/screens.js';
 import { api, ctKey, ctURL, findCT, sendJSON } from '../api.js';
-import { markRendered, select } from '../router.js';
+import { redraw, select } from '../router.js';
 import { refresh } from '../refresh.js';
 import { connectTTY, consoleConnected, consoleGeneration, disconnectConsoles } from '../console.js';
 import { icon } from '../icons.js';
@@ -85,7 +85,7 @@ export function renderCT(main, c) {
   main.querySelectorAll('[data-ctact]').forEach((b) => {
     b.onclick = () => ctAction(c, b.dataset.ctact);
   });
-  bindTabs(main, 'cttab', (id) => { disconnectConsoles(); state.ctTab = id; renderCT(main, c); markRendered(); });
+  bindTabs(main, 'cttab', (id) => { disconnectConsoles(); state.ctTab = id; redraw(); });
   if (keep) return;
 
   const body = $('#ct-tab-body');

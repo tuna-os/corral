@@ -43,6 +43,11 @@ func newVDIFixture(t *testing.T) *vdiFixture {
 	orig := vdiCluster
 	vdiCluster = c
 	f := NewTestFixture()
+	// The cluster itself has nothing, so no pool has rules.
+	f.Runner.AddPrefixResponse("kubectl get vm --ignore-not-found", "", nil)
+	f.Runner.AddPrefixResponse("kubectl get configmap corral-vdi-pool-", "", nil)
+	f.Runner.AddPrefixResponse("kubectl get vm -n vdi -o json -l corral.dev/vdi-pool=", `{"items":[]}`, nil)
+	f.Runner.AddPrefixResponse("kubectl get lease -n vdi", `{"items":[]}`, nil)
 	t.Cleanup(func() {
 		f.Close()
 		vdiCluster, vdiBroker = orig, nil
@@ -537,6 +542,20 @@ func TestVDI_AccountsNeedAdmins(t *testing.T) {
 	for _, login := range []string{"alice@example.com", "bob@example.com"} {
 		if err := vdiBroker.AuthorizeConsole(vdi.Actor{Identity: login, Admin: true}, "vdi", d.Member); !errors.Is(err, vdi.ErrAccountsNeedAdmins) {
 			t.Errorf("console for %s: %v", login, err)
+		}
+	}
+}
+
+// Another corral web releases alice's desktop.
+func TestVDI_DesktopThatIsBeingReleased(t *testing.T) {
+	f := newVDIFixture(t)
+	f.claim(t, "alice@example.com")
+	c, _ := f.cluster.Claim(vdiDesk1)
+	c.Release = vdi.ReleaseMark{By: "another process", Until: time.Now().Add(time.Minute)}
+	f.cluster.SetClaim(c)
+	for _, path := range []string{"/api/vdi/pools/vm/vdi/desk/claim", "/api/vdi/desktops/vm/vdi/desk-1/start", "/api/vdi/desktops/vm/vdi/desk-1/release"} {
+		if code := f.do(t, "POST", path, "alice@example.com", nil, nil); code != http.StatusConflict {
+			t.Errorf("POST %s: HTTP %d, want 409", path, code)
 		}
 	}
 }

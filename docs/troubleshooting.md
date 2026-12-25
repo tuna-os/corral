@@ -345,6 +345,7 @@ the broker.
 | `pool has no free members` (409) | Users hold every member of the pool | Wait for a release, or ask an admin to add members |
 | `no claimed desktop by that ID` (404) | The claim ended: a release or a reclaim | Claim the pool again |
 | `the claim on this desktop expired` (409) | No broker renewed the Lease for an hour | Claim the pool again; the claim then renews |
+| `the desktop is being released, try again when that is done` (409) | A release of your desktop waits or runs, or a restart stopped one | Wait and claim again. After a restart this can take 15 minutes; see [Sessions and reclaim](vdi.md#sessions-and-reclaim) |
 | `the desktop is not running; start it, then connect` (409) | The member stopped | Select **Start**, or send `POST .../start` |
 | `the desktop offers no console Corral can open` (409) | The VM has no RDP, graphics device, or serial console | Enable a console in the golden VM |
 | `startError` in a claim | The member did not start; you keep the desktop | Fix the cause (often cluster capacity), then start it again |
