@@ -10,7 +10,7 @@ command goes. It never hides the rest of the fleet.
 | Start, stop, delete | yes | yes | yes | yes | yes | relayed |
 | Create | yes | yes | yes | yes | yes | remote API |
 | SSH | direct when address is known | direct, then console transport | `incus exec` | not yet; use plain `ssh` | direct when address is known | direct first, relay fallback |
-| Browser console | VNC | virtctl VNC | terminal | VNC/virt-viewer | tickets implemented | direct first, relay fallback |
+| Browser console | VNC, serial terminal | virtctl VNC | terminal | VNC/virt-viewer | tickets implemented | direct first, relay fallback |
 | Snapshots, migration, hotplug | backend-limited | yes | partial, see below | partial, see below | yes | advertised by remote |
 | Backend doctor | yes | yes | yes | yes | yes | tracked in #135 |
 

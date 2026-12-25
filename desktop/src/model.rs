@@ -503,11 +503,35 @@ pub struct VdiPool {
     pub home: String,
     /// The desktops sign their person in without a password.
     pub accounts: bool,
+    pub scale: Option<VdiScale>,
+}
+
+/// The size of a pool that makes and removes desktops by itself.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct VdiScale {
+    pub in_use: u32,
+    pub free: u32,
+    pub making: u32,
+    pub max: u32,
+    /// A person who asks gets a desktop, also if none is free.
+    pub can_grow: bool,
 }
 
 impl VdiPool {
+    /// A person who asks gets a desktop, now or when the pool has made it.
+    pub fn can_claim(&self) -> bool {
+        self.free > 0 || self.scale.as_ref().is_some_and(|s| s.can_grow)
+    }
+
     /// The free desktops, and why there can be fewer than expected.
     pub fn free_text(&self) -> String {
+        if let Some(s) = &self.scale {
+            return format!(
+                "{} in use, {} ready, {} being made, at most {}, {}",
+                s.in_use, s.free, s.making, s.max, self.mode
+            );
+        }
         let updating = match self.reserved {
             0 => String::new(),
             n => format!(", {n} updating"),
@@ -542,6 +566,12 @@ pub struct VdiDesktop {
     /// The version of an update that waits for the owner, or empty.
     pub update_ready: String,
     pub update_accepted: bool,
+    /// An update runs now, while nobody uses the desktop.
+    pub updating: bool,
+    /// It was started, and no machine of the cluster has room for it yet.
+    pub waiting: bool,
+    /// Why the person cannot start or open it any more. They can give it back.
+    pub access_error: String,
     /// The files are on a disk that the next desktop has too.
     pub home: bool,
 }
@@ -559,8 +589,42 @@ impl VdiDesktop {
         }
     }
 
+    /// The server lets the person start or open it now.
+    fn usable(&self) -> bool {
+        self.access_error.is_empty() && !self.updating
+    }
+
+    pub fn can_start(&self) -> bool {
+        self.usable() && !self.running && !self.waiting
+    }
+
+    pub fn can_connect(&self) -> bool {
+        self.usable() && self.running
+    }
+
     pub fn asks_to_update(&self) -> bool {
-        !self.update_ready.is_empty() && !self.update_accepted
+        self.usable() && !self.update_ready.is_empty() && !self.update_accepted
+    }
+
+    /// Its state, and why the person cannot open it if that is so.
+    pub fn about(&self) -> String {
+        let phase = if self.waiting {
+            "Waiting for a machine"
+        } else {
+            &self.phase
+        };
+        let update = match (self.updating, self.update_accepted) {
+            (true, _) => ", updating while nobody uses it. Try again in some minutes",
+            (_, true) => ", updating",
+            _ => "",
+        };
+        let mut text = format!("{phase} from {}{update}", self.pool);
+        for why in [&self.access_error, &self.start_error] {
+            if !why.is_empty() {
+                text = format!("{text}. {why}");
+            }
+        }
+        text
     }
 }
 
@@ -588,6 +652,60 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_pool_that_grows_gives_a_desktop_when_none_is_free() {
+        let read = |grow: bool| {
+            let j = format!(
+                r#"{{"mode":"ephemeral","reserved":1,"scale":{{"inUse":4,"making":1,"max":9,"canGrow":{grow}}}}}"#
+            );
+            serde_json::from_str::<VdiPool>(&j).unwrap()
+        };
+        assert!(read(true).can_claim() && !read(false).can_claim());
+        assert_eq!(
+            read(true).free_text(),
+            "4 in use, 0 ready, 1 being made, at most 9, ephemeral"
+        );
+    }
+
+    #[test]
+    fn a_desktop_offers_only_what_the_server_allows() {
+        // What it offers: start, connect, update. And what it says.
+        for (json, offers, says) in [
+            (r#"{}"#, [true, false, false], "Off from office"),
+            (r#"{"running":true}"#, [false, true, false], "Off from office"),
+            (
+                r#"{"waiting":true}"#,
+                [false, false, false],
+                "Waiting for a machine",
+            ),
+            (
+                r#"{"updating":true}"#,
+                [false, false, false],
+                "Try again in some minutes",
+            ),
+            (
+                r#"{"updating":true,"running":true,"updateReady":"v2"}"#,
+                [false, false, false],
+                "updating while nobody uses it",
+            ),
+            (
+                r#"{"running":true,"updateReady":"v2","accessError":"The pool is not for you"}"#,
+                [false, false, false],
+                "The pool is not for you",
+            ),
+            (r#"{"startError":"no room"}"#, [true, false, false], "no room"),
+        ] {
+            let mut d: VdiDesktop = serde_json::from_str(json).unwrap();
+            (d.phase, d.pool) = ("Off".into(), "office".into());
+            assert_eq!(
+                [d.can_start(), d.can_connect(), d.asks_to_update()],
+                offers,
+                "{json}"
+            );
+            assert!(d.about().contains(says), "{json}: {}", d.about());
+        }
+    }
+
+    #[test]
     fn a_desktop_asks_to_update_once() {
         let read = |j: &str| serde_json::from_str::<VdiDesktop>(j).unwrap();
         assert!(!read("{}").asks_to_update());
@@ -597,6 +715,7 @@ mod tests {
             serde_json::from_str(r#"{"free":1,"members":3,"reserved":2,"mode":"persistent"}"#).unwrap();
         assert_eq!(pool.free_text(), "1 of 3 free, 2 updating, persistent");
         assert!(pool.gives().is_empty());
+        assert!(pool.can_claim() && !VdiPool::default().can_claim());
         let pool: VdiPool = serde_json::from_str(r#"{"home":"20Gi","accounts":true}"#).unwrap();
         assert_eq!(pool.gives(), ["20Gi for your files", "signs you in"]);
         let desktop: VdiDesktop = serde_json::from_str(r#"{"home":true}"#).unwrap();

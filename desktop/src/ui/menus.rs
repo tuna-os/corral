@@ -1,12 +1,13 @@
 //! The right-click menus of everything that is not a guest.
 
 use super::*;
-use crate::api::{escape, vdi_path};
+use crate::api::{Claim, escape, vdi_path};
 use crate::form::Form;
 use crate::model::Host;
-use crate::state::Target;
+use crate::state::{Taking, Target, Tone};
 use rune_kit::{Menu, MenuItem};
 use std::rc::Rc;
+use std::time::Duration;
 
 pub struct Item {
     pub label: String,
@@ -200,7 +201,7 @@ pub fn target_items(s: &State, t: &Target) -> (String, Vec<Option<Item>>) {
                 return Default::default();
             };
             let (start, back) = (d.clone(), d.clone());
-            if d.running {
+            if d.can_connect() {
                 let guest = s
                     .fleet
                     .vms
@@ -212,7 +213,7 @@ pub fn target_items(s: &State, t: &Target) -> (String, Vec<Option<Item>>) {
                         s.open_guest(key);
                     }
                 })));
-            } else {
+            } else if d.can_start() {
                 out.push(Some(item("Start", false, move |s| s.start_desktop(&start))));
             }
             if d.asks_to_update() {
@@ -228,9 +229,10 @@ pub fn target_items(s: &State, t: &Target) -> (String, Vec<Option<Item>>) {
             let Some(p) = s.lists.vdi_pools.iter().flatten().find(|p| p.id == *id) else {
                 return Default::default();
             };
-            let (path, what) = (vdi_path("pools", id, "claim"), format!("Desktop from {}", p.name));
-            out.push(Some(item("Take a desktop", p.free == 0, move |s| {
-                s.change(what.clone(), "POST", path.clone(), None)
+            let waits = s.taking.as_ref().is_some_and(|t| t.pool == *id);
+            let pool = p.clone();
+            out.push(Some(item("Take a desktop", waits || !p.can_claim(), move |s| {
+                s.take_desktop(&pool)
             })));
             p.name.clone()
         }
@@ -279,6 +281,61 @@ pub fn target_handler(e: El, t: Target) -> El {
 }
 
 impl State {
+    /// Asks a pool for a desktop. While the pool makes one, it asks again.
+    pub fn take_desktop(&mut self, p: &crate::model::VdiPool) {
+        let ticket = self.id();
+        self.taking = Some(Taking {
+            ticket,
+            pool: p.id.clone(),
+            name: p.name.clone(),
+            says: None,
+        });
+        self.ask_vdi_pool(ticket);
+    }
+
+    /// Asks the pool, if the person still waits for its desktop.
+    fn ask_vdi_pool(&mut self, ticket: u64) {
+        let Some(t) = self.taking.as_ref().filter(|t| t.ticket == ticket) else {
+            return;
+        };
+        let pool = t.pool.clone();
+        self.job(move |c| c.claim(&pool), move |s, r| s.pool_answered(ticket, r));
+    }
+
+    pub fn pool_answered(&mut self, ticket: u64, answer: crate::api::Result<Claim>) {
+        let ours = self.taking.as_mut().filter(|t| t.ticket == ticket);
+        let wait = match (answer, ours) {
+            (Ok(Claim::Making(says, wait)), Some(t)) => {
+                t.says = Some(says);
+                wait
+            }
+            // They stopped waiting.
+            (Ok(Claim::Making(..)), None) => return,
+            // While they wait, a server that restarts is no reason to give up.
+            (Err(e), Some(t)) if e.status == 0 && t.says.is_some() => Duration::from_secs(5),
+            (answer, ours) => {
+                let name = ours.map(|t| t.name.clone());
+                if name.is_some() {
+                    self.taking = None;
+                }
+                let name = name.unwrap_or("the pool".into());
+                match answer {
+                    Err(e) => self.notify(Tone::Bad, format!("Desktop from {name} failed"), e.message),
+                    Ok(Claim::Desktop(d)) if !d.start_error.is_empty() => {
+                        self.notify(Tone::Bad, format!("{} did not start", d.member), d.start_error)
+                    }
+                    Ok(_) => self.notify(Tone::Good, "You have a desktop", ""),
+                }
+                self.refresh();
+                return self.load();
+            }
+        };
+        // Without a window, nothing runs later.
+        if self.handle.is_some() {
+            self.after(wait, move |s| s.ask_vdi_pool(ticket));
+        }
+    }
+
     pub fn start_desktop(&mut self, d: &crate::model::VdiDesktop) {
         let path = vdi_path("desktops", &d.id, "start");
         self.change(format!("Start {}", d.member), "POST", path, None);

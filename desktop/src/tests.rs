@@ -1,15 +1,17 @@
 //! The gestures in docs/client-gestures.md, through the toolkit's own event
 //! path. There is no window and no server.
 
-use crate::api::Client;
+use crate::api::{ApiError, Claim, Client};
 use crate::console::{Console, Kind, Status};
 use crate::guests::Act;
 use crate::guests::tests::{key, state};
 use crate::idle::Method;
-use crate::state::{Screen, State};
+use crate::model::{VdiPool, VdiScale};
+use crate::state::{Screen, State, Taking};
 use crate::wire::Outgoing;
 use rune::{Env, Key, KeyEvent, Mods, PhysicalInput, PhysicalKeyCode as Code, Runtime};
 use std::sync::mpsc::Receiver;
+use std::time::Duration;
 
 fn client() -> Runtime<State> {
     let mut rt = crate::app().headless_runtime((1280.0, 800.0), Env::new(false, 1.0));
@@ -793,4 +795,75 @@ fn the_buttons_move_a_picture_between_the_two_clipboards() {
     board.set_text("mine");
     click(&mut rt, "guest-copy");
     assert_eq!(board.read_format("image/png"), Some(red.png().to_vec()));
+}
+
+const OFFICE: &str = "vm/lab/office";
+
+/// The Desktops page, and a pool that makes a desktop when none is free.
+fn office() -> Runtime<State> {
+    let mut rt = client();
+    let pool = VdiPool {
+        id: OFFICE.into(),
+        name: "office".into(),
+        scale: Some(VdiScale {
+            can_grow: true,
+            ..VdiScale::default()
+        }),
+        ..VdiPool::default()
+    };
+    rt.state.screen = Screen::Desktops;
+    rt.state.lists.vdi_pools = Some(vec![pool]);
+    rt.state.taking = Some(Taking {
+        ticket: 7,
+        pool: OFFICE.into(),
+        name: "office".into(),
+        says: None,
+    });
+    settle(&mut rt);
+    rt
+}
+
+fn made() -> Result<Claim, ApiError> {
+    Ok(Claim::Making("Your desktop is being made".into(), Duration::ZERO))
+}
+
+#[test]
+fn a_person_waits_for_a_desktop_that_the_pool_makes() {
+    let (claim, stop) = (
+        format!("vdi-claim-{OFFICE}"),
+        format!("vdi-stop-waiting-{OFFICE}"),
+    );
+    let mut rt = office();
+    assert!(rt.find(&claim).is_some());
+    rt.state.pool_answered(7, made());
+    let down = ApiError {
+        message: "down".into(),
+        status: 0,
+    };
+    // The server restarts: they still wait.
+    rt.state.pool_answered(7, Err(down));
+    settle(&mut rt);
+    assert!(rt.find(&stop).is_some() && rt.state.notices.is_empty());
+    rt.state.pool_answered(7, Ok(Claim::Desktop(Box::default())));
+    assert!(rt.state.taking.is_none() && rt.state.notices.len() == 1);
+
+    let mut rt = office();
+    rt.state.pool_answered(7, made());
+    settle(&mut rt);
+    click(&mut rt, &stop);
+    assert!(rt.state.taking.is_none());
+    // An answer that comes late does not start the wait again.
+    rt.state.pool_answered(7, made());
+    assert!(rt.state.taking.is_none() && rt.find(&claim).is_some());
+}
+
+#[test]
+fn a_pool_that_refuses_says_why() {
+    let mut rt = office();
+    rt.state.taking = None;
+    settle(&mut rt);
+    // The client of this test reaches no server.
+    click(&mut rt, &format!("vdi-claim-{OFFICE}"));
+    assert!(rt.state.taking.is_none());
+    assert_eq!(rt.state.notices[0].title, "Desktop from office failed");
 }

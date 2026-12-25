@@ -36,6 +36,25 @@ if [ -n "$queue" ]; then
 	echo GUEST-PRINTED
 	poweroff -f
 fi
+# With corral.monitors on the command line this is the guest of the GNOME app's
+# test of two monitors (iso.sh). The kernel's console draws on each output that
+# is connected, and this says on the serial console what the outputs are and
+# what is typed.
+if grep -q corral.monitors /proc/cmdline; then
+	while true; do
+		if read -r line </dev/tty1; then echo "GUEST-KEYS $line"; else sleep 1; fi
+	done &
+	echo GUEST-READY
+	seen=
+	while true; do
+		now=$(for c in /sys/class/drm/card*-Virtual-*; do
+			echo "GUEST-MONITOR ${c##*/card[0-9]-} $(cat "$c/status") $(head -n 1 "$c/modes")"
+		done)
+		[ "$now" = "$seen" ] || echo "$now"
+		seen=$now
+		sleep 1
+	done
+fi
 echo 'XDG_DOWNLOAD_DIR="$HOME/Downloads"' >/root/.config/user-dirs.dirs
 # What udev would do.
 sleep 1

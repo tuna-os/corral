@@ -1,12 +1,16 @@
 //! Desktops from a server's VDI broker: get one, connect to it, update it and
 //! give it back.
 
-use crate::api;
+use crate::api::{self, Claim};
 use crate::console::Kind;
 use crate::model::{Capabilities, VdiDesktop, VdiPool, Vm};
 use crate::state::{Answer, Ask, Corral, HERE, Tab};
 use adw::prelude::*;
 use serde_json::Value;
+use std::time::Duration;
+
+/// How long to wait for a server that does not answer, before the next try.
+const AGAIN: Duration = Duration::from_secs(5);
 
 /// What a server's broker says. A server without one has none of this.
 #[derive(Default)]
@@ -23,6 +27,8 @@ pub struct Waiting {
     pub ticket: u64,
     /// The desktop's id. A claim says it only in its answer.
     pub desktop: Option<String>,
+    /// The pool that makes a desktop for them, and what it says.
+    pub making: Option<(String, String)>,
     /// The broker was asked which console to open.
     asked: bool,
 }
@@ -98,6 +104,7 @@ impl Corral {
             server: server.into(),
             ticket: self.ids,
             desktop,
+            making: None,
             asked: false,
         });
         self.ids
@@ -119,17 +126,52 @@ impl Corral {
     /// Takes a desktop from a pool, and opens it when it runs.
     pub fn claim_desktop(&mut self, server: &str, pool: &str) {
         let ticket = self.wait_for(server, None);
-        let at = server.to_string();
-        self.ask_broker(
+        self.ask_pool(ticket, server, pool);
+    }
+
+    fn ask_pool(&mut self, ticket: u64, server: &str, pool: &str) {
+        #[cfg(test)]
+        self.sent
+            .push(format!("POST {}", api::vdi_path("pools", pool, "claim")));
+        let (at, from, asked) = (server.to_string(), pool.to_string(), pool.to_string());
+        self.job(
             server,
-            "POST",
-            api::vdi_path("pools", pool, "claim"),
-            move |app, answer| {
-                app.claimed(ticket, answer.map(desktop_in));
-                app.refresh_vdi(&at);
-                app.refresh(&at);
-            },
+            move |c| c.claim(&asked),
+            move |app, answer| app.pool_answered(ticket, &at, &from, answer),
         );
+    }
+
+    /// The answer of a pool. While it makes a desktop, the person waits for it.
+    pub fn pool_answered(&mut self, ticket: u64, server: &str, pool: &str, answer: Answer<Claim>) {
+        let ours = self.waiting.as_mut().filter(|w| w.ticket == ticket);
+        let wait = match (answer, ours) {
+            (Ok(Claim::Making(says, wait)), Some(w)) => {
+                w.making = Some((pool.into(), says));
+                wait
+            }
+            // The person went to something else.
+            (Ok(Claim::Making(..)), None) => return,
+            // While they wait, a server that restarts is no reason to give up.
+            (Err(e), Some(w)) if e.status == 0 && w.making.is_some() => AGAIN,
+            (answer, _) => {
+                let answer = answer.map(|c| match c {
+                    Claim::Desktop(d) => *d,
+                    Claim::Making(..) => VdiDesktop::default(),
+                });
+                self.claimed(ticket, answer);
+                self.refresh_vdi(server);
+                return self.refresh(server);
+            }
+        };
+        let (at, from) = (server.to_string(), pool.to_string());
+        self.after(wait, move |app| app.ask_again(ticket, &at, &from));
+    }
+
+    /// Asks the pool again, if the person still waits.
+    pub fn ask_again(&mut self, ticket: u64, server: &str, pool: &str) {
+        if self.waiting.as_ref().is_some_and(|w| w.ticket == ticket) {
+            self.ask_pool(ticket, server, pool);
+        }
     }
 
     /// Starts a desktop, and opens it when it runs.
@@ -156,7 +198,7 @@ impl Corral {
             Ok(d) if !d.start_error.is_empty() => d.start_error,
             Ok(d) => {
                 if let Some(w) = self.waiting.as_mut().filter(|_| ours) {
-                    w.desktop = Some(d.id);
+                    (w.desktop, w.making) = (Some(d.id), None);
                 }
                 return self.open_ready();
             }
@@ -206,13 +248,13 @@ impl Corral {
         let Some(w) = self.waiting.as_ref().filter(|w| !w.asked) else {
             return;
         };
+        let (server, ticket) = (w.server.clone(), w.ticket);
+        let Some(id) = w.desktop.clone() else { return };
         // A person with a dialog open is doing something else.
         if self.ask.is_some() {
             self.waiting = None;
             return;
         }
-        let (server, ticket) = (w.server.clone(), w.ticket);
-        let Some(id) = w.desktop.clone() else { return };
         if self.console_of(&server, &id).is_none() {
             return;
         }
@@ -302,13 +344,19 @@ impl Corral {
             .rows(mine);
         let pools = vdi.pools.iter().map(|p| {
             let (at, pool) = (server.to_string(), p.id.clone());
-            ActionRow::new(format!("pool-{}", p.id), &p.name)
-                .subtitle(p.about())
-                .button(
+            let row = ActionRow::new(format!("pool-{}", p.id), &p.name);
+            let waits = self.waiting.as_ref().filter(|w| w.server == server);
+            match waits.and_then(|w| w.making.as_ref()).filter(|m| m.0 == p.id) {
+                Some((_, says)) => row.subtitle(says).button(
+                    Button::new(format!("vdi-stop-waiting-{}", p.id), "Stop Waiting")
+                        .on_press(|a: &mut Self, _| a.waiting = None),
+                ),
+                None => row.subtitle(p.about()).button(
                     Button::new(format!("vdi-claim-{}", p.id), "Get")
-                        .enabled(p.free > 0)
+                        .enabled(p.can_claim())
                         .on_press(move |a: &mut Self, _| a.claim_desktop(&at, &pool)),
-                )
+                ),
+            }
         });
         let pools = PreferencesGroup::new()
             .title("Pools")
@@ -318,10 +366,7 @@ impl Corral {
     }
 
     fn desktop_row(&self, server: &str, d: &VdiDesktop) -> ActionRow<Self> {
-        let mut words = format!("{} from {}", d.phase, d.pool);
-        if d.update_accepted {
-            words.push_str(", updating");
-        }
+        let mut words = d.about();
         let waits = self
             .waiting
             .as_ref()
@@ -329,17 +374,14 @@ impl Corral {
         if waits {
             words.push_str(". Opens when it runs");
         }
-        if !d.start_error.is_empty() {
-            words = format!("{words}. {}", d.start_error);
-        }
         let mut row = ActionRow::new(format!("desktop-{}", d.id), &d.member).subtitle(words);
         let (at, id) = (server.to_string(), d.id.clone());
-        if !d.running {
+        if d.can_start() {
             row = row.button(
                 Button::new(format!("vdi-start-{}", d.id), "Start")
                     .on_press(move |a: &mut Self, _| a.start_desktop(&at, &id)),
             );
-        } else {
+        } else if d.can_connect() {
             row = row.button(
                 Button::new(format!("vdi-open-{}", d.id), "Connect")
                     .style(ButtonStyle::Suggested)

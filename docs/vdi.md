@@ -1018,6 +1018,11 @@ gives the desktop back. Only the holder and the admins can open the
 console websockets of a claimed desktop. Other VMs keep the access rules
 they had before.
 
+**In the apps**, the Desktops page does the same. If the pool has to make a
+desktop first, the app asks again until it is there, and opens it (the GNOME
+app) or says so (the Rune app). A desktop that is being updated, or that waits
+for a machine, says that and cannot be opened.
+
 **On the command line**, `corral vdi connect <member>` prints the target.
 `--open` opens it.
 
