@@ -3,7 +3,7 @@
 
 import { registerScreen } from '../ui/screens.js';
 import { api, sendJSON, vmKey } from '../api.js';
-import { markRendered, select } from '../router.js';
+import { redraw, select } from '../router.js';
 import { refresh } from '../refresh.js';
 import { watchBuild } from '../create.js';
 import { fmtBytes, fmtCPU, mountDashboard, timeChart } from '../dashboard.js';
@@ -210,7 +210,7 @@ export function renderDatacenter(main) {
   bindVMTable(rest, shown);
   bindTemplateTable(rest);
   rest.querySelectorAll('[data-tagfilter]').forEach((b) => {
-    b.onclick = () => { tagFilter = b.dataset.tagfilter || null; renderDatacenter(main); markRendered(); };
+    b.onclick = () => { tagFilter = b.dataset.tagfilter || null; redraw(); };
   });
   $('#dc-import').onclick = importImage;
   $('#dc-upload').onclick = () => $('#dc-upload-file').click();
