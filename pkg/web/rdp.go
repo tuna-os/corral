@@ -59,6 +59,7 @@ func rdpBridge(ws *websocket.Conn) {
 		return
 	}
 	defer func() { _ = conn.Close() }()
+	askDisplay(ws, conn)
 	copyWebsocket(ws, conn)
 }
 

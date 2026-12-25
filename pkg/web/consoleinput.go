@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"slices"
 	"sync"
@@ -20,8 +21,12 @@ import (
 // (#957). trackConsole gives the request a consoleUse, and the bridge that
 // relays the console puts a meter for its protocol into it.
 //
-// These consoles have no meter, so their desktop always counts as used:
-//   - Raw RDP: the client and the guest encrypt it between them.
+// The desktop apps use raw RDP, which the client and the other end encrypt between
+// them. If that end is Corral's own display, the broker can ask it (#958).
+//
+// For these consoles there is neither, so their desktop always counts as used:
+//   - Raw RDP to a server in the guest.
+//   - Raw RDP to a display of an older version, or one that does not answer.
 //   - A console that a Corral peer relays. Its person looks at the dashboard of
 //     the peer, where nobody could tell them that the desktop stops.
 //   - A console of another cluster than the broker's.
@@ -32,6 +37,14 @@ type consoleUseKey struct{}
 type consoleUse struct {
 	mu    sync.Mutex
 	meter *consoleinput.Meter
+	ask   vdi.AskInput
+}
+
+// Ask is vdi.Console.Ask.
+func (u *consoleUse) Ask() vdi.AskInput {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.ask
 }
 
 // LastInput is vdi.Console.LastInput.
@@ -54,6 +67,7 @@ func openDesktopConsole(b *vdi.Broker, ws *websocket.Conn) (closed func()) {
 	}
 	return b.OpenConsole(r.PathValue("ns"), r.PathValue("name"), vdi.Console{
 		LastInput: use.LastInput,
+		Ask:       use.Ask,
 		Close:     func() { go closeIdleConsole(ws) },
 	})
 }
@@ -70,6 +84,21 @@ func closeIdleConsole(ws *websocket.Conn) {
 
 func canMeasure(r *http.Request) bool {
 	return r.Header.Get("Corral-Service-Identity") == "" && brokersCluster(r)
+}
+
+// askDisplay lets the broker ask the other end of a console when it was last
+// used, if that end can say it: Corral's integrated display.
+func askDisplay(ws *websocket.Conn, conn net.Conn) {
+	use, ok := ws.Request().Context().Value(consoleUseKey{}).(*consoleUse)
+	display, can := conn.(interface {
+		SinceInput(context.Context) (time.Duration, error)
+	})
+	if !ok || !can {
+		return
+	}
+	use.mu.Lock()
+	defer use.mu.Unlock()
+	use.ask = display.SinceInput
 }
 
 // measured returns what the client in ws sends. If that is the console of a VDI

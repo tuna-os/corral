@@ -65,7 +65,11 @@ func (f *vdiFixture) consoleTo(t *testing.T, path, login string, header http.Hea
 	t.Helper()
 	serverSide, guestSide := net.Pipe()
 	orig := consoleDialer
-	consoleDialer = &fakeConsoleDialer{conn: serverSide}
+	var conn net.Conn = serverSide
+	if f.displayOf != nil {
+		conn = f.displayOf(conn)
+	}
+	consoleDialer = &fakeConsoleDialer{conn: conn}
 	t.Cleanup(func() { consoleDialer = orig })
 	cfg, err := websocket.NewConfig(wsURL(f.Server.URL)+path, f.Server.URL)
 	if err != nil {
