@@ -86,6 +86,8 @@ type MemberClaim struct {
 	// recorded on the Lease before it began to recycle the member. Empty
 	// for all other claims.
 	Golden string
+	// HomeSize is kept with Golden, for the same recycle.
+	HomeSize string
 }
 
 // UpdateMarks connect a desktop to the program that updates it, such as the
@@ -133,6 +135,9 @@ type MemberState struct {
 	// Integrated is a VM whose screen Corral serves itself, over RDP. VNC
 	// does not work for it.
 	Integrated bool `json:"-"`
+	// Home is a member of a pool with home disks. It can run without its
+	// holder's disk, so a start acts on it even when it runs.
+	Home bool `json:"-"`
 }
 
 // Cluster is everything the broker needs from Kubernetes. KubeCluster is
@@ -386,13 +391,13 @@ func (b *Broker) Desktop(a Actor, ref MemberRef) (Desktop, error) {
 }
 
 // Start starts a claimed desktop, e.g. after a failed start at claim time.
-// A running desktop is left alone.
+// A running desktop is left alone, unless it lacks its holder's home disk.
 func (b *Broker) Start(a Actor, ref MemberRef) (Desktop, error) {
 	c, err := b.authorize(a, ref)
 	if err != nil {
 		return Desktop{}, err
 	}
-	if state, err := b.cluster.MemberState(c); err == nil && state.Running {
+	if state, err := b.cluster.MemberState(c); err == nil && state.Running && !state.Home {
 		return b.desktop(c), nil
 	}
 	err = b.cluster.StartMember(c)

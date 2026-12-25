@@ -2,7 +2,9 @@ package kubevirt
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
+	"os"
 	"os/exec"
 	"strings"
 	"testing"
@@ -134,5 +136,73 @@ func TestDialCommand_SaysWhyItEnded(t *testing.T) {
 	defer func() { _ = conn.Close() }()
 	if _, err := conn.Read(make([]byte, 1)); err == nil || !strings.Contains(err.Error(), "no such container") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+// The program, the images and the command have one version.
+func TestDisplayVersions(t *testing.T) {
+	for path, want := range map[string]string{
+		"../../display/Cargo.toml":                     "name = \"corral-display\"\nversion = \"" + displayVersion + "\"\n",
+		"../../display/Containerfile":                  "FROM quay.io/kubevirt/sidecar-shim:" + displayKubeVirt + "@sha256:",
+		"../../display/Containerfile.launcher":         "FROM quay.io/kubevirt/virt-launcher:" + displayKubeVirt + "@sha256:",
+		"../../display/README.md":                      LauncherImage,
+		"../../.github/workflows/kubevirt-display.yml": LauncherImage,
+	} {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(b), want) {
+			t.Errorf("%s does not have %q", path, want)
+		}
+	}
+}
+
+// clusterRunner answers like a cluster with a version and a launcher.
+type clusterRunner struct {
+	shell.Runner
+	kubevirts, args string
+}
+
+func (c clusterRunner) Run(_ string, args ...string) ([]byte, error) {
+	out := c.kubevirts
+	if strings.Contains(strings.Join(args, " "), "virt-controller") {
+		out = c.args
+	}
+	if out == "" {
+		return nil, errors.New("forbidden")
+	}
+	return []byte(out), nil
+}
+
+func TestDisplayFitsTheCluster(t *testing.T) {
+	const right = "kubevirt v1.8.2\n"
+	launcher := func(image string) string { return `["--launcher-image","` + image + `","-v","2"]` }
+	for name, c := range map[string]struct {
+		kubevirts, args             string
+		image, refused, cannotCheck bool
+	}{
+		"published":            {right, launcher(LauncherImage), true, false, false},
+		"KubeVirt's own":       {right, launcher("quay.io/kubevirt/virt-launcher:v1.8.2"), true, true, false},
+		"KubeVirt's by digest": {right, launcher("quay.io/kubevirt/virt-launcher@sha256:00"), true, true, false},
+		"somebody's":           {right, launcher("registry:5000/virt-launcher:dbus"), true, false, false},
+		"left after an update": {"kubevirt v1.9.0", launcher(LauncherImage), false, true, false},
+		"no right to look":     {right, "", true, false, true},
+		"no launcher named":    {right, `["-v","2"]`, true, false, true},
+		"cut off":              {right, `["--launcher-image"]`, true, false, true},
+		"no KubeVirt":          {"", "", false, false, true},
+		"two of them":          {"a v1.8.2\nb v1.8.2\n", "", false, false, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			k := Kube{pkg: clusterRunner{shell.NewFake(), c.kubevirts, c.args}}
+			image, err := k.PublishedDisplay()
+			if (err == nil) != c.image || (err == nil && image != "ghcr.io/tuna-os/corral-display:v1.8.2-0.1.0") {
+				t.Errorf("image = %q, %v", image, err)
+			}
+			unknown, err := k.CheckLauncher()
+			if (err != nil) != c.refused || (unknown != nil) != c.cannotCheck {
+				t.Errorf("launcher: unknown = %v, err = %v", unknown, err)
+			}
+		})
 	}
 }
