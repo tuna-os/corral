@@ -19,6 +19,7 @@ on:
       - pkg/kubevirt/display.go
       - pkg/qemu/hardware.go
       - pkg/qemu/printers.go
+      - pkg/qemu/printers_distro_test.go
       - pkg/qemu/printers_guest_test.go
       - pkg/vdagent/**
   workflow_dispatch:
@@ -114,6 +115,94 @@ jobs:
         if: always()
         with:
           name: local-printer
+          path: ${{ runner.temp }}/evidence
+
+  # The same with a distribution, which adds the printer by the command of the
+  # user guide.
+  distro-printer:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Install QEMU and CUPS
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils genisoimage cups cups-client poppler-utils tesseract-ocr
+          sudo systemctl start cups
+      - name: Open /dev/kvm
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo udevadm settle
+      - name: Build Corral
+        run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/corral" .
+      - name: Download Ubuntu 24.04
+        run: |
+          mkdir "$RUNNER_TEMP/image"
+          cd "$RUNNER_TEMP/image"
+          from=https://cloud-images.ubuntu.com/noble/current
+          curl -fsSL --retry 3 -O "$from/noble-server-cloudimg-amd64.img" -O "$from/SHA256SUMS"
+          grep ' \*noble-server-cloudimg-amd64\.img$' SHA256SUMS | sha256sum --check --strict
+      # A queue of text for a printer that is not there, with a job of somebody
+      # else. It is stopped, so the page of the guest stays in it.
+      - name: Make a queue
+        run: |
+          sudo lpadmin -p hall -E -v socket://127.0.0.1:9 -m drv:///sample.drv/generic.ppd
+          sudo cupsdisable hall
+          echo "a secret of Carol" >"$RUNNER_TEMP/carol.txt"
+          lp -U carol -d hall -t carol-secret "$RUNNER_TEMP/carol.txt" | grep -q "hall-1 "
+      - name: Print from Ubuntu
+        env:
+          CORRAL_PRINT_IMAGE: ${{ runner.temp }}/image/noble-server-cloudimg-amd64.img
+          CORRAL_PRINT_CORRAL: ${{ runner.temp }}/corral
+          CORRAL_PRINT_QUEUE: hall
+          CORRAL_PRINT_CONSOLE: ${{ runner.temp }}/evidence/distro-printer-console.txt
+        run: |
+          mkdir -p "$RUNNER_TEMP/evidence"
+          go test ./pkg/qemu -run '^TestLocalDistroPrints$' -count=1 -timeout 20m -v
+      # The job must still wait in the queue: the guest has not cancelled it.
+      # Ubuntu sends it as PDF with the text as numbers of glyphs, so the page is
+      # read from a picture of it. A failure says what it found in an annotation,
+      # which can be read without the log.
+      - name: Find the page in the queue
+        run: |
+          explain() {
+            set +e
+            found=$({
+              echo "'$1' failed"
+              sudo lpstat -W all -o hall
+              sudo ls -l /var/spool/cups
+              echo "start of the page:"
+              sudo head -c 64 /var/spool/cups/d00002-001 | tr -c '[:print:]' '.'
+              echo
+              echo "read from the page:"
+              cat "$RUNNER_TEMP/evidence/distro-printer-page.txt"
+            } 2>&1)
+            found=${found//'%'/%25}
+            echo "::error title=Find the page in the queue::${found//$'\n'/%0A}"
+            exit 1
+          }
+          trap 'explain "$BASH_COMMAND"' ERR
+          sudo lpstat -W all -o hall | tee "$RUNNER_TEMP/evidence/distro-printer-jobs.txt"
+          sudo lpstat -o hall | tee "$RUNNER_TEMP/evidence/distro-printer-queue.txt"
+          sudo ls -l /var/spool/cups
+          grep -q "^hall-2 .*corral-guest" "$RUNNER_TEMP/evidence/distro-printer-queue.txt"
+          sudo install -m 644 /var/spool/cups/d00002-001 "$RUNNER_TEMP/evidence/distro-printer-page.pdf"
+          pdftoppm -r 150 -png -singlefile "$RUNNER_TEMP/evidence/distro-printer-page.pdf" "$RUNNER_TEMP/page"
+          tesseract "$RUNNER_TEMP/page.png" stdout | tee "$RUNNER_TEMP/evidence/distro-printer-page.txt"
+          grep -q "a letter from the guest" "$RUNNER_TEMP/evidence/distro-printer-page.txt"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: distro-printer
           path: ${{ runner.temp }}/evidence
 
   cluster:

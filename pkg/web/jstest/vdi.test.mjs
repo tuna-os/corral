@@ -98,6 +98,7 @@ describe('updates that wait', () => {
     assert.equal(updateState({}), null);
     assert.equal(updateState({ updateReady: 'v2' }), 'ready');
     assert.equal(updateState({ updateReady: 'v2', updateAccepted: true }), 'accepted');
+    assert.equal(updateState({ updating: true }), 'running');
   });
 
   test('say why a pool has fewer free desktops', () => {
