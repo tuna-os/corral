@@ -949,6 +949,12 @@ fn sharing_group(h: &Hardware) -> PreferencesGroup<Corral> {
                 .subtitle("Text, pictures and files that you drop. A Linux guest needs spice-vdagent, Windows the SPICE guest tools")
                 .active(h.clipboard)
                 .on_toggle(|a: &mut Corral, on, _| a.change(|h| h.clipboard = on)),
+        )
+        .row(
+            SwitchRow::new("printers", "Printers")
+                .subtitle("Let the guest print on the printers of this computer. Add one there as ipp://10.0.2.100:631/printers/NAME")
+                .active(h.printers)
+                .on_toggle(|a: &mut Corral, on, _| a.change(|h| h.printers = on)),
         );
     let folders = h.shares.iter().enumerate().map(|(i, s)| {
         // The command is for a Linux guest. Windows has no driver for 9p.
