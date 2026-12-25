@@ -4,7 +4,7 @@
 FROM docker.io/library/ubuntu:24.04 AS build
 RUN apt-get update \
  && apt-get install -y --no-install-recommends alsa-utils avahi-daemon busybox-static cpio cups-ipp-utils dbus gcc kmod spice-vdagent spice-webdavd xclip xvfb zstd
-COPY guest/build.sh guest/init guest/print.test guest/jobs.test guest/cancel.test film/film.c film/film.ld /src/
+COPY guest/build.sh guest/init guest/print.test guest/attributes.test guest/jobs.test guest/cancel.test film/film.c film/film.ld /src/
 RUN sh /src/build.sh /out
 # The film of film.sh, which is a kernel of its own.
 RUN gcc -m32 -O2 -ffreestanding -fno-pie -no-pie -nostdlib -static -fno-stack-protector \
