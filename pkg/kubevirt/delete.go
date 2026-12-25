@@ -35,6 +35,15 @@ func labelForVM(obj map[string]any, vm string) map[string]any {
 	return obj
 }
 
+// The labels on the VDI Leases that are about one VM (docs/vdi.md). A claim
+// has VDIMemberLabel; the claim of a CT pool member also has VDICTPoolLabel.
+// The Lease that a VDI pool update holds has VDIUpdateLabel.
+const (
+	VDIMemberLabel = "corral.dev/vdi-member"
+	VDICTPoolLabel = "corral.dev/vdi-ct-pool"
+	VDIUpdateLabel = "corral.dev/vdi-update"
+)
+
 // bootcBuilderOf is the bootc builder VM corral runs to install name's disk.
 func bootcBuilderOf(name string) string { return name + "-bootc-builder" }
 
@@ -54,7 +63,9 @@ func bootcBuilderOf(name string) string { return name + "-bootc-builder" }
 //     and LAN proxy objects, the scheduled start/stop, snapshot and backup
 //     CronJobs with the backup's rclone Secret;
 //   - labelled VirtualMachineSnapshots, VirtualMachineRestores and
-//     VirtualMachineClones.
+//     VirtualMachineClones;
+//   - the VDI claim on the VM, so that nothing of it applies to a later VM of
+//     this name. Another program's reservation stays.
 //
 // A missing object or an object kind the cluster does not serve is not an
 // error. Any other kubectl failure is, and the remaining steps still run, so
@@ -62,13 +73,57 @@ func bootcBuilderOf(name string) string { return name + "-bootc-builder" }
 // WaitRemoved does that.
 func (c *Client) PurgeVM(name string) ([]string, error) {
 	p := &purge{c: c}
-	builder := bootcBuilderOf(name)
-	selector := VMLabel + "=" + name
+	p.vm(name)
+	// A VM that could not be deleted keeps its claim.
+	if len(p.errs) == 0 {
+		p.vdiClaims(name)
+	}
+	p.objects(name)
+	return p.removed, errors.Join(p.errs...)
+}
 
-	// The VMs first, so the guests stop and release their disks.
+// ReplaceVM is DeleteVM for a VDI pool that makes the VM again under the same
+// claim: the claim stays.
+func (c *Client) ReplaceVM(name string) error {
+	p := &purge{c: c}
+	p.vm(name)
+	p.objects(name)
+	return errors.Join(p.errs...)
+}
+
+// DeleteVDIClaims deletes the VDI claim on the VM name, and returns what it
+// removed. It is for a VM that does not exist.
+func (c *Client) DeleteVDIClaims(name string) ([]string, error) {
+	p := &purge{c: c}
+	p.vdiClaims(name)
+	return p.removed, errors.Join(p.errs...)
+}
+
+// vdiClaims deletes the VDI Leases on name. An account with no access to
+// Leases cannot use VDI, so a refusal is not an error.
+func (p *purge) vdiClaims(name string) {
+	for _, selector := range []string{VDIMemberLabel + "=" + name + ",!" + VDICTPoolLabel, VDIUpdateLabel + "=" + name} {
+		before := len(p.errs)
+		p.deleteSelected("lease", selector)
+		if len(p.errs) > before && strings.Contains(p.errs[before].Error(), "(Forbidden)") {
+			p.errs = p.errs[:before]
+		}
+	}
+}
+
+// vm deletes the VM itself, its builder and their instances. The VMs go first,
+// so the guests stop and release their disks.
+func (p *purge) vm(name string) {
+	builder := bootcBuilderOf(name)
 	p.delete("vm", name)
 	p.delete("vm", builder)
 	p.delete("vmi", name, builder)
+}
+
+// objects deletes what corral created for the VM name.
+func (p *purge) objects(name string) {
+	builder := bootcBuilderOf(name)
+	selector := VMLabel + "=" + name
 
 	// DataVolume before PVC: while a CDI importer pod still mounts the PVC,
 	// the PVC waits on its protection finalizer, and deleting the DataVolume
@@ -98,7 +153,6 @@ func (c *Client) PurgeVM(name string) ([]string, error) {
 	for _, kind := range []string{"vmsnapshot", "vmrestore", "vmclone"} {
 		p.deleteSelected(kind, selector)
 	}
-	return p.removed, errors.Join(p.errs...)
 }
 
 // purge collects what one PurgeVM removed and what failed.

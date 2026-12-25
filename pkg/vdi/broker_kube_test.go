@@ -297,6 +297,7 @@ func TestKubeCluster_UpdateClaimWritesPresenceUnderTheVersion(t *testing.T) {
 func TestCreatePool_EphemeralMarksMembers(t *testing.T) {
 	fake := withFake(t)
 	fake.AddResponseKV("kubectl", []string{"get", "vm", "golden", "-n", "corral-vms", "-o", "name"}, "vm/golden", nil)
+	noEarlierMembers(fake, "devpool")
 	fake.AddResponseKV("kubectl", []string{"apply", "-f", "-"}, "applied", nil)
 	fake.AddResponseKV("kubectl", []string{"get", "vm", "devpool-1", "-n", "corral-vms", "-o", "name"}, "vm/devpool-1", nil)
 	fake.AddPrefixResponse("kubectl label vm devpool-1", "", nil)

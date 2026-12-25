@@ -86,6 +86,8 @@ type MemberClaim struct {
 	// recorded on the Lease before it began to recycle the member. Empty
 	// for all other claims.
 	Golden string
+	// NextGolden is the golden VM that a pool update set for the claim.
+	NextGolden string
 	// HomeSize is kept with Golden, for the same recycle.
 	HomeSize string
 }
@@ -284,7 +286,7 @@ func checkActor(a Actor) error {
 	switch id := strings.TrimSpace(a.Identity); {
 	case id == "":
 		return ErrUnauthenticated
-	case id == CTReconcilerHolder:
+	case reservedIdentity(id):
 		return fmt.Errorf("%w: identity %q is reserved", ErrForbidden, id)
 	}
 	return nil

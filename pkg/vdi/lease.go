@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"strings"
 	"time"
+
+	"github.com/tuna-os/corral/pkg/kubevirt"
 )
 
 // The claim primitive (#226): one coordination.k8s.io Lease per pool
@@ -13,7 +15,7 @@ import (
 // (takeover of an expired claim, release) is preconditioned on the Lease's
 // resourceVersion, so two writers can never both succeed.
 
-const labelVDIMember = "corral.dev/vdi-member"
+const labelVDIMember = kubevirt.VDIMemberLabel
 
 // The contract with a program that updates desktops (docs/vdi.md). It takes a
 // free member with a Lease that has labelReserved, and talks to the holder of a
@@ -218,11 +220,17 @@ func acquireLease(namespace, pool, member, identity string) (acquired bool, home
 	// A release that failed after it began to recreate the member left the
 	// golden VM on the Lease. Keep it, or the next release takes the new
 	// clone for a persistent member and keeps its disks.
-	if golden := current.Metadata.Annotations[annoGolden]; golden != "" {
-		ref.Annotations = map[string]string{annoGolden: golden}
-		if homeSize != "" {
-			ref.Annotations[annoHomeSize] = homeSize
+	// The golden VM of a pool update stays too.
+	for _, key := range []string{annoGolden, annoNextGolden} {
+		if golden := current.Metadata.Annotations[key]; golden != "" {
+			if ref.Annotations == nil {
+				ref.Annotations = map[string]string{}
+			}
+			ref.Annotations[key] = golden
 		}
+	}
+	if ref.Annotations[annoGolden] != "" && homeSize != "" {
+		ref.Annotations[annoHomeSize] = homeSize
 	}
 	return replaceLease(ref, identity, claimDuration, now, current.Metadata.ResourceVersion), homeSize, nil
 }

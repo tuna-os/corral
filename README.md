@@ -721,6 +721,7 @@ corral ct create <name>  --image … [--cpu 1] [--mem 512Mi] [--disk 5Gi]
 corral ct list|start|stop|delete|console <name>
 
 corral vdi pool create <name> --from <golden-vm> --size N   (plugin, desktop pools)
+corral vdi pool update <name> --image <image>                 (ephemeral pools)
 corral vdi pool list|delete <name>
 corral vdi assign <pool> <user>
 corral vdi unassign <member>

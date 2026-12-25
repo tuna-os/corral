@@ -63,7 +63,7 @@ func poolCmd() *cobra.Command {
 		Use:   "pool",
 		Short: "Manage desktop pools",
 	}
-	pool.AddCommand(poolCreateCmd(), poolListCmd(), poolDeleteCmd())
+	pool.AddCommand(poolCreateCmd(), poolListCmd(), poolUpdateCmd(), poolDeleteCmd())
 	return pool
 }
 
@@ -93,7 +93,7 @@ members again from it. This needs the bootc plugin.`,
 			}
 			if golden.image != "" {
 				var err error
-				if from, err = golden.build(name, ns); err != nil {
+				if from, err = golden.build(goldenName(name), ns); err != nil {
 					return err
 				}
 			}
@@ -120,17 +120,56 @@ members again from it. This needs the bootc plugin.`,
 		},
 	}
 	c.Flags().StringVar(&from, "from", "", "Existing VM to clone as the pool template")
-	c.Flags().StringVar(&golden.image, "image", "", "Bootc image to build the pool template from: a catalog name or an OCI ref")
-	c.Flags().StringVar(&golden.disk, "disk", "80Gi", "With --image: disk size")
-	c.Flags().StringVar(&golden.mem, "mem", "4G", "With --image: memory")
-	c.Flags().IntVar(&golden.cpu, "cpu", 2, "With --image: vCPUs")
-	c.Flags().StringVar(&golden.storageClass, "storage-class", "", "With --image: StorageClass for the disk (default: cluster preference)")
-	c.Flags().StringVar(&golden.sshKey, "ssh-key", "", "With --image: SSH public key (default: ~/.ssh/*.pub)")
+	golden.flags(c, "Bootc image to build the pool template from: a catalog name or an OCI ref")
 	c.Flags().IntVar(&size, "size", 1, "Number of pool members")
 	c.Flags().BoolVar(&ephemeral, "ephemeral", false, "Recreate each member from its template when its claim ends (default: keep the member's disks)")
 	c.Flags().StringVar(&homeSize, "home-size", "", "Preview: give each person a home disk of this size (such as 20Gi) that follows them between members")
 	c.MarkFlagsOneRequired("from", "image")
 	c.MarkFlagsMutuallyExclusive("from", "image")
+	return c
+}
+
+// flags adds the flags that describe a golden VM built from a bootc image.
+func (g *goldenImage) flags(c *cobra.Command, imageUsage string) {
+	c.Flags().StringVar(&g.image, "image", "", imageUsage)
+	c.Flags().StringVar(&g.disk, "disk", "80Gi", "With --image: disk size")
+	c.Flags().StringVar(&g.mem, "mem", "4G", "With --image: memory")
+	c.Flags().IntVar(&g.cpu, "cpu", 2, "With --image: vCPUs")
+	c.Flags().StringVar(&g.storageClass, "storage-class", "", "With --image: StorageClass for the disk (default: cluster preference)")
+	c.Flags().StringVar(&g.sshKey, "ssh-key", "", "With --image: SSH public key (default: ~/.ssh/*.pub)")
+}
+
+func poolUpdateCmd() *cobra.Command {
+	var golden goldenImage
+	c := &cobra.Command{
+		Use:   "update <name> --image <image>",
+		Short: "Change the image of an ephemeral pool",
+		Long: `Build a new template VM named <name>-golden-<n> beside the old one. When the
+build succeeds, every free member is made again from it at once. Claimed members
+are not touched: they change at their next release. The command fails, and names
+the member, when a free member keeps the old image.
+
+The template takes its disk, memory and vCPUs from the flags, not from the old
+template. A persistent pool cannot be updated.`,
+		Args: cobra.ExactArgs(1),
+		RunE: func(_ *cobra.Command, args []string) error {
+			name, ns := args[0], nsOrDefault()
+			if err := vdi.CheckRepoint(ns, name); err != nil {
+				return err // before a build that takes minutes
+			}
+			from, err := golden.build(nextGoldenName(name, ns), ns)
+			if err != nil {
+				return err
+			}
+			if err := vdi.RepointPool(ns, name, from); err != nil {
+				return fmt.Errorf("built %s, but updating pool %q did not finish (run the update again): %w", from, name, err)
+			}
+			fmt.Printf("pool %q now uses %s\n", name, from)
+			return nil
+		},
+	}
+	golden.flags(c, "Bootc image of the new template: a catalog name or an OCI ref")
+	c.MarkFlagsOneRequired("image")
 	return c
 }
 

@@ -38,10 +38,14 @@ const (
 	annoClaimedAt   = "corral.dev/vdi-claimed-at"
 	// labelMode marks the members of an ephemeral pool; annoGolden names
 	// the VM they are recreated from.
-	labelMode     = "corral.dev/vdi-mode"
-	annoGolden    = "corral.dev/vdi-golden"
-	leasePrefix   = "corral-vdi-"
-	claimDuration = time.Hour
+	labelMode  = "corral.dev/vdi-mode"
+	annoGolden = "corral.dev/vdi-golden"
+	// annoNextGolden is on a claim Lease: a pool update changed the golden VM.
+	// Unlike annoGolden there, it does not show that the member is ephemeral,
+	// so it can stay on a claim that no longer fits its VM.
+	annoNextGolden = "corral.dev/vdi-next-golden"
+	leasePrefix    = "corral-vdi-"
+	claimDuration  = time.Hour
 )
 
 // ErrPoolNotFound is returned for a pool that has no definition or members.
@@ -68,7 +72,7 @@ var (
 	// poolCloneTimeout is long because some storage copies the whole disk, and
 	// for a disk of 10 GB that alone can take longer than two minutes.
 	poolCloneTimeout = 30 * time.Minute
-	// cloneWaitTimeout is for a release, which holds up the broker's others.
+	// cloneWaitTimeout is for a user's release, which holds up the broker's others.
 	cloneWaitTimeout  = 2 * time.Minute
 	clonePollInterval = time.Second
 )
@@ -445,6 +449,14 @@ func CreatePool(opts CreateOpts) (Pool, error) {
 	pool := Pool{Name: opts.Name, Namespace: ns}
 	for i := 1; i <= opts.Size; i++ {
 		name := memberName(opts.Name, i)
+		// A claim that an earlier VM of this name left would apply to this one.
+		if _, found, err := getVM(ns, name); err != nil {
+			return pool, fmt.Errorf("checking member %s: %w", name, err)
+		} else if !found {
+			if _, err := client.DeleteVDIClaims(name); err != nil {
+				return pool, fmt.Errorf("removing the old claim on %s: %w", name, err)
+			}
+		}
 		if err := client.Clone(opts.From, name); err != nil {
 			return pool, fmt.Errorf("cloning member %d/%d (%s): %w", i, opts.Size, name, err)
 		}
@@ -671,8 +683,8 @@ func claimVM(namespace, pool, identity string) (string, bool, string, error) {
 	if identity == "" {
 		return "", false, "", fmt.Errorf("claim identity must not be empty")
 	}
-	if identity == CTReconcilerHolder {
-		return "", false, "", fmt.Errorf("claim identity %q is reserved for the reconciler", identity)
+	if reservedIdentity(identity) {
+		return "", false, "", fmt.Errorf("claim identity %q is reserved", identity)
 	}
 	items, err := listPoolVMs(namespace, pool)
 	if err != nil {
@@ -729,6 +741,11 @@ func Release(namespace, member, identity string) error {
 	case held && identity != "" && l.Spec.HolderIdentity != identity:
 		return fmt.Errorf("member %s is claimed by %q, not %q", member, l.Spec.HolderIdentity, identity)
 	}
+	// A member that a pool update holds has no user who waits for it.
+	cloneTimeout := cloneWaitTimeout
+	if held && l.Spec.HolderIdentity == updateHolder {
+		cloneTimeout = poolCloneTimeout
+	}
 	vm, found, err := getVM(namespace, member)
 	if err != nil {
 		return fmt.Errorf("release %s: %w", member, err)
@@ -771,12 +788,13 @@ func Release(namespace, member, identity string) error {
 	}
 	switch {
 	case ephemeral:
-		if held && golden != "" && l.Metadata.Annotations[annoGolden] != golden {
-			if l, err = markLeaseEphemeral(namespace, l, golden, homeSize); err != nil {
+		if held {
+			l, golden, err = markLeaseEphemeral(namespace, l, golden, homeSize)
+			if err != nil {
 				return fmt.Errorf("release %s: %w (the claim is kept; retry the release)", member, err)
 			}
 		}
-		if err := recycleVM(namespace, member, pool, golden, homeSize, found); err != nil {
+		if err := recycleVM(namespace, member, pool, golden, homeSize, found, cloneTimeout); err != nil {
 			return fmt.Errorf("release %s: recreate from %q: %w (the claim is kept; retry the release)", member, golden, err)
 		}
 	case found:
@@ -797,7 +815,12 @@ func Release(namespace, member, identity string) error {
 			return fmt.Errorf("release %s: %w (the claim is kept; retry the release)", member, err)
 		}
 	}
-	if held {
+	switch {
+	case held && ephemeral:
+		if err := endRecycledClaim(namespace, member, pool, golden, homeSize, l, cloneTimeout); err != nil {
+			return fmt.Errorf("release %s: %w (the claim is kept; retry the release)", member, err)
+		}
+	case held:
 		if err := deleteLease(namespace, leaseName(member), l.Metadata.ResourceVersion); err != nil {
 			return fmt.Errorf("release %s: delete claim lease: %w", member, err)
 		}
@@ -835,48 +858,56 @@ func poolGolden(namespace, pool string) (golden string, ephemeral bool, err erro
 	return "", false, nil
 }
 
-// markLeaseEphemeral records golden on the claim Lease before a recycle
-// starts. The Lease outlives a recycle that fails after the delete or the
-// clone, so a retried Release still recycles the member. It returns the
-// Lease as it is after the write.
-func markLeaseEphemeral(namespace string, l lease, golden, homeSize string) (lease, error) {
-	annotations := map[string]string{}
-	maps.Copy(annotations, l.Metadata.Annotations)
-	annotations[annoGolden] = golden
-	if homeSize != "" {
-		annotations[annoHomeSize] = homeSize
+// markLeaseEphemeral records the golden VM on the claim Lease before a
+// recycle starts: the one a pool update set, else golden. It records homeSize
+// with it. The Lease outlives a recycle that fails after the delete or the
+// clone, so a retried Release still recycles the member. A pool update or a
+// renewal can write the Lease first, so a lost write is tried again while the
+// claim is the same. It returns the Lease and the golden VM to recycle from.
+func markLeaseEphemeral(namespace string, l lease, golden, homeSize string) (lease, string, error) {
+	for range 3 {
+		want := cmp.Or(l.Metadata.Annotations[annoNextGolden], golden)
+		if want == "" || (l.Metadata.Annotations[annoGolden] == want && l.Metadata.Annotations[annoHomeSize] == homeSize) {
+			return l, want, nil
+		}
+		marked := l
+		marked.Metadata.Annotations = map[string]string{}
+		maps.Copy(marked.Metadata.Annotations, l.Metadata.Annotations)
+		marked.Metadata.Annotations[annoGolden] = want
+		if homeSize != "" {
+			marked.Metadata.Annotations[annoHomeSize] = homeSize
+		}
+		written := updateLease(namespace, marked)
+		current, err := readLease(namespace, l.Metadata.Name)
+		switch {
+		case err != nil:
+			return l, golden, fmt.Errorf("read claim lease %s: %w", l.Metadata.Name, err)
+		case !sameClaim(current, l):
+			return l, golden, fmt.Errorf("record ephemeral mode on claim lease %s: the claim changed", l.Metadata.Name)
+		case written:
+			return current, want, nil
+		}
+		l = current
 	}
-	marked := l
-	marked.Metadata.Annotations = annotations
-	if !updateLease(namespace, marked) {
-		return l, fmt.Errorf("record ephemeral mode on claim lease %s: the claim changed", l.Metadata.Name)
-	}
-	current, err := readLease(namespace, l.Metadata.Name)
-	if err != nil {
-		return l, fmt.Errorf("read claim lease %s: %w", l.Metadata.Name, err)
-	}
-	if current.Spec.HolderIdentity != l.Spec.HolderIdentity {
-		return l, fmt.Errorf("claim lease %s changed holder to %q", l.Metadata.Name, current.Spec.HolderIdentity)
-	}
-	return current, nil
+	return l, golden, fmt.Errorf("record ephemeral mode on claim lease %s: the lease keeps changing", l.Metadata.Name)
 }
 
 // recycleVM deletes an ephemeral member and clones it again from golden,
 // as an unclaimed member of pool.
-func recycleVM(namespace, member, pool, golden, homeSize string, exists bool) error {
+func recycleVM(namespace, member, pool, golden, homeSize string, exists bool, timeout time.Duration) error {
 	if golden == "" {
 		return fmt.Errorf("member %s has no %s annotation", member, annoGolden)
 	}
 	client := kubevirt.NewClient(namespace)
 	if exists {
-		if err := client.DeleteVM(member); err != nil {
+		if err := client.ReplaceVM(member); err != nil {
 			return err
 		}
 	}
 	if err := client.Clone(golden, member); err != nil {
 		return err
 	}
-	if err := waitForVM(namespace, member, cloneWaitTimeout); err != nil {
+	if err := waitForVM(namespace, member, timeout); err != nil {
 		return err
 	}
 	if err := labelMember(namespace, member, pool, ""); err != nil {
@@ -908,23 +939,55 @@ func poolOf(namespace, member string) string {
 	return strings.TrimSpace(string(out))
 }
 
-// DeletePool deletes every member of pool.
+// DeletePool deletes every member of pool, and the Leases on them.
 func DeletePool(namespace, pool string) error {
 	items, err := listPoolVMs(namespace, pool)
 	if err != nil {
 		return err
 	}
-	if len(items) == 0 {
-		return fmt.Errorf("pool %q not found (or has no members) in ns/%s", pool, namespace)
+	// A claim that stays would apply to a later pool of this name: it blocks the
+	// member, and its golden VM makes a release delete a persistent disk. Also
+	// the claims of members whose VM is gone.
+	claims, claimsErr := poolClaimLeases(namespace, pool)
+	held, heldErr := listUpdateLeases(namespace, pool)
+	leases := append(claims, held...)
+	var names []string
+	for _, v := range items {
+		names = append(names, v.Metadata.Name)
+	}
+	// A failed recreate can leave a member that has no pool label. Its Lease
+	// records the golden VM.
+	for _, l := range leases {
+		name := cmp.Or(l.Metadata.Labels[labelVDIMember], l.Metadata.Labels[labelReserved])
+		if name == "" || l.Metadata.Annotations[annoGolden] == "" || slices.Contains(names, name) {
+			continue
+		}
+		vm, found, err := getVM(namespace, name)
+		if err != nil {
+			return err
+		}
+		if found && vm.Metadata.Labels[labelPool] == "" {
+			names = append(names, name)
+		}
+	}
+	if len(names) == 0 && len(leases) == 0 {
+		return errors.Join(fmt.Errorf("pool %q not found (or has no members) in ns/%s", pool, namespace), claimsErr, heldErr)
 	}
 	client := kubevirt.NewClient(namespace)
 	var firstErr error
-	for _, v := range items {
-		if err := client.DeleteVM(v.Metadata.Name); err != nil && firstErr == nil {
+	for _, name := range names {
+		if err := client.DeleteVM(name); err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}
-	return firstErr
+	if firstErr != nil {
+		return firstErr
+	}
+	errs := []error{claimsErr, heldErr}
+	for _, l := range leases {
+		errs = append(errs, deleteLease(namespace, l.Metadata.Name, l.Metadata.ResourceVersion))
+	}
+	return errors.Join(errs...)
 }
 
 // USBDevice describes a local USB device available for redirection.

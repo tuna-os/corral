@@ -168,6 +168,15 @@ func (c *homeCluster) RunStdin(stdin, name string, args ...string) ([]byte, erro
 		}
 		return nil, nil
 	case "get lease":
+		if !named {
+			items := []lease{}
+			for _, n := range slices.Sorted(maps.Keys(c.leases)) {
+				if i := slices.Index(args, "-l"); i < 0 || selected(c.leases[n].Metadata.Labels, args[i+1]) {
+					items = append(items, c.leases[n])
+				}
+			}
+			return out(obj{"items": items})
+		}
 		l, ok := c.leases[args[2]]
 		if !ok {
 			if slices.Contains(args, "--ignore-not-found") {

@@ -128,6 +128,35 @@ corral vdi unassign devpool-1
 corral vdi pool delete devpool
 ```
 
+## Change the image of a pool
+
+```bash
+corral vdi pool update devpool --image bluefin
+```
+
+This builds `devpool-golden-2` (then `-3`, and so on) beside the old template.
+A failed build changes no member. After a successful build, Corral makes every
+free member again at once, also one that runs with no claim. Claimed members
+keep their session and get the new image at their next release.
+
+The command fails, and names the member, when a free member keeps the old image:
+
+- Another holder has its Lease, for example an [update program](#updates-that-wait-for-people).
+- The recreate failed. Corral then keeps the Lease of the member as
+  `corral-vdi/update`, so nobody can claim it.
+
+Run the update again when the cause is gone. It builds a new template and also
+recovers a member that a failed recreate deleted. `corral vdi unassign <member>`
+recovers one member without a build.
+
+`pool delete` also removes the claims on the members of the pool. `corral delete`
+of one VM removes the claim on that VM. `pool create` removes an old claim on
+the name of a new member. Thus a later VM of the same name starts with none.
+If you delete a member with `kubectl`, its Lease stays. Remove it also.
+
+Only ephemeral pools can be updated. Corral does not delete the old template.
+Give `--disk`, `--mem` and `--cpu` again if the pool does not use the defaults.
+
 ## Home disks (Preview)
 
 ```bash

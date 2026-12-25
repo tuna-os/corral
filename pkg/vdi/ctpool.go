@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/tuna-os/corral/pkg/kubevirt"
 )
 
 // CT-backed ephemeral desktop pools (#230). Kubernetes has no
@@ -28,7 +30,7 @@ import (
 //     destructive repair therefore never interleave.
 
 const (
-	labelCTPool   = "corral.dev/vdi-ct-pool"
+	labelCTPool   = kubevirt.VDICTPoolLabel
 	labelCTMember = "corral.dev/vdi-ct-member"
 	labelCTSource = "corral.dev/vdi-ct-source"
 

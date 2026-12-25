@@ -1,6 +1,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,7 +23,7 @@ func TestRootCmd_Subcommands(t *testing.T) {
 
 func TestPoolCmd_Subcommands(t *testing.T) {
 	pool := poolCmd()
-	for _, want := range []string{"create", "list", "delete"} {
+	for _, want := range []string{"create", "list", "update", "delete"} {
 		c, _, err := pool.Find([]string{want})
 		if err != nil || c == pool {
 			t.Errorf("pool: missing subcommand %q", want)
@@ -30,11 +31,21 @@ func TestPoolCmd_Subcommands(t *testing.T) {
 	}
 }
 
+// noEarlierMembers answers what CreatePool asks about each member before the
+// clone: the VM does not exist, and it has no VDI claim.
+func noEarlierMembers(fake *shell.Fake, pool string) {
+	for i := 1; i <= 3; i++ {
+		fake.AddPrefixResponse(fmt.Sprintf("kubectl get vm %s-%d -n corral-vms --ignore-not-found", pool, i), "", nil)
+	}
+	fake.AddPrefixResponse("kubectl delete lease", "", nil)
+}
+
 func TestPoolCreateCmd_RegistryFailureRetainsMembers(t *testing.T) {
 	for _, failure := range []string{"open", "write"} {
 		t.Run(failure, func(t *testing.T) {
 			fake := shell.NewFake()
 			fake.AddResponseKV("kubectl", []string{"get", "vm", "golden", "-n", "corral-vms", "-o", "name"}, "vm/golden", nil)
+			noEarlierMembers(fake, "devpool")
 			fake.AddResponseKV("kubectl", []string{"apply", "-f", "-"}, "applied", nil)
 			for _, name := range []string{"devpool-1", "devpool-2"} {
 				fake.AddResponseKV("kubectl", []string{"get", "vm", name, "-n", "corral-vms", "-o", "name"}, "vm/"+name, nil)
@@ -74,7 +85,7 @@ func TestPoolCreateCmd_RegistryFailureRetainsMembers(t *testing.T) {
 				if strings.Contains(call.Stdin, `"kind":"VirtualMachineClone"`) {
 					clones++
 				}
-				if len(call.Args) > 0 && call.Args[0] == "delete" {
+				if len(call.Args) > 1 && call.Args[0] == "delete" && call.Args[1] != "lease" {
 					t.Fatal("registry failure deleted a pool member")
 				}
 			}
@@ -251,6 +262,7 @@ func TestPoolCreateCmd_NeedsOneTemplate(t *testing.T) {
 func TestPoolCreateCmd_ImageIsBuiltAndNeverStarted(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	fake := shell.NewFake()
+	noEarlierMembers(fake, "desk")
 	fake.AddResponseKV("kubectl", []string{"apply", "-f", "-"}, "applied", nil)
 	fake.AddResponseKV("kubectl", []string{"get", "vm", "desk-1", "-n", "corral-vms", "-o", "name"}, "vm/desk-1", nil)
 	fake.AddPrefixResponse("kubectl label vm desk-1", "", nil)
@@ -301,6 +313,7 @@ func TestNsOrDefault(t *testing.T) {
 func TestPoolCreateCmd_Success(t *testing.T) {
 	fake := shell.NewFake()
 	fake.AddResponseKV("kubectl", []string{"get", "vm", "golden", "-n", "corral-vms", "-o", "name"}, "vm/golden", nil)
+	noEarlierMembers(fake, "devpool")
 	fake.AddResponseKV("kubectl", []string{"apply", "-f", "-"}, "applied", nil)
 	fake.AddResponseKV("kubectl", []string{"get", "vm", "devpool-1", "-n", "corral-vms", "-o", "name"}, "vm/devpool-1", nil)
 	fake.AddPrefixResponse("kubectl label vm devpool-1", "", nil)

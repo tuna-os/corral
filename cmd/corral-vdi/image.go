@@ -29,9 +29,18 @@ var corralRun = func(args ...string) error {
 
 func goldenName(pool string) string { return pool + "-golden" }
 
-// build makes the golden VM and leaves it off.
-func (g goldenImage) build(pool, ns string) (string, error) {
-	name := goldenName(pool)
+// nextGoldenName is the first free <pool>-golden-<n>, for a pool update. The
+// old template stays: claims and failed recycles can still name it.
+func nextGoldenName(pool, ns string) string {
+	for n := 2; ; n++ {
+		if name := fmt.Sprintf("%s-%d", goldenName(pool), n); !kubevirt.NewClient(ns).VMExists(name) {
+			return name
+		}
+	}
+}
+
+// build makes the golden VM called name and leaves it off.
+func (g goldenImage) build(name, ns string) (string, error) {
 	if kubevirt.NewClient(ns).VMExists(name) {
 		return "", fmt.Errorf("VM %q exists already in ns/%s: use --from %s if it never ran, or delete it", name, ns, name)
 	}
