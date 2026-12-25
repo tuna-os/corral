@@ -161,6 +161,24 @@ func UpdatePool(namespace, pool, golden string) (PoolUpdate, error) {
 	if !names[golden] {
 		return PoolUpdate{}, fmt.Errorf("template VM %q not found in ns/%s", golden, namespace)
 	}
+	config, err := SettingsOf(namespace, pool) // before anything changes
+	if err != nil {
+		return PoolUpdate{}, err
+	}
+	done, err := updateMembers(namespace, pool, golden)
+	if config.Found {
+		// The marks changed, also when some members could not be made again.
+		_, recordErr := ChangeSettings(namespace, pool, func(s *PoolSettings) error {
+			s.Source.From = golden
+			return nil
+		})
+		err = errors.Join(err, recordErr)
+		reportPool(namespace, pool, "update", err)
+	}
+	return done, err
+}
+
+func updateMembers(namespace, pool, golden string) (PoolUpdate, error) {
 	// All marks first: from here on, each release takes the new template.
 	if err := markPoolGolden(namespace, pool, golden); err != nil {
 		return PoolUpdate{}, err
