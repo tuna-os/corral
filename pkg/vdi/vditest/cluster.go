@@ -153,11 +153,24 @@ func (c *Cluster) Claims(namespace string) ([]vdi.MemberClaim, error) {
 	defer c.mu.Unlock()
 	var out []vdi.MemberClaim
 	for _, cl := range c.claims {
-		if cl.Member.Namespace == namespace {
+		if cl.Member.Namespace == namespace && cl.Holder != vdi.CTReconcilerHolder {
 			out = append(out, cl)
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Member.ID() < out[j].Member.ID() })
+	return out, nil
+}
+
+// UnfinishedReleases implements vdi.Cluster.
+func (c *Cluster) UnfinishedReleases(namespace string) ([]vdi.MemberClaim, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var out []vdi.MemberClaim
+	for _, cl := range c.claims {
+		if cl.Member.Namespace == namespace && cl.Holder == vdi.CTReconcilerHolder && cl.Expired(c.now()) {
+			out = append(out, cl)
+		}
+	}
 	return out, nil
 }
 
@@ -194,6 +207,9 @@ func (c *Cluster) ClaimMember(ref vdi.PoolRef, identity string) (string, error) 
 	}
 	if chosen == "" {
 		return "", fmt.Errorf("%w: %s", vdi.ErrPoolExhausted, ref.ID())
+	}
+	if c.claims[chosen].Release.Asked() {
+		return "", fmt.Errorf("%s: %w", chosen, vdi.ErrReleasing)
 	}
 	m := c.members[chosen]
 	if _, held := c.claims[chosen]; !held {
