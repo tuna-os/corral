@@ -24,6 +24,17 @@ func (u USBID) deviceID() string { return fmt.Sprintf("usb-%04x-%04x", u.Vendor,
 // usbSysfs is where Linux describes the USB devices. Tests change it.
 var usbSysfs = "/sys/bus/usb/devices"
 
+// ParseUSBID reads "1050:0407", as lsusb writes it.
+func ParseUSBID(s string) (USBID, error) {
+	v, p, ok := strings.Cut(s, ":")
+	vendor, err1 := strconv.ParseUint(v, 16, 16)
+	product, err2 := strconv.ParseUint(p, 16, 16)
+	if !ok || err1 != nil || err2 != nil {
+		return USBID{}, fmt.Errorf("%q is not a USB device: write vendor and product, such as 1050:0407 (see `corral usb list`)", s)
+	}
+	return USBID{Vendor: uint16(vendor), Product: uint16(product)}, nil
+}
+
 // USBDevices lists the USB devices of this computer, without hubs.
 func USBDevices() ([]USBDevice, error) {
 	entries, err := os.ReadDir(usbSysfs)

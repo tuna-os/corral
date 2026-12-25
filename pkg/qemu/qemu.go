@@ -245,6 +245,11 @@ func create(opts types.CreateOpts, gpu bool) error {
 	if arch == types.ArchARM64 && !opts.UEFI {
 		return fmt.Errorf("arm64 guests require UEFI firmware; use --firmware uefi")
 	}
+	if opts.SecureBoot {
+		if err := CheckSecureBoot(arch, opts.UEFI); err != nil {
+			return err
+		}
+	}
 	vmDir := filepath.Join(VMHome(), name)
 
 	if Exists(name) && !opts.Force {
@@ -367,7 +372,13 @@ func create(opts types.CreateOpts, gpu bool) error {
 	var uefiCode, uefiVars string
 	firmware := "bios"
 	if opts.UEFI {
-		code, varsTmpl, err := FindUEFIFirmwareForArch(arch)
+		var code, varsTmpl string
+		var err error
+		if opts.SecureBoot {
+			code, varsTmpl, err = FindSecureBootFirmware()
+		} else {
+			code, varsTmpl, err = FindUEFIFirmwareForArch(arch)
+		}
 		if err != nil {
 			return fmt.Errorf("UEFI requested: %w", err)
 		}
@@ -375,7 +386,8 @@ func create(opts types.CreateOpts, gpu bool) error {
 		firmware = "uefi"
 		if varsTmpl != "" {
 			vmVarsPath := filepath.Join(vmDir, "vars.fd")
-			if _, err := os.Stat(vmVarsPath); os.IsNotExist(err) {
+			// Secure Boot replaces old variables, which may have no keys.
+			if _, err := os.Stat(vmVarsPath); os.IsNotExist(err) || opts.SecureBoot {
 				if err := copyFile(varsTmpl, vmVarsPath); err != nil {
 					return fmt.Errorf("copying UEFI vars template: %w", err)
 				}
@@ -439,6 +451,7 @@ func create(opts types.CreateOpts, gpu bool) error {
 		SerialSocket: serialSocket,
 		UEFICode:     uefiCode,
 		UEFIVars:     uefiVars,
+		SecureBoot:   opts.SecureBoot,
 		VsockCID:     vsockCID,
 		VsockArgs:    vsockArgs,
 		TPMArgs:      tpmArgs,
@@ -484,6 +497,7 @@ func create(opts types.CreateOpts, gpu bool) error {
 		"has_iso":      hasISO,
 		"serial_log":   serialLog,
 		"firmware":     firmware,
+		"secure_boot":  opts.SecureBoot,
 		"architecture": arch,
 		"acceleration": acceleration,
 		"vsock":        opts.Vsock,
@@ -771,6 +785,7 @@ type vmMetadata struct {
 	VsockCID     uint32          `json:"vsock_cid,omitempty"`
 	Vsock        bool            `json:"vsock,omitempty"`
 	TPM          bool            `json:"tpm,omitempty"`
+	SecureBoot   bool            `json:"secure_boot,omitempty"`
 
 	SerialConsole bool `json:"serial_console,omitempty"`
 	GPU           bool `json:"gpu,omitempty"`
@@ -1022,6 +1037,7 @@ type generateUnitOpts struct {
 	SerialSocket                                        string
 	UEFICode                                            string
 	UEFIVars                                            string
+	SecureBoot                                          bool
 	VsockCID                                            uint32
 	VsockArgs                                           []string
 	TPMArgs                                             []string
@@ -1048,6 +1064,10 @@ func qemuArgs(opts generateUnitOpts) []string {
 		acceleration = hostAccelerator(arch)
 	}
 	args = append(args, machineArgs(arch, acceleration, opts.CPU)...)
+	if opts.SecureBoot {
+		// The firmware protects its variables with system management mode.
+		args[len(args)-1] += ",smm=on"
+	}
 	if opts.GPU {
 		args[len(args)-1] += ",memory-backend=mem"
 		args = append(args, "-object", sharedMemoryObject(mem))
@@ -1074,6 +1094,10 @@ func qemuArgs(opts generateUnitOpts) []string {
 	)
 
 	if opts.UEFICode != "" {
+		if opts.SecureBoot {
+			// Only the firmware in system management mode may write the flash.
+			args = append(args, "-global", "driver=cfi.pflash01,property=secure,value=on")
+		}
 		args = append(args, "-drive", fmt.Sprintf("if=pflash,format=raw,readonly=on,file=%s", opts.UEFICode))
 		if opts.UEFIVars != "" {
 			args = append(args, "-drive", fmt.Sprintf("if=pflash,format=raw,file=%s", opts.UEFIVars))
