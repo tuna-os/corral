@@ -1,13 +1,12 @@
 # KubeVirt's virt-launcher with QEMU's D-Bus display. CentOS builds it, but
 # KubeVirt leaves the package out. The modules must be from the same build as
 # QEMU, so the version comes from the image itself.
-ARG KUBEVIRT_VERSION=v1.8.2
-FROM quay.io/kubevirt/virt-launcher:${KUBEVIRT_VERSION} AS launcher
+FROM quay.io/kubevirt/virt-launcher:v1.8.2@sha256:574fabe0ff9719fa1e3800dcca8530fa4e02fd71ef74109508e59800e13e8b5d AS launcher
 
-FROM quay.io/centos/centos:stream9 AS modules
+FROM quay.io/centos/centos:stream9@sha256:b33c02027732769fe042ef2c4b9ae7ba3f60bd9c04cc4bc0bae4ab99b25c9da9 AS modules
 COPY --from=launcher / /launcher/
 COPY launcher-modules.sh /
 RUN sh /launcher-modules.sh
 
-FROM quay.io/kubevirt/virt-launcher:${KUBEVIRT_VERSION}
+FROM quay.io/kubevirt/virt-launcher:v1.8.2@sha256:574fabe0ff9719fa1e3800dcca8530fa4e02fd71ef74109508e59800e13e8b5d
 COPY --from=modules /out/ /

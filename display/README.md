@@ -5,8 +5,7 @@ needs no network and no RDP server, and the firmware and the installer are
 visible too. This is the prototype of phase 4 in
 [RFC-0005](../docs/rfc/0005-integrated-display.md).
 
-> **Experiment.** Corral does not publish these images. Do not use it for VMs
-> that matter.
+> **Experiment.** Do not use it for VMs that matter.
 
 ```
  pod of the VM
@@ -26,34 +25,42 @@ takes its place.
 
 ## Try it
 
-You need a test cluster with KubeVirt 1.8, and a registry it can pull from.
+You need a test cluster with KubeVirt v1.8.2 and x86 nodes. Corral publishes two
+images for exactly that version:
 
-1. Build the two images. The second one is KubeVirt's own launcher with the
-   D-Bus modules that CentOS builds for the same QEMU:
+| Image | What it is |
+|---|---|
+| `ghcr.io/tuna-os/corral-display:v1.8.2-0.1.0` | The container beside the VM |
+| `ghcr.io/tuna-os/corral-virt-launcher:v1.8.2-0.1.0` | KubeVirt's own launcher with the D-Bus modules that CentOS builds for the same QEMU |
 
-   ```sh
-   docker build -t REGISTRY/corral-display:dev -f display/Containerfile display
-   docker build -t REGISTRY/virt-launcher:dbus -f display/Containerfile.launcher display
-   ```
+The tag is the version of KubeVirt and the version in `Cargo.toml`. For another
+KubeVirt, see [Build the images](#build-the-images).
 
-2. Tell KubeVirt to use the launcher and to allow sidecars. This changes every
+1. Tell KubeVirt to use the launcher and to allow sidecars. This changes every
    VM that starts afterwards:
 
    ```sh
-   kubectl -n kubevirt set env deployment/virt-operator VIRT_LAUNCHER_IMAGE=REGISTRY/virt-launcher:dbus
+   kubectl -n kubevirt set env deployment/virt-operator VIRT_LAUNCHER_IMAGE=ghcr.io/tuna-os/corral-virt-launcher:v1.8.2-0.1.0
    kubectl -n kubevirt patch kubevirt kubevirt --type merge \
      -p '{"spec":{"configuration":{"developerConfiguration":{"featureGates":["Sidecar"]}}}}'
    ```
 
    The patch replaces your list of feature gates. Add the ones you have.
 
-3. Turn it on for a VM, and restart the VM:
+2. Turn it on for a VM, and restart the VM:
 
    ```sh
-   corral display on desk --image REGISTRY/corral-display:dev
+   corral display on desk
    corral restart desk
    corral display status desk
    ```
+
+   Corral refuses if the cluster has KubeVirt's own launcher, because the VM would
+   not start, or if the images are for another KubeVirt.
+
+Before you update KubeVirt, remove `VIRT_LAUNCHER_IMAGE` again or set it to the
+launcher for the new version. The variable stays through an update, and an old
+launcher with a new KubeVirt is not tested.
 
 Now the console of the VM is this display, in the dashboard and in both apps.
 Nobody signs in to it. For another RDP client:
@@ -68,7 +75,7 @@ The clipboard and files reach further into the guest than the screen does. Each
 has its own switch for each VM, and both are off without it:
 
 ```sh
-corral display on desk --image REGISTRY/corral-display:dev --clipboard --files
+corral display on desk --clipboard --files
 corral restart desk
 ```
 
@@ -86,9 +93,27 @@ VM has none.
   have 4 GiB. Folders do not go, nor files out of the guest.
 - **Sound**: always on, out of the guest only. There is no microphone.
 
+The size of the guest's screen follows the window of the viewer. That needs a
+virtio graphics card. KubeVirt gives a PC a VGA card, so the container changes it.
+A guest without a driver for virtio sees a normal VGA card and keeps its size. To
+keep the card that you want, name it in `spec.domain.devices.video.type` of the VM.
+
 Only one program can hold the port of the agent. The container holds it, does
 the clipboard, and passes on what is about files between the guest and Corral.
 Corral reaches that through a second `kubectl exec`.
+
+## Build the images
+
+```sh
+docker build -t REGISTRY/corral-display:dev -f display/Containerfile display
+docker build -t REGISTRY/virt-launcher:dbus -f display/Containerfile.launcher display
+corral display on desk --image REGISTRY/corral-display:dev
+```
+
+To support another KubeVirt, change the two `Containerfile`s,
+`launcher-modules.sh`, which has the checksums of QEMU's modules, and the constants
+in `pkg/kubevirt/display.go`. To publish a change of the display, raise the version
+in `Cargo.toml` and in that file. A tag that is published does not change.
 
 ## What works
 
@@ -99,6 +124,7 @@ Corral reaches that through a second `kubectl exec`.
 | H.264 for what moves | See [H.264](#h264). Tested with the client of the apps and QEMU. Not yet with an H.264 build of FreeRDP, nor with Windows |
 | In a cluster | Tested by `.github/workflows/kubevirt-display.yml` |
 | Text and picture clipboard, files | Tested with QEMU and `spice-vdagent` 0.22: FreeRDP, the dashboard, `corral display send`. Text also with our apps, which take no pictures yet. Not tested with a Windows guest |
+| Size of the window | Tested with QEMU, FreeRDP and a Linux text console. Not yet with GNOME, nor with a Windows guest |
 | Sound | Tested with QEMU 8.2 and 11.1: FreeRDP and the client of our apps. The dashboard plays none |
 | All of that in a cluster | `e2e/agent.sh` in the same workflow. Not run in a cluster yet |
 | VNC of the same VM | Off: QEMU shows the VM in one place |
