@@ -1,11 +1,16 @@
 #!/bin/sh
-# Sends a file to the guest of display/e2e/guest, copies text both ways and
-# hears its tone, with FreeRDP through Corral. The VM runs already. The guest
-# says what arrives on its serial console.
+# Sends a file to the guest of display/e2e/guest, hears its tone and copies text
+# both ways, with FreeRDP through Corral. The client of the desktop apps must
+# play the tone too. The VM runs already. The guest says what arrives on its
+# serial console.
 set -eu
 evidence=${EVIDENCE:-evidence}
 ns=corral-display
+here=$(cd "$(dirname "$0")" && pwd)
 mkdir -p "$evidence"
+# Built before anything connects, so the compiler does not take the time of a wait.
+(cd "$here/../../desktop" && cargo test --locked --no-run) >"$evidence/app-build.txt" 2>&1 ||
+	{ tail -40 "$evidence/app-build.txt"; exit 1; }
 corral display status agent | tee "$evidence/agent-status.txt"
 grep -q "Allowed: clipboard, files" "$evidence/agent-status.txt"
 
@@ -37,26 +42,67 @@ pulse=$!
 trap 'kill $listen $pulse 2>/dev/null || true' EXIT
 until pactl info >/dev/null 2>&1; do kill -0 $pulse; sleep 1; done
 until grep -q "RDP of agent" "$evidence/agent-listen.txt"; do kill -0 $listen; sleep 1; done
-cat >"$evidence/copy.sh" <<'C'
-xfreerdp3 /v:127.0.0.1:3391 /u:x /p:x /cert:ignore /size:1024x768 /dynamic-resolution /t:guest-window +clipboard /sound:sys:pulse >"$EVIDENCE/agent-freerdp.txt" 2>&1 &
+# hears FILE PID: waits until the recording FILE has the tone, while PID runs.
+# Silence is zeros. Half a second of loud samples is the tone of the guest.
+cat >"$evidence/hears.sh" <<'C'
+hears() {
+	end=$(($(date +%s) + 60))
+	until [ "$(od -An -v -td2 "$1" |
+		awk '{ for (i = 1; i <= NF; i++) if ($i > 1000 || $i < -1000) n++ } END { print n + 0 }')" -gt 44100 ]; do
+		kill -0 "$2" || return 1
+		[ "$(date +%s)" -lt $end ] || { echo "the sound of the guest did not come" >&2; return 1; }
+		sleep 2
+	done
+}
+C
+# shellcheck source=/dev/null
+. "$evidence/hears.sh"
+
+# The tone first: the guest stops it at the first text on the clipboard.
+cat >"$evidence/hear.sh" <<'C'
+. "$EVIDENCE/hears.sh"
+xfreerdp3 /v:127.0.0.1:3391 /u:x /p:x /cert:ignore /size:1024x768 /dynamic-resolution /t:guest-window /sound:sys:pulse >"$EVIDENCE/agent-freerdp-sound.txt" 2>&1 &
 client=$!
 parec -d heard.monitor --raw --format=s16le --rate=44100 --channels=2 >"$EVIDENCE/heard.raw" &
 record=$!
 trap 'kill $client $record 2>/dev/null || true' EXIT
 sleep 10
-kill -0 $client
-# Silence is zeros. Half a second of loud samples is the tone of the guest.
-loud() {
-	od -An -v -td2 "$EVIDENCE/heard.raw" |
-		awk '{ for (i = 1; i <= NF; i++) if ($i > 1000 || $i < -1000) n++ } END { print n + 0 }'
-}
-end=$(($(date +%s) + 60))
-until [ "$(loud)" -gt 44100 ]; do
-	[ "$(date +%s)" -lt $end ] || { echo "the sound of the guest did not come" >&2; exit 1; }
-	sleep 2
-done
+hears "$EVIDENCE/heard.raw" $client
 echo "the viewer hears the guest"
-kill $record
+# Nothing of this client is left to play when the next recording starts.
+kill $client $record
+wait $client $record || true
+C
+EVIDENCE=$evidence xvfb-run -a sh -eu "$evidence/hear.sh"
+
+# The same with the client of the desktop apps. It plays through ALSA, whose
+# default device here is the sound server.
+dir=$(mktemp -d)
+app='' recording='' socket=''
+trap 'kill $listen $pulse $app $recording $socket 2>/dev/null || true; rm -rf "$dir"' EXIT
+printf '<confdir:alsa.conf>\npcm.!default { type pulse }\nctl.!default { type pulse }\n' >"$dir/alsa.conf"
+socat "UNIX-LISTEN:$dir/rdp.sock,fork" TCP:127.0.0.1:3391 &
+socket=$!
+until [ -S "$dir/rdp.sock" ]; do kill -0 $socket; sleep 1; done
+parec -d heard.monitor --raw --format=s16le --rate=44100 --channels=2 >"$evidence/heard-app.raw" &
+recording=$!
+(cd "$here/../../desktop" &&
+	ALSA_CONFIG_PATH=$dir/alsa.conf DISPLAY_SOCKET=$dir/rdp.sock SOUND_STOP=$dir/stop \
+		exec cargo test --locked real_sound -- --ignored --nocapture) >"$evidence/app-sound.txt" 2>&1 &
+app=$!
+hears "$evidence/heard-app.raw" $app || { tail -40 "$evidence/app-sound.txt"; exit 1; }
+: >"$dir/stop"
+wait $app || { tail -40 "$evidence/app-sound.txt"; exit 1; }
+echo "the client of the apps plays the guest's sound"
+kill $recording $socket
+app='' recording='' socket=''
+
+cat >"$evidence/copy.sh" <<'C'
+xfreerdp3 /v:127.0.0.1:3391 /u:x /p:x /cert:ignore /size:1024x768 /dynamic-resolution /t:guest-window +clipboard >"$EVIDENCE/agent-freerdp.txt" 2>&1 &
+client=$!
+trap 'kill $client 2>/dev/null || true' EXIT
+sleep 10
+kill -0 $client
 printf 'hello from the viewer: äö' | xclip -selection clipboard -i >/dev/null 2>&1
 end=$(($(date +%s) + 60))
 until [ "$(timeout 5 xclip -selection clipboard -o 2>/dev/null)" = "the guest has: hello from the viewer: äö" ]; do

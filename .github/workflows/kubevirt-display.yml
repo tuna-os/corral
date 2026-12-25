@@ -165,7 +165,9 @@ jobs:
       - name: Install an RDP client
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends freerdp3-x11 xvfb xauth xdotool xclip imagemagick pulseaudio pulseaudio-utils
+          sudo apt-get install -y --no-install-recommends freerdp3-x11 xvfb xauth xdotool xclip imagemagick pulseaudio pulseaudio-utils socat
+          # To build the desktop app, and for its sound to reach PulseAudio.
+          sudo apt-get install -y --no-install-recommends libasound2-dev libasound2-plugins libfontconfig-dev
       - name: Show a VM over RDP
         env:
           CORRAL_DEFAULT_BACKEND: kubevirt
@@ -190,7 +192,7 @@ jobs:
           CORRAL_DEFAULT_BACKEND: kubevirt
           EVIDENCE: ${{ runner.temp }}/evidence
         run: |
-          sudo apt-get install -y --no-install-recommends libasound2-dev libfontconfig-dev ffmpeg socat
+          sudo apt-get install -y --no-install-recommends ffmpeg
           PATH="$RUNNER_TEMP:$PATH" sh display/e2e/film-cluster.sh
       # With the Node of the runner.
       - name: Use it in the dashboard
