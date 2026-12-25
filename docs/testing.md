@@ -15,6 +15,10 @@
 - **UI smoke in CI** (`ui-smoke` job in `.github/workflows/ci.yml`): headless Chromium
   drives the actual dashboard against `corral web --demo` on every
   `pkg/web`/`pkg/demo` change (`scripts/ui-smoke.mjs`).
+- **Unused VDI desktops** (`e2e/idle.spec.js`, in the `ui-smoke` job): the
+  dashboard against a Go test server with the real broker and relay, a guest
+  with a black screen, and a clock that the test moves. It sees the notice,
+  cancels it, and lets it end. It needs no cluster.
 - **VDI broker e2e** (`scripts/e2e-vdi.sh`, in the cluster e2e job): a
   second `corral web` runs the broker on real Leases and VMs. It claims desktops, checks ownership, resolves connect, and releases.
   Then it waits until a desktop stops at the maximum session duration, and
@@ -144,7 +148,7 @@ dashboard. Neither needs production.
 
 ## Fuzz targets
 
-Fourteen targets, each beside the code it exercises:
+Seventeen targets, each beside the code it exercises:
 
 - `FuzzDecodePPM` in `pkg/qemu/qmp_fuzz_test.go`
 - `FuzzFind` and `FuzzResolveBootc` in `pkg/catalog/catalog_fuzz_test.go`
@@ -158,6 +162,8 @@ Fourteen targets, each beside the code it exercises:
 - `FuzzParseQuantity` in `pkg/web/prometheus_fuzz_test.go`
 - `FuzzParseSize` in `pkg/types/size_fuzz_test.go`
 - `FuzzParseSpec` in `pkg/vmtest/spec_fuzz_test.go`
+- `FuzzRFB`, `FuzzRDP` and `FuzzTerminal` in
+  `pkg/consoleinput/consoleinput_test.go`
 - `FuzzReadMessage` in `pkg/rfb/rfb_fuzz_test.go`
 
 `go test ./...` runs every seed corpus. `.github/workflows/nightly.yml`

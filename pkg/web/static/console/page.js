@@ -9,6 +9,9 @@
 //   - After a disconnect the page reconnects by itself. A guest reboot, a
 //     logout that restarts the display server, and a VM that is not running
 //     yet all end up connected again with no reload.
+//   - A VDI desktop that nobody used is the exception: Corral closed it to stop
+//     it. The page waits for a key, a click or a touch, and body[data-idle] is
+//     "true" meanwhile.
 //
 // Unit tests: pkg/web/jstest/consolepage.test.mjs.
 
@@ -18,8 +21,9 @@ export function retryDelay(attempt) {
   return Math.min(1000 * 2 ** attempt, 5000);
 }
 
-// open is openVNC, or a fake in the tests; schedule is setTimeout.
-export function runConsolePage({ body, screen, status, open, schedule = setTimeout }) {
+// open is openVNC, or a fake in the tests; schedule is setTimeout. watch(vm) is
+// watchIdle for the desktop, and input(fn) calls fn once when somebody is there.
+export function runConsolePage({ body, screen, status, open, schedule = setTimeout, watch = () => null, input = () => {} }) {
   const vm = { namespace: body.dataset.namespace, name: body.dataset.vm, context: body.dataset.context || '' };
   const scale = body.dataset.scale === 'fit' ? 'fit' : 'one';
   let attempt = 0;
@@ -48,17 +52,28 @@ export function runConsolePage({ body, screen, status, open, schedule = setTimeo
     const canvas = screen.querySelector('canvas');
     if (canvas) canvas.id = 'vnc-canvas';
     let ended = false;
+    let idle = null;
     session.on('connect', () => {
       attempt = 0;
       setConnected(true);
       status.textContent = 'Connected.';
+      idle?.stop();
+      idle = watch(vm);
       session.focus();
     });
     session.on('disconnect', () => {
       if (ended) return;
       ended = true;
+      setConnected(false);
       session.close(); // it still holds listeners on the window
-      retry('Console disconnected.');
+      const again = () => retry('Console disconnected.');
+      if (!idle) { again(); return; }
+      idle.ended().then((why) => {
+        if (!why) { again(); return; }
+        body.dataset.idle = 'true';
+        status.textContent = 'Press a key or click to connect again.';
+        input(() => { delete body.dataset.idle; idle.clear(); connect(); });
+      });
     });
   }
 

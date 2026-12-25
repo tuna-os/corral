@@ -33,6 +33,16 @@ var poolSettings = []poolSetting{
 			return nil
 		},
 	},
+	{
+		flag:  "idle",
+		usage: "Close the consoles of a desktop that nobody used for this long, such as 30m",
+		get:   func(s vdi.PoolSettings) string { return s.Idle },
+		set: func(s *vdi.PoolSettings, value string) error {
+			s.Idle = strings.TrimSpace(value)
+			_, err := s.IdleTime()
+			return err
+		},
+	},
 }
 
 func poolSetCmd() *cobra.Command {

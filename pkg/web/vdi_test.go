@@ -33,6 +33,10 @@ type vdiFixture struct {
 	cluster *vditest.Cluster
 }
 
+// The settings of the pools are in a real cluster. A test of the idle time sets
+// what it needs.
+func init() { vdiIdleTimes = nil }
+
 func newVDIFixture(t *testing.T) *vdiFixture {
 	t.Helper()
 	t.Setenv("CORRAL_VDI_BROKER", "1")
