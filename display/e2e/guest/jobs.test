@@ -1,0 +1,11 @@
+{
+	NAME "jobs"
+	OPERATION Get-Jobs
+	GROUP operation-attributes-tag
+	ATTR charset attributes-charset utf-8
+	ATTR language attributes-natural-language en
+	ATTR uri printer-uri $uri
+	ATTR keyword which-jobs not-completed
+	ATTR keyword requested-attributes all
+	STATUS successful-ok
+}
