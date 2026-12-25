@@ -63,7 +63,7 @@ func poolCmd() *cobra.Command {
 		Use:   "pool",
 		Short: "Manage desktop pools",
 	}
-	pool.AddCommand(poolCreateCmd(), poolUpdateCmd(), poolListCmd(), poolDeleteCmd())
+	pool.AddCommand(poolCreateCmd(), poolUpdateCmd(), poolListCmd(), poolShowCmd(), poolSetCmd(), poolDeleteCmd())
 	return pool
 }
 
@@ -113,6 +113,9 @@ corral bootc create --session-disk: docs/vdi.md, "Accounts".`,
 				opts.Home, golden.homeDisk = &home, true
 			}
 			if golden.image != "" {
+				if _, err := vdi.SettingsOf(ns, name); err != nil { // before the build too
+					return err
+				}
 				from = goldenName(name)
 				if err := golden.build(from, ns); err != nil {
 					return err
@@ -162,6 +165,12 @@ func poolListCmd() *cobra.Command {
 			pools, err := vdi.ListPools()
 			if err != nil {
 				return err
+			}
+			pools, err = withEmptyPools(pools)
+			if err != nil {
+				// The members are true all the same. What a pool allows is
+				// not on this list.
+				fmt.Fprintln(os.Stderr, "warning:", err)
 			}
 			if len(pools) == 0 {
 				fmt.Println("No pools found.")
@@ -401,6 +410,7 @@ func main() {
 			"enumerate local USB devices",
 			"redirect local host USB devices to guest VMs",
 			"mutate KubeVirt VMs and labels",
+			"manage ConfigMaps with the settings of VM pools",
 			"manage CT pods, PVCs, ConfigMaps, and Leases for CT pools",
 		},
 		SupportedBackends: []string{"kubevirt"},
