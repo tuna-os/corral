@@ -89,19 +89,20 @@ export async function openRDP(screen, vm, { username, password, domain, onEnd } 
   let size = desktopSizeFor(screen.clientWidth, screen.clientHeight);
   const signedIn = !!(username && password);
   // `nla` offers network level authentication: the guest checks the password
-  // before it starts a session. Only such a guest is asked to follow the size
-  // of the console. The others are mostly xrdp, which refuses to tell a client
-  // as old as IronRDP says it is (build 0) about a new size, but changes the
-  // session behind it anyway, so a part of the desktop would be missing.
+  // before it starts a session. Only such a guest, and Corral's integrated
+  // display, is asked to follow the size of the console. The others are mostly
+  // xrdp, which refuses to tell a client as old as IronRDP says it is (build 0)
+  // about a new size, but changes the session behind it anyway, so a part of the
+  // desktop would be missing.
   let resizes = false;
   const connect = (nla) => {
-    resizes = nla;
+    resizes = nla || !!vm.integratedDisplay;
     const config = ui.configBuilder()
       .withDestination(`${vm.name}:3389`)
       .withProxyAddress(rdpURL(vm))
       .withAuthToken('corral') // needed by the client. Corral checks the page's own sign-in.
       .withDesktopSize(size)
-      .withExtension(rdp.displayControl(nla))
+      .withExtension(rdp.displayControl(resizes))
       .withExtension(rdp.enableCredssp(nla));
     if (signedIn) config.withExtension(rdp.credentialsCallback(() => ({ username, password, domain: domain || undefined })));
     return ui.connect(config.build());

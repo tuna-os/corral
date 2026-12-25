@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/tuna-os/corral/pkg/qemu"
+	"github.com/tuna-os/corral/pkg/relay"
 	"github.com/tuna-os/corral/pkg/usbredir"
 )
 
@@ -53,7 +54,7 @@ func TestUSBRelay(t *testing.T) {
 	guests := fakeUSBPort(t, nil)
 	fx := NewTestFixture()
 	defer fx.Close()
-	conn, err := usbredir.DialServer(context.Background(), fx.Server.URL, "", usbPath)
+	conn, err := relay.Dial(context.Background(), fx.Server.URL, "", usbPath, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +104,7 @@ func TestUSBRelay_WhoMay(t *testing.T) {
 	if got := status("alice"); got != http.StatusForbidden {
 		t.Errorf("off: %d", got)
 	}
-	if _, err := usbredir.DialServer(context.Background(), fx.Server.URL, token, usbPath); err == nil {
+	if _, err := relay.Dial(context.Background(), fx.Server.URL, token, usbPath, ""); err == nil {
 		t.Error("the switch is off")
 	}
 	t.Setenv("CORRAL_USB", "1")
@@ -118,10 +119,10 @@ func TestUSBRelay_WhoMay(t *testing.T) {
 		t.Errorf("admin: %d", got)
 	}
 	guests := fakeUSBPort(t, nil)
-	if _, err := usbredir.DialServer(context.Background(), fx.Server.URL, "wrong", usbPath); err == nil {
+	if _, err := relay.Dial(context.Background(), fx.Server.URL, "wrong", usbPath, ""); err == nil {
 		t.Error("a wrong token")
 	}
-	conn, err := usbredir.DialServer(context.Background(), fx.Server.URL, token, usbPath)
+	conn, err := relay.Dial(context.Background(), fx.Server.URL, token, usbPath, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -135,7 +136,7 @@ func TestUSBRelay_SaysWhyItFailed(t *testing.T) {
 	fx := NewTestFixture()
 	defer fx.Close()
 	dial := func(path string) string {
-		_, err := usbredir.DialServer(context.Background(), fx.Server.URL, "", path)
+		_, err := relay.Dial(context.Background(), fx.Server.URL, "", path, "")
 		if err == nil {
 			t.Fatal("it must fail")
 		}

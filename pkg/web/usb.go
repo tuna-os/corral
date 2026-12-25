@@ -10,7 +10,6 @@ import (
 
 	"github.com/tuna-os/corral/pkg/kubevirt"
 	"github.com/tuna-os/corral/pkg/logging"
-	"github.com/tuna-os/corral/pkg/usbredir"
 )
 
 // USB devices of a person's own computer, for KubeVirt VMs. The device is
@@ -50,11 +49,11 @@ var usbDial = func(context, ns, name string) (io.ReadWriteCloser, error) {
 	return conn, nil
 }
 
-// usbNamespace refuses the namespaces that stand for another hypervisor.
-func usbNamespace(ns string) error {
+// onlyKubeVirt refuses the namespaces that stand for another hypervisor.
+func onlyKubeVirt(ns string) error {
 	switch ns {
 	case localNS, "libvirt", "incus", "talos":
-		return fmt.Errorf("USB devices of a client need a KubeVirt VM, and this one is on %s", ns)
+		return fmt.Errorf("this needs a KubeVirt VM, and this one is on %s", ns)
 	}
 	return nil
 }
@@ -64,38 +63,10 @@ func usbBridge(ws *websocket.Conn) {
 	r := ws.Request()
 	ns, name := r.PathValue("ns"), r.PathValue("name")
 	done := taskBegin(requestUser(r), "USB device", ns+"/"+name)
-	err := relayUSB(ws, ns, name)
-	done(err)
+	done(relayPort(ws, "usb", func() (io.ReadWriteCloser, error) {
+		return usbDial(requestKubeContext(r), ns, name)
+	}))
 	logging.Close(ws)
-}
-
-func relayUSB(ws *websocket.Conn, ns, name string) error {
-	ws.PayloadType = websocket.BinaryFrame
-	if conn, isPeer := dialPeerConsole(ws, "usb"); isPeer {
-		if conn == nil {
-			err := errors.New("the server that has this VM did not accept the USB device")
-			return errors.Join(err, usbredir.WriteStatus(ws, err))
-		}
-		// The peer sends the status itself.
-		copyWebsocket(ws, conn)
-		return conn.Close()
-	}
-	err := usbNamespace(ns)
-	var conn io.ReadWriteCloser
-	if demoMode {
-		err = errors.New("the demo has no USB")
-	}
-	if err == nil {
-		conn, err = usbDial(requestKubeContext(ws.Request()), ns, name)
-	}
-	if status := usbredir.WriteStatus(ws, err); err == nil && status != nil {
-		return errors.Join(status, conn.Close())
-	}
-	if err != nil {
-		return err
-	}
-	copyWebsocket(ws, conn)
-	return conn.Close()
 }
 
 type usbAnswer struct {
@@ -107,7 +78,7 @@ type usbAnswer struct {
 // GET /api/vms/{ns}/{name}/usb
 func handleGetUSB(w http.ResponseWriter, r *http.Request) {
 	ns, name := r.PathValue("ns"), r.PathValue("name")
-	if err := usbNamespace(ns); err != nil {
+	if err := onlyKubeVirt(ns); err != nil {
 		errResp(w, http.StatusBadRequest, err)
 		return
 	}
@@ -122,7 +93,7 @@ func handleGetUSB(w http.ResponseWriter, r *http.Request) {
 // PUT /api/vms/{ns}/{name}/usb gives the VM USB ports, or takes them away.
 func handleSetUSB(w http.ResponseWriter, r *http.Request) {
 	ns, name := r.PathValue("ns"), r.PathValue("name")
-	if err := usbNamespace(ns); err != nil {
+	if err := onlyKubeVirt(ns); err != nil {
 		errResp(w, http.StatusBadRequest, err)
 		return
 	}

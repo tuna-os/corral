@@ -326,6 +326,13 @@ UEFI search follows the **guest** architecture. Firmware for amd64 comes from
 Homebrew on Apple Silicon; Corral does not replace it with firmware for ARM.
 ARM64 guests use UEFI: Corral selects it when `--firmware` is not set. Files from `CORRAL_OVMF_CODE` and
 `CORRAL_OVMF_VARS` must match the selected guest architecture.
+
+`--secure-boot` (with `--firmware uefi`, amd64 guests, local QEMU only) starts
+the guest with UEFI Secure Boot. It needs host firmware with enrolled keys:
+`edk2-ovmf` on Fedora or `ovmf` on Debian and Ubuntu. For other locations set
+both `CORRAL_OVMF_SECBOOT_CODE` and `CORRAL_OVMF_SECBOOT_VARS`. The Flatpak
+does not provide this firmware yet, so the create fails there with "Secure Boot
+firmware was not found".
 Intel Macs also discover Homebrew's ARM64 UEFI firmware under
 `/usr/local/share/qemu`; ARM64 guests there use TCG, not Hypervisor.framework.
 
@@ -640,7 +647,7 @@ Environment overrides (handy for the in-cluster web deployment):
 | `CORRAL_METRICS_TOKEN` | bearer token that lets a scraper read `/metrics` when a login is required |
 | `CORRAL_REGISTRY_MIRROR` | override/disable (`off`) the bootc builder's pull-through cache host |
 | `CORRAL_BOOTC_BUILD_TIMEOUT` | minutes to wait for a bootc builder VM (default 45) |
-| `CORRAL_QEMU_GPU` | prototype: `1` gives a new local VM [3D graphics](docs/rfc/0005-integrated-display.md#phases). The VM has no graphical console at all (no VNC, no Display window), so it cannot run an interactive installer. Use a disk image and SSH |
+| `CORRAL_QEMU_GPU` | prototype: `1` gives a new local VM [3D graphics](docs/rfc/0005-integrated-display.md#phases). The VM has no VNC. The GNOME app on the same computer has its Display console, with the picture that the guest draws on the GPU if the window can import its buffer. Not tried on a real QEMU or GPU, so use a disk image and SSH |
 
 ## Web UI
 

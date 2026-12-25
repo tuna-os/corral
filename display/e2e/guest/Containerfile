@@ -1,10 +1,10 @@
 # A guest for the test in a cluster: a kernel, and in the initramfs a desktop
-# without a picture that has the real spice-vdagent. KubeVirt starts it with
+# without a picture that has the real spice-vdagent and spice-webdavd. KubeVirt starts it with
 # kernelBoot, so there is no disk and nothing to download in the guest.
 FROM docker.io/library/ubuntu:24.04 AS build
 RUN apt-get update \
- && apt-get install -y --no-install-recommends alsa-utils busybox-static cpio dbus gcc kmod spice-vdagent xclip xvfb zstd
-COPY guest/build.sh guest/init film/film.c film/film.ld /src/
+ && apt-get install -y --no-install-recommends alsa-utils avahi-daemon busybox-static cpio cups-ipp-utils dbus gcc kmod spice-vdagent spice-webdavd xclip xvfb zstd
+COPY guest/build.sh guest/init guest/print.test guest/attributes.test guest/jobs.test guest/cancel.test film/film.c film/film.ld /src/
 RUN sh /src/build.sh /out
 # The film of film.sh, which is a kernel of its own.
 RUN gcc -m32 -O2 -ffreestanding -fno-pie -no-pie -nostdlib -static -fno-stack-protector \

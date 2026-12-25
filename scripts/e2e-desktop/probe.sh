@@ -54,7 +54,8 @@ denials() {
 
 report() {
   sed -n 's/^PRETTY_NAME=/os /p' /etc/os-release
-  echo "versions $(rpm -q gdm gnome-shell systemd selinux-policy 2>/dev/null | tr '\n' ' ')"
+  echo "versions $(rpm -q gdm gnome-shell systemd selinux-policy spice-vdagent spice-webdavd avahi gvfs gvfs-fuse 2>/dev/null | tr '\n' ' ')"
+  echo "image-version $(cat /usr/share/corral-e2e-version 2>/dev/null || echo 1)"
   echo "probe $(id -Z 2>/dev/null)"
   echo "selinux $(getenforce 2>/dev/null || echo none)"
   for unit in corral-home corral-session systemd-user-sessions gdm; do
@@ -71,6 +72,9 @@ report() {
     echo "shadow $(LOGIN=$name awk -F: '$1 == ENVIRON["LOGIN"] { print substr($2, 1, 1) }' /etc/shadow)"
     echo "home $(stat -c '%u:%g %a %C' "$(readlink -f /home/person)")"
     echo "home-mount $(findmnt -no SOURCE,FSTYPE,OPTIONS --target "$(readlink -f /home/person)")"
+    # Gnome-keyring and oo7 both have this service. A shut keyring asks for a password.
+    echo "keyring $(as_user busctl --user get-property org.freedesktop.secrets /org/freedesktop/secrets/collection/login org.freedesktop.Secret.Collection Locked | head -n 1)"
+    echo "keyring-key $(sha256sum "$(readlink -f /home)/.corral-keyring" 2>/dev/null | cut -c1-16)"
     if as_user sudo -n true >/dev/null; then echo "sudo yes"; else echo "sudo no"; fi
   fi
   echo "gdm-login $(grep -h '^AutomaticLogin=' /etc/gdm/custom.conf /etc/gdm3/custom.conf 2>/dev/null | cut -d= -f2)"
@@ -113,6 +117,31 @@ write_note() {
 }
 read_note() { echo "note $(cat /home/person/corral-note 2>/dev/null)"; }
 
+# goa PATH METHOD ARGUMENT...: a call of Online Accounts in the session of the person.
+goa() {
+  path=$1 method=$2
+  shift 2
+  as_user gdbus call --session --timeout 30 --dest org.gnome.OnlineAccounts \
+    --object-path "/org/gnome/OnlineAccounts/$path" --method "org.gnome.OnlineAccounts.$method" "$@"
+}
+# A mail account needs no server to be added. GNOME keeps the account in the home
+# folder and its password in the keyring.
+add_account() {
+  echo "online-added $(goa Manager Manager.AddAccount imap_smtp corral@example.invalid corral@example.invalid \
+    "{'imap-password': <'corral-mail-password'>}" \
+    "{'Id': 'corral', 'Enabled': 'true', 'EmailAddress': 'corral@example.invalid', 'ImapHost': 'imap.example.invalid', 'SmtpHost': 'smtp.example.invalid'}")"
+}
+# Online Accounts shows its accounts a moment after it starts.
+read_account() {
+  tries=0
+  until found=$(goa Accounts/corral PasswordBased.GetPassword imap-password); do
+    tries=$((tries + 1))
+    [ "$tries" -lt 10 ] || break
+    sleep 3
+  done
+  echo "online $found"
+}
+
 # In a cluster nobody can ask: the test only reads the log of the serial console.
 # The mark tells these lines from others there.
 if [ "${1:-}" = console ]; then
@@ -146,6 +175,8 @@ while :; do
       journal) journal ;;
       "write "*) write_note "$word" ;;
       read) read_note ;;
+      "add account") add_account ;;
+      "read account") read_account ;;
       "search "*) search "$word" ;;
       off) echo "off"; systemctl --no-block poweroff ;;
       *) echo "unknown $line" ;;

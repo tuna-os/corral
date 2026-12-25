@@ -39,6 +39,10 @@ corral usb listen desk
 usbredirect --device 1050:0407 --to 127.0.0.1:4000
 ```
 
+For a [VDI desktop](vdi.md), `corral vdi usb redir <member>` is an alias of
+`corral usb attach` that first checks that the desktop is assigned (with
+`--user`, to that person) and runs, and asks you to confirm.
+
 ## With the GNOME app
 
 Open a KubeVirt VM of a server, and then its Hardware page. Turn on **Ports for

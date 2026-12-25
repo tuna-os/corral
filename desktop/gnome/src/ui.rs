@@ -397,7 +397,7 @@ impl Corral {
         let mut menu = Menu::new();
         if vm.running {
             for kind in [Kind::Display, Kind::Terminal, Kind::Remote] {
-                if kind.offered(vm) {
+                if self.offers(kind, vm) {
                     let on = self.wanted() == Some(kind);
                     menu = menu.check_item(kind.label(), on, move |a: &mut Self, _| {
                         a.kind = Some(kind);
@@ -684,8 +684,12 @@ impl Corral {
         }))
     }
 
-    /// A machine on a server gets USB devices of this computer.
+    /// A machine on a server gets a folder and USB devices of this computer.
     fn remote_hardware(&self, vm: &Vm) -> Page<Self> {
+        let usb = matches!(&self.details.usb_ports, Some(Ok(p)) if p.allowed || p.enabled);
+        if vm.display_folder && !usb {
+            return Page::new(&vm.name).group(self.shared_folder_group(vm));
+        }
         let usb = StatusPage::new("applications-engineering-symbolic", "Loading…");
         let ports = match &self.details.usb_ports {
             None => return Page::status(&vm.name, usb),
@@ -707,7 +711,11 @@ impl Corral {
                 .active(ports.enabled)
                 .on_toggle(|a: &mut Self, on, _| a.usb_ports(on)),
         );
-        let mut page = Page::new(&vm.name).group(setting);
+        let mut page = Page::new(&vm.name);
+        if vm.display_folder {
+            page = page.group(self.shared_folder_group(vm));
+        }
+        page = page.group(setting);
         if ports.ready && ports.allowed {
             page = page.group(self.shared_usb_group(vm));
         }
@@ -717,6 +725,46 @@ impl Corral {
             return page.banner("Some changes take effect at the next start", Some(restart));
         }
         page
+    }
+
+    fn shared_folder_group(&self, vm: &Vm) -> PreferencesGroup<Self> {
+        let group = PreferencesGroup::new()
+            .title("Shared Folder")
+            .description("Everyone who is signed in to the machine can open the folder, at localhost:9843 there. A Linux guest needs spice-webdavd. It ends when you quit.");
+        let share = self.folder_share();
+        let Some(s) = share.filter(|s| s.active) else {
+            // Why the last one ended.
+            let why = share.map(|s| s.error.clone()).unwrap_or_default();
+            let words = match self.details.folder_waits {
+                true => "Connecting…".to_string(),
+                false if !vm.running => "The machine is off".to_string(),
+                false => why,
+            };
+            return group.row(
+                ActionRow::new("folder", "No Folder").subtitle(words).button(
+                    Button::new("share-folder", "Share…")
+                        .enabled(vm.running && !self.details.folder_waits)
+                        .on_press(|_: &mut Self, ev| {
+                            ev.open_folder("Share a Folder", |a: &mut Self, dir, _| {
+                                a.share_folder(dir.to_string_lossy().into_owned(), false);
+                            })
+                        }),
+                ),
+            );
+        };
+        let folder = s.folder.clone();
+        group.row(
+            SwitchRow::new("folder", &s.folder)
+                .subtitle("Read only")
+                .active(!s.write)
+                .on_toggle(move |a: &mut Self, on, _| a.share_folder(folder.clone(), !on))
+                .suffix(icon(
+                    "unshare-folder",
+                    "list-remove-symbolic",
+                    "Stop Sharing",
+                    |a, _| a.unshare_folder(),
+                )),
+        )
     }
 
     fn shared_usb_group(&self, vm: &Vm) -> PreferencesGroup<Self> {
@@ -901,6 +949,12 @@ fn sharing_group(h: &Hardware) -> PreferencesGroup<Corral> {
                 .subtitle("Text, pictures and files that you drop. A Linux guest needs spice-vdagent, Windows the SPICE guest tools")
                 .active(h.clipboard)
                 .on_toggle(|a: &mut Corral, on, _| a.change(|h| h.clipboard = on)),
+        )
+        .row(
+            SwitchRow::new("printers", "Printers")
+                .subtitle("Let the guest print on the printers of this computer. Add one there as ipp://10.0.2.100:631/printers/NAME")
+                .active(h.printers)
+                .on_toggle(|a: &mut Corral, on, _| a.change(|h| h.printers = on)),
         );
     let folders = h.shares.iter().enumerate().map(|(i, s)| {
         // The command is for a Linux guest. Windows has no driver for 9p.
@@ -1019,8 +1073,13 @@ fn keys(c: &Console, agent: bool) -> MenuButton<Corral> {
                 });
             });
         if c.can_resize {
-            menu = menu.item("Match the Window's Size", move |a: &mut Corral, _| {
-                a.on_console(id, |c| c.ask_for_size())
+            menu = menu.check_item("Match the Window's Size", c.follow, move |a: &mut Corral, _| {
+                a.on_console(id, |c| {
+                    c.follow = !c.follow;
+                    if c.follow {
+                        c.ask_for_size();
+                    }
+                });
             });
         }
         if agent && c.kind == Kind::Display {
@@ -1047,6 +1106,8 @@ fn keys(c: &Console, agent: bool) -> MenuButton<Corral> {
 /// touches the top edge.
 struct FullScreen {
     screen: El,
+    /// Why there is no picture, in place of the last one.
+    closed: Option<String>,
     bar: Option<HeaderBar<Corral>>,
 }
 
@@ -1061,6 +1122,10 @@ impl FullScreen {
         );
         Self {
             screen: display::surface(app, c, &cx.style),
+            closed: match &c.status {
+                Status::Closed(why) => Some(why.clone()),
+                _ => None,
+            },
             bar: bar.then(|| {
                 HeaderBar::new(&c.vm.name)
                     .end(leave)
@@ -1072,7 +1137,21 @@ impl FullScreen {
 
 impl Widget<Corral> for FullScreen {
     fn build(self: Box<Self>, b: &mut Build<'_, Corral>) -> El {
-        let root = el().w_full().h_full().child(self.screen);
+        let screen = match self.closed {
+            Some(why) => Box::new(
+                StatusPage::new("network-offline-symbolic", "Disconnected")
+                    .description(why)
+                    .button(
+                        Button::new("reconnect", "Connect Again")
+                            .pill()
+                            .on_press(|a: &mut Corral, _| a.reconnect()),
+                    ),
+            )
+            .build(b)
+            .fill(b.style.window_bg),
+            None => self.screen,
+        };
+        let root = el().w_full().h_full().child(screen);
         let Some(bar) = self.bar else { return root };
         let bar = Box::new(bar).build(b).fill(b.style.window_bg);
         let lane = el()

@@ -18,6 +18,7 @@ pub struct Hardware {
     pub sound: bool,
     pub microphone: bool,
     pub clipboard: bool,
+    pub printers: bool,
     #[serde(deserialize_with = "nullable")]
     pub forwards: Vec<Forward>,
     #[serde(deserialize_with = "nullable")]
@@ -97,6 +98,22 @@ pub struct UsbShare {
     pub name: String,
     pub context: String,
     pub device: Usb,
+    pub active: bool,
+    /// Why it ended.
+    pub error: String,
+}
+
+/// A folder of this computer that a machine on a server can open, or could.
+#[derive(Clone, Debug, Default, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct FolderShare {
+    pub id: u32,
+    pub server: String,
+    pub namespace: String,
+    pub name: String,
+    pub context: String,
+    pub folder: String,
+    pub write: bool,
     pub active: bool,
     /// Why it ended.
     pub error: String,

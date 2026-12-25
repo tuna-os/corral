@@ -21,6 +21,13 @@ pub const PORT: &str = "/var/run/kubevirt-hooks/hook-sidecar-0/display/agent.soc
 /// The port that the guest agent opens.
 const AGENT: &str = "com.redhat.spice.0";
 
+/// The port of a folder or a printer that a person shares. In the guest, spice-webdavd opens it.
+const FOLDER: &str = "org.spice-space.webdav.0";
+const FOLDER_PORT: &str = "/var/run/kubevirt-hooks/hook-sidecar-0/display/folder.sock";
+
+/// Where Corral wrote what a viewer may do.
+const ALLOWS: &str = "/metadata/annotations/corral.dev~1display-allows";
+
 /// Puts a D-Bus display in the place of the VNC one, adds the port of the
 /// guest agent, a sound card and the way for the sound, and tells QEMU where its cookies go.
 ///
@@ -30,13 +37,16 @@ const AGENT: &str = "com.redhat.spice.0";
 /// KubeVirt's own VNC console does not work for this VM then: QEMU can have
 /// both, but KubeVirt's libvirt takes one kind of display only for now.
 ///
-/// `vmi` is what the VM asks for, as JSON. If it does not name a graphics card,
+/// `vmi` is what the VM asks for, as JSON. If somebody allowed a shared folder
+/// or a printer there, the VM gets a port for it. If it does not name a graphics card,
 /// it gets virtio: the only one that tells a guest the size of the viewer's
 /// window. Without a driver for it, a guest sees a normal VGA card.
 pub fn with_dbus_display(xml: &str, vmi: &str, bus: &str, keys: &str) -> Result<String> {
     let vmi: serde_json::Value = serde_json::from_str(vmi).context("the VMI is not valid JSON")?;
     let chosen = vmi.pointer("/spec/domain/devices/video/type");
     let any_card = chosen.is_none_or(|t| t.as_str().unwrap_or_default().is_empty());
+    let allowed = vmi.pointer(ALLOWS).and_then(|a| a.as_str());
+    let mut folder = allowed.is_some_and(|a| a.split(',').any(|w| w == "folder" || w == "printer"));
     let mut video = false;
     let mut reader = Reader::from_str(xml);
     let mut writer = Writer::new(Vec::new());
@@ -80,7 +90,12 @@ pub fn with_dbus_display(xml: &str, vmi: &str, bus: &str, keys: &str) -> Result<
             Event::Start(e) | Event::Empty(e) if e.name().as_ref() == b"target" => {
                 // QEMU takes one port with this name.
                 let name = e.try_get_attribute("name")?;
-                agent |= name.is_some_and(|n| n.value.as_ref() == AGENT.as_bytes());
+                let is = |port: &str| {
+                    name.as_ref()
+                        .is_some_and(|n| n.value.as_ref() == port.as_bytes())
+                };
+                agent |= is(AGENT);
+                folder &= !is(FOLDER);
             }
             // Two of these are one too many for KubeVirt.
             Event::Empty(e) if !env && e.name().as_ref() == COMMANDLINE.as_bytes() => {
@@ -105,7 +120,10 @@ pub fn with_dbus_display(xml: &str, vmi: &str, bus: &str, keys: &str) -> Result<
             Event::End(e) if e.name().as_ref() == b"devices" => {
                 display(&mut writer, bus)?;
                 if !agent {
-                    agent_port(&mut writer)?;
+                    port(&mut writer, AGENT, PORT)?;
+                }
+                if folder {
+                    port(&mut writer, FOLDER, FOLDER_PORT)?;
                 }
                 if pc && !sound {
                     writer
@@ -177,15 +195,15 @@ fn display(w: &mut Writer<Vec<u8>>, bus: &str) -> Result<()> {
     Ok(())
 }
 
-fn agent_port(w: &mut Writer<Vec<u8>>) -> Result<()> {
+fn port(w: &mut Writer<Vec<u8>>, name: &str, socket: &str) -> Result<()> {
     w.create_element("channel")
         .with_attribute(("type", "unix"))
         .write_inner_content(|w| {
             w.create_element("source")
-                .with_attributes([("mode", "bind"), ("path", PORT)])
+                .with_attributes([("mode", "bind"), ("path", socket)])
                 .write_empty()?;
             w.create_element("target")
-                .with_attributes([("type", "virtio"), ("name", AGENT)])
+                .with_attributes([("type", "virtio"), ("name", name)])
                 .write_empty()?;
             Ok(())
         })?;
@@ -293,6 +311,26 @@ mod tests {
         let out = with_dbus_display(&vm, "{}", "b", "k").unwrap();
         assert!(out.contains("ramfb"), "{out}");
         assert!(with_dbus_display(VM, "no", "b", "k").is_err());
+    }
+
+    #[test]
+    fn a_folder_needs_somebody_who_allowed_it() {
+        let vmi = |list: &str| {
+            format!(r#"{{"metadata":{{"annotations":{{"corral.dev/display-allows":"{list}"}}}}}}"#)
+        };
+        for (list, ports) in [
+            ("", 0),
+            ("files", 0),
+            ("folders", 0),
+            ("files,folder", 1),
+            ("printer", 1),
+            ("folder,printer", 1),
+        ] {
+            let out = with_dbus_display(VM, &vmi(list), "b", "k").unwrap();
+            assert_eq!(out.matches(FOLDER).count(), ports, "{list}: {out}");
+            let twice = with_dbus_display(&out, &vmi(list), "b", "k").unwrap();
+            assert_eq!(twice.matches(FOLDER).count(), ports, "{list}: {twice}");
+        }
     }
 
     #[test]

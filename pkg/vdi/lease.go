@@ -224,6 +224,9 @@ func acquireMarkedLease(namespace, pool, member, identity string, marks map[stri
 	if holder := current.Spec.HolderIdentity; holder != "" && holder != identity {
 		return false, false, nil
 	}
+	if mark := parseReleaseMark(current.Metadata.Annotations[annoRelease]); mark.Asked() {
+		return false, false, fmt.Errorf("%s: %w", member, mark.Busy())
+	}
 	if !leaseExpired(current, now) {
 		return true, false, nil
 	}

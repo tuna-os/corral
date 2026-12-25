@@ -70,6 +70,40 @@ spec:
         - name: default
           pod: {}
 ---
+# The same guest, for folder.sh.
+apiVersion: kubevirt.io/v1
+kind: VirtualMachine
+metadata:
+  name: folder
+  namespace: corral-display
+spec:
+  runStrategy: Halted
+  template:
+    metadata:
+      labels:
+        vm.kubevirt.io/name: folder
+    spec:
+      terminationGracePeriodSeconds: 0
+      domain:
+        devices:
+          logSerialConsole: true
+          interfaces:
+            - name: default
+              masquerade: {}
+        firmware:
+          kernelBoot:
+            kernelArgs: console=ttyS0 quiet
+            container:
+              image: localhost/corral-display-guest:test
+              imagePullPolicy: Never
+              kernelPath: /boot/vmlinuz
+              initrdPath: /boot/initrd.gz
+        memory:
+          guest: 1Gi
+      networks:
+        - name: default
+          pod: {}
+---
 # The film of display/e2e/film, for film-cluster.sh. It is a kernel of its own.
 apiVersion: kubevirt.io/v1
 kind: VirtualMachine

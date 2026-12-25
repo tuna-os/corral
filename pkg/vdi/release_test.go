@@ -1,0 +1,171 @@
+package vdi
+
+import (
+	"errors"
+	"strings"
+	"testing"
+	"time"
+)
+
+// Release jobs on the simulated cluster, with the real steps of a release.
+
+func simBroker(late time.Duration) *Broker {
+	return NewBroker(KubeCluster(), BrokerConfig{Namespaces: []string{simNS}, Now: func() time.Time { return time.Now().Add(late) }})
+}
+
+// Each command of a release fails or kills the broker once. The next broker, or
+// the next pass, ends the release if it had begun, whatever was left.
+func TestRelease_FaultAtEachStepIsTakenUp(t *testing.T) {
+	pool := poolKind{home: true, accounts: true, ephemeral: true}
+	desk := MemberRef{Kind: PoolKindVM, Namespace: simNS, Name: "desk-1"}
+	for _, fault := range []simFault{simFailBefore, simFailAfter, simCrash} {
+		takenUp := 0
+		for step := 1; ; step++ {
+			s := pool.make(t, int64(step), 1)
+			if _, err := Claim(simNS, "desk", "alice"); err != nil {
+				t.Fatal(err)
+			}
+			b := simBroker(0)
+			c, found, err := KubeCluster().GetClaim(desk)
+			if err != nil || !found {
+				t.Fatal(found, err)
+			}
+			base, hit := s.calls, false
+			s.inject = func(n int, _ string) simFault {
+				if n == base+step {
+					hit = true
+					return fault
+				}
+				return simOK
+			}
+			s.runAll(func() { _ = b.release(c) })
+			s.inject = nil
+			if !hit {
+				if step < 20 {
+					t.Errorf("only %d steps", step)
+				}
+				break
+			}
+			c, held, err := KubeCluster().GetClaim(desk)
+			if err != nil {
+				t.Fatal(err)
+			}
+			next := simBroker(releaseJobLimit + time.Minute)
+			if err := next.Reconcile(); err != nil {
+				t.Fatalf("step %d: %v\n%s", step, err, strings.Join(s.log, "\n"))
+			}
+			if c.Release.Asked() {
+				takenUp++
+			} else if held {
+				// The release failed, or died before its first write: alice
+				// keeps the desktop and can ask again.
+				if s.holder("desk-1") != "alice" {
+					t.Fatalf("step %d: nobody asked for a release now", step)
+				}
+				run, err := next.BeginRelease(Actor{Identity: "alice"}, desk)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err := run(); err != nil {
+					t.Fatalf("step %d: %v\n%s", step, err, strings.Join(s.log, "\n"))
+				}
+			}
+			s.isFree("desk-1")
+			if _, err := Claim(simNS, "desk", "bob"); err != nil {
+				t.Fatalf("step %d: %v", step, err)
+			}
+			pool.has(s, "desk-1", "bob")
+		}
+		if fault == simCrash && takenUp < 15 {
+			t.Errorf("only %d releases were taken up after a crash", takenUp)
+		}
+	}
+}
+
+// A pool update and a release want the same desktop. The Lease lets one of them
+// have it.
+func TestRelease_AndPoolUpdate(t *testing.T) {
+	s := updatablePool(t, 1, 2)
+	used := mustClaim(t, s, "alice")
+	b := simBroker(0)
+	ref := MemberRef{Kind: PoolKindVM, Namespace: simNS, Name: used}
+	c, _, err := KubeCluster().GetClaim(ref)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c, err = b.markRelease(c, releaseJobLimit, nil); err != nil { // the release begins
+		t.Fatal(err)
+	}
+	done, err := UpdatePool(simNS, "desk", "golden-2")
+	if err != nil || strings.Join(done.Later, " ") != used {
+		t.Fatalf("update = %+v, %v", done, err)
+	}
+	if _, err := Claim(simNS, "desk", "alice"); !errors.Is(err, ErrReleasing) {
+		t.Fatalf("claim during the release: %v", err)
+	}
+	if err := KubeCluster().ReleaseMember(c); err != nil {
+		t.Fatal(err)
+	}
+	if s.madeFrom(used) != "golden-2" {
+		t.Fatalf("made from %q", s.madeFrom(used))
+	}
+
+	// Now the update has the desktop.
+	if _, ok, err := reserveMember(simNS, used, memberSpec{pool: "desk", golden: "golden-2", ephemeral: true}); err != nil || !ok {
+		t.Fatal(ok, err)
+	}
+	calls := s.calls
+	if err := simBroker(24 * time.Hour).Reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if s.calls != calls+2 || s.holder(used) != PoolUpdateHolder {
+		t.Fatalf("the broker touched a desktop that an update has\n%s", strings.Join(s.log[len(s.log)-5:], "\n"))
+	}
+}
+
+func TestReleaseMark_OnTheLease(t *testing.T) {
+	until := time.Date(2026, 12, 25, 10, 0, 0, 123, time.UTC)
+	for _, mark := range []ReleaseMark{{}, {By: "a"}, {By: "b", Until: until}, {By: "c", Until: until, Action: ActionStop}, {By: "d", Until: until, Action: ActionRelease}} {
+		c := claimOf("vdi", claimLease(MemberClaim{Member: MemberRef{Kind: PoolKindVM, Namespace: "vdi", Name: "desk-1"}, Release: mark}))
+		if c.Release.By != mark.By || !c.Release.Until.Equal(mark.Until) || c.Release.Action != mark.Action {
+			t.Errorf("%+v came back as %+v", mark, c.Release)
+		}
+	}
+	for _, s := range []string{"not a mark", "x", "2026-12-25T10:00:00Z", "2026-12-25T10:00:00Z b melt"} {
+		if m := parseReleaseMark(s); !m.Asked() || m.Action != "" {
+			t.Errorf("%q, a mark that nobody can read: %+v", s, m)
+		}
+	}
+}
+
+func TestKubeCluster_UnfinishedReleases(t *testing.T) {
+	fake := withFake(t)
+	fake.AddResponseKV("kubectl", []string{"get", "lease", "-n", "vdi", "-l", labelVDIMember, "-o", "json"}, brokerLeases, nil)
+	late := ctNow
+	defer func() { ctNow = late }()
+	renewed := time.Date(2026, 10, 15, 9, 30, 0, 0, time.UTC)
+	for after, want := range map[time.Duration]int{9 * time.Minute: 0, 11 * time.Minute: 1} {
+		ctNow = func() time.Time { return renewed.Add(after) }
+		got, err := KubeCluster().UnfinishedReleases("vdi")
+		if err != nil || len(got) != want {
+			t.Fatalf("after %s: %+v, %v", after, got, err)
+		}
+		if want == 1 && (got[0].Member.Name != "lab-2" || got[0].Pool != "lab") {
+			t.Fatalf("got %+v", got[0])
+		}
+	}
+}
+
+func TestKubeCluster_ReleaseMemberEndsAnUnfinishedCTRelease(t *testing.T) {
+	withFake(t)
+	f := newFakeCT(t)
+	applyAndReconcile(t, deskSpec(1))
+	f.putLease("desk-1", CTReconcilerHolder, -time.Minute)
+	c := MemberClaim{Member: MemberRef{Kind: PoolKindCT, Namespace: "vdi", Name: "desk-1"}, Pool: "desk", Holder: CTReconcilerHolder}
+	if err := KubeCluster().ReleaseMember(c); err != nil {
+		t.Fatal(err)
+	}
+	if h := f.leaseHolder("desk-1"); h != "" || f.member("desk-1") == nil {
+		t.Fatalf("holder %q", h)
+	}
+}

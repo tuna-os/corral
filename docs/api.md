@@ -247,7 +247,7 @@ With `CORRAL_DESKTOP=1` the server also ends when its standard input closes.
 | Route | Does |
 |-------|------|
 | `GET /api/local/usb` | The USB devices of this computer: `vendor`, `product`, `name`. |
-| `GET /api/local/vms/{name}/hardware` | Processors, memory, disc, sound, microphone (off by default), clipboard, shared folders, ports and USB devices, with `running`, `paused`, and `pending` when a change waits for the next start. |
+| `GET /api/local/vms/{name}/hardware` | Processors, memory, disc, sound, microphone (off by default), clipboard, printers (off by default), shared folders, ports and USB devices, with `running`, `paused`, and `pending` when a change waits for the next start. |
 | `PUT /api/local/vms/{name}/hardware` | Changes them. Send what GET gave. |
 | `POST /api/local/vms/{name}/usb` | Gives a device to the VM, now and at each start: `{"vendor": 1921, "product": 21891, "name": "Stick"}`. |
 | `DELETE /api/local/vms/{name}/usb/{id}` | Takes it back. `id` is vendor and product, 8 hexadecimal digits. |
@@ -477,6 +477,8 @@ takes the caller only from the identity headers. See
 | `POST /api/vdi/desktops/{kind}/{ns}/{member}/start` | Starts it (holder or admin). |
 | `POST /api/vdi/desktops/{kind}/{ns}/{member}/update` | The owner agrees that the update in `updateReady` restarts the desktop now (holder or admin). 409 when no update waits. |
 | `POST /api/vdi/desktops/{kind}/{ns}/{member}/release` | 202 `{"task": "...", "desktop": "..."}`; poll `GET /api/tasks/{id}`. |
+| `GET /api/vdi/desktops/{kind}/{ns}/{member}/idle` | When the consoles close because nobody uses the desktop: `after` (the idle time of the pool), `noticeIn`, `closesIn` during the notice, `closed` after it, `grace` and `released`. Times are seconds. The browser and both apps ask it. `{"desktop": false, …}` for a guest that is no claimed desktop. |
+| `POST /api/vdi/desktops/{kind}/{ns}/{member}/idle` | Somebody is there: cancels the notice (holder or admin). |
 | `GET /api/vdi/desktops/{kind}/{ns}/{member}/connect` | The console to open (holder or admin), below. 409 for a stopped desktop or an expired claim. |
 
 A desktop:
@@ -489,10 +491,18 @@ A desktop:
 ```
 
 `startError` is set when the claim succeeded and the start failed.
+`waiting` is true when the desktop was started and fits on no node
+([docs/vdi-nodes.md](vdi-nodes.md)). Then the two routes that read desktops also give an
+admin the scheduler's message in `waitReason`.
 `claimExpired` is set when the Lease expired. `home` is true when the owner's
 files are on a home disk, which the next desktop has too. The session fields come from
 the reclaim policy (#228): `connected` (the user has a console open), `disconnectedAt`,
-and `reclaimAt` with `reclaimReason` (`disconnect-grace` or `max-duration`). Status codes: 401 without an
+and `reclaimAt` with `reclaimReason` (`disconnect-grace` or `max-duration`) and
+`reclaimAction`: `stop` for a desktop that keeps its files and stays with its
+owner, `release` for an ephemeral one. `stoppedAt` is there after such a stop,
+until the desktop starts again. While a console is open, `lastInputAt` is when a
+key or the mouse was last used, or `inputUnknown` is true. The latter is normal for
+a desktop that is open in an app over RDP (see [idle time](vdi.md#idle-time)). Status codes: 401 without an
 identity, 403 for another user's desktop or a peer service identity, 404 for
 an unknown or unclaimed desktop.
 
@@ -707,6 +717,35 @@ the browser.
 
 Upgrade to WebSocket → bridges `virtctl console`. Use with xterm.js in the
 browser.
+
+### `GET /api/folder/{ns}/{name}` (WebSocket)
+
+The way for a folder of the client's computer into a running KubeVirt VM with
+Corral's [integrated display](../display/README.md#a-shared-folder). The client is
+the file server. The checks are those of the consoles, and somebody must have allowed
+it for the VM (`corral display on --folder`). `?context=<name>` selects the cluster.
+
+The server first sends one line: `{}` when it reached the VM, or `{"error": "…"}`.
+After that line, both sides speak the protocol of `spice-webdavd` in binary messages:
+the number of a connection (8 bytes), a length (2 bytes), both little-endian, and
+that many bytes of HTTP.
+
+A VM that takes a folder has `"displayFolder": true` in `/api/vms`.
+
+### `GET /api/printer/{ns}/{name}` (WebSocket)
+
+The same for a printer, with a permission of its own (`corral display on --printer`).
+The HTTP is IPP, and the client answers as the printer. The guest's port is the same as
+for a folder, so a VM takes one of them at a time.
+
+The desktop app asks its own server to share, because the folder is there. These
+routes exist only for the app:
+
+| Route | |
+|---|---|
+| `POST /api/local/folders/remote` | Shares a folder of this computer with a VM on another Corral server: `{"server": "https://lab", "token": "…", "namespace": "vms", "name": "desk", "context": "", "folder": "/home/me/report", "write": false}`. |
+| `GET /api/local/folders/remote` | The folders that VMs elsewhere can open: `id`, the same fields without the token, `active`, and `error` if it ended by itself. |
+| `DELETE /api/local/folders/remote/{id}` | Ends one. |
 
 ### `POST /api/files/{ns}/{name}?name=<file>`
 

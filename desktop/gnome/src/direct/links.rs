@@ -1,13 +1,19 @@
 //! Which machines on this computer have a [`Link`], and what the app does with
 //! it. Without one, a console uses VNC through the engine.
 
+#[cfg(test)]
+use super::picture::Surface;
 use super::{Change, Link, Seen, Shape, input::motion};
 use crate::api::ApiError;
 use crate::console::{Console, Kind, Status};
+use crate::model::Vm;
 use crate::state::{Answer, Corral, HERE, local, take_frame};
-use rune::{Cursor, CursorImage, Pixels, PointerButton, PointerMode, Tx};
+use rune::{Cursor, CursorImage, NativeSurface, Pixels, PointerButton, PointerMode, Tx};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+
+const NO_LINK: &str = "This machine has 3D graphics, so only QEMU's own display can show it, \
+    and that display did not work. Use SSH or the serial terminal.";
 
 #[derive(Default)]
 enum State {
@@ -48,6 +54,8 @@ fn born(socket: &Path) -> Option<Born> {
 pub struct Pointer {
     /// The console that has a link.
     console: Option<u64>,
+    /// The guest's screen on the GPU, in place of the picture.
+    gpu: Option<NativeSurface>,
     shape: Option<Shape>,
     pixels: Pixels,
     at: (i32, i32),
@@ -184,11 +192,17 @@ impl Corral {
         }
     }
 
+    /// The console can be opened here. A machine with no VNC has a Display
+    /// console too: over its link, on the computer that it runs on.
+    pub fn offers(&self, kind: Kind, vm: &Vm) -> bool {
+        kind.offered(vm) || kind == Kind::Display && vm.direct_display && vm.peer.is_empty() && self.is_here()
+    }
+
     /// Shows the console on screen over its link. False means VNC.
     pub fn show_link(&mut self) -> bool {
         self.pointer = Pointer::default();
         let here = self.is_here();
-        let (Some(c), Some(handle)) = (&mut self.console, self.handle.clone()) else {
+        let Some(c) = &mut self.console else {
             return false;
         };
         if !here || c.kind != Kind::Display {
@@ -197,12 +211,20 @@ impl Corral {
         let link = match self.links.get(&c.vm.name).map(|d| &d.state) {
             Some(State::Open(link)) => link,
             Some(State::Idle | State::Opening) => return true,
+            // There is no VNC to fall back on.
+            Some(State::Refused) | None if c.vm.direct_display => {
+                c.status = Status::Closed(NO_LINK.into());
+                return true;
+            }
             Some(State::Refused) | None => return false,
+        };
+        let Some(handle) = self.handle.clone() else {
+            return false;
         };
         let id = c.id;
         self.pointer.console = Some(id);
         // The guest's screen follows the window, as if it were a program here.
-        c.resize_at_start = true;
+        (c.resize_at_start, c.always_follow) = (true, true);
         c.out = Some(link.show(c.feed.clone(), move |seen| {
             handle.update(move |s, _| s.app.seen(id, seen));
         }));
@@ -226,6 +248,10 @@ impl Corral {
         }
         match seen {
             Seen::Picture => self.on_console(id, take_frame),
+            Seen::Gpu(surface) => {
+                self.pointer.gpu = surface.map(|s| s.0);
+                self.on_console(id, take_frame);
+            }
             Seen::Shape(s) => {
                 self.pointer.pixels.set(s.size.0, s.size.1, s.rgba.clone());
                 self.pointer.shape = Some(s);
@@ -235,11 +261,22 @@ impl Corral {
                 self.pointer.at = (x, y);
                 self.pointer.hidden = !on;
             }
-            Seen::Failed(why) => self.on_console(id, |c| {
-                c.status = Status::Closed(why);
-                (c.out, c.focused) = (None, false);
-            }),
+            Seen::Failed(why) => {
+                self.pointer.gpu = None;
+                self.on_console(id, |c| {
+                    // The first reason is the real one.
+                    if !matches!(c.status, Status::Closed(_)) {
+                        c.status = Status::Closed(why);
+                    }
+                    (c.out, c.focused) = (None, false);
+                });
+            }
         }
+    }
+
+    /// What to draw in place of the console's picture.
+    pub fn gpu_screen(&self, c: &Console) -> Option<&NativeSurface> {
+        self.pointer.gpu.as_ref().filter(|_| self.is_linked(c))
     }
 
     // ── The pointer ─────────────────────────────────────────────
@@ -436,6 +473,73 @@ mod tests {
         assert!(matches!(a.links[&name].state, State::Refused));
         a.retry_link();
         assert!(matches!(a.links[&name].state, State::Idle));
+    }
+
+    /// The machine here has 3D graphics, so no VNC.
+    fn three_d(state: State) -> Corral {
+        let mut a = Corral::new(None, Config::default());
+        fill(&mut a);
+        let vm = &mut a.server_mut(HERE).unwrap().vms[0];
+        (vm.direct_display, vm.capabilities.vnc) = (true, false);
+        let (name, key) = (vm.name.clone(), vm.key());
+        let d = Direct {
+            state,
+            ..Direct::default()
+        };
+        a.links.insert(name, d);
+        a.tab = crate::state::Tab::Console;
+        a.select(Some((HERE.into(), key)));
+        a.keep_console();
+        a
+    }
+
+    #[test]
+    fn a_3d_machine_here_has_a_display_console() {
+        let a = three_d(State::Opening);
+        let c = a.console.as_ref().expect("a console");
+        assert_eq!(c.kind, Kind::Display);
+        assert!(c.status == Status::Connecting, "it waits for the link");
+    }
+
+    #[test]
+    fn a_3d_machine_without_a_link_says_so_and_does_not_wait() {
+        let a = three_d(State::Refused);
+        let c = a.console.as_ref().expect("a console");
+        let Status::Closed(why) = &c.status else {
+            panic!("it waits: {:?}", c.status);
+        };
+        assert!(why.contains("SSH"), "{why}");
+        assert!(c.out.is_none(), "there is no VNC to fall back on");
+    }
+
+    #[test]
+    fn a_screen_on_the_gpu_is_drawn_until_it_is_gone() {
+        let (mut a, _rx) = linked(false);
+        let id = a.console.as_ref().unwrap().id;
+        let drawn = |a: &Corral| a.gpu_screen(a.console.as_ref().unwrap()).map(NativeSurface::id);
+        let surface = NativeSurface::new();
+        a.seen(id + 1, Seen::Gpu(Some(Surface(surface.clone()))));
+        assert!(drawn(&a).is_none(), "that is another console");
+        a.seen(id, Seen::Gpu(Some(Surface(surface.clone()))));
+        assert_eq!(drawn(&a), Some(surface.id()));
+        a.seen(id, Seen::Gpu(None));
+        assert!(drawn(&a).is_none());
+        a.seen(id, Seen::Gpu(Some(Surface(surface.clone()))));
+        a.seen(id, Seen::Failed("no".into()));
+        assert!(drawn(&a).is_none());
+        a.seen(id, Seen::Gpu(Some(Surface(surface))));
+        a.show_link();
+        assert!(drawn(&a).is_none(), "a new connection starts without it");
+    }
+
+    #[test]
+    fn the_first_reason_stays() {
+        let (mut a, _rx) = linked(false);
+        let id = a.console.as_ref().unwrap().id;
+        a.seen(id, Seen::Failed("first".into()));
+        a.seen(id, Seen::Failed("second".into()));
+        let status = &a.console.as_ref().unwrap().status;
+        assert!(*status == Status::Closed("first".into()), "{status:?}");
     }
 
     #[test]

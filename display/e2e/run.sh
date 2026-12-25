@@ -13,9 +13,7 @@ cat "$evidence/on.txt"
 if grep -q "cannot check" "$evidence/on.txt"; then exit 1; fi
 corral display off screen
 corral display on screen
-kubectl patch vm screen -n $ns --type merge -p '{"spec":{"runStrategy":"Always"}}'
-kubectl wait vmi/screen -n $ns --for=condition=Ready --timeout=5m ||
-	kubectl wait vmi/screen -n $ns --for=condition=Ready --timeout=2m
+sh "$(dirname "$0")/start.sh" screen
 corral display status screen | tee "$evidence/status.txt"
 grep -q "runs with the integrated display" "$evidence/status.txt"
 
@@ -23,6 +21,9 @@ corral display listen screen --addr 127.0.0.1:3390 >"$evidence/listen.txt" 2>&1 
 listen=$!
 trap 'kill $listen 2>/dev/null || true' EXIT
 until grep -q "RDP of screen" "$evidence/listen.txt"; do sleep 1; done
+
+# It says how long nobody used the VM, also before the first client.
+sh "$(dirname "$0")/idle.sh" screen
 
 # The certificate is new at each start, and the way to it is Corral's own.
 cat >"$evidence/client.sh" <<'C'
@@ -57,10 +58,25 @@ while [ $typed = no ] && [ "$(date +%s)" -lt $end ]; do
 		typed=yes
 	fi
 done
-kill "$client"
 [ $typed = yes ]
+
+# When somebody last used the VM. A client that is only connected is nobody.
+sleep 20
+unused=$(sh "$IDLE" screen)
+xdotool key a
+key=$(sh "$IDLE" screen)
+sleep 20
+again=$(sh "$IDLE" screen)
+# Twice, because FreeRDP keeps the last movement until the next event.
+xdotool mousemove 320 220
+xdotool mousemove 330 240
+mouse=$(sh "$IDLE" screen)
+kill -0 "$client"
+echo "seconds since the last use: $unused, after a key $key, later $again, after the mouse $mouse"
+[ "$unused" -ge 20 ] && [ "$key" -lt 15 ] && [ "$again" -ge 20 ] && [ "$mouse" -lt 15 ]
+kill "$client"
 C
-EVIDENCE=$evidence xvfb-run -a -s "-screen 0 1280x900x24" sh -eu "$evidence/client.sh"
+IDLE=$(dirname "$0")/idle.sh EVIDENCE=$evidence xvfb-run -a -s "-screen 0 1280x900x24" sh -eu "$evidence/client.sh"
 
 # Nobody allowed files for this VM.
 if corral display send screen "$evidence/status.txt" 2>"$evidence/refused.txt"; then exit 1; fi
@@ -68,6 +84,5 @@ grep -q "does not take files" "$evidence/refused.txt"
 kubectl patch vm screen -n $ns --type merge -p '{"spec":{"runStrategy":"Halted"}}'
 
 corral display on agent --clipboard --files
-kubectl patch vm agent -n $ns --type merge -p '{"spec":{"runStrategy":"Always"}}'
-kubectl wait vmi/agent -n $ns --for=condition=Ready --timeout=5m
+sh "$(dirname "$0")/start.sh" agent
 sh "$(dirname "$0")/agent.sh"

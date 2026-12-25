@@ -6,6 +6,7 @@
 #   cluster-first    Alice claims it, and is in a GNOME session
 #   cluster-again    she has her file after a release and a new claim
 #   cluster-other    Bob has his account, and nothing of Alice
+#   cluster-newer    the pool has a newer image, and Alice still has her file
 #
 # Usage: scripts/e2e-desktop/cluster.sh ID     (after scripts/e2e-desktop.sh ID)
 #
@@ -18,20 +19,23 @@ die() { echo "e2e-desktop cluster: $*" >&2; exit 1; }
 ID=${1:?usage: $0 ID}
 WORK=${DESKTOP_E2E_DIR:?the folder that scripts/e2e-desktop.sh used}
 OUT=${DESKTOP_E2E_OUT:-desktop-out}/$ID
-BASE=$WORK/home/.local/share/corral/vms/desktop/disk.qcow2
 CLUSTER=corral-desktop
 NS=corral-vms
 STEP=cluster
-[ -f "$BASE" ] || die "$BASE is not there"
-mkdir -p "$OUT" "$WORK/cluster"
+mkdir -p "$OUT"
 # shellcheck source=scripts/e2e-desktop/checks.sh
 . "$HERE/checks.sh"
 
 # ── the cluster ──────────────────────────────────────────────────
 # KubeVirt puts a layer of its own on this disk for each start of a VM.
-qemu-img convert -O raw "$BASE" "$WORK/cluster/disk.img"
-chmod 0755 "$WORK/cluster"
-chmod 0644 "$WORK/cluster/disk.img"
+for vm in desktop newer; do
+  base=$WORK/home/.local/share/corral/vms/$vm/disk.qcow2
+  [ -f "$base" ] || die "$base is not there"
+  mkdir -p "$WORK/cluster/$vm"
+  qemu-img convert -O raw "$base" "$WORK/cluster/$vm/disk.img"
+  chmod 0755 "$WORK/cluster" "$WORK/cluster/$vm"
+  chmod 0644 "$WORK/cluster/$vm/disk.img"
+done
 kind create cluster --name "$CLUSTER" --wait 120s --config - <<EOF
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
@@ -52,32 +56,33 @@ kubectl create -f "$from/cdi-cr.yaml"
 kubectl -n kubevirt wait kv/kubevirt --for condition=Available --timeout=10m
 kubectl wait cdi cdi --for=condition=Available --timeout=10m
 
-# ── the template ─────────────────────────────────────────────────
+# ── the templates ────────────────────────────────────────────────
 kubectl create namespace "$NS"
 kubectl create configmap desktop-probe -n "$NS" --from-file="$HERE/probe.sh"
-kubectl apply -f - <<EOF
+for vm in desktop newer; do
+  kubectl apply -f - <<EOF
 apiVersion: v1
 kind: PersistentVolume
-metadata: {name: desktop-disk}
+metadata: {name: $vm-disk}
 spec:
   capacity: {storage: 40Gi}
   accessModes: [ReadWriteOnce]
   storageClassName: ""
-  claimRef: {namespace: $NS, name: desktop-disk}
-  hostPath: {path: /corral-disk}
+  claimRef: {namespace: $NS, name: $vm-disk}
+  hostPath: {path: /corral-disk/$vm}
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
-metadata: {name: desktop-disk, namespace: $NS}
+metadata: {name: $vm-disk, namespace: $NS}
 spec:
   accessModes: [ReadWriteOnce]
   storageClassName: ""
-  volumeName: desktop-disk
+  volumeName: $vm-disk
   resources: {requests: {storage: 40Gi}}
 ---
 apiVersion: kubevirt.io/v1
 kind: VirtualMachine
-metadata: {name: desktop, namespace: $NS}
+metadata: {name: $vm, namespace: $NS}
 spec:
   runStrategy: Halted
   template:
@@ -95,9 +100,10 @@ spec:
           interfaces: [{name: default, masquerade: {}}]
       networks: [{name: default, pod: {}}]
       volumes:
-        - {name: root, ephemeral: {persistentVolumeClaim: {claimName: desktop-disk}}}
+        - {name: root, ephemeral: {persistentVolumeClaim: {claimName: $vm-disk}}}
         - {name: probe, configMap: {name: desktop-probe}}
 EOF
+done
 
 (cd "$HERE/../.." && go build -tags bootc -o "$WORK/corral-vdi" ./cmd/corral-vdi)
 vdi() { CORRAL_DEFAULT_BACKEND=kubevirt "$WORK/corral-vdi" -n "$NS" "$@"; }
@@ -139,17 +145,29 @@ claim cluster-first alicetest@example.com
 person alicetest
 has '^session-disk .*TYPE=iso9660' "KubeVirt gave the desktop its session disk"
 has '^note $' "the home disk is new"
+has '^image-version 1$' "the desktop has the first image"
+key=$(answers | grep -E '^keyring-key [0-9a-f]{16}$' || echo "no key")
 release
 
 claim cluster-again alicetest@example.com
 person alicetest
 has '^note the desktop of alicetest$' "alicetest has her file in a fresh desktop"
+has "^$key\$" "a fresh desktop opens the same keyring"
 release
 
 claim cluster-other bob@example.com
 person bob
 has '^note $' "bob does not get the file of alicetest"
+hasnt "^$key\$" "bob has another keyring"
 hasnt '^person alicetest$|^found ' "nothing in the desktop of bob is about alicetest"
+release
+
+vdi pool update desks --from newer || fail "the pool did not get the newer image"
+claim cluster-newer alicetest@example.com
+person alicetest
+has '^image-version 2$' "the desktop has the newer image"
+has '^note the desktop of alicetest$' "alicetest has her file with the newer image"
+has "^$key\$" "the newer image opens the same keyring"
 release
 
 STEP=cluster

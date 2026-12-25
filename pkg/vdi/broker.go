@@ -1,6 +1,7 @@
 package vdi
 
 import (
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -95,6 +96,8 @@ type MemberClaim struct {
 	Home string
 	// Accounts is the mark of a pool whose desktops sign their person in.
 	Accounts string
+	// Release is the mark of a release or a stop that a broker began.
+	Release ReleaseMark
 }
 
 // UpdateMarks connect a desktop to the program that updates it, such as the
@@ -117,6 +120,12 @@ type SessionMarks struct {
 	// DisconnectedAt is when the last console closed; zero while connected
 	// or if no console was ever opened.
 	DisconnectedAt time.Time
+	// StoppedAt is when the policy stopped the desktop and left it to its
+	// holder. Zero if it did not, or if the desktop started again since.
+	StoppedAt time.Time
+	// StartedAt is when the holder started the desktop again. The policy counts
+	// from there. Zero if that never happened.
+	StartedAt time.Time
 }
 
 // SessionID identifies one claim of a member. A new claim, or a takeover
@@ -142,6 +151,13 @@ type MemberState struct {
 	// Integrated is a VM whose screen Corral serves itself, over RDP. VNC
 	// does not work for it.
 	Integrated bool `json:"-"`
+	// Ephemeral is a member that a release makes again. A member that is not
+	// keeps its disks, with the files of its person.
+	Ephemeral bool `json:"-"`
+	// Stopped is a member that does not run and does not start.
+	Stopped bool `json:"-"`
+	// Unschedulable is what the scheduler says when the member fits on no node.
+	Unschedulable string `json:"-"`
 }
 
 // Cluster is everything the broker needs from Kubernetes. KubeCluster is
@@ -166,10 +182,20 @@ type Cluster interface {
 	// member stops and keeps its disks; an ephemeral one is recreated. On
 	// a lifecycle failure the claim is kept, so the release can be retried.
 	ReleaseMember(c MemberClaim) error
+	// StopMember stops a claimed member, provided c.Holder still holds it. The
+	// claim and the disks stay. It is no error if the member is stopped.
+	StopMember(c MemberClaim) error
 	// UpdateClaim renews c to c.RenewedAt and records c.Session, provided
 	// the claim is still at c.Version. updated is false when it changed.
 	UpdateClaim(c MemberClaim) (updated bool, err error)
+	// UnfinishedReleases lists the members in namespace whose release took
+	// the claim from the user and then stopped, longer ago than any release
+	// takes. ReleaseMember ends such a claim.
+	UnfinishedReleases(namespace string) ([]MemberClaim, error)
 }
+
+// phaseUnknown is the phase of a member that the cluster says nothing about.
+const phaseUnknown = "Unknown"
 
 // Broker errors. pkg/web maps them to HTTP status codes.
 var (
@@ -190,11 +216,11 @@ type Actor struct {
 
 // AuditEvent records one broker decision.
 type AuditEvent struct {
-	Action string // claim, start, release, force-release, reclaim
+	Action string // claim, start, release, force-release, reclaim, stop, disconnect
 	Actor  string
 	Target string // a pool or member ID
 	Holder string // the claim holder, when it differs from Actor
-	Reason string // why a reclaim happened: ReclaimDisconnected or ReclaimMaxDuration
+	Reason string // why the policy acted, such as ReclaimDisconnected or DisconnectIdle
 	Err    error
 }
 
@@ -211,9 +237,16 @@ type BrokerConfig struct {
 	// closes. A reconnect within it cancels the reclaim. Zero disables
 	// disconnect reclaim.
 	DisconnectGrace time.Duration
-	// MaxSession reclaims a claim this long after it was acquired, whether
-	// or not a console is open. Zero disables the ceiling.
+	// MaxSession ends a session this long after the claim, or after the last
+	// start, whether or not a console is open. Zero disables the ceiling.
+	// A persistent desktop then stops and stays claimed.
 	MaxSession time.Duration
+	// MaxJobs is how many releases and stops run at the same time (default
+	// DefaultMaxJobs). The others wait.
+	MaxJobs int
+	// IdleTimes returns the idle time of each pool in namespace that has one
+	// (#957). The broker asks before each Reconcile. Nil: no pool has one.
+	IdleTimes IdleTimes
 	// EveryoneAdmin says that the server has no list of admins, so every
 	// caller is one. Pools with accounts are then refused.
 	EveryoneAdmin bool
@@ -234,13 +267,27 @@ type Desktop struct {
 	Phase        string    `json:"phase"`
 	Running      bool      `json:"running"`
 	StartError   string    `json:"startError,omitempty"`
+	// Waiting is a desktop that was started and fits on no node yet. WaitReason
+	// is the scheduler's message, for admins only.
+	Waiting    bool   `json:"waiting,omitempty"`
+	WaitReason string `json:"waitReason,omitempty"`
+	waitReason string
 	// Connected reports an open console on this broker.
 	Connected      bool       `json:"connected"`
 	DisconnectedAt *time.Time `json:"disconnectedAt,omitempty"`
-	// ReclaimAt is when the policy will reclaim the desktop if nothing
-	// changes, and ReclaimReason why.
+	// LastInputAt is when a key or the mouse was last used in the open consoles,
+	// or when the last of them opened. InputUnknown reports an open console that
+	// cannot be measured; such a desktop never counts as idle.
+	LastInputAt  *time.Time `json:"lastInputAt,omitempty"`
+	InputUnknown bool       `json:"inputUnknown,omitempty"`
+	// ReclaimAt is when the policy will end the session if nothing changes, and
+	// ReclaimReason why. ReclaimAction is ActionStop or ActionRelease.
 	ReclaimAt     *time.Time `json:"reclaimAt,omitempty"`
 	ReclaimReason string     `json:"reclaimReason,omitempty"`
+	ReclaimAction string     `json:"reclaimAction,omitempty"`
+	// StoppedAt is when the policy stopped the desktop. It stays with its
+	// owner, who can start it again.
+	StoppedAt *time.Time `json:"stoppedAt,omitempty"`
 	// UpdateReady is the version of an update that restarts the desktop and
 	// waits for the owner. UpdateAccepted is the owner's yes to it.
 	UpdateReady    string `json:"updateReady,omitempty"`
@@ -262,15 +309,22 @@ type Broker struct {
 
 	everyoneAdmin bool
 
+	idle idlePools
+
 	mu       sync.Mutex
 	presence map[string]*presence // namespace/member → open consoles
 
 	reconcileMu sync.Mutex
+
+	id   string // tells this process apart from others, on a ReleaseMark
+	jobs *jobRunner
 }
 
 // NewBroker returns a broker that serves the pools in cfg.Namespaces.
 func NewBroker(c Cluster, cfg BrokerConfig) *Broker {
-	b := &Broker{cluster: c, now: cfg.Now, audit: cfg.Audit, grace: cfg.DisconnectGrace, maxSession: cfg.MaxSession, everyoneAdmin: cfg.EveryoneAdmin, presence: map[string]*presence{}}
+	b := &Broker{cluster: c, now: cfg.Now, audit: cfg.Audit, grace: cfg.DisconnectGrace, maxSession: cfg.MaxSession, everyoneAdmin: cfg.EveryoneAdmin, presence: map[string]*presence{},
+		id: rand.Text(), jobs: newJobRunner(cfg.MaxJobs)}
+	b.idle.times = cfg.IdleTimes
 	for _, ns := range cfg.Namespaces {
 		if ns = strings.TrimSpace(ns); ns != "" && !slices.Contains(b.namespaces, ns) {
 			b.namespaces = append(b.namespaces, ns)
@@ -345,7 +399,14 @@ func (b *Broker) Claim(a Actor, pool PoolRef) (Desktop, error) {
 		now := b.now().UTC()
 		c = MemberClaim{Member: ref, Pool: pool.Name, Holder: a.Identity, AcquiredAt: now, RenewedAt: now, Duration: claimDuration}
 	}
-	d := b.desktop(c)
+	if marks, _ := b.sessionMarks(c); startErr == nil && !marks.StoppedAt.IsZero() {
+		b.noteStart(c)
+	}
+	state := b.memberState(c)
+	if err := b.cameBack(c, state); err != nil {
+		return Desktop{}, err
+	}
+	d := b.desktopWithState(c, state)
 	if startErr != nil {
 		d.StartError = startErr.Error()
 	}
@@ -386,7 +447,7 @@ func (b *Broker) Desktops(a Actor, all bool) ([]Desktop, error) {
 		}
 		for _, c := range claims {
 			if all || c.Holder == a.Identity {
-				out = append(out, b.desktop(c))
+				out = append(out, b.desktop(c).forActor(a))
 			}
 		}
 	}
@@ -422,7 +483,7 @@ func (b *Broker) Desktop(a Actor, ref MemberRef) (Desktop, error) {
 	if err != nil {
 		return Desktop{}, err
 	}
-	return b.desktop(c), nil
+	return b.desktop(c).forActor(a), nil
 }
 
 // Start starts a claimed desktop, e.g. after a failed start at claim time.
@@ -432,13 +493,25 @@ func (b *Broker) Start(a Actor, ref MemberRef) (Desktop, error) {
 	if err != nil {
 		return Desktop{}, err
 	}
+	if c.Release.Asked() {
+		return Desktop{}, fmt.Errorf("%s: %w", ref.ID(), c.Release.Busy())
+	}
 	if b.everyoneAdmin && c.Accounts != "" { // claimed while the server had admins
 		return Desktop{}, ErrAccountsNeedAdmins
 	}
-	if state, err := b.cluster.MemberState(c); err == nil && state.Running {
+	state := b.memberState(c)
+	if err := b.cameBack(c, state); err != nil {
+		return Desktop{}, err
+	}
+	if state.Running {
+		if marks, _ := b.sessionMarks(c); !marks.StoppedAt.IsZero() { // started without the broker
+			b.noteStart(c)
+		}
 		return b.desktop(c), nil
 	}
-	err = b.cluster.StartMember(c)
+	if err = b.cluster.StartMember(c); err == nil {
+		b.noteStart(c)
+	}
 	b.audit(AuditEvent{Action: "start", Actor: a.Identity, Target: ref.ID(), Holder: c.Holder, Err: err})
 	d := b.desktop(c)
 	if err != nil {
@@ -454,6 +527,9 @@ func (b *Broker) Update(a Actor, ref MemberRef) (Desktop, error) {
 		c, err := b.authorize(a, ref)
 		if err != nil {
 			return Desktop{}, err
+		}
+		if c.Release.Asked() {
+			return Desktop{}, fmt.Errorf("%s: %w", ref.ID(), c.Release.Busy())
 		}
 		if c.Update.Ready == "" {
 			return Desktop{}, ErrNoUpdate
@@ -473,30 +549,37 @@ func (b *Broker) Update(a Actor, ref MemberRef) (Desktop, error) {
 
 // BeginRelease authorizes the actor to release ref and returns the release
 // itself, which may run for minutes (an ephemeral member is recreated).
-// Callers run it in the background. The holder keeps the desktop if the
-// release fails, so it can be retried.
+// Callers run it in the background. It waits while MaxJobs others run. The
+// holder keeps the desktop if the release fails, so it can be retried.
 func (b *Broker) BeginRelease(a Actor, ref MemberRef) (func() error, error) {
 	c, err := b.authorize(a, ref)
 	if err != nil {
 		return nil, err
+	}
+	if b.elsewhere(c) {
+		return nil, fmt.Errorf("%s: %w", ref.ID(), c.Release.Busy())
 	}
 	action, holder := "release", ""
 	if c.Holder != a.Identity {
 		action, holder = "force-release", c.Holder
 	}
 	return func() error {
-		err := b.cluster.ReleaseMember(c)
+		err := b.releaseNow(c)
 		b.audit(AuditEvent{Action: action, Actor: a.Identity, Target: ref.ID(), Holder: holder, Err: err})
 		return err
 	}, nil
 }
 
 func (b *Broker) desktop(c MemberClaim) Desktop {
+	return b.desktopWithState(c, b.memberState(c))
+}
+
+func (b *Broker) memberState(c MemberClaim) MemberState {
 	state, err := b.cluster.MemberState(c)
 	if err != nil {
-		state = MemberState{Phase: "Unknown"}
+		return MemberState{Phase: phaseUnknown}
 	}
-	return b.desktopWithState(c, state)
+	return state
 }
 
 func (b *Broker) desktopWithState(c MemberClaim, state MemberState) Desktop {
@@ -512,10 +595,19 @@ func (b *Broker) desktopWithState(c MemberClaim, state MemberState) Desktop {
 		at := marks.DisconnectedAt
 		d.DisconnectedAt = &at
 	}
-	if at, reason := b.reclaimAt(c, marks, connected); reason != "" {
-		d.ReclaimAt, d.ReclaimReason = &at, reason
+	if at, reason := b.reclaimAt(c, marks, connected); reason != "" && (state.Ephemeral || !state.Stopped) {
+		d.ReclaimAt, d.ReclaimReason, d.ReclaimAction = &at, reason, ActionStop
+		if state.Ephemeral {
+			d.ReclaimAction = ActionRelease
+		}
 	}
+	if !marks.StoppedAt.IsZero() {
+		at := marks.StoppedAt
+		d.StoppedAt = &at
+	}
+	b.reportInput(&d, c)
 	d.Phase, d.Running = state.Phase, state.Running
+	d.Waiting, d.waitReason = state.Unschedulable != "", state.Unschedulable
 	d.Home = c.Home != ""
 	d.UpdateReady, d.UpdateAccepted = c.Update.Ready, c.Update.Accepted()
 	return d

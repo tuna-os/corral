@@ -4,6 +4,7 @@
 use super::*;
 use crate::console::{Console, Kind, Status, Sticky};
 use crate::form::{Field, Form};
+use crate::idle::Notice;
 use crate::input::{ALT, CTRL, DELETE, PRINT, Release, f_key, press_together, type_text};
 use crate::layouts::LAYOUTS;
 use crate::rdp;
@@ -603,10 +604,17 @@ fn surface(s: &State, c: &Console, k: &Kit) -> El {
             tx.set_inhibit_shortcuts(on);
         })
         .on_layout(move |s: &mut State, [_, _, w, h]| {
+            let mut change = None;
             s.on_console(id, |c| {
-                c.area = (w, h);
+                let new = std::mem::replace(&mut c.area, (w, h)) != (w, h);
                 c.fit_terminal();
-            })
+                if new {
+                    change = c.area_changed();
+                }
+            });
+            if let Some(change) = change {
+                s.follow_later(id, change);
+            }
         })
         .on_drop_files(move |s: &mut State, files, _| s.send_files(id, files.to_vec()));
     if c.window != MAIN {
@@ -664,8 +672,67 @@ fn surface(s: &State, c: &Console, k: &Kit) -> El {
             Button::new("Sign in…").on_press(move |s: &mut State| ask_login(s, id)),
         )),
         Status::Certificate { print, changed } => area.child(certificate(k, id, print, *changed)),
-        Status::Open => area,
+        Status::Open => area.children(idle_notice(c, k)),
     }
+}
+
+/// The notice of a desktop that nobody uses. It takes the pointer until somebody
+/// is there: a click on the way to it must not land on what is under it.
+fn idle_notice(c: &Console, k: &Kit) -> Option<El> {
+    let id = c.id;
+    let (title, more) = match c.idle.notice(Instant::now())? {
+        Notice::Soon { title, text } => (title, Some(text)),
+        Notice::Here => ("You stay connected".into(), None),
+    };
+    let soon = more.is_some();
+    let stay = soon.then(|| {
+        Button::new("Stay connected")
+            .variant(ButtonVariant::Submit)
+            .on_press(move |s: &mut State, tx: &mut Tx| {
+                tx.focus(key(id), false);
+                s.idle_here(id)
+            })
+            .build(k)
+            .key(format!("idle-stay-{id}"))
+    });
+    let card = col()
+        .gap(12.0)
+        .padding(16.0)
+        .max_w(460.0)
+        .radius(8.0)
+        .items_center()
+        .fill(k.c.bg_base)
+        .role("status")
+        .live_region(rune::LiveRegion::Polite)
+        .child(text(title).font(k.ty.ui_medium).color(k.c.text_base).wrap())
+        .children(more.map(|t| muted(k, t)))
+        .children(stay);
+    let lane = col()
+        .key(format!("idle-lane-{id}"))
+        .pin(Some(0.0), Some(0.0), Some(0.0), Some(0.0))
+        .items_center()
+        .pt(16.0)
+        .child(card);
+    if !soon {
+        return Some(lane.inert());
+    }
+    Some(
+        lane.pointer_buttons([PointerButton::Secondary, PointerButton::Middle])
+            .on_drag(move |s: &mut State, _, tx| {
+                tx.focus(key(id), false);
+                s.idle_here(id)
+            })
+            .on_touch(move |s: &mut State, _, tx| {
+                tx.focus(key(id), false);
+                s.idle_here(id);
+                true
+            })
+            .on_pointer_move_local(move |s: &mut State, e, _| s.idle_moved(id, (e.x, e.y)))
+            .on_wheel(move |s: &mut State, _, _| {
+                s.idle_here(id);
+                true
+            }),
+    )
 }
 
 /// Asks for an account inside the guest.
@@ -1114,6 +1181,9 @@ fn tile(s: &State, k: &Kit, vm: &Vm) -> El {
                 .h_full()
                 .pixels_fit(&c.pixels, rune::SurfaceFit::Fit),
         );
+        if c.status == Status::Open && c.window == MAIN {
+            shown = shown.children(idle_notice(c, k));
+        }
     }
     // M1 to M3: a tile only shows the guest. It takes no keys, and a double-click opens it.
     let e = col()

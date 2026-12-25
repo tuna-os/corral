@@ -15,7 +15,12 @@ import (
 //   - An explicit release reclaims at once (BeginRelease).
 //   - The last console closing starts DisconnectGrace. A reconnect within
 //     it cancels the reclaim.
-//   - MaxSession, when set, reclaims a claim that old, connected or not.
+//   - MaxSession, when set, ends a session that old, connected or not.
+//   - A pool can have an idle time, which closes the consoles; see idle.go.
+//
+// Only an ephemeral desktop goes back to its pool then. A persistent one has the
+// files of its person: it stops, and stays claimed until somebody releases it
+// (release.go). When it starts again, the policy counts anew.
 //
 // Presence is not activity: an open console does not prove that anyone
 // types, and the broker never treats the age of a websocket as idleness.
@@ -26,6 +31,16 @@ import (
 const (
 	ReclaimDisconnected = "disconnect-grace"
 	ReclaimMaxDuration  = "max-duration"
+	// ReclaimUnfinished and ReclaimUnfinishedStop take up a release or a stop
+	// that a broker process began and did not end.
+	ReclaimUnfinished     = "unfinished-release"
+	ReclaimUnfinishedStop = "unfinished-stop"
+)
+
+// What the policy does with a desktop, as Desktop.ReclaimAction reports it.
+const (
+	ActionStop    = "stop"
+	ActionRelease = "release"
 )
 
 // ReclaimActor is the AuditEvent.Actor of a reclaim.
@@ -34,6 +49,8 @@ const ReclaimActor = "corral-vdi/broker"
 const (
 	annoConnectedAt    = "corral.dev/vdi-connected-at"
 	annoDisconnectedAt = "corral.dev/vdi-disconnected-at"
+	annoStartedAt      = "corral.dev/vdi-started-at"
+	annoStoppedAt      = "corral.dev/vdi-stopped-at"
 )
 
 // presence is this process's view of a member's consoles.
@@ -41,6 +58,10 @@ type presence struct {
 	conns          int
 	connectedAt    time.Time // start of the current connected period
 	disconnectedAt time.Time // when conns last fell to zero
+	openedAt       time.Time // when a console last opened
+	startedAt      time.Time // SessionMarks.StartedAt, until it is on the Lease
+	stoppedAt      time.Time // SessionMarks.StoppedAt, until it is on the Lease
+	idlePresence
 }
 
 func presenceKey(namespace, member string) string { return namespace + "/" + member }
@@ -49,7 +70,14 @@ func presenceKey(namespace, member string) string { return namespace + "/" + mem
 // function to call when it closes. Calling that function more than once
 // counts once. Consoles of members outside the served namespaces are
 // ignored.
+//
+// It is OpenConsole for a console that nobody measures.
 func (b *Broker) ConsoleOpened(namespace, member string) (closed func()) {
+	return b.OpenConsole(namespace, member, Console{})
+}
+
+// OpenConsole is ConsoleOpened for a console that can say when it was used.
+func (b *Broker) OpenConsole(namespace, member string, c Console) (closed func()) {
 	if !b.serves(namespace) {
 		return func() {}
 	}
@@ -64,6 +92,8 @@ func (b *Broker) ConsoleOpened(namespace, member string) (closed func()) {
 		p.connectedAt, p.disconnectedAt = b.now().UTC(), time.Time{}
 	}
 	p.conns++
+	p.openedAt = b.now().UTC()
+	p.opened(&c, b.now())
 	b.mu.Unlock()
 	var once sync.Once
 	return func() {
@@ -74,6 +104,7 @@ func (b *Broker) ConsoleOpened(namespace, member string) (closed func()) {
 				return
 			}
 			p.conns--
+			p.closed(&c, b.now())
 			if p.conns == 0 {
 				p.disconnectedAt = b.now().UTC()
 			}
@@ -88,11 +119,15 @@ func latest(a, b time.Time) time.Time {
 	return b
 }
 
+// began is when the policy started to count for c: at the claim, or at the last
+// start after a stop.
+func (c MemberClaim) began() time.Time { return latest(c.AcquiredAt, c.Session.StartedAt) }
+
 // sessionMarks merges this process's presence with the marks on the Lease.
-// Presence older than the claim belongs to an earlier claim of the member
-// and is ignored. A claim the Lease shows as connected, with no console
-// open here, was connected under an earlier broker process: its grace
-// period starts when this broker started, so a restart neither reclaims
+// Presence from before the claim, or from before the last start, says nothing
+// about the desktop now and is ignored. A claim the Lease shows as connected,
+// with no console open here, was connected under an earlier broker process: its
+// grace period starts when this broker started, so a restart neither reclaims
 // it at once nor keeps it forever.
 func (b *Broker) sessionMarks(c MemberClaim) (SessionMarks, bool) {
 	b.mu.Lock()
@@ -102,28 +137,74 @@ func (b *Broker) sessionMarks(c MemberClaim) (SessionMarks, bool) {
 	}
 	b.mu.Unlock()
 	marks := c.Session
+	marks.StartedAt = latest(marks.StartedAt, p.startedAt)
+	stoppedAt := latest(marks.StoppedAt, p.stoppedAt)
+	if opened := latest(p.openedAt, marks.ConnectedAt); !stoppedAt.IsZero() && opened.After(stoppedAt) {
+		// Somebody started the desktop without the broker, and uses it.
+		marks.StartedAt = latest(marks.StartedAt, opened)
+	}
+	c.Session = marks
+	began := c.began()
+	if !marks.StartedAt.After(c.AcquiredAt) {
+		marks.StartedAt = time.Time{}
+	}
+	marks.StoppedAt = time.Time{}
+	if stoppedAt.After(began) {
+		marks.StoppedAt = stoppedAt
+	}
 	switch {
 	case p.conns > 0:
-		connectedAt := latest(p.connectedAt, c.AcquiredAt)
+		connectedAt := latest(p.connectedAt, began)
 		if !marks.ConnectedAt.IsZero() && marks.DisconnectedAt.IsZero() && marks.ConnectedAt.Before(connectedAt) {
-			connectedAt = latest(marks.ConnectedAt, c.AcquiredAt)
+			connectedAt = latest(marks.ConnectedAt, began)
 		}
-		return SessionMarks{ConnectedAt: connectedAt}, true
-	case !p.disconnectedAt.IsZero() && !p.disconnectedAt.Before(c.AcquiredAt):
-		return SessionMarks{ConnectedAt: latest(p.connectedAt, c.AcquiredAt), DisconnectedAt: p.disconnectedAt}, false
+		marks.ConnectedAt, marks.DisconnectedAt = connectedAt, time.Time{}
+		return marks, true
+	case !p.disconnectedAt.IsZero() && !p.disconnectedAt.Before(began):
+		marks.ConnectedAt, marks.DisconnectedAt = latest(p.connectedAt, began), p.disconnectedAt
 	case !marks.ConnectedAt.IsZero() && marks.DisconnectedAt.IsZero():
 		marks.DisconnectedAt = latest(b.started, marks.ConnectedAt)
+	}
+	if marks.DisconnectedAt.Before(began) {
+		marks.ConnectedAt, marks.DisconnectedAt = time.Time{}, time.Time{}
 	}
 	return marks, false
 }
 
-// reclaimAt reports when the policy reclaims c, and why; reason is empty
-// when no rule applies.
+// noteStart records that c was started just now, so the policy counts from here.
+func (b *Broker) noteStart(c MemberClaim) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.presenceOf(c).startedAt = b.now().UTC()
+}
+
+// noteStop records that the policy stopped c just now.
+func (b *Broker) noteStop(c MemberClaim) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.presenceOf(c).stoppedAt = b.now().UTC()
+}
+
+// presenceOf needs b.mu.
+func (b *Broker) presenceOf(c MemberClaim) *presence {
+	key := presenceKey(c.Member.Namespace, c.Member.Name)
+	if b.presence[key] == nil {
+		b.presence[key] = &presence{}
+	}
+	return b.presence[key]
+}
+
+// reclaimAt reports when the policy ends the session of c, and why; reason is
+// empty when no rule applies, as for a desktop that it stopped already.
 func (b *Broker) reclaimAt(c MemberClaim, marks SessionMarks, connected bool) (time.Time, string) {
 	var at time.Time
 	reason := ""
+	if !marks.StoppedAt.IsZero() {
+		return at, reason
+	}
 	if b.maxSession > 0 {
-		at, reason = c.AcquiredAt.Add(b.maxSession), ReclaimMaxDuration
+		c.Session = marks
+		at, reason = c.began().Add(b.maxSession), ReclaimMaxDuration
 	}
 	if b.grace > 0 && !connected && !marks.DisconnectedAt.IsZero() {
 		if graceAt := marks.DisconnectedAt.Add(b.grace); reason == "" || graceAt.Before(at) {
@@ -133,12 +214,24 @@ func (b *Broker) reclaimAt(c MemberClaim, marks SessionMarks, connected bool) (t
 	return at, reason
 }
 
-// Reconcile applies the reclaim policy to every claim once. It reclaims
-// claims whose disconnect grace or maximum duration has run out, records
-// console presence on the remaining claims, and renews their Leases so that
-// they do not expire while the broker runs. A reclaim that fails keeps the
-// claim and is retried by the next Reconcile.
+// Reconcile applies the reclaim policy to every claim once, and waits for the
+// questions, stops and releases that it started. It ends the session of claims whose
+// disconnect grace or maximum duration has run out, takes up work that stopped
+// half way, records console presence on the remaining claims, and renews their
+// Leases so that they do not expire while the broker runs. A stop or release that
+// fails keeps the claim and is retried by the next Reconcile.
 func (b *Broker) Reconcile() error {
+	started, err := b.pass()
+	b.waitForDisplays()
+	errs := []error{err}
+	for _, j := range started {
+		errs = append(errs, reclaimError(j.wait()))
+	}
+	return errors.Join(errs...)
+}
+
+// pass is Reconcile without the wait. It returns the jobs that it started.
+func (b *Broker) pass() (started []*job, err error) {
 	b.reconcileMu.Lock()
 	defer b.reconcileMu.Unlock()
 	now := b.now().UTC()
@@ -154,21 +247,39 @@ func (b *Broker) Reconcile() error {
 			}
 			continue
 		}
+		if err := b.readIdleTimes(ns); err != nil {
+			errs = append(errs, err)
+		}
 		for _, c := range claims {
 			seen[presenceKey(ns, c.Member.Name)] = true
-			if err := b.reconcileClaim(c, now); err != nil {
+			j, err := b.reconcileClaim(c, now)
+			if err != nil {
 				errs = append(errs, err)
+			}
+			if j != nil {
+				started = append(started, j)
+			}
+		}
+		unfinished, err := b.cluster.UnfinishedReleases(ns)
+		if err != nil {
+			errs = append(errs, fmt.Errorf("list unfinished releases in ns/%s: %w", ns, err))
+		}
+		for _, c := range unfinished {
+			if j, mine := b.startUnfinished(c); mine {
+				started = append(started, j)
 			}
 		}
 	}
 	b.mu.Lock()
 	for key, p := range b.presence {
-		if p.conns == 0 && !seen[key] {
+		// A claim from after the list, with a console that closed already, is not
+		// in seen. Its marks count.
+		if p.conns == 0 && !seen[key] && p.openedAt.Before(now) {
 			delete(b.presence, key)
 		}
 	}
 	b.mu.Unlock()
-	return errors.Join(errs...)
+	return started, errors.Join(errs...)
 }
 
 func (b *Broker) presenceSnapshot() map[string]bool {
@@ -181,52 +292,61 @@ func (b *Broker) presenceSnapshot() map[string]bool {
 	return keys
 }
 
-func (b *Broker) connected(c MemberClaim) bool {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	p := b.presence[presenceKey(c.Member.Namespace, c.Member.Name)]
-	return p != nil && p.conns > 0
-}
-
-func (b *Broker) reconcileClaim(c MemberClaim, now time.Time) error {
-	marks, connected := b.sessionMarks(c)
-	var releaseErr error
-	if at, reason := b.reclaimAt(c, marks, connected); reason != "" && !now.Before(at) {
-		// A console that opened since the marks were read cancels a
-		// disconnect reclaim; the maximum duration applies regardless.
-		if reason == ReclaimMaxDuration || !b.connected(c) {
-			releaseErr = b.cluster.ReleaseMember(c)
-			b.audit(AuditEvent{Action: "reclaim", Actor: ReclaimActor, Target: c.Member.ID(), Holder: c.Holder, Reason: reason, Err: releaseErr})
-			if releaseErr == nil {
-				return nil
-			}
-			releaseErr = fmt.Errorf("reclaim %s (%s): %w", c.Member.ID(), reason, releaseErr)
-		}
+// reconcileClaim starts the stop or release of a claim that is due, or renews
+// the claim. It does not touch one whose job runs, here or in another process.
+func (b *Broker) reconcileClaim(c MemberClaim, now time.Time) (*job, error) {
+	state := b.jobs.state(c.Member.ID())
+	if state == jobRunning || b.elsewhere(c) {
+		return nil, nil
 	}
+	b.applyIdle(c, now)
+	if state == jobNone && b.due(c) {
+		if j, mine := b.startReclaim(c); mine {
+			return j, nil
+		}
+		return nil, nil
+	}
+	marks, _ := b.sessionMarks(c)
 	if !sameMarks(marks, c.Session) || c.Duration <= 0 || now.Sub(c.RenewedAt) >= c.Duration/2 {
 		c.Session, c.RenewedAt = marks, now
 		if c.Duration <= 0 {
 			c.Duration = claimDuration
 		}
 		if _, err := b.cluster.UpdateClaim(c); err != nil {
-			return errors.Join(releaseErr, fmt.Errorf("renew %s: %w", c.Member.ID(), err))
+			return nil, fmt.Errorf("renew %s: %w", c.Member.ID(), err)
 		}
 	}
-	return releaseErr
+	return nil, nil
 }
 
 func sameMarks(a, b SessionMarks) bool {
-	return a.ConnectedAt.Equal(b.ConnectedAt) && a.DisconnectedAt.Equal(b.DisconnectedAt)
+	return a.ConnectedAt.Equal(b.ConnectedAt) && a.DisconnectedAt.Equal(b.DisconnectedAt) &&
+		a.StartedAt.Equal(b.StartedAt) && a.StoppedAt.Equal(b.StoppedAt)
 }
 
-// Run calls Reconcile every interval until ctx ends, and passes each error
-// to onError.
+// Run applies the policy every interval until ctx ends, and passes each error to
+// onError, one at a time. It does not wait for a stop or release before the next
+// pass. When ctx ends, Run starts no other one, and returns when the running ones
+// are done. A process that ends earlier leaves them to the next broker.
 func (b *Broker) Run(ctx context.Context, interval time.Duration, onError func(error)) {
+	var mu sync.Mutex
+	report := func(err error) {
+		if err != nil && onError != nil {
+			mu.Lock()
+			defer mu.Unlock()
+			onError(err)
+		}
+	}
+	var reports sync.WaitGroup
+	defer reports.Wait()
+	defer b.jobs.stop()
 	t := time.NewTicker(interval)
 	defer t.Stop()
 	for {
-		if err := b.Reconcile(); err != nil && onError != nil {
-			onError(err)
+		started, err := b.pass()
+		report(err)
+		for _, j := range started {
+			reports.Go(func() { report(reclaimError(j.wait())) })
 		}
 		select {
 		case <-ctx.Done():

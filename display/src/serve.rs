@@ -4,6 +4,7 @@ use crate::agent::{self, Agent};
 use crate::clipboard::Clipboard;
 use crate::display::DisplayHandler;
 use crate::graphics::Graphics;
+use crate::idle::{self, LastInput};
 use crate::input::InputHandler;
 use crate::peer::Keys;
 use crate::sound::SoundHandler;
@@ -11,8 +12,9 @@ use anyhow::{Context, Result, bail};
 use futures_util::StreamExt;
 use ironrdp_server::RdpServer;
 use qemu_display::Display;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::net::{UnixListener, UnixStream};
 use tokio_rustls::TlsAcceptor;
@@ -25,6 +27,10 @@ use tracing::{info, warn};
 pub struct Allow {
     pub clipboard: bool,
     pub files: bool,
+    /// The hook adds the port for it. This program has no part in it.
+    pub folder: bool,
+    /// The same port as for the folder.
+    pub printer: bool,
 }
 
 impl Allow {
@@ -35,6 +41,8 @@ impl Allow {
             match word {
                 "clipboard" => allow.clipboard = true,
                 "files" => allow.files = true,
+                "folder" => allow.folder = true,
+                "printer" => allow.printer = true,
                 other => bail!("nobody can allow {other}"),
             }
         }
@@ -42,15 +50,26 @@ impl Allow {
     }
 }
 
+/// Where everything is that the display shares with QEMU and Corral.
+pub struct Files {
+    pub socket: PathBuf,
+    pub keys: Keys,
+    /// The port of the guest agent.
+    pub port: Option<PathBuf>,
+    pub files: Option<PathBuf>,
+    pub idle: Option<PathBuf>,
+}
+
 /// Serves until the VM is gone.
-pub async fn run(
-    bus: &str,
-    socket: PathBuf,
-    keys: Keys,
-    port: Option<PathBuf>,
-    files: Option<PathBuf>,
-    allow: Allow,
-) -> Result<()> {
+pub async fn run(bus: &str, at: Files, allow: Allow) -> Result<()> {
+    let Files {
+        socket,
+        keys,
+        port,
+        files,
+        idle,
+    } = at;
+    let input = LastInput::new();
     // First, because the guest says only once what it copied.
     let agent = port
         .map(|port| Agent::start(port, allow.clipboard, files.filter(|_| allow.files)))
@@ -65,6 +84,13 @@ pub async fn run(
 
     let listener =
         agent::listen(&socket).with_context(|| format!("listen on {}", socket.display()))?;
+    if let Some(path) = idle {
+        // Without it, Corral takes the VM for used. The screen matters more.
+        match agent::listen(&path) {
+            Ok(listener) => drop(tokio::spawn(idle::serve(listener, input.clone()))),
+            Err(e) => warn!("listen on {}: {e:#}", path.display()),
+        }
+    }
     println!("ready");
 
     // Once for all sessions: QEMU takes one listener, and keeps it.
@@ -77,6 +103,7 @@ pub async fn run(
         keys: &keys,
         agent: agent.as_ref(),
         sound: sound.as_ref(),
+        input: &input,
         allow,
     };
 
@@ -94,6 +121,7 @@ struct Guest<'a> {
     keys: &'a Keys,
     agent: Option<&'a Agent>,
     sound: Option<&'a SoundHandler>,
+    input: &'a LastInput,
     allow: Allow,
 }
 
@@ -119,6 +147,7 @@ async fn session(guest: Guest<'_>, tls: TlsAcceptor, stream: UnixStream) -> Resu
         keys,
         agent,
         sound,
+        input,
         allow,
     } = guest;
     let clipboard = agent.filter(|_| allow.clipboard).map(Clipboard::new);
@@ -128,7 +157,7 @@ async fn session(guest: Guest<'_>, tls: TlsAcceptor, stream: UnixStream) -> Resu
         .with_addr(([127, 0, 0, 1], 0))
         // TLS only because RDP clients insist. The socket is the protection.
         .with_tls(tls)
-        .with_input_handler(InputHandler::connect(vm, agent.cloned()).await?)
+        .with_input_handler(InputHandler::connect(vm, agent.cloned(), input.clone()).await?)
         .with_display_handler(DisplayHandler::connect(vm, graphics.clone(), keys.clone()).await?)
         .with_gfx_factory(Some(Box::new(graphics)))
         .with_cliprdr_factory(clipboard.map(|h| Box::new(h) as _))
@@ -152,12 +181,24 @@ fn acceptor() -> Result<TlsAcceptor> {
 }
 
 /// Joins the socket to this process's input and output, until one side ends.
-pub async fn connect(socket: PathBuf) -> Result<()> {
+///
+/// QEMU takes one connection to a port, and lets a second one wait without a
+/// word. So with `exclusive` a second one is refused, and the first hears
+/// "ready" before anything else.
+pub async fn connect(socket: PathBuf, exclusive: bool) -> Result<()> {
+    let _held = match exclusive {
+        true => Some(hold(&socket, Duration::from_secs(5)).await?),
+        false => None,
+    };
     let stream = UnixStream::connect(&socket)
         .await
         .with_context(|| format!("the display server is not on {}", socket.display()))?;
     let (mut from, mut to) = stream.into_split();
     let (mut stdin, mut stdout) = (tokio::io::stdin(), tokio::io::stdout());
+    if exclusive {
+        stdout.write_all(b"ready\n").await?;
+        stdout.flush().await?;
+    }
     tokio::select! {
         r = tokio::io::copy(&mut stdin, &mut to) => { r?; }
         r = tokio::io::copy(&mut from, &mut stdout) => { r?; stdout.flush().await?; }
@@ -166,9 +207,42 @@ pub async fn connect(socket: PathBuf) -> Result<()> {
     std::process::exit(0);
 }
 
+/// The lock is gone when this process is. The process of a share that just ended
+/// may live a moment longer than the share, so this waits for it.
+async fn hold(socket: &Path, patience: Duration) -> Result<std::fs::File> {
+    let mut name = socket.as_os_str().to_owned();
+    name.push(".lock");
+    let file = std::fs::File::create(&name)?;
+    let end = tokio::time::Instant::now() + patience;
+    while file.try_lock().is_err() {
+        if tokio::time::Instant::now() >= end {
+            bail!("somebody shares a folder or a printer with this VM already");
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    Ok(file)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::Allow;
+    use std::time::Duration;
+
+    use super::{Allow, hold};
+
+    #[tokio::test]
+    async fn one_folder_at_a_time() {
+        let short = Duration::from_millis(200);
+        let socket = std::env::temp_dir().join(format!("folder-{}", std::process::id()));
+        let first = hold(&socket, short).await.unwrap();
+        assert!(hold(&socket, short).await.is_err());
+        // One that is about to end is no reason to refuse the next.
+        tokio::spawn(async move {
+            tokio::time::sleep(short).await;
+            drop(first);
+        });
+        assert!(hold(&socket, Duration::from_secs(20)).await.is_ok());
+        let _ = std::fs::remove_file(socket.with_extension("lock"));
+    }
 
     #[test]
     fn nothing_is_allowed_by_itself() {

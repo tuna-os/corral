@@ -152,6 +152,18 @@ pub fn console_path(kind: &str, vm: &Vm) -> String {
     with_context(&format!("/api/{kind}/{}/{}", escape(ns), escape(&vm.name)), vm)
 }
 
+/// Where the VDI broker says when the console of a desktop closes. None for a
+/// guest of another Corral, whose desktops this server does not know.
+pub fn idle_path(vm: &Vm) -> Option<String> {
+    let kind = match &*vm.backend {
+        "container" | "ct" => "ct",
+        _ => "vm",
+    };
+    let id = format!("{kind}/{}/{}", vm.namespace, vm.name);
+    let known = vm.peer.is_empty() && !vm.namespace.is_empty();
+    known.then(|| with_context(&vdi_path("desktops", &id, "idle"), vm))
+}
+
 /// Where a guest with Corral's display takes a file. None when it takes none:
 /// a VM that another Corral relays has to be opened there.
 pub fn guest_file_path(vm: &Vm, file: &str) -> Option<String> {
@@ -330,6 +342,23 @@ mod tests {
             vdi_path("pools", "vm/a b/?", "claim"),
             "/api/vdi/pools/vm/a%20b/%3F/claim"
         );
+    }
+
+    #[test]
+    fn the_broker_is_asked_about_its_own_desktops() {
+        let mut vm = Vm {
+            name: "desk-1".into(),
+            namespace: "lab".into(),
+            backend: "kubevirt".into(),
+            ..Vm::default()
+        };
+        assert_eq!(idle_path(&vm).unwrap(), "/api/vdi/desktops/vm/lab/desk-1/idle");
+        vm.context = "c d".into();
+        assert!(idle_path(&vm).unwrap().ends_with("/idle?context=c%20d"));
+        (vm.context, vm.backend) = (String::new(), "container".into());
+        assert_eq!(idle_path(&vm).unwrap(), "/api/vdi/desktops/ct/lab/desk-1/idle");
+        vm.peer = "east".into();
+        assert_eq!(idle_path(&vm), None);
     }
 
     #[test]

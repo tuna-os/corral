@@ -105,3 +105,66 @@ func TestRDPCheck_NotRunning(t *testing.T) {
 		t.Error("expected a reason for the closed report")
 	}
 }
+
+// The dashboard compares the display's pod to tell a migration from another end
+// of a session. The display needs no IP of the guest, and the VM can be in
+// another cluster than the default one.
+func TestRDPCheck_Display(t *testing.T) {
+	for _, tc := range []struct {
+		name, query string
+		kubectl     []string
+		ip          string
+	}{
+		{"default cluster", "", nil, "10.1.2.5"},
+		{"another cluster", "?context=prod", []string{"--context=prod"}, "10.9.9.9"},
+		{"no guest IP", "?context=prod", []string{"--context=prod"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("CORRAL_KUBE_CONTEXT", "")
+			fx := NewTestFixture()
+			defer fx.Close()
+			add := func(out string, args ...string) {
+				fx.Runner.AddResponseKV("kubectl", append(append([]string{}, tc.kubectl...), args...), out, nil)
+			}
+			// A VM of the same name in the default cluster is another VM.
+			fx.Runner.AddResponseKV("kubectl", []string{"get", "vmis", "-A", "-o", "json"},
+				vmiJSON("tailvm", "desk", "10.1.2.5"), nil)
+			if tc.query != "" {
+				add(vmiJSON("tailvm", "desk", tc.ip), "get", "vmis", "-A", "-o", "json")
+			}
+			add("virt-launcher-desk-b node1 hook-sidecar-0 \n", "get", "pods", "-n", "tailvm",
+				"-l", "vm.kubevirt.io/name=desk", "--field-selector=status.phase=Running",
+				"-o", `jsonpath={range .items[*]}{.metadata.name}{" "}{.spec.nodeName}{" "}{.metadata.annotations.corral\.dev/display}{" "}{.metadata.annotations.corral\.dev/display-allows}{"\n"}{end}`)
+
+			body := getRDP(t, fx.Server.URL+"/api/vms/tailvm/desk/rdp"+tc.query)
+			if body["open"] != true || body["display"] != true || body["pod"] != "virt-launcher-desk-b" {
+				t.Errorf("body = %v, want the display in virt-launcher-desk-b", body)
+			}
+			if body["ip"] != tc.ip {
+				t.Errorf("ip = %v, want %q", body["ip"], tc.ip)
+			}
+		})
+	}
+}
+
+// The guest's own RDP server is at the IP it has in the cluster of the request.
+func TestRDPCheck_GuestInAnotherContext(t *testing.T) {
+	fx := NewTestFixture()
+	defer fx.Close()
+	fx.Runner.AddResponseKV("kubectl", []string{"--context=prod", "get", "vmis", "-A", "-o", "json"},
+		vmiJSON("tailvm", "winvm", "10.9.9.9"), nil)
+
+	orig := rdpDial
+	rdpDial = func(addr string) (net.Conn, error) {
+		if addr != "10.9.9.9:3389" {
+			t.Errorf("dialed %q, want the VMI IP of the context", addr)
+		}
+		return nil, fmt.Errorf("connection refused")
+	}
+	defer func() { rdpDial = orig }()
+
+	body := getRDP(t, fx.Server.URL+"/api/vms/tailvm/winvm/rdp?context=prod")
+	if body["ip"] != "10.9.9.9" {
+		t.Errorf("body = %v, want the VMI IP of the context", body)
+	}
+}

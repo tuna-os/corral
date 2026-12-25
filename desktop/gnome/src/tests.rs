@@ -1,6 +1,7 @@
 use crate::console::{Console, Kind, Status};
 use crate::direct::{Link, Seen};
 use crate::hardware::{Hardware, Share, Stats, UsbPorts, UsbShare, bytes, gib, memory, tag};
+use crate::idle::Method;
 use crate::model::{VdiDesktop, VdiPool, Vm};
 use crate::scenes::{fill, open, vm};
 use crate::state::{Ask, Corral, HERE, NewMachine, NewServer, READY, Source, Tab, status};
@@ -239,6 +240,19 @@ fn new() -> NewMachine {
     };
     n.name = "test".into();
     n
+}
+
+#[test]
+fn secure_boot_is_asked_only_for_a_local_uefi_machine() {
+    let mut n = new();
+    assert!(n.body().unwrap().get("secureBoot").is_none());
+    n.secure_boot = true;
+    assert_eq!(n.body().unwrap()["secureBoot"], true);
+    n.uefi = false;
+    assert!(n.body().unwrap().get("secureBoot").is_none());
+    n.uefi = true;
+    n.server = "https://lab.example:8006".into();
+    assert!(n.body().unwrap().get("secureBoot").is_none());
 }
 
 #[test]
@@ -813,7 +827,10 @@ fn each_desktop_action_asks_the_broker() {
 
 #[test]
 fn a_person_knows_what_happens_to_their_files() {
-    for (home, says) in [(true, "Your home folder stays"), (false, "You lose this desktop")] {
+    for (home, says) in [
+        (true, "Your home folder stays"),
+        (false, "The desktop goes back to its pool"),
+    ] {
         let mut t = desktops(VdiDesktop {
             home,
             ..desktop(false)
@@ -961,4 +978,120 @@ fn a_desktop_opens_only_the_console_that_the_broker_chose() {
         assert_eq!(t.app().console.as_ref().map(|c| c.kind), Some(kind));
         assert_eq!(t.app().ids, before + 1, "{protocol}: another console came first");
     }
+}
+
+#[test]
+fn a_machine_on_a_server_opens_a_folder_of_this_computer() {
+    let mut t = tester(crate::scenes::open_remote_folder);
+    assert!(t.reads("/home/me/Report") && t.reads("USB Devices of This Computer"));
+    t.click("unshare-folder");
+    assert!(t.has("share-folder") && t.app().details.folder_shares.is_empty());
+    // One that ended says why, and that of another machine is not shown.
+    t.act(|a, _| {
+        crate::scenes::open_remote_folder(a);
+        a.details.usb_ports = None;
+        let s = &mut a.details.folder_shares[0];
+        (s.active, s.error) = (false, "the VM closed the connection".into());
+    });
+    t.settle();
+    assert!(t.reads("the VM closed the connection") && t.has("share-folder"));
+    t.act(|a, _| a.details.folder_shares[0].name = "database".into());
+    t.settle();
+    assert!(!t.reads("the VM closed the connection"));
+    // Nobody allowed it.
+    t.act(|a, _| a.servers[1].vms[0].display_folder = false);
+    t.settle();
+    assert!(!t.reads("Shared Folder"));
+}
+
+type Use = fn(&mut Tester<Corral>);
+
+#[test]
+fn any_input_cancels_the_notice_of_an_unused_desktop() {
+    let told = |t: &Tester<Corral>| t.app().console.as_ref().unwrap().idle.method() == Method::Post;
+    let uses: [(&str, Use); 5] = [
+        ("a key", |t| {
+            // `main` sends each key there first.
+            t.runtime().update(|s, tx| {
+                let key = rune::Key::Escape;
+                let mods = Default::default();
+                crate::display::capture(s, &rune::KeyEvent { key, mods }, tx);
+            });
+        }),
+        ("the mouse", |t| {
+            let (x, y) = t.runtime().find("idle-lane").unwrap();
+            t.runtime().pointer_move(x, y);
+            t.runtime().pointer_move(x + 3.0, y);
+        }),
+        ("a click", |t| t.click("idle-lane")),
+        ("the button", |t| t.click("idle-stay")),
+        ("full screen", |t| {
+            t.act(|a, _| a.full_screen = true);
+            t.settle();
+            t.click("idle-lane");
+        }),
+    ];
+    for kind in [Kind::Display, Kind::Terminal] {
+        for (what, use_it) in uses {
+            let mut t = tester(|a| {
+                fill(a);
+                let key = a.servers[1].vms[0].key();
+                a.tab = Tab::Console;
+                a.select_console(Some((LAB.into(), key)), Some(kind));
+                let c = a.console.as_mut().unwrap();
+                c.status = Status::Open;
+                c.idle.nobody();
+            });
+            assert!(t.has("idle-stay") && !told(&t));
+            use_it(&mut t);
+            t.settle();
+            assert!(told(&t) && !t.has("idle-stay"), "{what} on {kind:?}");
+            assert!(t.reads("You stay connected"), "{what}");
+        }
+    }
+}
+
+#[test]
+fn full_screen_says_why_the_picture_ended() {
+    let t = tester(|a| {
+        fill(a);
+        a.tab = Tab::Console;
+        a.select(here(a, 0));
+        a.full_screen = true;
+        a.console.as_mut().unwrap().status = Status::Closed("No picture.".into());
+    });
+    assert!(t.has("reconnect"));
+}
+
+#[test]
+fn match_the_windows_size_stays_on_until_it_is_unchecked() {
+    let mut t = tester(|a| open(a, Tab::Console));
+    let (out, rx) = crate::wire::Outgoing::test();
+    t.act(|a, _| {
+        let c = a.console.as_mut().unwrap();
+        (c.out, c.status, c.can_resize) = (Some(out), Status::Open, true);
+    });
+    t.settle();
+    let asked = || rx.try_iter().filter(|m| m.first() == Some(&251)).count();
+    let full_screen = |t: &mut Tester<Corral>, on| {
+        t.act(move |a, _| a.full_screen = on);
+        t.settle();
+    };
+    full_screen(&mut t, true);
+    assert_eq!(asked(), 0, "it is off by default");
+    full_screen(&mut t, false);
+    let item = "keys-Match the Window's Size";
+    t.click("keys");
+    t.click(item);
+    t.settle();
+    assert_eq!(asked(), 1, "it asks at once");
+    full_screen(&mut t, true);
+    assert_eq!(asked(), 1, "and again when the area changes");
+    full_screen(&mut t, false);
+    asked();
+    t.click("keys");
+    t.click(item);
+    t.settle();
+    full_screen(&mut t, true);
+    assert_eq!(asked(), 0, "unchecked");
 }

@@ -8,19 +8,21 @@
 #   first    with the session disk of Alice and a new home disk, she is in a GNOME
 #            session: user ID 1000, locked password, no other groups, no sudo, no
 #            SELinux denial from Corral's parts, no screen lock
-#   again    a fresh copy of the desktop with her home disk has her file
+#   again    a fresh copy of the desktop with her home disk has her file and the
+#            account that she added in Online Accounts, with its password
 #   other    a fresh copy for Bob has his account, and nothing of Alice
 #   bad      with a session disk that the desktop does not know, nobody is signed in
 #
 # Usage: scripts/e2e-desktop.sh ID          (an ID from https://bootables.org)
 #        scripts/e2e-desktop.sh iso OUT VERSION LOGIN    (only a session disk)
 #
-# It needs /dev/kvm, podman with sudo, qemu, OVMF, xorriso, jq, and about 45 GB
+# It needs /dev/kvm, podman with sudo, qemu, OVMF, xorriso, jq, and about 70 GB
 # of disk in DESKTOP_E2E_DIR. The pictures and the answers of the guests go to
 # DESKTOP_E2E_OUT.
 #
 # KubeVirt is not in this test. The session disk is made as KubeVirt 1.8 makes it.
-# scripts/e2e-desktop/cluster.sh tests the same disk in a cluster after this.
+# scripts/e2e-desktop/cluster.sh tests the same disk in a cluster after this, and
+# there gives the pool a newer image, which this script makes too.
 set -euo pipefail
 
 HERE=$(cd "$(dirname "$0")" && pwd)
@@ -119,13 +121,27 @@ ExecStart=/bin/sh -c "mkdir -p /run/corral-probe && mount -o ro /dev/disk/by-id/
 '
 credential() { echo "systemd.set_credential_binary=$1:$(printf '%s' "$2" | base64 -w0)"; }
 mkdir -p "$WORK/home"
-HOME=$WORK/home CORRAL_DEFAULT_BACKEND=qemu "$WORK/corral-bootc" create desktop --image "$REF" \
-  --session-disk --home-disk --disk 40G --sudo --karg console=ttyS0,115200 --karg console=tty0 \
-  --karg "$(credential systemd.extra-unit.corral-cluster-probe.service "$unit")" \
-  --karg "$(credential systemd.unit-dropin.graphical.target "$(printf '[Unit]\nWants=corral-cluster-probe.service\n')")"
-BASE=$WORK/home/.local/share/corral/vms/desktop/disk.qcow2
-[ -f "$BASE" ] || die "corral bootc create made no disk"
-sudo podman rmi -f "$REF" >/dev/null || true # its space is for the VMs
+disk_of() { echo "$WORK/home/.local/share/corral/vms/$1/disk.qcow2"; }
+# make_disk VM IMAGE
+make_disk() {
+  HOME=$WORK/home CORRAL_DEFAULT_BACKEND=qemu "$WORK/corral-bootc" create "$1" --image "$2" \
+    --session-disk --home-disk --disk 40G --sudo --karg console=ttyS0,115200 --karg console=tty0 \
+    --karg "$(credential systemd.extra-unit.corral-cluster-probe.service "$unit")" \
+    --karg "$(credential systemd.unit-dropin.graphical.target "$(printf '[Unit]\nWants=corral-cluster-probe.service\n')")"
+  [ -f "$(disk_of "$1")" ] || die "corral bootc create made no disk"
+}
+make_disk desktop "$REF"
+BASE=$(disk_of desktop)
+# The next version of the image, as a company makes one. It has a new system group,
+# because another image can give other numbers to users and groups.
+NEWER=localhost/corral-e2e-newer:2
+mkdir -p "$WORK/context"
+sudo podman build -t "$NEWER" -f - "$WORK/context" <<EOF
+FROM $REF
+RUN groupadd --system corral-e2e-newer && echo 2 >/usr/share/corral-e2e-version
+EOF
+make_disk newer "$NEWER"
+sudo podman rmi -f "$NEWER" "$REF" >/dev/null || true # their space is for the VMs
 df -h "$WORK"
 
 session_iso "$WORK/alicetest.iso" 1 alicetest
@@ -155,7 +171,7 @@ hasnt '^session gnome-initial-setup |^first-setup yes' "GDM shows no first setup
 hasnt '^person ' "there is no account of a person"
 
 boot first --session "$WORK/alicetest.iso" --home "$WORK/alicetest-home.raw" \
-  "wait user" report lock "write the first desktop of alicetest" read
+  "wait user" report lock "write the first desktop of alicetest" read "add account" "read account"
 person alicetest
 has '^session-disk .*TYPE=iso9660' "the session disk is an ISO, as in KubeVirt"
 for key in disable-lock-screen disable-log-out disable-user-switching; do
@@ -163,14 +179,17 @@ for key in disable-lock-screen disable-log-out disable-user-switching; do
 done
 has '^locked \(false,\)$' "the screen does not lock when it is told to"
 has '^note the first desktop of alicetest$' "alicetest can write to her home"
+has "^online \('corral-mail-password',\)\$" "alicetest can add an account in Online Accounts"
 
-boot again --session "$WORK/alicetest.iso" --home "$WORK/alicetest-home.raw" "wait user" report read
+boot again --session "$WORK/alicetest.iso" --home "$WORK/alicetest-home.raw" "wait user" report read "read account"
 person alicetest
 has '^note the first desktop of alicetest$' "alicetest has her file in a fresh desktop"
+has "^online \('corral-mail-password',\)\$" "her account in Online Accounts works in a fresh desktop"
 
-boot other --session "$WORK/bob.iso" --home "$WORK/bob-home.raw" "wait user" report read "search alicetest"
+boot other --session "$WORK/bob.iso" --home "$WORK/bob-home.raw" "wait user" report read "read account" "search alicetest"
 person bob
 has '^note $' "bob does not get the file of alicetest"
+hasnt 'corral-mail-password' "bob does not get the account of alicetest"
 hasnt '^person alicetest$|^found ' "nothing in the desktop of bob is about alicetest"
 
 boot bad --session "$WORK/bad.iso" "wait nobody" report

@@ -8,13 +8,18 @@ on:
     paths:
       - .github/workflows/kubevirt-display.yml
       - cmd/display.go
+      - cmd/ipp_forward.go
       - desktop/h264/**
       - desktop/src/rdp*
       - display/**
       - e2e/display.spec.js
       - e2e/web.js
+      - pkg/ippshare/**
       - pkg/kubevirt/console.go
       - pkg/kubevirt/display.go
+      - pkg/qemu/hardware.go
+      - pkg/qemu/printers.go
+      - pkg/qemu/printers_guest_test.go
       - pkg/vdagent/**
   workflow_dispatch:
 
@@ -48,6 +53,69 @@ jobs:
           cargo clippy --locked --all-targets --no-default-features -- -D warnings
           cargo test --locked --no-default-features
 
+  # The printers of a local VM, with no cluster: a real Linux guest of plain QEMU.
+  guest-printer:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Install QEMU and CUPS
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 cups cups-client
+          sudo systemctl start cups
+      - name: Open /dev/kvm
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo udevadm settle
+      - name: Build the guest and Corral
+        run: |
+          docker build -t localhost/corral-display-guest:test -f display/e2e/guest/Containerfile display/e2e
+          # The image has files only, so the command is never run.
+          guest=$(docker create localhost/corral-display-guest:test none)
+          docker cp "$guest:/boot" "$RUNNER_TEMP/guest"
+          docker rm "$guest"
+          CGO_ENABLED=0 go build -o "$RUNNER_TEMP/corral" .
+      # A queue of text for a printer that is not there, with a job of somebody
+      # else. It is stopped, so the page of the guest stays in it.
+      - name: Make a queue
+        run: |
+          sudo lpadmin -p hall -E -v socket://127.0.0.1:9 -m drv:///sample.drv/generic.ppd
+          sudo cupsdisable hall
+          echo "a secret of Carol" >"$RUNNER_TEMP/carol.txt"
+          lp -U carol -d hall -t carol-secret "$RUNNER_TEMP/carol.txt" | grep -q "hall-1 "
+      - name: Print from a guest
+        env:
+          CORRAL_PRINT_KERNEL: ${{ runner.temp }}/guest/vmlinuz
+          CORRAL_PRINT_INITRD: ${{ runner.temp }}/guest/initrd.gz
+          CORRAL_PRINT_CORRAL: ${{ runner.temp }}/corral
+          CORRAL_PRINT_QUEUE: hall
+          CORRAL_PRINT_CONSOLE: ${{ runner.temp }}/evidence/local-printer-console.txt
+        run: |
+          mkdir -p "$RUNNER_TEMP/evidence"
+          go test ./pkg/qemu -run '^TestLocalGuestPrints$' -count=1 -v
+      # CUPS shows the owner of a job only to that person and to root.
+      - name: Find the page in the queue
+        run: |
+          sudo lpstat -o hall | tee "$RUNNER_TEMP/evidence/local-printer-queue.txt"
+          grep -q "^hall-1 .*carol" "$RUNNER_TEMP/evidence/local-printer-queue.txt"
+          grep -q "^hall-2 .*corral-guest" "$RUNNER_TEMP/evidence/local-printer-queue.txt"
+          sudo grep -qx "a letter from the guest" /var/spool/cups/d00002-001
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: local-printer
+          path: ${{ runner.temp }}/evidence
+
   cluster:
     runs-on: ubuntu-26.04
     timeout-minutes: 60
@@ -55,8 +123,8 @@ jobs:
       # The same versions as e2e-kind in ci.yml.
       KUBEVIRT_VERSION: v1.8.2
       # Built here under the names that Corral uses by itself, and not pulled.
-      DISPLAY_IMAGE: ghcr.io/tuna-os/corral-display:v1.8.2-0.1.0
-      LAUNCHER_IMAGE: ghcr.io/tuna-os/corral-virt-launcher:v1.8.2-0.1.0
+      DISPLAY_IMAGE: ghcr.io/tuna-os/corral-display:v1.8.2-0.4.0
+      LAUNCHER_IMAGE: ghcr.io/tuna-os/corral-virt-launcher:v1.8.2-0.4.0
       KIND_VERSION: v0.30.0
     steps:
       - uses: actions/checkout@v7.0.1
@@ -94,12 +162,25 @@ jobs:
       - name: Install an RDP client
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends freerdp3-x11 xvfb xauth xdotool xclip imagemagick
+          sudo apt-get install -y --no-install-recommends freerdp3-x11 xvfb xauth xdotool xclip imagemagick pulseaudio pulseaudio-utils
       - name: Show a VM over RDP
         env:
           CORRAL_DEFAULT_BACKEND: kubevirt
           EVIDENCE: ${{ runner.temp }}/evidence
         run: PATH="$RUNNER_TEMP:$PATH" sh display/e2e/run.sh
+      - name: Share a folder with a guest
+        env:
+          CORRAL_DEFAULT_BACKEND: kubevirt
+          EVIDENCE: ${{ runner.temp }}/evidence
+        run: PATH="$RUNNER_TEMP:$PATH" sh display/e2e/folder.sh
+      - name: Give a guest a printer
+        env:
+          CORRAL_DEFAULT_BACKEND: kubevirt
+          EVIDENCE: ${{ runner.temp }}/evidence
+        run: |
+          sudo apt-get install -y --no-install-recommends cups cups-client
+          sudo systemctl start cups
+          PATH="$RUNNER_TEMP:$PATH" sh display/e2e/printer.sh
       # The desktop app's own client, with the libavcodec of the runner.
       - name: See a film in the desktop app
         env:

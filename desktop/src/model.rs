@@ -37,6 +37,9 @@ pub struct Vm {
     pub running: bool,
     pub context: String,
     pub peer: String,
+    /// A local VM with no VNC: only QEMU's own display shows its screen.
+    #[serde(rename = "directDisplay")]
+    pub direct_display: bool,
     pub capabilities: Capabilities,
     #[serde(deserialize_with = "nullable")]
     pub endpoints: BTreeMap<String, String>,
@@ -52,6 +55,8 @@ pub struct Vm {
     pub integrated_display: bool,
     /// That screen also takes files for the guest.
     pub display_files: bool,
+    /// Who opens the console can share a folder with the guest.
+    pub display_folder: bool,
     pub is_template: bool,
     pub bootc: bool,
     #[serde(deserialize_with = "nullable")]
@@ -548,7 +553,9 @@ impl VdiDesktop {
             true => {
                 "The next person gets this desktop. Your home folder stays, and your next desktop has it."
             }
-            false => "You lose this desktop. The pool can reset it and what you saved on it.",
+            false => {
+                "The desktop goes back to its pool. The next person can get it with the files that are on it, or the pool makes it new and they are gone."
+            }
         }
     }
 
@@ -597,7 +604,7 @@ mod tests {
         assert!(
             VdiDesktop::default()
                 .release_text()
-                .contains("You lose this desktop")
+                .contains("The next person can get it with the files")
         );
     }
 

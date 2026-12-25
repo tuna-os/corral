@@ -31,7 +31,13 @@ var (
 type vdiFixture struct {
 	*TestFixture
 	cluster *vditest.Cluster
+	// displayOf changes the connection of the next consoleTo.
+	displayOf func(net.Conn) net.Conn
 }
+
+// The settings of the pools are in a real cluster. A test of the idle time sets
+// what it needs.
+func init() { vdiIdleTimes = nil }
 
 func newVDIFixture(t *testing.T) *vdiFixture {
 	t.Helper()
@@ -346,7 +352,7 @@ func TestVDI_ConsoleSessionIsTracked(t *testing.T) {
 	f.waitDesktop(t, "alice@example.com", func(d vdi.Desktop) bool { return d.Connected })
 	_ = ws.Close()
 	d := f.waitDesktop(t, "alice@example.com", func(d vdi.Desktop) bool { return !d.Connected })
-	if d.DisconnectedAt == nil || d.ReclaimReason != vdi.ReclaimDisconnected || d.ReclaimAt == nil || !d.ReclaimAt.Equal(d.DisconnectedAt.Add(15*time.Minute)) {
+	if d.DisconnectedAt == nil || d.ReclaimReason != vdi.ReclaimDisconnected || d.ReclaimAction != vdi.ActionStop || d.ReclaimAt == nil || !d.ReclaimAt.Equal(d.DisconnectedAt.Add(15*time.Minute)) {
 		t.Fatalf("after disconnect: %+v", d)
 	}
 }
@@ -537,6 +543,22 @@ func TestVDI_AccountsNeedAdmins(t *testing.T) {
 	for _, login := range []string{"alice@example.com", "bob@example.com"} {
 		if err := vdiBroker.AuthorizeConsole(vdi.Actor{Identity: login, Admin: true}, "vdi", d.Member); !errors.Is(err, vdi.ErrAccountsNeedAdmins) {
 			t.Errorf("console for %s: %v", login, err)
+		}
+	}
+}
+
+// Another corral web releases or stops alice's desktop.
+func TestVDI_DesktopThatIsBeingReleased(t *testing.T) {
+	f := newVDIFixture(t)
+	f.claim(t, "alice@example.com")
+	c, _ := f.cluster.Claim(vdiDesk1)
+	for _, action := range []string{vdi.ActionRelease, vdi.ActionStop} {
+		c.Release = vdi.ReleaseMark{By: "another process", Until: time.Now().Add(time.Minute), Action: action}
+		f.cluster.SetClaim(c)
+		for _, path := range []string{"/api/vdi/pools/vm/vdi/desk/claim", "/api/vdi/desktops/vm/vdi/desk-1/start", "/api/vdi/desktops/vm/vdi/desk-1/release"} {
+			if code := f.do(t, "POST", path, "alice@example.com", nil, nil); code != http.StatusConflict {
+				t.Errorf("%s: POST %s: HTTP %d, want 409", action, path, code)
+			}
 		}
 	}
 }

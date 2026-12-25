@@ -2,7 +2,7 @@
 //! looking at a change: `cargo run -- --snap out.png --scene hardware`.
 
 use crate::console::Status;
-use crate::hardware::{Forward, Hardware, Logs, Share, Usb, UsbPorts, UsbShare};
+use crate::hardware::{FolderShare, Forward, Hardware, Logs, Share, Usb, UsbPorts, UsbShare};
 use crate::model::{Capabilities, Snapshot, VdiDesktop, VdiPool, Vm};
 use crate::state::{Ask, Corral, HERE, Server, Tab, Use};
 use adw::Shell;
@@ -189,16 +189,40 @@ pub fn open_desktops(a: &mut Corral) {
     a.show_desktops(&server);
 }
 
+/// The same, with a folder.
+pub fn open_remote_folder(a: &mut Corral) {
+    open_remote_usb(a);
+    let vm = &mut a.servers[1].vms[0];
+    vm.display_folder = true;
+    let (namespace, name) = (vm.namespace.clone(), vm.name.clone());
+    a.details.folder_shares = vec![FolderShare {
+        id: 1,
+        server: a.servers[1].id.clone(),
+        namespace,
+        name,
+        folder: "/home/me/Report".into(),
+        active: true,
+        ..FolderShare::default()
+    }];
+}
+
 type Scene = fn(&mut Shell<Corral>);
 
 pub const ALL: &[(&str, Scene)] = &[
     ("machines", |s| fill(&mut s.app)),
+    ("remote-folder", |s| open_remote_folder(&mut s.app)),
     ("empty", |s| {
         if let Some(here) = s.app.server_mut(HERE) {
             here.loaded = true;
         }
     }),
     ("console", |s| open(&mut s.app, Tab::Console)),
+    ("idle-notice", |s| {
+        open(&mut s.app, Tab::Console);
+        if let Some(c) = &mut s.app.console {
+            c.idle.nobody();
+        }
+    }),
     ("usage", |s| open(&mut s.app, Tab::Usage)),
     ("hardware", |s| open(&mut s.app, Tab::Hardware)),
     ("remote-usb", |s| open_remote_usb(&mut s.app)),

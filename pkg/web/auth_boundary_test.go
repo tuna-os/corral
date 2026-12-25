@@ -12,7 +12,8 @@ import (
 )
 
 // Tailscale sets the login header and passes an email header on unread. Only
-// corral-auth, whose OIDC logins hold a "|", speaks for the email.
+// corral-auth, whose OIDC logins begin with the URL of the issuer, speaks for the
+// email.
 func TestIsAdmin_EmailHeaderCountsOnlyFromTheGateway(t *testing.T) {
 	t.Setenv("CORRAL_ADMINS", "alice@example.com")
 	for _, tc := range []struct {
@@ -22,6 +23,10 @@ func TestIsAdmin_EmailHeaderCountsOnlyFromTheGateway(t *testing.T) {
 		{"mallory@github", "alice@example.com", false},
 		{"mallory@example.com", "alice@example.com", false},
 		{"", "alice@example.com", false},
+		{"mal|lory@example.com", "alice@example.com", false},
+		{"basic|mallory", "alice@example.com", false},
+		{"passkey|mallory", "alice@example.com", false},
+		{"https://idp.example.com", "alice@example.com", false},
 		{"alice@example.com", "", true},
 		{"https://idp.example.com|1234", "Alice@example.com", true},
 		{"https://idp.example.com|1234", "bob@example.com", false},

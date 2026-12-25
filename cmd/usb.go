@@ -3,21 +3,17 @@ package cmd
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net"
-	"net/url"
 	"os"
-	"strconv"
-	"strings"
-	"text/tabwriter"
 
 	"github.com/spf13/cobra"
 
 	"github.com/tuna-os/corral/pkg/kubevirt"
 	"github.com/tuna-os/corral/pkg/qemu"
+	"github.com/tuna-os/corral/pkg/relay"
 	"github.com/tuna-os/corral/pkg/types"
-	"github.com/tuna-os/corral/pkg/usbredir"
+	"github.com/tuna-os/corral/pkg/usbattach"
 )
 
 var usbCmd = &cobra.Command{
@@ -29,17 +25,6 @@ the same connection as the console.
 
 A VM needs USB ports for this. "corral usb on" adds them, and the VM gets them
 when it starts again.`,
-}
-
-// usbDevice reads "1050:0407", as lsusb writes it.
-func usbDevice(s string) (qemu.USBID, error) {
-	v, p, ok := strings.Cut(s, ":")
-	vendor, err1 := strconv.ParseUint(v, 16, 16)
-	product, err2 := strconv.ParseUint(p, 16, 16)
-	if !ok || err1 != nil || err2 != nil {
-		return qemu.USBID{}, fmt.Errorf("%q is not a USB device: write vendor and product, such as 1050:0407 (see `corral usb list`)", s)
-	}
-	return qemu.USBID{Vendor: uint16(vendor), Product: uint16(product)}, nil
 }
 
 var usbListCmd = &cobra.Command{
@@ -54,20 +39,7 @@ var usbListCmd = &cobra.Command{
 		if jsonOutput {
 			return json.NewEncoder(cmd.OutOrStdout()).Encode(devices)
 		}
-		if len(devices) == 0 {
-			_, err := fmt.Fprintln(cmd.OutOrStdout(), "No USB devices are plugged in.")
-			return err
-		}
-		w := tabwriter.NewWriter(cmd.OutOrStdout(), 0, 0, 2, ' ', 0)
-		if _, err := fmt.Fprintln(w, "DEVICE\tPORT\tNAME"); err != nil {
-			return err
-		}
-		for _, d := range devices {
-			if _, err := fmt.Fprintf(w, "%s\t%s\t%s\n", d, d.Port, d.Name); err != nil {
-				return err
-			}
-		}
-		return w.Flush()
+		return usbattach.WriteList(cmd.OutOrStdout(), devices)
 	},
 }
 
@@ -133,26 +105,12 @@ var usbStatusCmd = &cobra.Command{
 			return json.NewEncoder(cmd.OutOrStdout()).Encode(state)
 		}
 		words := "can take USB devices now"
-		if why := usbNotReady(vm.Name, state); why != nil {
+		if why := usbattach.NotReady(vm.Name, state); why != nil {
 			words = "cannot take USB devices: " + why.Error()
 		}
 		_, err = fmt.Fprintf(cmd.OutOrStdout(), "%s %s.\n", vm.Name, words)
 		return err
 	},
-}
-
-// usbNotReady says what a person has to do first, or nothing.
-func usbNotReady(name string, s kubevirt.USBState) error {
-	switch {
-	case s.Ready:
-		return nil
-	case !s.Enabled:
-		return fmt.Errorf("it has no USB ports. Add them with `corral usb on %s`", name)
-	case s.Running:
-		return fmt.Errorf("it gets its USB ports when it starts again. Use `corral restart %s`", name)
-	default:
-		return errors.New("it is off")
-	}
 }
 
 // usbDialer returns how to reach the USB ports of a VM: directly on its
@@ -162,26 +120,20 @@ func usbDialer(target string) (name string, dial func(context.Context) (net.Conn
 		if err != nil {
 			return "", nil, err
 		}
-		path := "/api/usb/" + url.PathEscape(t.vm.Namespace) + "/" + url.PathEscape(t.vm.Name)
-		if t.vm.Context != "" {
-			path += "?context=" + url.QueryEscape(t.vm.Context)
-		}
+		path := relay.Path("usb", t.vm.Namespace, t.vm.Name, t.vm.Context)
 		return t.vm.Name, func(ctx context.Context) (net.Conn, error) {
-			return usbredir.DialServer(ctx, t.peer.URL, t.peer.Token, path)
+			return relay.Dial(ctx, t.peer.URL, t.peer.Token, path, "USB devices are off there, or you may not open this VM's console")
 		}, nil
 	}
 	vm, kube, err := usbVM(target)
 	if err != nil {
 		return "", nil, err
 	}
-	state, err := kube.USB(vm.Namespace, vm.Name)
+	dial, err = usbattach.Cluster(kube, vm.Namespace, vm.Name)
 	if err != nil {
 		return "", nil, err
 	}
-	if why := usbNotReady(vm.Name, state); why != nil {
-		return "", nil, fmt.Errorf("%s cannot take USB devices: %w", vm.Name, why)
-	}
-	return vm.Name, func(context.Context) (net.Conn, error) { return kube.DialUSB(vm.Namespace, vm.Name) }, nil
+	return vm.Name, dial, nil
 }
 
 var usbAttachCmd = &cobra.Command{
@@ -198,7 +150,7 @@ usbredirect.`,
   corral usb attach lab/desk 1050:0407   # a VM of the peer "lab"`,
 	Args: cobra.ExactArgs(2),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		id, err := usbDevice(args[1])
+		id, err := qemu.ParseUSBID(args[1])
 		if err != nil {
 			return err
 		}
@@ -208,30 +160,8 @@ usbredirect.`,
 		}
 		ctx, stop := signalContext(cmd.Context())
 		defer stop()
-		return attachUSB(ctx, name, id, dial)
+		return usbattach.Attach(ctx, os.Stderr, name, id, dial)
 	},
-}
-
-func attachUSB(ctx context.Context, name string, id qemu.USBID, dial func(context.Context) (net.Conn, error)) error {
-	file, release, err := qemu.OpenUSB(id)
-	if err != nil {
-		return err
-	}
-	defer release()
-	conn, err := dial(ctx)
-	if err != nil {
-		return errors.Join(err, file.Close())
-	}
-	dev, err := usbredir.Open(file)
-	if err != nil {
-		return errors.Join(err, file.Close(), conn.Close())
-	}
-	session, err := usbredir.Start(ctx, conn, dev)
-	if err != nil {
-		return err
-	}
-	fmt.Fprintf(os.Stderr, "%s has the USB device %s. Press Ctrl+C to take it back.\n", name, id)
-	return session.Wait()
 }
 
 var usbAddr string
