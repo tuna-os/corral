@@ -8,6 +8,8 @@ import (
 
 	"github.com/creack/pty"
 	"golang.org/x/net/websocket"
+
+	"github.com/tuna-os/corral/pkg/consoleinput"
 )
 
 // bridgeConsolePTY wires cmd to a real pseudo-terminal — needed for
@@ -24,7 +26,8 @@ func bridgeConsolePTY(ws *websocket.Conn, cmd *exec.Cmd) {
 	}()
 
 	done := make(chan struct{}, 2)
-	go func() { io.Copy(f, ws); done <- struct{}{} }()
+	input := measured(ws, consoleinput.NewTerminal)
+	go func() { copyConsole(f, input); done <- struct{}{} }()
 	go func() { io.Copy(ws, f); done <- struct{}{} }()
 	<-done
 }

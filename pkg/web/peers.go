@@ -218,10 +218,13 @@ func dialPeerConsole(ws *websocket.Conn, kind string) (conn net.Conn, isPeer boo
 	return upstream, true
 }
 
-func copyWebsocket(ws *websocket.Conn, conn io.ReadWriteCloser) {
+func copyWebsocket(ws *websocket.Conn, conn io.ReadWriteCloser) { relayWebsocket(ws, conn, ws) }
+
+// relayWebsocket is copyWebsocket with what ws sends as input, see measured.
+func relayWebsocket(ws *websocket.Conn, conn io.ReadWriteCloser, input io.Reader) {
 	ws.PayloadType = websocket.BinaryFrame
 	done := make(chan struct{}, 2)
-	go func() { io.Copy(conn, ws); done <- struct{}{} }()
+	go func() { copyConsole(conn, input); done <- struct{}{} }()
 	go func() { io.Copy(ws, conn); done <- struct{}{} }()
 	<-done
 }
