@@ -8,6 +8,7 @@ import (
 	"golang.org/x/net/websocket"
 
 	"github.com/tuna-os/corral/pkg/config"
+	"github.com/tuna-os/corral/pkg/consoleinput"
 	"github.com/tuna-os/corral/pkg/ct"
 	"github.com/tuna-os/corral/pkg/kubevirt"
 	"github.com/tuna-os/corral/pkg/libvirt"
@@ -49,17 +50,17 @@ func vncBridge(ws *websocket.Conn) {
 	if err != nil {
 		return
 	}
-	bridgeConsoleConn(ws, conn)
+	bridgeConsoleConn(ws, conn, measured(ws, consoleinput.NewRFB))
 }
 
 // bridgeConsoleConn copies between ws and conn until one of them ends, and
-// closes conn.
-func bridgeConsoleConn(ws *websocket.Conn, conn io.ReadWriteCloser) {
+// closes conn. input is what ws sends, see measured.
+func bridgeConsoleConn(ws *websocket.Conn, conn io.ReadWriteCloser, input io.Reader) {
 	defer func() { _ = conn.Close() }()
 
 	ws.PayloadType = websocket.BinaryFrame
 	done := make(chan struct{}, 2)
-	go func() { _, _ = io.Copy(conn, ws); done <- struct{}{} }()
+	go func() { _, _ = io.Copy(conn, input); done <- struct{}{} }()
 	go func() { _, _ = io.Copy(ws, conn); done <- struct{}{} }()
 	<-done
 }
@@ -80,7 +81,7 @@ func ttyBridge(ws *websocket.Conn) {
 	}
 	if ns == localNS {
 		if conn, err := qemu.DialSerial(name); err == nil {
-			bridgeConsoleConn(ws, conn)
+			bridgeConsoleConn(ws, conn, ws)
 		}
 		return
 	}
@@ -145,7 +146,8 @@ func bridgeConsolePipes(ws *websocket.Conn, cmd *exec.Cmd) {
 	}()
 
 	done := make(chan struct{}, 2)
-	go func() { _, _ = io.Copy(stdin, ws); done <- struct{}{} }()
+	input := measured(ws, consoleinput.NewTerminal)
+	go func() { _, _ = io.Copy(stdin, input); done <- struct{}{} }()
 	go func() { _, _ = io.Copy(ws, stdout); done <- struct{}{} }()
 	<-done
 }

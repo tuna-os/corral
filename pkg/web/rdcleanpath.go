@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"golang.org/x/net/websocket"
+
+	"github.com/tuna-os/corral/pkg/consoleinput"
 )
 
 // RDCleanPath is Devolutions' protocol for RDP in a browser. A browser cannot
@@ -153,7 +155,7 @@ func rdCleanPathBridge(ws *websocket.Conn) {
 	if _, err := ws.Write(pdu); err != nil {
 		return
 	}
-	copyWebsocket(ws, tlsConn)
+	relayWebsocket(ws, tlsConn, measured(ws, consoleinput.NewRDP))
 }
 
 // readRDCleanPathRequest reads exactly one request from the stream.

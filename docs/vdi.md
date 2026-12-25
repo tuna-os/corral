@@ -286,11 +286,9 @@ A desktop response shows the session: `connected`, `disconnectedAt`, and
 
 The broker does not do these things:
 
-- **It does not detect idle input.** An open console proves only that a
-  connection exists. It does not prove that somebody types or moves the
-  mouse. The broker never treats the age of a connection as idleness.
-  True input-idle reclaim needs a signal from a guest agent or the display
-  protocol. Corral does not have that signal.
+- **It does not act on idle input.** It [measures it](#when-a-desktop-was-last-used),
+  and does nothing with the result. The broker never treats the age of a
+  connection as idleness.
 - **No grace period without a console.** A user can use a native client, which
   the broker cannot see. Only an explicit release or the maximum duration
   ends such a session. This also holds after a start: until the first console
@@ -340,6 +338,32 @@ with an open console; its consoles close when the member stops. The task log
 | `vdi stop (unfinished-stop)` | `corral-vdi/broker` | the broker took up a stop that did not end |
 | `vdi reclaim (disconnect-grace)`, `vdi reclaim (max-duration)` | `corral-vdi/broker` | the policy released an ephemeral desktop; an error status means that the next pass retries |
 | `vdi reclaim (unfinished-release)` | `corral-vdi/broker` | the broker took up a release that did not end |
+
+### When a desktop was last used
+
+`corral web` reads along with what a console sends to the guest, and notes when
+a key or the mouse was last used. It does not change, delay or keep the data. A
+desktop response has the time in `lastInputAt`, while a console is open. The
+start is when the console opened. With several consoles, the latest use counts.
+
+Only keys and the mouse count: a key, a button, the wheel, and a movement to
+another place. What a client sends by itself does not count, such as the request
+for the next picture, the state of Caps Lock, or the answer of a terminal to a
+program that asks where the cursor is. (A terminal sends the same bytes for
+Shift+F3 and for "the cursor is in row 1, column 2". Those count.)
+
+| Console | Measured |
+|---|---|
+| VNC in the browser, and the console page | yes |
+| RDP in the browser, and Corral's integrated display | yes |
+| Terminal | yes |
+| Raw RDP through `corral web` | no: the client and the guest encrypt it |
+| A console that a Corral peer relays | no |
+| A console that Corral does not understand, for example a damaged one | no, until it closes |
+| A native client that does not go through `corral web` | the broker does not see it |
+
+A desktop with an open console that cannot be measured has `inputUnknown: true`
+in place of a time. It counts as used.
 
 ### Example
 

@@ -144,7 +144,7 @@ dashboard. Neither needs production.
 
 ## Fuzz targets
 
-Fourteen targets, each beside the code it exercises:
+Seventeen targets, each beside the code it exercises:
 
 - `FuzzDecodePPM` in `pkg/qemu/qmp_fuzz_test.go`
 - `FuzzFind` and `FuzzResolveBootc` in `pkg/catalog/catalog_fuzz_test.go`
@@ -158,6 +158,8 @@ Fourteen targets, each beside the code it exercises:
 - `FuzzParseQuantity` in `pkg/web/prometheus_fuzz_test.go`
 - `FuzzParseSize` in `pkg/types/size_fuzz_test.go`
 - `FuzzParseSpec` in `pkg/vmtest/spec_fuzz_test.go`
+- `FuzzRFB`, `FuzzRDP` and `FuzzTerminal` in
+  `pkg/consoleinput/consoleinput_test.go`
 - `FuzzReadMessage` in `pkg/rfb/rfb_fuzz_test.go`
 
 `go test ./...` runs every seed corpus. `.github/workflows/nightly.yml`

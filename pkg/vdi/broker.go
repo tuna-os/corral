@@ -264,6 +264,11 @@ type Desktop struct {
 	// Connected reports an open console on this broker.
 	Connected      bool       `json:"connected"`
 	DisconnectedAt *time.Time `json:"disconnectedAt,omitempty"`
+	// LastInputAt is when a key or the mouse was last used in the open consoles,
+	// or when the last of them opened. InputUnknown reports an open console that
+	// cannot be measured; such a desktop never counts as idle.
+	LastInputAt  *time.Time `json:"lastInputAt,omitempty"`
+	InputUnknown bool       `json:"inputUnknown,omitempty"`
 	// ReclaimAt is when the policy will end the session if nothing changes, and
 	// ReclaimReason why. ReclaimAction is ActionStop or ActionRelease.
 	ReclaimAt     *time.Time `json:"reclaimAt,omitempty"`
@@ -586,6 +591,7 @@ func (b *Broker) desktopWithState(c MemberClaim, state MemberState) Desktop {
 		at := marks.StoppedAt
 		d.StoppedAt = &at
 	}
+	b.reportInput(&d, c)
 	d.Phase, d.Running = state.Phase, state.Running
 	d.Home = c.Home != ""
 	d.UpdateReady, d.UpdateAccepted = c.Update.Ready, c.Update.Accepted()

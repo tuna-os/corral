@@ -495,7 +495,8 @@ the reclaim policy (#228): `connected` (the user has a console open), `disconnec
 and `reclaimAt` with `reclaimReason` (`disconnect-grace` or `max-duration`) and
 `reclaimAction`: `stop` for a desktop that keeps its files and stays with its
 owner, `release` for an ephemeral one. `stoppedAt` is there after such a stop,
-until the desktop starts again. Status codes: 401 without an
+until the desktop starts again. While a console is open, `lastInputAt` is when a
+key or the mouse was last used, or `inputUnknown` is true. Status codes: 401 without an
 identity, 403 for another user's desktop or a peer service identity, 404 for
 an unknown or unclaimed desktop.
 

@@ -160,8 +160,7 @@ func brokersCluster(r *http.Request) bool {
 func trackConsole(h websocket.Handler) websocket.Handler {
 	return func(ws *websocket.Conn) {
 		if b := vdiBroker; b != nil {
-			closed := b.ConsoleOpened(ws.Request().PathValue("ns"), ws.Request().PathValue("name"))
-			defer closed()
+			defer openDesktopConsole(b, ws)()
 		}
 		h(ws)
 	}

@@ -60,6 +60,7 @@ type presence struct {
 	openedAt       time.Time // when a console last opened
 	startedAt      time.Time // SessionMarks.StartedAt, until it is on the Lease
 	stoppedAt      time.Time // SessionMarks.StoppedAt, until it is on the Lease
+	idlePresence
 }
 
 func presenceKey(namespace, member string) string { return namespace + "/" + member }
@@ -68,7 +69,14 @@ func presenceKey(namespace, member string) string { return namespace + "/" + mem
 // function to call when it closes. Calling that function more than once
 // counts once. Consoles of members outside the served namespaces are
 // ignored.
+//
+// It is OpenConsole for a console that nobody measures.
 func (b *Broker) ConsoleOpened(namespace, member string) (closed func()) {
+	return b.OpenConsole(namespace, member, Console{})
+}
+
+// OpenConsole is ConsoleOpened for a console that can say when it was used.
+func (b *Broker) OpenConsole(namespace, member string, c Console) (closed func()) {
 	if !b.serves(namespace) {
 		return func() {}
 	}
@@ -84,6 +92,7 @@ func (b *Broker) ConsoleOpened(namespace, member string) (closed func()) {
 	}
 	p.conns++
 	p.openedAt = b.now().UTC()
+	p.opened(&c, b.now())
 	b.mu.Unlock()
 	var once sync.Once
 	return func() {
@@ -94,6 +103,7 @@ func (b *Broker) ConsoleOpened(namespace, member string) (closed func()) {
 				return
 			}
 			p.conns--
+			p.closed(&c, b.now())
 			if p.conns == 0 {
 				p.disconnectedAt = b.now().UTC()
 			}
