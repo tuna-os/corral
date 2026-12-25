@@ -5,12 +5,39 @@ use ironrdp_server::{
     KeyboardEvent, MouseButton as RdpMouseButton, MouseEvent, RdpServerInputHandler,
 };
 use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 use tokio::{
     sync::mpsc::{UnboundedReceiver, UnboundedSender},
     task,
 };
 
+/// When a key or the pointer was last used, or else when this program started.
+/// Only the time: nothing about which key, or where.
+#[derive(Clone, Debug)]
+pub struct LastInput(Arc<Mutex<Instant>>);
+
+impl Default for LastInput {
+    fn default() -> Self {
+        Self(Arc::new(Mutex::new(Instant::now())))
+    }
+}
+
+impl LastInput {
+    pub fn idle(&self) -> Duration {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .elapsed()
+    }
+
+    fn now(&self) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Instant::now();
+    }
+}
+
 pub struct InputHandler {
+    last: LastInput,
     /// Without a limit: a lost event would leave a key down in the guest.
     tx: UnboundedSender<InputEvent>,
     _task: task::JoinHandle<()>,
@@ -25,6 +52,10 @@ enum InputEvent {
 impl RdpServerInputHandler for InputHandler {
     fn keyboard(&mut self, event: KeyboardEvent) {
         tracing::debug!(?event);
+        // A client sends the state of the lock keys without anybody there.
+        if !matches!(event, KeyboardEvent::Synchronize(_)) {
+            self.last.now();
+        }
         if let Err(e) = self.tx.send(InputEvent::Keyboard(event)) {
             eprintln!("keyboard error: {e:?}");
         }
@@ -32,6 +63,7 @@ impl RdpServerInputHandler for InputHandler {
 
     fn mouse(&mut self, event: MouseEvent) {
         tracing::trace!(?event);
+        self.last.now();
         if let Err(e) = self.tx.send(InputEvent::Mouse(event)) {
             eprintln!("mouse error: {e:?}");
         }
@@ -190,12 +222,13 @@ impl InputHandler {
     pub async fn connect(
         display: &Display<'_>,
         agent: Option<Agent>,
+        last: LastInput,
     ) -> anyhow::Result<InputHandler> {
         let console = display.console(0).await?;
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let _task = task::spawn(async move { input_receive_task(rx, console, agent).await });
 
-        Ok(Self { _task, tx })
+        Ok(Self { _task, tx, last })
     }
 }
 
@@ -311,6 +344,34 @@ mod tests {
             });
         }
         assert_eq!(got, [2, 3, 3, 5]);
+    }
+
+    #[tokio::test]
+    async fn keys_and_the_pointer_start_the_idle_time_anew() {
+        let last = LastInput::default();
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut handler = InputHandler {
+            tx,
+            last: last.clone(),
+            _task: task::spawn(async {}),
+        };
+        let long = Duration::from_secs(600);
+        let rest = || *last.0.lock().unwrap() = Instant::now() - long;
+        // A client sends the state of the lock keys by itself.
+        rest();
+        handler.keyboard(KeyboardEvent::Synchronize(
+            ironrdp_pdu::input::fast_path::SynchronizeFlags::empty(),
+        ));
+        assert!(last.idle() >= long);
+        handler.keyboard(KeyboardEvent::Released {
+            code: 30,
+            extended: false,
+            extended1: false,
+        });
+        assert!(last.idle() < long);
+        rest();
+        handler.mouse(MouseEvent::Move { x: 1, y: 2 });
+        assert!(last.idle() < long);
     }
 
     #[test]

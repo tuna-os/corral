@@ -30,8 +30,8 @@ images for exactly that version:
 
 | Image | What it is |
 |---|---|
-| `ghcr.io/tuna-os/corral-display:v1.8.2-0.3.0` | The container beside the VM |
-| `ghcr.io/tuna-os/corral-virt-launcher:v1.8.2-0.3.0` | KubeVirt's own launcher with the D-Bus modules that CentOS builds for the same QEMU |
+| `ghcr.io/tuna-os/corral-display:v1.8.2-0.4.0` | The container beside the VM |
+| `ghcr.io/tuna-os/corral-virt-launcher:v1.8.2-0.4.0` | KubeVirt's own launcher with the D-Bus modules that CentOS builds for the same QEMU |
 
 The tag is the version of KubeVirt and the version in `Cargo.toml`. For another
 KubeVirt, see [Build the images](#build-the-images).
@@ -40,7 +40,7 @@ KubeVirt, see [Build the images](#build-the-images).
    VM that starts afterwards:
 
    ```sh
-   kubectl -n kubevirt set env deployment/virt-operator VIRT_LAUNCHER_IMAGE=ghcr.io/tuna-os/corral-virt-launcher:v1.8.2-0.3.0
+   kubectl -n kubevirt set env deployment/virt-operator VIRT_LAUNCHER_IMAGE=ghcr.io/tuna-os/corral-virt-launcher:v1.8.2-0.4.0
    kubectl -n kubevirt patch kubevirt kubevirt --type merge \
      -p '{"spec":{"configuration":{"developerConfiguration":{"featureGates":["Sidecar"]}}}}'
    ```
@@ -178,6 +178,15 @@ It uses the port of the shared folder, so a VM takes a folder or a printer at a 
 The switches say what Corral sends through the port. They are not a wall between the
 two for somebody who writes a client of their own: allow neither if nothing may
 leave the VM. The code is in `pkg/ippshare`.
+
+## Time since the last input
+
+The display keeps the time of the last key or pointer movement, and nothing about
+which key or where. `idle.sock`, beside the screen's socket, answers each
+connection with `idle-v1 MILLISECONDS`. Until the first input, the time counts
+from the start of the display. `InputIdle` in `pkg/kubevirt` asks it; a display
+older than 0.4.0 cannot say, so its VM never counts as idle. No desktop is
+reclaimed for this yet ([issue #958](https://github.com/tuna-os/corral/issues/958)).
 
 ## Build the images
 

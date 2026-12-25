@@ -208,6 +208,50 @@ func TestDialFolder(t *testing.T) {
 	}
 }
 
+// A display that cannot say how long nobody used it is never idle.
+func TestInputIdle(t *testing.T) {
+	old := consoleCommand
+	t.Cleanup(func() { consoleCommand = old })
+	args := []string{"get", "pods", "-n", "vms", "-l", "vm.kubevirt.io/name=desk",
+		"--field-selector=status.phase=Running", "-o", displayTemplate}
+	for _, c := range []struct {
+		name, pod, program string
+		idle               time.Duration
+		known              bool
+	}{
+		{"says so", "pod-a n1 hook-sidecar-0 ", "echo idle-v1 90500", 90500 * time.Millisecond, true},
+		{"just used", "pod-a n1 hook-sidecar-0 ", "echo idle-v1 0", 0, true},
+		{"older display", "pod-a n1 hook-sidecar-0 ", "echo the display server is not on idle.sock >&2; exit 1", 0, false},
+		{"later answer", "pod-a n1 hook-sidecar-0 ", "echo idle-v2 90500", 0, false},
+		{"cut off", "pod-a n1 hook-sidecar-0 ", "printf 'idle-v1 90'", 0, false},
+		{"failed after it", "pod-a n1 hook-sidecar-0 ", "echo idle-v1 90500; exit 1", 0, false},
+		{"negative", "pod-a n1 hook-sidecar-0 ", "echo idle-v1 -5", 0, false},
+		{"too large", "pod-a n1 hook-sidecar-0 ", "echo idle-v1 9999999999999999", 0, false},
+		{"silent", "pod-a n1 hook-sidecar-0 ", "exec sleep 60", 0, false},
+		{"no display", "", "echo idle-v1 90500", 0, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if c.name == "silent" {
+				patience := agentPatience
+				t.Cleanup(func() { agentPatience = patience })
+				agentPatience = 100 * time.Millisecond
+			}
+			consoleCommand = func(_ string, _ string, args ...string) *exec.Cmd {
+				if all := strings.Join(args, " "); !strings.HasSuffix(all, "connect --socket "+idleSocket) {
+					t.Errorf("args = %q", all)
+				}
+				return exec.Command("sh", "-c", c.program)
+			}
+			fake := shell.NewFake()
+			fake.AddResponseKV("kubectl", args, c.pod+"\n", nil)
+			idle, known := Kube{pkg: fake}.InputIdle(context.Background(), "vms", "desk")
+			if idle != c.idle || known != c.known {
+				t.Errorf("InputIdle = %v, %v, want %v, %v", idle, known, c.idle, c.known)
+			}
+		})
+	}
+}
+
 func TestDialCommand_SaysWhyItEnded(t *testing.T) {
 	conn, err := dialCommand(exec.Command("sh", "-c", "echo no such container >&2; exit 1"))
 	if err != nil {
@@ -276,7 +320,7 @@ func TestDisplayFitsTheCluster(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			k := Kube{pkg: clusterRunner{shell.NewFake(), c.kubevirts, c.args}}
 			image, err := k.PublishedDisplay()
-			if (err == nil) != c.image || (err == nil && image != "ghcr.io/tuna-os/corral-display:v1.8.2-0.3.0") {
+			if (err == nil) != c.image || (err == nil && image != "ghcr.io/tuna-os/corral-display:v1.8.2-0.4.0") {
 				t.Errorf("image = %q, %v", image, err)
 			}
 			unknown, err := k.CheckLauncher()

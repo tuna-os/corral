@@ -8,10 +8,12 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net"
 	"os"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -38,6 +40,8 @@ const (
 	filesSocket             = "/var/run/kubevirt-hooks/display/files.sock"
 	// shareSocket carries HTTP from the guest, for a folder or a printer.
 	shareSocket = "/var/run/kubevirt-hooks/display/folder.sock"
+	// idleSocket says how long no key and no pointer was used.
+	idleSocket = "/var/run/kubevirt-hooks/display/idle.sock"
 )
 
 // What SetDisplay can allow. Nothing of it is on by itself: more than one
@@ -127,7 +131,7 @@ func (k Kube) FindDisplay(namespace, name string) (d Display, ok bool) {
 const (
 	displayImage    = "ghcr.io/tuna-os/corral-display"
 	launcherImage   = "ghcr.io/tuna-os/corral-virt-launcher"
-	displayVersion  = "0.3.0"
+	displayVersion  = "0.4.0"
 	displayKubeVirt = "v1.8.2"
 )
 
@@ -337,6 +341,44 @@ func (k Kube) SendFile(ctx context.Context, namespace, name, file string, size i
 		}
 	}
 	return err
+}
+
+// InputIdle returns how long no key and no pointer was used on the display of
+// a running VM, and never which. known is false when that cannot be measured,
+// for example with a display older than 0.4.0: never treat that VM as idle.
+//
+// The display counts from its own start until the first input, and sees only
+// its own consoles. So do not count a time longer than a console is open.
+func (k Kube) InputIdle(ctx context.Context, namespace, name string) (idle time.Duration, known bool) {
+	display, ok := k.FindDisplay(namespace, name)
+	if !ok {
+		return 0, false
+	}
+	conn, err := RealConsoleDialer{Context: k.context}.dialSocket(namespace, display, idleSocket)
+	if err != nil {
+		slog.Debug("cannot ask the display for the idle time", "error", err)
+		return 0, false
+	}
+	ctx, cancel := context.WithTimeout(ctx, agentPatience)
+	defer cancel()
+	stop := context.AfterFunc(ctx, func() { logging.Close(conn) })
+	defer func() {
+		if stop() {
+			logging.Close(conn)
+		}
+	}()
+	answer, err := io.ReadAll(io.LimitReader(conn, 64))
+	if err != nil {
+		slog.Debug("the display does not tell the idle time", "error", err)
+		return 0, false
+	}
+	number, versioned := strings.CutPrefix(string(answer), "idle-v1 ")
+	number, whole := strings.CutSuffix(number, "\n")
+	ms, err := strconv.ParseUint(number, 10, 64)
+	if !versioned || !whole || err != nil || ms > uint64(math.MaxInt64/time.Millisecond) {
+		return 0, false
+	}
+	return time.Duration(ms) * time.Millisecond, true
 }
 
 // ready is what `corral-display connect --exclusive` says first.
