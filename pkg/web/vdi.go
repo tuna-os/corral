@@ -12,6 +12,7 @@ import (
 
 	"golang.org/x/net/websocket"
 
+	"github.com/tuna-os/corral/pkg/config"
 	"github.com/tuna-os/corral/pkg/kubevirt"
 	"github.com/tuna-os/corral/pkg/vdi"
 )
@@ -84,18 +85,74 @@ func startVDIReclaim(ctx context.Context) {
 }
 
 // vdiConsoleGate keeps the console of a claimed desktop to its holder and
-// to admins (#229). Consoles of other VMs and CTs pass unchanged.
+// to admins (#229). A desktop that signs its person in without a password has
+// more rules, see authorizeAccounts. Consoles of other VMs and CTs pass
+// unchanged.
 func vdiConsoleGate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if b := vdiBroker; b != nil {
-			login, _ := caller(r)
-			if err := b.AuthorizeConsole(vdi.Actor{Identity: login, Admin: isAdmin(r)}, r.PathValue("ns"), r.PathValue("name")); err != nil {
-				errResp(w, vdiStatus(err), err)
-				return
-			}
+		ns, name := r.PathValue("ns"), r.PathValue("name")
+		signsIn, err := signsPersonIn(r, ns, name)
+		if err == nil && signsIn {
+			err = authorizeAccounts(r, ns, name)
+		} else if b := vdiBroker; err == nil && b != nil {
+			err = b.AuthorizeConsole(vdiActor(r), ns, name)
+		}
+		if err != nil {
+			errResp(w, vdiStatus(err), err)
+			return
 		}
 		next.ServeHTTP(w, r)
 	})
+}
+
+func vdiActor(r *http.Request) vdi.Actor {
+	login, _ := caller(r)
+	return vdi.Actor{Identity: login, Admin: isAdmin(r)}
+}
+
+// signsPersonIn reports whether a VM signs its person in without a password.
+// It asks the cluster of the request, so it does not depend on the broker.
+// Other backends have no such desktops, and a peer has its own gate.
+func signsPersonIn(r *http.Request, ns, name string) (bool, error) {
+	switch ns {
+	case localNS, "libvirt", "incus", "talos":
+		return false, nil
+	}
+	if strings.HasPrefix(ns, "peer-") {
+		return false, nil
+	}
+	mark, err := kubeClient(r, ns).VMAnnotation(name, vdi.AnnotationAccounts)
+	return mark != "", err
+}
+
+// authorizeAccounts decides whether the caller may see a desktop that signs
+// its person in: the holder and the admins, and only on a server that knows who
+// they are. A peer is refused, because it may let everybody in.
+func authorizeAccounts(r *http.Request, ns, name string) error {
+	switch b := vdiBroker; {
+	case r.Header.Get("Corral-Service-Identity") != "":
+		return fmt.Errorf("%w: a desktop that signs its person in is not for another Corral server", vdi.ErrForbidden)
+	case !authEnforced():
+		return vdi.ErrAccountsNeedAdmins
+	case b == nil || !brokersCluster(r):
+		return vdi.ErrAccountsNeedBroker
+	default:
+		return b.AuthorizeAccounts(vdiActor(r), ns, name)
+	}
+}
+
+// brokersCluster reports whether the request is for the cluster of the broker,
+// whose claims say nothing about another one.
+func brokersCluster(r *http.Request) bool {
+	want, have := requestKubeContext(r), config.KubeContext()
+	if want == have {
+		return true
+	}
+	if want != "" && have != "" {
+		return false
+	}
+	out, err := defaultRunner.Run("kubectl", "config", "current-context")
+	return err == nil && strings.TrimSpace(string(out)) == want+have
 }
 
 // trackConsole reports a console session on a VDI desktop to the broker,
@@ -159,12 +216,12 @@ func vdiRoute(h vdiHandler) http.HandlerFunc {
 			errResp(w, http.StatusForbidden, fmt.Errorf("a service identity cannot use VDI self-service"))
 			return
 		}
-		login, _ := caller(r)
-		if login == "" {
+		a := vdiActor(r)
+		if a.Identity == "" {
 			errResp(w, http.StatusUnauthorized, vdi.ErrUnauthenticated)
 			return
 		}
-		h(w, r, b, vdi.Actor{Identity: login, Admin: isAdmin(r)})
+		h(w, r, b, a)
 	}
 }
 
@@ -179,6 +236,7 @@ func vdiStatus(err error) int {
 	case errors.Is(err, vdi.ErrPoolExhausted), errors.Is(err, vdi.ErrPersistentCTPool),
 		errors.Is(err, vdi.ErrNotRunning), errors.Is(err, vdi.ErrClaimExpired), errors.Is(err, vdi.ErrUnreachable),
 		errors.Is(err, vdi.ErrNoUpdate), errors.Is(err, vdi.ErrHomeBusy), errors.Is(err, vdi.ErrAccountsNeedAdmins),
+		errors.Is(err, vdi.ErrAccountsNeedBroker),
 		errors.Is(err, vdi.ErrAccountsPersistent):
 		return http.StatusConflict
 	}

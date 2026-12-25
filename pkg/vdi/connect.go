@@ -210,3 +210,24 @@ func ProbeRDP(c MemberClaim) (string, error) {
 	_ = conn.Close()
 	return addr, nil
 }
+
+// AuthorizeAccounts decides whether the actor may open a console on a VM that
+// signs its person in without a password. AuthorizeConsole leaves a VM without
+// a claim to the other gates; this one refuses it.
+func (b *Broker) AuthorizeAccounts(a Actor, namespace, member string) error {
+	if b.everyoneAdmin {
+		return ErrAccountsNeedAdmins
+	}
+	if !b.serves(namespace) {
+		return ErrAccountsNeedBroker
+	}
+	ref := MemberRef{Kind: PoolKindVM, Namespace: namespace, Name: member}
+	c, found, err := b.cluster.GetClaim(ref)
+	if err != nil {
+		return fmt.Errorf("read claim of %s: %w", ref.ID(), err)
+	}
+	if !found || c.Holder == "" {
+		return fmt.Errorf("%w: nobody has %s", ErrForbidden, ref.ID())
+	}
+	return b.AuthorizeConsole(a, namespace, member)
+}

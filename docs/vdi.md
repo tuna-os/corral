@@ -205,7 +205,7 @@ released another user's desktop).
   [peer token](user-guide.md#backends-contexts-and-peers) is a service identity,
   not a user, and gets 403 from the broker. In the rest of `corral web`, the
   token gives a peer the same access as an admin. This includes the consoles
-  of claimed desktops.
+  of claimed desktops, but not of desktops with [accounts](#accounts).
 - **Ownership is the Lease holder.** Only the holder or an admin may
   inspect, start, or release a desktop. A release names the holder that the
   broker checked. The pool's release primitive refuses a claim that changed
@@ -450,15 +450,19 @@ the files go away with the desktop.
 **Who may open the console is all that protects the desktop.** It shows the open
 session of the person, not a sign-in screen.
 
-- In `corral web`, only the holder and the admins can open it. The
-  [peer token](user-guide.md#backends-contexts-and-peers) gives the same access as
-  an admin.
+- In `corral web`, only the holder and the admins can open it. Another Corral
+  server with the [peer token](user-guide.md#backends-contexts-and-peers) cannot,
+  because that server may let everybody in.
+- Only the holder and the admins see the whole guest info. Everybody else gets the
+  OS and the version of the guest agent, without the name of the account.
 - The broker needs `CORRAL_ADMINS`. Without it, everybody may open every console.
   A claim then answers 409, and so do the start and the console of a desktop
   that somebody got before.
-- That is a rule of the broker. `corral vdi assign` works without it, and a
-  `corral web` with the broker off does not know who has a desktop. Do not run
-  one without `CORRAL_ADMINS` on such a cluster.
+- A `corral web` with the broker off, or with a broker that does not serve the
+  namespace, does not know who has a desktop. It opens these consoles for nobody.
+  `corral vdi assign` works without `CORRAL_ADMINS`.
+- **The gate is for the consoles.** Admins of `corral web` can still export the
+  disk of a desktop, and without `CORRAL_ADMINS` everybody is an admin.
 - **Kubernetes users with rights to `virtualmachineinstances/vnc` land in the
   open session of a person.** The same is true for the serial console if the
   image signs in there. Keep these rights for admins.

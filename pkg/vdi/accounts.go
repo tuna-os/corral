@@ -32,7 +32,7 @@ import (
 const (
 	// annoAccounts is on each member of the pool, and on the claim's Lease,
 	// because a member that is made again loses its marks.
-	annoAccounts = "corral.dev/vdi-accounts"
+	annoAccounts = AnnotationAccounts
 	accountsOn   = "true"
 
 	labelSession  = "corral.dev/vdi-session"
@@ -41,10 +41,17 @@ const (
 	sessionVolume = bootc.SessionDiskSerial
 )
 
+// AnnotationAccounts marks a VM that signs its person in without a password.
+const AnnotationAccounts = "corral.dev/vdi-accounts"
+
 var (
 	// ErrAccountsNeedAdmins refuses desktops that sign people in by
 	// themselves on a server where everybody may open every console.
 	ErrAccountsNeedAdmins = errors.New("the desktops of this pool sign their person in without a password, and this server lets everybody open every console: set CORRAL_ADMINS first")
+
+	// ErrAccountsNeedBroker refuses the console of a desktop that signs its
+	// person in, when this server cannot tell whose desktop it is.
+	ErrAccountsNeedBroker = errors.New("this desktop signs its person in without a password, and this server does not know who has it: open it on the server that gave it out, with the VDI broker on")
 
 	// ErrAccountsPersistent refuses accounts for desktops that keep the files
 	// of the person before.
