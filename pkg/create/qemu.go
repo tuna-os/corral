@@ -42,6 +42,8 @@ func (r request) runQemuCreate(name string) error {
 		Vsock:    vsock,
 		VsockCID: r.VsockCID,
 		TPM:      r.TPM,
+
+		SecureBoot: r.SecureBoot,
 	}); err != nil {
 		return err
 	}

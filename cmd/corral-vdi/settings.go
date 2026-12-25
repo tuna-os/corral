@@ -41,6 +41,16 @@ var poolSettings = []poolSetting{
 		},
 	},
 	{
+		flag:  "idle",
+		usage: "Close the consoles of a desktop that nobody used for this long, such as 30m",
+		get:   func(s vdi.PoolSettings) string { return s.Idle },
+		set: func(s *vdi.PoolSettings, value string) error {
+			s.Idle = strings.TrimSpace(value)
+			_, err := s.IdleTime()
+			return err
+		},
+	},
+	{
 		flag:  "rule",
 		usage: "Turn something off for all desktops of the pool, such as clipboard=off: " + strings.Join(vdi.RuleNames, ", ") + ". =on takes the rule away. Can be repeated",
 		get: func(s vdi.PoolSettings) string {

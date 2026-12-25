@@ -217,6 +217,12 @@ pub const ALL: &[(&str, Scene)] = &[
         }
     }),
     ("console", |s| open(&mut s.app, Tab::Console)),
+    ("idle-notice", |s| {
+        open(&mut s.app, Tab::Console);
+        if let Some(c) = &mut s.app.console {
+            c.idle.nobody();
+        }
+    }),
     ("usage", |s| open(&mut s.app, Tab::Usage)),
     ("hardware", |s| open(&mut s.app, Tab::Hardware)),
     ("remote-usb", |s| open_remote_usb(&mut s.app)),

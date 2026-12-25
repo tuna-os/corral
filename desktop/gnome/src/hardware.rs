@@ -18,6 +18,7 @@ pub struct Hardware {
     pub sound: bool,
     pub microphone: bool,
     pub clipboard: bool,
+    pub printers: bool,
     #[serde(deserialize_with = "nullable")]
     pub forwards: Vec<Forward>,
     #[serde(deserialize_with = "nullable")]

@@ -38,7 +38,7 @@ func TestRelease_FaultAtEachStepIsTakenUp(t *testing.T) {
 				}
 				return simOK
 			}
-			s.runAll(func() { _, _ = b.release(c, nil) })
+			s.runAll(func() { _ = b.release(c) })
 			s.inject = nil
 			if !hit {
 				if step < 20 {
@@ -93,7 +93,7 @@ func TestRelease_AndPoolUpdate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c, err = b.markRelease(c, b.now().Add(releaseJobLimit), nil); err != nil { // the release begins
+	if c, err = b.markRelease(c, releaseJobLimit, nil); err != nil { // the release begins
 		t.Fatal(err)
 	}
 	done, err := UpdatePool(simNS, "desk", "golden-2")
@@ -126,14 +126,16 @@ func TestRelease_AndPoolUpdate(t *testing.T) {
 
 func TestReleaseMark_OnTheLease(t *testing.T) {
 	until := time.Date(2026, 12, 25, 10, 0, 0, 123, time.UTC)
-	for _, mark := range []ReleaseMark{{}, {By: "a"}, {By: "b", Until: until}} {
+	for _, mark := range []ReleaseMark{{}, {By: "a"}, {By: "b", Until: until}, {By: "c", Until: until, Action: ActionStop}, {By: "d", Until: until, Action: ActionRelease}} {
 		c := claimOf("vdi", claimLease(MemberClaim{Member: MemberRef{Kind: PoolKindVM, Namespace: "vdi", Name: "desk-1"}, Release: mark}))
-		if c.Release.By != mark.By || !c.Release.Until.Equal(mark.Until) {
+		if c.Release.By != mark.By || !c.Release.Until.Equal(mark.Until) || c.Release.Action != mark.Action {
 			t.Errorf("%+v came back as %+v", mark, c.Release)
 		}
 	}
-	if m := parseReleaseMark("not a mark"); !m.Asked() || !m.Until.IsZero() {
-		t.Errorf("a mark that nobody can read: %+v", m)
+	for _, s := range []string{"not a mark", "x", "2026-12-25T10:00:00Z", "2026-12-25T10:00:00Z b melt"} {
+		if m := parseReleaseMark(s); !m.Asked() || m.Action != "" {
+			t.Errorf("%q, a mark that nobody can read: %+v", s, m)
+		}
 	}
 }
 

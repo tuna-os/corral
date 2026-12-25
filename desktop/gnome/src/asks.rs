@@ -333,6 +333,13 @@ impl Corral {
                     .on_toggle(|a: &mut Self, on, _| edit(a, machine, |n| n.uefi = on)),
             )
             .row(
+                SwitchRow::new("secure-boot", "Secure Boot")
+                    .subtitle("Needs host firmware with enrolled keys")
+                    .active(n.secure_boot)
+                    .visible(here && n.uefi)
+                    .on_toggle(|a: &mut Self, on, _| edit(a, machine, |n| n.secure_boot = on)),
+            )
+            .row(
                 SwitchRow::new("tpm", "TPM 2.0")
                     .subtitle("Windows 11 needs it")
                     .active(n.tpm)

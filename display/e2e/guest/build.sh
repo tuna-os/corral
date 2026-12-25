@@ -20,7 +20,7 @@ chmod 644 "$out/vmlinuz"
 depmod -b kernel "$kernel"
 
 r=$work/root
-mkdir -p "$r/proc" "$r/sys" "$r/dev" "$r/tmp" "$r/run" "$r/root" "$r/etc" "$r/mods" \
+mkdir -p "$r/proc" "$r/sys" "$r/dev" "$r/tmp" "$r/run" "$r/root" "$r/etc" "$r/mods" "$r/netmods" \
 	"$r/usr/bin" "$r/usr/sbin" "$r/usr/lib/x86_64-linux-gnu" "$r/usr/lib64" "$r/usr/share/X11"
 for d in bin sbin lib lib64; do ln -s "usr/$d" "$r/$d"; done
 for f in busybox Xvfb xkbcomp dbus-daemon dbus-run-session xclip aplay amixer spice-vdagentd spice-vdagent spice-webdavd avahi-daemon ipptool bash; do
@@ -41,17 +41,24 @@ printf 'root:x:0:\nmessagebus:x:100:\navahi:x:101:\nnetdev:x:102:\n' >"$r/etc/gr
 echo '127.0.0.1 localhost' >"$r/etc/hosts"
 echo 0123456789abcdef0123456789abcdef >"$r/etc/machine-id"
 
-# In the order in which they load.
-n=100
-for m in virtio_console virtio-gpu psmouse snd_hda_codec_generic snd_hda_intel; do
-	modprobe -S "$kernel" -d "$work/kernel" --show-depends $m | sed -n 's/^insmod \([^ ]*\).*/\1/p'
-done | awk '!seen[$0]++' | while read -r ko; do
-	n=$((n + 1))
-	case $ko in
-	*.zst) zstd -dqf "$ko" -o "$r/mods/$n.ko" ;;
-	*) cp "$ko" "$r/mods/$n.ko" ;;
-	esac
-done
+# modules DIR NAME... puts the modules there, in the order in which they load.
+modules() {
+	dir=$1
+	shift
+	n=100
+	for m in "$@"; do
+		modprobe -S "$kernel" -d "$work/kernel" --show-depends "$m" | sed -n 's/^insmod \([^ ]*\).*/\1/p'
+	done | awk '!seen[$0]++' | while read -r ko; do
+		n=$((n + 1))
+		case $ko in
+		*.zst) zstd -dqf "$ko" -o "$dir/$n.ko" ;;
+		*) cp "$ko" "$dir/$n.ko" ;;
+		esac
+	done
+}
+modules "$r/mods" virtio_console virtio-gpu psmouse snd_hda_codec_generic snd_hda_intel
+# Only for the guest of a local VM, which has a network card. See init.
+modules "$r/netmods" virtio_net
 install -m 755 "$src/init" "$r/init"
 mkdir "$r/ipp"
 cp "$src"/*.test "$r/ipp/"

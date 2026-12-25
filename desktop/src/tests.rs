@@ -5,6 +5,7 @@ use crate::api::Client;
 use crate::console::{Console, Kind, Status};
 use crate::guests::Act;
 use crate::guests::tests::{key, state};
+use crate::idle::Method;
 use crate::state::{Screen, State};
 use crate::wire::Outgoing;
 use rune::{Env, Key, KeyEvent, Mods, PhysicalInput, PhysicalKeyCode as Code, Runtime};
@@ -622,4 +623,150 @@ fn only_a_guest_that_offers_it_has_the_remote_desktop_page() {
     rt.state.open_tab(&web, crate::state::REMOTE_TAB);
     settle(&mut rt);
     assert!(rt.state.consoles.is_empty());
+}
+
+/// Gives the console a notice, as the broker's answer does.
+fn nobody_there(rt: &mut Runtime<State>) {
+    rt.state.consoles[0].idle.nobody();
+    settle(rt);
+}
+
+/// True if the app tells the broker that somebody is there.
+fn told(rt: &Runtime<State>) -> bool {
+    rt.state.consoles[0].idle.method() == Method::Post
+}
+
+type Use = fn(&mut Runtime<State>);
+
+#[test]
+fn any_input_cancels_the_notice_of_an_unused_desktop() {
+    for kind in [Kind::Display, Kind::Terminal] {
+        let uses: [(&str, Use); 5] = [
+            ("a key", |rt| press(rt, Key::Text("a".into()), Mods::default())),
+            ("a modifier", |rt| {
+                modifier(rt, Code::ShiftLeft, true, Mods::default())
+            }),
+            ("the mouse", |rt| {
+                let (x, y) = rt.find("idle-lane-77").unwrap();
+                rt.pointer_move(x, y);
+                settle(rt);
+                assert!(!told(rt), "a pointer that rests is nobody");
+                rt.pointer_move(x + 3.0, y);
+            }),
+            ("a click", |rt| click(rt, "idle-lane-77")),
+            ("the button", |rt| click(rt, "idle-stay-77")),
+        ];
+        for (what, use_it) in uses {
+            let (mut rt, rx) = with_console(kind);
+            press(&mut rt, Key::Text("a".into()), Mods::default());
+            assert!(!sent(&rx).is_empty());
+            assert!(rt.find("idle-lane-77").is_none() && !told(&rt), "no notice yet");
+            nobody_there(&mut rt);
+            assert!(rt.find("idle-stay-77").is_some() && !told(&rt));
+            use_it(&mut rt);
+            settle(&mut rt);
+            assert!(told(&rt), "{what} on {kind:?}");
+            assert!(rt.find("idle-stay-77").is_none(), "{what}");
+            sent(&rx);
+            press(&mut rt, Key::Text("b".into()), Mods::default());
+            assert!(!sent(&rx).is_empty(), "after {what}, keys go to the guest");
+        }
+    }
+}
+
+/// A server that gives each request the next of `answers`, and says what came.
+fn broker(answers: Vec<(&'static str, &'static str)>) -> (Client, Receiver<String>) {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for (status, body) in answers {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut lines = BufReader::new(&stream).lines().map(Result::unwrap);
+            let request = lines.next().unwrap();
+            for _ in lines.by_ref().take_while(|l| !l.is_empty()) {}
+            drop(lines);
+            tx.send(request).unwrap();
+            let length = body.len();
+            write!(
+                stream,
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}"
+            )
+            .unwrap();
+        }
+    });
+    (Client::new(url, None), rx)
+}
+
+#[test]
+fn the_broker_hears_that_somebody_is_there_and_says_why_it_closed_a_console() {
+    let (mut rt, _rx) = with_console(Kind::Display);
+    let (client, requests) = broker(vec![
+        ("200 OK", r#"{"desktop":true,"closesIn":90,"grace":900}"#),
+        ("502 Bad Gateway", r#"{"error":"it restarts"}"#),
+        ("200 OK", r#"{"desktop":true,"noticeIn":1800,"grace":900}"#),
+        ("200 OK", r#"{"desktop":true,"closed":true,"grace":900}"#),
+    ]);
+    rt.state.client = Some(client);
+    rt.state.consoles[0].vm.namespace = "lab".into();
+    let path = crate::api::idle_path(&rt.state.consoles[0].vm).unwrap();
+    let asked = |rt: &mut Runtime<State>, method: &str| {
+        let turn = rt.state.consoles[0].idle.turn();
+        rt.state.send_idle(77, turn);
+        settle(rt);
+        let request = requests.try_recv().unwrap();
+        assert_eq!(request, format!("{method} {path} HTTP/1.1"));
+    };
+    asked(&mut rt, "GET");
+    let notice = rt.state.consoles[0].idle.notice(std::time::Instant::now());
+    assert!(matches!(notice, Some(crate::idle::Notice::Soon { .. })));
+    press(&mut rt, Key::Text("a".into()), Mods::default());
+    asked(&mut rt, "POST");
+    assert!(told(&rt), "the server did not hear it, so the app says it again");
+    asked(&mut rt, "POST");
+    assert!(!told(&rt));
+    rt.state.consoles[0].status = Status::Closed("Connection lost.".into());
+    rt.state.idle_ended(77);
+    let Status::Closed(why) = &rt.state.consoles[0].status else {
+        panic!("the console is closed");
+    };
+    assert!(why.contains("nobody used the desktop"), "{why}");
+}
+
+/// The sizes that the client asked the guest for.
+fn asked(rx: &Receiver<Vec<u8>>) -> Vec<(u16, u16)> {
+    let be = |b: &[u8]| u16::from_be_bytes([b[0], b[1]]);
+    rx.try_iter()
+        .filter(|m| m.first() == Some(&251))
+        .map(|m| (be(&m[2..]), be(&m[4..])))
+        .collect()
+}
+
+#[test]
+fn with_resize_set_the_guest_follows_the_window() {
+    for (setting, follows) in [("resize", true), ("fit", false), ("actual", false)] {
+        let (mut rt, _) = with_console(Kind::Display);
+        rt.state.config.display = setting.into();
+        let vm = rt.state.consoles[0].vm.clone();
+        rt.state.consoles.clear();
+        rt.state.open_console(vm, Kind::Display, "main".into());
+        let (out, rx) = Outgoing::test();
+        let c = &mut rt.state.consoles[0];
+        (c.out, c.status, c.can_resize) = (Some(out), Status::Open, true);
+        settle(&mut rt);
+        let first = asked(&rx);
+        rt.state.full_screen.insert("main".into());
+        settle(&mut rt);
+        let then = asked(&rx);
+        if follows {
+            let (w, h) = rt.state.consoles[0].area;
+            assert_eq!(then.last(), Some(&(w as u16, h as u16)), "{first:?} {then:?}");
+        } else {
+            assert!(
+                first.is_empty() && then.is_empty(),
+                "{setting}: {first:?} {then:?}"
+            );
+        }
+    }
 }

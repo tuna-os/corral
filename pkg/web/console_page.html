@@ -10,6 +10,10 @@
   #console-status { position: fixed; top: 8px; left: 8px; z-index: 1; padding: 4px 8px;
     background: rgba(0, 0, 0, .7); border-radius: 4px; pointer-events: none; }
   body[data-connected="true"] #console-status { display: none; }
+  .idle-notice { position: fixed; z-index: 2; top: 48px; left: 50%; transform: translateX(-50%); box-sizing: border-box;
+    width: min(460px, calc(100% - 24px)); padding: 14px 16px; display: flex; flex-direction: column; align-items: flex-start;
+    gap: 8px; background: #1c1f24; color: #eee; border: 1px solid #6aa5ff; border-radius: 8px; }
+  .idle-notice strong { font-variant-numeric: tabular-nums; }
 </style>
 </head>
 <body data-vm="{{.Name}}" data-namespace="{{.Namespace}}" data-context="{{.Context}}" data-scale="{{.Scale}}" data-connected="false">

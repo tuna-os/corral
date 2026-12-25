@@ -1,0 +1,51 @@
+name: Sunshine live
+
+# Tests pkg/sunshine and corral-sunshine (#923) against a real Sunshine and a
+# real Moonlight, with a virtual display and software encoding: no GPU. Not a
+# required check.
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/sunshine-live.yml
+      - cmd/corral-sunshine/**
+      - e2e/sunshine-live.sh
+      - pkg/sunshine/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sunshine-live-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  stream:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Build the plugin and its live test
+        run: |
+          mkdir "$RUNNER_TEMP/live" "$RUNNER_TEMP/logs"
+          CGO_ENABLED=0 go build -o "$RUNNER_TEMP/live/corral-sunshine" ./cmd/corral-sunshine
+          CGO_ENABLED=0 go test -c -o "$RUNNER_TEMP/live/sunshine.test" ./pkg/sunshine
+      - name: Pair and stream in a Fedora container
+        run: |
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE/e2e/sunshine-live.sh:/sunshine-live.sh:ro" \
+            -v "$RUNNER_TEMP/live:/live:ro" \
+            -v "$RUNNER_TEMP/logs:/logs" \
+            registry.fedoraproject.org/fedora:44 bash /sunshine-live.sh
+      - uses: actions/upload-artifact@v7.0.2
+        if: failure()
+        with:
+          name: sunshine-live
+          path: ${{ runner.temp }}/logs
