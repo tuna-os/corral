@@ -32,7 +32,6 @@ func TestLocalSecureBootSerialLogin(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.RemoveAll(home) })
 	t.Setenv("HOME", home)
-	t.Setenv("CORRAL_QEMU_SERIAL", "1")
 	// QEMU is a child of this test, not a unit of whoever runs it.
 	qemu.SetSystemctl(func(...string) ([]byte, error) {
 		return []byte("Failed to connect to bus"), os.ErrNotExist

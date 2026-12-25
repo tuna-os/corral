@@ -65,6 +65,14 @@ func Rename(name, newName string) (err error) {
 
 	base := renamedArgs(state.Base.Args, name, newName, from, to)
 	args := renamedArgs(now.Args, name, newName, from, to)
+	log := filepath.Join(to, "serial.log")
+	values := map[string]any{"name": newName, "serial_log": log}
+	// The longer name can put the serial socket past what a Unix socket takes.
+	if !serialSocketFits(newName) {
+		socket := serialSocketPath(newName)
+		base, args = logOnlySerial(base, socket, log), logOnlySerial(args, socket, log)
+		values["serial_console"] = false
+	}
 	if _, ok := files[hardwareFile]; ok {
 		state.Base.Args = base
 		state.Hardware.ISO = movedPath(state.Hardware.ISO, from, to)
@@ -75,7 +83,7 @@ func Rename(name, newName string) (err error) {
 	if err := writeLaunchCommand(to, now.Binary, args); err != nil {
 		return err
 	}
-	values := map[string]any{"name": newName, "serial_log": filepath.Join(to, "serial.log"), "iso": discOf(args)}
+	values["iso"] = discOf(args)
 	if err := updateMetadata(newName, values); err != nil {
 		return err
 	}

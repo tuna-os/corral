@@ -235,7 +235,8 @@ func CapabilitiesForBackend(backend string) InstanceCapabilities {
 		// Snapshots: qcow2 internal snapshots via qemu-img. Only while the VM
 		// is stopped and only on a qcow2 disk — the adapter refuses the rest
 		// with a reason, which is a better experience than a hidden tab.
-		return InstanceCapabilities{Start: true, Stop: true, Delete: true, SSH: true, VNC: true,
+		// TTY: the serial port. qemu.List says which VMs have one.
+		return InstanceCapabilities{Start: true, Stop: true, Delete: true, SSH: true, TTY: true, VNC: true,
 			Metrics: true, Snapshots: true}
 	case "incus":
 		return InstanceCapabilities{Start: true, Stop: true, Delete: true, SSH: true, TTY: true,

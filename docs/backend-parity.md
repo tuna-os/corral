@@ -40,7 +40,7 @@ backend cannot, or it is meaningless there.
 | Pause / resume | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | — | — |
 | Delete | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | SSH | ✅ | ✅ | ✅ | 🔨 | ✅ | ✅ | 🔨 | 🔨 | 🔨 | 🔨 |
-| Serial / shell console | ✅ | 🔨 | ✅ | 🔨 | 🔨 | 🔨 | 🔨 | 🔨 | 🔨 | ✅ |
+| Serial / shell console | ✅ | ✅ | ✅ | 🔨 | 🔨 | 🔨 | 🔨 | 🔨 | 🔨 | ✅ |
 | Graphical console (VNC) | ✅ | ✅ | 🔨 | ✅ | 🔨 | 🔨 | 🔨 | 🔨 | 🔨 | ✅ |
 | RDP | ✅ | 🔨 | 🔨 | 🔨 | 🔨 | 🔨 | 🔨 | 🔨 | — | 🔨 |
 | Live CPU / memory | ✅ | ✅ | ✅ | ✅ | ✅ | 🔨 | 🔨 | 🔨 | 🔨 | — |
@@ -152,9 +152,8 @@ websocket bridge is not. So the capability flags say no, and the matrix says why
 
 ## Gaps by backend
 
-### qemu — 9 gaps
+### qemu — 8 gaps
 
-- **tty** — the serial socket, which is already in the generated unit
 - **rdp** — the same probe and bridge over the hostfwd port
 - **clone** — qemu-img convert plus a new unit
 - **template** — the same mark in the local registry

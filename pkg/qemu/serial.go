@@ -5,13 +5,39 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
+	"syscall"
 	"time"
 )
 
 // serialConsoleEnabled reports whether a new VM gets a serial port that can be
-// typed into, and not only a log of it (#929). It is a prototype: set
-// CORRAL_QEMU_SERIAL=1 to have it.
-func serialConsoleEnabled() bool { return os.Getenv("CORRAL_QEMU_SERIAL") == "1" }
+// typed into, and not only a log of it (#929). CORRAL_QEMU_SERIAL=0 turns it
+// off.
+func serialConsoleEnabled() bool { return os.Getenv("CORRAL_QEMU_SERIAL") != "0" }
+
+// serialSocketFits reports whether the VM's serial socket has a path that a
+// Unix socket can have. The system's limit counts a closing zero byte.
+func serialSocketFits(name string) bool {
+	return len(serialSocketPath(name)) < len(syscall.RawSockaddrUnix{}.Path)
+}
+
+// logOnlySerial is a QEMU command whose serial port on socket is only a log.
+func logOnlySerial(args []string, socket, log string) []string {
+	out := slices.Clone(args)
+	for i, a := range out {
+		if strings.HasPrefix(a, "socket,id=serial0,path="+socket+",") {
+			out[i] = serialLogChardev(log)
+		}
+	}
+	return out
+}
+
+// serialLogChardev writes the guest's serial port to a file. It appends, so
+// the log of an earlier boot stays.
+func serialLogChardev(log string) string {
+	return "file,id=serial0,path=" + log + ",append=on"
+}
 
 func serialSocketPath(name string) string {
 	return filepath.Join(VMHome(), name, "serial.sock")
