@@ -25,7 +25,9 @@
   the `vdi-desktop` job of `ci.yml`): builds a GNOME image from
   [Bootables](https://bootables.org) with `--session-disk` and `--home-disk` and
   boots it in QEMU. It checks who is signed in with the session disk of one
-  person, of another, a bad one and none, and keeps a picture of each. It runs
+  person, of another, a bad one and none, and keeps a picture of each. Then
+  `scripts/e2e-desktop/cluster.sh` makes a pool of the same disk in kind with
+  KubeVirt, and two people claim its desktop in turn. It runs
   for changes to that part of the guest, and on demand.
 - **Cluster e2e** (`e2e-kind` job in `.github/workflows/ci.yml`): kind + emulated KubeVirt on
   GitHub runners — real `kubectl`/`virtctl` against a real API server.

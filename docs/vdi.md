@@ -431,11 +431,11 @@ A golden VM for `--from` needs the same. Build it with
 
 ## Accounts
 
-> **Not tried on a cluster.** `scripts/e2e-desktop.sh` signs people in to real
-> GNOME desktops in QEMU, with the images `silverblue-main` (Fedora 45) and
-> `yellowfin-gnome` (AlmaLinux Kitten 10) from [Bootables](https://bootables.org). The
-> part for the cluster is tested against a simulated one only. Try it with test
-> people first.
+> **Preview.** The tests sign people in to real GNOME desktops, in QEMU and in a
+> pool on a cluster with one node. The images are `silverblue-main` (Fedora 45) and
+> `yellowfin-gnome` (AlmaLinux Kitten 10) from [Bootables](https://bootables.org).
+> Not tested: several nodes, shared storage, and a template that `--image` builds in
+> the cluster. Try it with test people first.
 
 With `--accounts`, each person has an account of their own in the desktop. The
 desktop signs it in by itself, without a password:

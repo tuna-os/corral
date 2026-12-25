@@ -1,7 +1,7 @@
 # RFC-0006: An account for each person in a desktop pool
 
 **Status:** Accepted on 2026-12-24, and built as option 6. It signs
-people in to real desktops in QEMU. It has not run on a cluster, so step 5 is open. See [Decisions](#decisions).
+people in to real desktops, in QEMU and in a cluster. See [Decisions](#decisions).
 **Date:** 2026-12-24
 **Tracks:** [#926](https://github.com/tuna-os/corral/issues/926)
 
@@ -255,12 +255,10 @@ never used twice, and option 5 has that.
    disk has. The rule to check: a desktop never runs with the session disk of a
    person who does not hold it.
 4. Done: `corral vdi pool create --accounts`, off by default.
-5. **Open:** a run on a cluster with a real image, by hand. It needs a GNOME image
-   with GDM and without an account with the ID 1000. Check the sign-in itself,
-   the ISO that KubeVirt makes, SELinux, and the GNOME settings.
-   `scripts/e2e-desktop.sh` checks all of that in QEMU, with an ISO made with the
-   same options as KubeVirt's, and passes with an image of Fedora and one of
-   AlmaLinux. What is left is the cluster, and the ISO that KubeVirt makes.
+5. Done: `scripts/e2e-desktop.sh` in QEMU and `scripts/e2e-desktop/cluster.sh` in
+   kind with KubeVirt, with an image of Fedora and one of AlmaLinux. They check the
+   sign-in, the ISO that KubeVirt makes, SELinux, the GNOME settings, and the home
+   disk. Not tested: several nodes, and a template that Corral builds in the cluster.
 6. Later: persistent pools with option 5.
 
 ## Questions that are open
