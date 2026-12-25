@@ -35,7 +35,9 @@ import sys
 import tempfile
 import threading
 import time
+import traceback
 import urllib.parse
+import zlib
 
 MODULES = "xhci-pci usb-storage usbhid hid-generic evdev"
 STICK, KEYBOARD = "46f4:0001", "0627:0001"
@@ -139,7 +141,10 @@ spec:
 
 
 def sh(*args, **kwargs):
-    return subprocess.run(args, check=True, stdout=subprocess.PIPE, text=True, **kwargs).stdout
+    done = subprocess.run(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, **kwargs)
+    if done.returncode:
+        raise SystemExit(f"FAILED: {' '.join(args)} ended with {done.returncode}:\n{done.stdout}{done.stderr}")
+    return done.stdout
 
 
 def fetch(work):
@@ -255,9 +260,9 @@ def monitor(path, command, **arguments):
             assert "return" in answer, answer
 
 
-def check(what, ok):
+def check(what, ok, found=""):
     if not ok:
-        raise SystemExit(f"FAILED: {what}")
+        raise SystemExit(f"FAILED: {what}\n{found}")
     print(f"ok: {what}", flush=True)
 
 
@@ -271,8 +276,10 @@ def scenario(person, guest, disk, qmp):
     # A stick, with the command.
     person.run(f"(corral usb attach lab/desk {STICK} >/tmp/log 2>&1 &)")
     guest.until("ls /dev/sda", "^/dev/sda\n")
-    check("the person's computer does not have the stick", "/dev/sda\n" not in person.run("ls /dev/sd* 2>/dev/null"))
-    check("the guest reads what is on the stick", hashlib.md5(disk).hexdigest() in guest.run("md5sum /dev/sda", 200))
+    found = person.run("ls /dev/sd* 2>/dev/null")
+    check("the person's computer does not have the stick", "/dev/sda\n" not in found, found)
+    found = guest.run("md5sum /dev/sda", 200)
+    check("the guest reads what is on the stick", hashlib.md5(disk).hexdigest() in found, found)
     guest.run("echo written in the guest >/dev/sda; sync")
     person.run("killall -INT corral")
     person.until("cat /dev/sda | head -c 20", "written in the guest")
@@ -285,8 +292,8 @@ def scenario(person, guest, disk, qmp):
     share = {"server": f"http://10.0.2.2:{PORT}", "token": "secret", "namespace": "vms", "name": "desk",
              "context": "prod", "device": {"vendor": 0x0627, "product": 0x0001, "name": "Keyboard"}}
     url = "http://127.0.0.1:8006/api/local/usb/remote"
-    check("the app's server shares the keyboard",
-          '"active":true' in person.run(f"wget -qO- --post-data '{json.dumps(share)}' {url}"))
+    found = person.run(f"wget -qO- --post-data '{json.dumps(share)}' {url}")
+    check("the app's server shares the keyboard", '"active":true' in found, found)
     guest.until("grep -c 'USB Keyboard' /proc/bus/input/devices", "1")
     guest.until("ls -d /sys/bus/usb/devices/*/*/input/input*/event*", "event[0-9]+\n")
     guest.run("for e in /sys/bus/usb/devices/*/*/input/input*/event*; do (cat /dev/input/${e##*/} >/tmp/keys &); done")
@@ -299,7 +306,7 @@ def scenario(person, guest, disk, qmp):
     # key, with the value 1 when it goes down.
     keys = [code for kind, code, value in struct.iter_unpack("<16xHHi", events) if (kind, value) == (1, 1)]
     print("keys that went down:", keys, "(u is 22, s is 31, b is 48)")
-    check("the guest sees the keys", keys == [22, 31, 48])
+    check("the guest sees the keys", keys == [22, 31, 48], keys)
     monitor(qmp, "device_del", id="keyboard")
     person.until(f"wget -qO- {url}", '"active":false,"error":"the USB device was unplugged"')
     guest.until("grep -c 'USB Keyboard' /proc/bus/input/devices", "0")
@@ -368,25 +375,55 @@ def cluster_scenario(person, disk):
     person.until("corral usb on desk", "USB ports of desk are on", 180)
     person.until("corral usb status desk", "gets its USB ports when it starts again", 120)
     check("the VM has the setting, and waits for a restart", True)
-    check("corral restart works", "exit=0\n" in person.run("corral restart desk; echo exit=$?", 180))
+    found = person.run("corral restart desk; echo exit=$?", 180)
+    check("corral restart works", "exit=0\n" in found, found)
     person.until("corral usb status desk", "desk can take USB devices now", 600)
     check("the VM has USB ports after the restart", True)
     guest_says("=== ready", 600)
 
     person.run(f"(corral usb attach desk {STICK} >/tmp/log 2>&1 &)")
-    try:
-        md5 = guest_says(r"=== disk ([0-9a-f]{32})", 600)[1]
-        check("the guest reads what is on the stick", md5 == hashlib.md5(disk).hexdigest())
-        check("the person's computer does not have the stick", "/dev/sda\n" not in person.run("ls /dev/sd* 2>/dev/null"))
-        guest_says("=== written", 120)
-        person.run("killall -INT corral")
-        person.until("cat /dev/sda | head -c 20", "written in the guest", 60)
-        check("the stick is back, with what the guest wrote", True)
-        guest_says("=== gone", 120)
-        check("the guest does not have the stick anymore", True)
-    except SystemExit:
-        person.run("cat /tmp/log")
-        raise
+    md5 = guest_says(r"=== disk ([0-9a-f]{32})", 600)[1]
+    check("the guest reads what is on the stick", md5 == hashlib.md5(disk).hexdigest(), md5)
+    found = person.run("ls /dev/sd* 2>/dev/null")
+    check("the person's computer does not have the stick", "/dev/sda\n" not in found, found)
+    guest_says("=== written", 120)
+    person.run("killall -INT corral")
+    person.until("cat /dev/sda | head -c 20", "written in the guest", 60)
+    check("the stick is back, with what the guest wrote", True)
+    guest_says("=== gone", 120)
+    check("the guest does not have the stick anymore", True)
+
+
+def fit_int32(path):
+    """Adds zeros to a file until its CRC-32 is below 2^31.
+
+    KubeVirt v1.8.2 stores that checksum of a kernel and an initrd as a uint32,
+    and its CRD allows an int32. With a larger one, virt-handler cannot write the
+    status of the VMI, which then never shows the phase Running, and virt-api
+    gives no USB port to such a VM. Linux and QEMU ignore the zeros.
+    """
+    with open(path, "rb") as f:
+        checksum = zlib.crc32(f.read())
+    with open(path, "ab") as f:
+        while checksum >= 1 << 31:
+            f.write(b"\0")
+            checksum = zlib.crc32(b"\0", checksum)
+
+
+def annotation(text):
+    """The line that makes GitHub show text on the check, which anyone may read."""
+    if len(text) > 4000:
+        text = f"{text[:1000]}\n...\n{text[-3000:]}"
+    text = text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+    return f"::error title=e2e-usb::{text}"
+
+
+def vmi_state():
+    """The phase and the conditions of the KubeVirt VM, or why there are none."""
+    done = subprocess.run(["kubectl", "get", "vmi", "desk", "-n", NAMESPACE, "-o",
+                           "jsonpath={.status.phase} {.status.conditions}"],
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    return f"VMI: {done.stdout}"
 
 
 def cluster(corral):
@@ -399,6 +436,8 @@ def cluster(corral):
             f.write(CLUSTER_GUEST)
         pack(root, f"{image}/initrd.gz")
         shutil.copyfile(kernel, f"{image}/vmlinuz")  # Not its mode: QEMU in the pod reads it.
+        for name in ("vmlinuz", "initrd.gz"):
+            fit_int32(f"{image}/{name}")
         with open(f"{image}/Dockerfile", "w") as f:
             f.write("FROM scratch\nCOPY vmlinuz initrd.gz /boot/\n")
         sh("docker", "build", "-t", GUEST_IMAGE, image)
@@ -406,6 +445,8 @@ def cluster(corral):
         sh("kubectl", "apply", "-f", "-", input=MANIFEST)
         sh("kubectl", "wait", "vmi/desk", "-n", NAMESPACE, "--for=create", "--timeout=2m")
         sh("kubectl", "wait", "vmi/desk", "-n", NAMESPACE, "--for=condition=Ready", "--timeout=10m")
+        # Ready comes from the pod. `corral usb` and virt-api need the phase.
+        sh("kubectl", "wait", "vmi/desk", "-n", NAMESPACE, "--for=jsonpath={.status.phase}=Running", "--timeout=2m")
 
         with open(f"{root}/init", "w") as f:
             f.write(INIT.replace("sh -i\n", "export KUBECONFIG=/etc/kubeconfig CORRAL_DEFAULT_BACKEND=kubevirt\nsh -i\n"))
@@ -418,6 +459,12 @@ def cluster(corral):
         person = person_vm(work, kernel, f"{work}/person.gz", f"{work}/qmp.sock", memory=2048)
         try:
             cluster_scenario(person, disk)
+        except SystemExit as error:
+            try:
+                log = person.run("cat /tmp/log 2>&1", quiet=True)
+            except (OSError, SystemExit):
+                log = "(the person VM does not answer)"
+            raise SystemExit(f"{error}\ncorral usb attach says:\n{log}") from error
         finally:
             person.process.kill()
             person.process.wait()
@@ -427,8 +474,19 @@ def main():
     args = sys.argv[1:]
     in_cluster = "--cluster" in args
     corral = os.path.abspath(next(a for a in args if a != "--cluster"))
-    if in_cluster:
-        return cluster(corral)
+    try:
+        cluster(corral) if in_cluster else no_cluster(corral)
+    except (Exception, SystemExit) as error:
+        # The log of a job needs more rights to read than its annotations.
+        if os.environ.get("GITHUB_ACTIONS"):
+            text = str(error) if isinstance(error, SystemExit) else traceback.format_exc()
+            if in_cluster:
+                text = f"{vmi_state()}\n{text}"
+            print(annotation(text), flush=True)
+        raise
+
+
+def no_cluster(corral):
     processes = []
     with tempfile.TemporaryDirectory(prefix="corral-usb-") as work:
         kernel, root = fetch(work)

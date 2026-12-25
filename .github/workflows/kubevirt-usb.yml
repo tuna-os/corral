@@ -7,10 +7,19 @@ on:
   pull_request:
     paths:
       - .github/workflows/kubevirt-usb.yml
+      - cmd/peer.go
       - cmd/usb.go
+      - pkg/kubevirt/migration.go
       - pkg/kubevirt/usb*.go
+      - pkg/qemu/usb*.go
+      - pkg/relay/**
+      - pkg/usbattach/**
       - pkg/usbredir/**
+      - pkg/web/local_usb.go
+      - pkg/web/target.go
+      - pkg/web/usb.go
       - scripts/e2e-usb.py
+      - scripts/test_e2e_usb.py
   workflow_dispatch:
 
 permissions:
@@ -47,6 +56,8 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
           sudo udevadm settle
+      - name: The parts of the test that need no VM
+        run: python3 -m unittest discover -s scripts -p test_e2e_usb.py
       - name: Build Corral
         run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/corral" .
       - name: The same test with no cluster
