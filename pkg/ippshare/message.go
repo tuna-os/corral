@@ -28,6 +28,7 @@ const (
 	tagCharset         = 0x47
 	tagLanguage        = 0x48
 	tagMemberName      = 0x4a
+	tagExtension       = 0x7f
 )
 
 var errMessage = errors.New("not an IPP message")
@@ -62,7 +63,8 @@ type message struct {
 //
 // This package judges an attribute by its name, so it refuses what CUPS would
 // read as another name or another end of the attributes: a NUL byte in a name,
-// and collections that are not whole.
+// the extension tag, after which CUPS reads the real tag from 4 more bytes, and
+// collections that are not whole.
 func readMessage(in *bufio.Reader, limit int) (*message, error) {
 	left := limit
 	read := func(n int) ([]byte, error) {
@@ -90,6 +92,9 @@ func readMessage(in *bufio.Reader, limit int) (*message, error) {
 		tag, err := read(1)
 		if err != nil {
 			return nil, err
+		}
+		if tag[0] == tagExtension {
+			return nil, errMessage
 		}
 		if tag[0] <= lastGroup && depth > 0 {
 			return nil, errMessage

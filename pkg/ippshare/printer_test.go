@@ -154,6 +154,7 @@ func TestRefusesWhatCUPSReadsOtherwise(t *testing.T) {
 		"a named attribute in a collection": {{"media-col", []value{start}}, {"job-id", []value{end}}},
 		"the end of no collection":          {{"media-col", []value{end}}},
 		"a member of no collection":         {{"copies", []value{member, {tagName, []byte("mallory")}}}},
+		"an extension tag":                  {{"copies", []value{{tagExtension, nil}}}},
 	} {
 		m := operation(opPrintJob)
 		m.groups = append(m.groups, group{groupJob, attrs})
