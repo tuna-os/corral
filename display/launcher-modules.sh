@@ -10,15 +10,29 @@ version=${rest%%-*}
 release=${rest#*-}
 arch=$(uname -m)
 from=https://kojihub.stream.centos.org/kojifiles/packages/qemu-kvm/$version/$release/$arch
+# The packages as they were when the test in a cluster passed. A new KubeVirt can
+# have a new QEMU: run this once, and add the lines after that test.
+case "$build.$arch" in
+qemu-kvm-10.1.0-10.el9.x86_64) sums='
+5bf95eb066b5841589ac6d6b3018513617dd9641a7d1626bf079aad6a630bda9  /rpms/ui-dbus.rpm
+7bead35489220336650ac554cff582c661186e7628280c0d13c5af3845e9381b  /rpms/ui-opengl.rpm
+0e75659f11006f3be475a5120557a82c7cf5893dccf2ccbb3e425444f59e7acb  /rpms/audio-dbus.rpm' ;;
+*) sums= ;;
+esac
 mkdir -p /rpms /tree /out
 dnf install -y cpio libepoxy mesa-libgbm mesa-libEGL
 for p in ui-dbus ui-opengl audio-dbus; do
 	curl -fsSLo "/rpms/$p.rpm" "$from/qemu-kvm-$p-$version-$release.$arch.rpm"
-	rpm -K --nosignature "/rpms/$p.rpm"
+done
+if [ -z "$sums" ]; then
+	sha256sum /rpms/*.rpm
+	echo "Nobody has checked the packages of $build for $arch. See launcher-modules.sh." >&2
+	exit 1
+fi
+echo "$sums" | sed '/^$/d' | sha256sum -c -
+for p in ui-dbus ui-opengl audio-dbus; do
 	(cd /tree && rpm2cpio "/rpms/$p.rpm" | cpio -idm)
 done
-# To pin them, before Corral publishes this image (#918).
-sha256sum /rpms/*.rpm
 mkdir -p /out/usr/lib64/qemu-kvm
 cp /tree/usr/lib64/qemu-kvm/*.so /out/usr/lib64/qemu-kvm/
 # ldd also names what the libraries themselves need.

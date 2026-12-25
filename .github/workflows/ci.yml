@@ -678,6 +678,91 @@ jobs:
             --certificate-identity "$SIGNER_IDENTITY" --certificate-oidc-issuer "$SIGNER_ISSUER" >/dev/null
           echo "Signed and attested $REF"
 
+  publish-display:
+    # The images of the integrated display (display/README.md), for amd64. Their tag
+    # is the version of KubeVirt and the version in display/Cargo.toml. A tag that is
+    # there stays as it is: a new version there publishes new images.
+    needs: test
+    if: github.event_name != 'pull_request' && github.event_name != 'schedule' && github.ref == 'refs/heads/main'
+    concurrency:
+      group: ${{ github.workflow }}-publish-display-${{ github.ref }}
+      cancel-in-progress: false
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+      id-token: write # Sigstore keyless signing of the pushed images
+    env:
+      OWNER: ghcr.io/${{ github.repository_owner }}
+      COSIGN_YES: "true"
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: docker/login-action@v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Look for the tags
+        id: tag
+        run: |
+          set -euo pipefail
+          kubevirt=$(sed -n 's/^FROM quay.io\/kubevirt\/sidecar-shim:\([^@]*\)@.*/\1/p' display/Containerfile)
+          tag=$kubevirt-$(sed -n 's/^version = "\(.*\)"/\1/p' display/Cargo.toml | head -1)
+          [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+-[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "strange tag: $tag"; exit 1; }
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          missing=
+          for name in corral-display corral-virt-launcher; do
+            if answer=$(docker manifest inspect "$OWNER/$name:$tag" 2>&1); then
+              echo "$name:$tag is published"
+            elif grep -qiE 'manifest unknown|no such manifest|name unknown|not found|denied' <<<"$answer"; then
+              missing="$missing $name"
+            else
+              echo "$answer"; exit 1 # Do not publish over a tag because of a bad network.
+            fi
+          done
+          echo "missing=$missing" >> "$GITHUB_OUTPUT"
+      - uses: sigstore/cosign-installer@v4.1.4
+        if: steps.tag.outputs.missing
+        with:
+          cosign-release: v3.1.6
+      - uses: anchore/sbom-action/download-syft@v0.24.4
+        if: steps.tag.outputs.missing
+        id: syft
+      - name: Build, push and sign
+        if: steps.tag.outputs.missing
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          MISSING: ${{ steps.tag.outputs.missing }}
+          SYFT: ${{ steps.syft.outputs.cmd }}
+          SOURCE: ${{ github.server_url }}/${{ github.repository }}
+          SIGNER_IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/ci.yml@refs/heads/main
+          SIGNER_ISSUER: https://token.actions.githubusercontent.com
+        run: |
+          set -euo pipefail
+          for name in $MISSING; do
+            file=display/Containerfile
+            if [ "$name" = corral-virt-launcher ]; then file=display/Containerfile.launcher; fi
+            docker build --label "org.opencontainers.image.source=$SOURCE" \
+              --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$OWNER/$name:unsigned" -f "$file" display
+            docker push "$OWNER/$name:unsigned"
+            ref=$(docker inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$OWNER/$name:unsigned" | grep "^$OWNER/$name@")
+            cosign sign "$ref"
+            "$SYFT" scan "registry:$ref" -o "spdx-json=$name.spdx.json"
+            jq -e '.spdxVersion and (.packages | length > 0)' "$name.spdx.json" >/dev/null
+            cosign attest --type spdxjson --predicate "$name.spdx.json" "$ref"
+            cosign verify "$ref" \
+              --certificate-identity "$SIGNER_IDENTITY" --certificate-oidc-issuer "$SIGNER_ISSUER" >/dev/null
+            # The real tag comes last, so an image that has it is signed.
+            docker tag "$OWNER/$name:unsigned" "$OWNER/$name:$TAG"
+            docker push "$OWNER/$name:$TAG"
+            cosign verify "$OWNER/$name:$TAG" \
+              --certificate-identity "$SIGNER_IDENTITY" --certificate-oidc-issuer "$SIGNER_ISSUER" >/dev/null
+            echo "Signed and attested $ref"
+          done
+
   web-image-smoke:
     # Builds the web image and cross-builds arm64: a PR runs it when the change
     # touches the image or the binary it ships.

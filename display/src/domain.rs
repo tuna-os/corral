@@ -29,7 +29,15 @@ const AGENT: &str = "com.redhat.spice.0";
 ///
 /// KubeVirt's own VNC console does not work for this VM then: QEMU can have
 /// both, but KubeVirt's libvirt takes one kind of display only for now.
-pub fn with_dbus_display(xml: &str, bus: &str, keys: &str) -> Result<String> {
+///
+/// `vmi` is what the VM asks for, as JSON. If it does not name a graphics card,
+/// it gets virtio: the only one that tells a guest the size of the viewer's
+/// window. Without a driver for it, a guest sees a normal VGA card.
+pub fn with_dbus_display(xml: &str, vmi: &str, bus: &str, keys: &str) -> Result<String> {
+    let vmi: serde_json::Value = serde_json::from_str(vmi).context("the VMI is not valid JSON")?;
+    let chosen = vmi.pointer("/spec/domain/devices/video/type");
+    let any_card = chosen.is_none_or(|t| t.as_str().unwrap_or_default().is_empty());
+    let mut video = false;
     let mut reader = Reader::from_str(xml);
     let mut writer = Writer::new(Vec::new());
     let mut skip = 0usize;
@@ -42,6 +50,18 @@ pub fn with_dbus_display(xml: &str, bus: &str, keys: &str) -> Result<String> {
         let event = reader.read_event().context("the VM's XML is not valid")?;
         match &event {
             Event::Eof => break,
+            Event::Start(e) if e.name().as_ref() == b"video" => video = true,
+            Event::End(e) if e.name().as_ref() == b"video" => video = false,
+            Event::Start(e) | Event::Empty(e) if any_card && video && plain_vga(e)? => {
+                let mut card = BytesStart::new("model");
+                card.push_attribute(("type", "virtio"));
+                card.push_attribute(("heads", "1"));
+                writer.write_event(match event {
+                    Event::Start(_) => Event::Start(card),
+                    _ => Event::Empty(card),
+                })?;
+                continue;
+            }
             Event::Start(e) if skip > 0 || ours(e) => {
                 skip += 1;
                 continue;
@@ -111,6 +131,13 @@ fn ours(e: &BytesStart) -> bool {
     matches!(e.name().as_ref(), b"graphics" | b"audio")
 }
 
+/// A card that KubeVirt gives to each VM of a PC.
+fn plain_vga(e: &BytesStart) -> Result<bool> {
+    let kind = e.try_get_attribute("type")?;
+    Ok(e.name().as_ref() == b"model"
+        && kind.is_some_and(|t| matches!(t.value.as_ref(), b"vga" | b"bochs")))
+}
+
 const COMMANDLINE: &str = "qemu:commandline";
 
 fn variable(w: &mut Writer<Vec<u8>>, keys: &str) -> std::io::Result<()> {
@@ -173,7 +200,7 @@ mod tests {
 
     #[test]
     fn the_dbus_display_takes_the_place_of_vnc() {
-        let out = with_dbus_display(VM, "unix:path=/b", "/k").unwrap();
+        let out = with_dbus_display(VM, "{}", "unix:path=/b", "/k").unwrap();
         assert!(
             out.contains(
                 r#"<graphics type="dbus" address="unix:path=/b"><audio id="1"/></graphics>"#
@@ -191,12 +218,12 @@ mod tests {
             "<video>",
             &format!(r#"{card}<audio id="1" type="none"/><video>"#),
         );
-        let out = with_dbus_display(&has, "b", "k").unwrap();
+        let out = with_dbus_display(&has, "{}", "b", "k").unwrap();
         assert!(out.contains(card), "{out}");
         assert_eq!(out.matches("<sound").count(), 1, "{out}");
         assert!(!out.contains(r#"type="none""#), "{out}");
         // Other computers have no such card.
-        let arm = with_dbus_display(&VM.replace("x86_64", "aarch64"), "b", "k").unwrap();
+        let arm = with_dbus_display(&VM.replace("x86_64", "aarch64"), "{}", "b", "k").unwrap();
         assert!(!arm.contains("<sound"), "{arm}");
     }
 
@@ -221,15 +248,15 @@ mod tests {
             ),
         ] {
             let vm = VM.replace("<qemu:commandline/>", has);
-            let out = with_dbus_display(&vm, "b", "/k").unwrap();
+            let out = with_dbus_display(&vm, "{}", "b", "/k").unwrap();
             assert!(out.contains(&want), "{has}: {out}");
         }
     }
 
     #[test]
     fn a_second_time_adds_nothing() {
-        let once = with_dbus_display(VM, "unix:path=/b", "/k").unwrap();
-        let twice = with_dbus_display(&once, "unix:path=/b", "/k").unwrap();
+        let once = with_dbus_display(VM, "{}", "unix:path=/b", "/k").unwrap();
+        let twice = with_dbus_display(&once, "{}", "unix:path=/b", "/k").unwrap();
         assert_eq!(twice.len(), once.len(), "{twice}");
         for part in [
             AGENT,
@@ -244,19 +271,33 @@ mod tests {
 
     #[test]
     fn everything_else_stays_as_it_was() {
-        let out = with_dbus_display(VM, "b", "k").unwrap();
-        for part in [
-            "<name>a &amp; b</name>",
-            r#"<video><model type="vga"/></video>"#,
-            "xmlns:qemu=",
-        ] {
+        let out = with_dbus_display(VM, "{}", "b", "k").unwrap();
+        for part in ["<name>a &amp; b</name>", "xmlns:qemu="] {
             assert!(out.contains(part), "{part} is missing in {out}");
         }
     }
 
     #[test]
+    fn the_guest_can_follow_the_window() {
+        let virtio = r#"<video><model type="virtio" heads="1"/></video>"#;
+        for card in ["vga", "bochs"] {
+            let vm = VM.replace(r#"type="vga""#, &format!(r#"type="{card}" vram="16384""#));
+            let out = with_dbus_display(&vm, "{}", "b", "k").unwrap();
+            assert!(out.contains(virtio), "{out}");
+            // The VM asked for this one, or it is something else.
+            let vmi = r#"{"spec":{"domain":{"devices":{"video":{"type":"vga"}}}}}"#;
+            let out = with_dbus_display(&vm, vmi, "b", "k").unwrap();
+            assert!(out.contains(card) && !out.contains(virtio), "{out}");
+        }
+        let vm = VM.replace(r#"type="vga""#, r#"type="ramfb""#);
+        let out = with_dbus_display(&vm, "{}", "b", "k").unwrap();
+        assert!(out.contains("ramfb"), "{out}");
+        assert!(with_dbus_display(VM, "no", "b", "k").is_err());
+    }
+
+    #[test]
     fn a_vm_without_devices_is_an_error() {
-        assert!(with_dbus_display("<domain/>", "b", "k").is_err());
-        assert!(with_dbus_display("<domain><devices>", "b", "k").is_err());
+        assert!(with_dbus_display("<domain/>", "{}", "b", "k").is_err());
+        assert!(with_dbus_display("<domain><devices>", "{}", "b", "k").is_err());
     }
 }

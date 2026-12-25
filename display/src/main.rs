@@ -59,7 +59,12 @@ fn main() -> Result<()> {
         "on-define-domain" => {
             print!(
                 "{}",
-                domain::with_dbus_display(&need("--domain")?, domain::BUS, domain::KEYS)?
+                domain::with_dbus_display(
+                    &need("--domain")?,
+                    &need("--vmi")?,
+                    domain::BUS,
+                    domain::KEYS
+                )?
             );
             Ok(())
         }

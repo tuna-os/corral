@@ -41,7 +41,7 @@ echo 0123456789abcdef0123456789abcdef >"$r/etc/machine-id"
 
 # In the order in which they load.
 n=100
-for m in virtio_console psmouse snd_hda_codec_generic snd_hda_intel; do
+for m in virtio_console virtio-gpu psmouse snd_hda_codec_generic snd_hda_intel; do
 	modprobe -S "$kernel" -d "$work/kernel" --show-depends $m | sed -n 's/^insmod \([^ ]*\).*/\1/p'
 done | awk '!seen[$0]++' | while read -r ko; do
 	n=$((n + 1))

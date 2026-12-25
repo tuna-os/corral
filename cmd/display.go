@@ -48,11 +48,7 @@ func displayVM(name string) (types.VM, kubevirt.Kube, error) {
 	return vm, kubevirt.InContext(vm.Context), nil
 }
 
-func setDisplay(name, image string, allow ...string) error {
-	vm, kube, err := displayVM(name)
-	if err != nil {
-		return err
-	}
+func setDisplay(vm types.VM, kube kubevirt.Kube, image string, allow ...string) error {
 	if err := kube.SetDisplay(vm.Namespace, vm.Name, image, allow...); err != nil {
 		return err
 	}
@@ -68,21 +64,21 @@ func setDisplay(name, image string, allow ...string) error {
 }
 
 var displayOnCmd = &cobra.Command{
-	Use:   "on <name> --image <image>",
+	Use:   "on <name>",
 	Short: "Add the integrated display to a VM",
 	Long: `Add the integrated display to a VM. It gives the picture, sound, keyboard and
 mouse to everyone who may open the VM's console. The clipboard and files reach
 further into the guest, so each has its own switch and is off without it. They
 need the guest agent: spice-vdagent on Linux, the SPICE guest tools on Windows.
 
+The image is the one that Corral publishes for the KubeVirt of the cluster, or
+--image. The cluster also needs a virt-launcher with QEMU's D-Bus display.
+
 Running the command again replaces the image and the switches.`,
-	Example: `  corral display on desk --image registry.example/corral-display:dev
-  corral display on desk --image registry.example/corral-display:dev --clipboard --files`,
+	Example: `  corral display on desk
+  corral display on desk --clipboard --files`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		if displayImage == "" {
-			return errors.New("--image is missing: Corral does not publish this image yet, see display/README.md")
-		}
 		var allow []string
 		if displayClipboard {
 			allow = append(allow, kubevirt.AllowClipboard)
@@ -90,7 +86,24 @@ Running the command again replaces the image and the switches.`,
 		if displayFiles {
 			allow = append(allow, kubevirt.AllowFiles)
 		}
-		return setDisplay(args[0], displayImage, allow...)
+		vm, kube, err := displayVM(args[0])
+		if err != nil {
+			return err
+		}
+		image := displayImage
+		if image == "" {
+			if image, err = kube.PublishedDisplay(); err != nil {
+				return err
+			}
+		}
+		unknown, err := kube.CheckLauncher()
+		if err != nil {
+			return err
+		}
+		if unknown != nil {
+			fmt.Fprintln(os.Stderr, "Corral cannot check that the virt-launcher has the D-Bus display:", unknown)
+		}
+		return setDisplay(vm, kube, image, allow...)
 	},
 }
 
@@ -98,7 +111,13 @@ var displayOffCmd = &cobra.Command{
 	Use:   "off <name>",
 	Short: "Take the integrated display out of a VM",
 	Args:  cobra.ExactArgs(1),
-	RunE:  func(_ *cobra.Command, args []string) error { return setDisplay(args[0], "") },
+	RunE: func(_ *cobra.Command, args []string) error {
+		vm, kube, err := displayVM(args[0])
+		if err != nil {
+			return err
+		}
+		return setDisplay(vm, kube, "")
+	},
 }
 
 var displayStatusCmd = &cobra.Command{
