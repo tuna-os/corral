@@ -55,6 +55,7 @@ denials() {
 report() {
   sed -n 's/^PRETTY_NAME=/os /p' /etc/os-release
   echo "versions $(rpm -q gdm gnome-shell systemd selinux-policy 2>/dev/null | tr '\n' ' ')"
+  echo "image-version $(cat /usr/share/corral-e2e-version 2>/dev/null || echo 1)"
   echo "probe $(id -Z 2>/dev/null)"
   echo "selinux $(getenforce 2>/dev/null || echo none)"
   for unit in corral-home corral-session systemd-user-sessions gdm; do
