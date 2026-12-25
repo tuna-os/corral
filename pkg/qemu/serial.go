@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"syscall"
 	"time"
 )
 
@@ -19,7 +18,7 @@ func serialConsoleEnabled() bool { return os.Getenv("CORRAL_QEMU_SERIAL") != "0"
 // serialSocketFits reports whether the VM's serial socket has a path that a
 // Unix socket can have. The system's limit counts a closing zero byte.
 func serialSocketFits(name string) bool {
-	return len(serialSocketPath(name)) < len(syscall.RawSockaddrUnix{}.Path)
+	return len(serialSocketPath(name)) < maxSocketPath
 }
 
 // logOnlySerial is a QEMU command whose serial port on socket is only a log.

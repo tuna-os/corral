@@ -86,7 +86,7 @@ func longName(n int) string {
 // A VM whose socket path is too long for a Unix socket has only the log, and
 // still starts.
 func TestCreateSerialConsoleSocketPathLimit(t *testing.T) {
-	for length, console := range map[int]bool{107: true, 108: false} {
+	for length, console := range map[int]bool{maxSocketPath - 1: true, maxSocketPath: false} {
 		shortHome(t)
 		t.Setenv("CORRAL_QEMU_SERIAL", "")
 		name := longName(length)
@@ -113,7 +113,7 @@ func TestRenameToALongNameKeepsOnlyTheSerialLog(t *testing.T) {
 				t.Fatal(err)
 			}
 		}
-		name := longName(108)
+		name := longName(maxSocketPath)
 		if err := Rename("vm", name); err != nil {
 			t.Fatal(err)
 		}
