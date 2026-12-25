@@ -105,6 +105,77 @@ func (k Kube) FindDisplay(namespace, name string) (d Display, ok bool) {
 	return d, false
 }
 
+// The images that Corral publishes for the display, with a tag of the version of
+// KubeVirt and of display/Cargo.toml. Each runs only with that KubeVirt.
+const (
+	displayImage    = "ghcr.io/tuna-os/corral-display"
+	launcherImage   = "ghcr.io/tuna-os/corral-virt-launcher"
+	displayVersion  = "0.1.0"
+	displayKubeVirt = "v1.8.2"
+)
+
+// LauncherImage is the virt-launcher with QEMU's D-Bus display.
+const LauncherImage = launcherImage + ":" + displayKubeVirt + "-" + displayVersion
+
+// PublishedDisplay returns the display image of Corral for the KubeVirt of the
+// cluster.
+func (k Kube) PublishedDisplay() (string, error) {
+	version, _, err := k.installed()
+	if err != nil {
+		return "", fmt.Errorf("cannot read the version of KubeVirt, so use --image: %w", err)
+	}
+	if version != displayKubeVirt {
+		return "", fmt.Errorf("the cluster has KubeVirt %s, and Corral publishes the display only for %s: build it for yours and use --image (display/README.md)", version, displayKubeVirt)
+	}
+	return displayImage + ":" + displayKubeVirt + "-" + displayVersion, nil
+}
+
+// CheckLauncher returns an error if the VMs of the cluster cannot start with the
+// display. unknown says why Corral cannot tell, if it cannot.
+func (k Kube) CheckLauncher() (unknown, err error) {
+	version, namespace, err := k.installed()
+	if err != nil {
+		return err, nil
+	}
+	out, err := k.runPkg("kubectl", "get", "deployment", "virt-controller", "-n", namespace, "-o", "jsonpath={.spec.template.spec.containers[0].args}")
+	if err != nil {
+		return fmt.Errorf("reading virt-controller: %w", err), nil
+	}
+	var args []string
+	if err := json.Unmarshal(out, &args); err != nil {
+		return fmt.Errorf("reading virt-controller: %w", err), nil
+	}
+	i := slices.Index(args, "--launcher-image")
+	if i < 0 || i+1 >= len(args) {
+		return errors.New("virt-controller does not say which virt-launcher it uses"), nil
+	}
+	return nil, launcherFits(args[i+1], version)
+}
+
+func launcherFits(image, version string) error {
+	if strings.HasPrefix(image, "quay.io/kubevirt/virt-launcher") {
+		return errors.New("the cluster uses KubeVirt's own virt-launcher, which has no D-Bus display, so the VM would not start: set it to " + LauncherImage + " first (display/README.md)")
+	}
+	tag, ours := strings.CutPrefix(image, launcherImage+":")
+	if ours && !strings.HasPrefix(tag, version+"-") {
+		return fmt.Errorf("the cluster has KubeVirt %s, but its virt-launcher is %s, which is for another version", version, image)
+	}
+	return nil // Somebody's own image: they know what is in it.
+}
+
+// installed returns the version and the namespace of the KubeVirt that runs.
+func (k Kube) installed() (version, namespace string, err error) {
+	out, err := k.runPkg("kubectl", "get", "kubevirts.kubevirt.io", "-A", "-o", `jsonpath={range .items[*]}{.metadata.namespace}{" "}{.status.observedKubeVirtVersion}{"\n"}{end}`)
+	if err != nil {
+		return "", "", err
+	}
+	f := strings.Fields(string(out))
+	if len(f) != 2 {
+		return "", "", errors.New("the cluster does not say which KubeVirt it runs")
+	}
+	return f[1], f[0], nil
+}
+
 // hookSidecar is the part of KubeVirt's hook sidecar that Corral reads. The
 // other fields of somebody else's sidecar stay as they are.
 type hookSidecar = map[string]json.RawMessage

@@ -74,6 +74,9 @@ func consolePath(kind string, ref MemberRef, query string) string {
 	return p
 }
 
+// noPassword is why a desktop that signs its person in has only its screen.
+const noPassword = "it asks for a password, and the account of this desktop has none"
+
 // screenOptions are the ways to the screen of a VM, and why others are not.
 func screenOptions(c MemberClaim, state MemberState, probe RDPProbe) (options []ConnectOption, skipped []string) {
 	rdp := ConnectOption{Protocol: ProtocolRDP, Path: consolePath("rdp", c.Member, "rdcleanpath=1")}
@@ -81,7 +84,9 @@ func screenOptions(c MemberClaim, state MemberState, probe RDPProbe) (options []
 		rdp.Integrated = true
 		return []ConnectOption{rdp}, []string{"vnc: Corral's integrated display takes its place"}
 	}
-	if addr, err := probe(c); err != nil {
+	if c.Accounts != "" {
+		skipped = append(skipped, "rdp: "+noPassword)
+	} else if addr, err := probe(c); err != nil {
 		skipped = append(skipped, "rdp: "+err.Error())
 	} else {
 		rdp.Direct = addr
@@ -103,7 +108,9 @@ func ResolveConnect(c MemberClaim, state MemberState, probe RDPProbe) (ConnectTa
 		screen, why := screenOptions(c, state, probe)
 		options, skipped = append(options, screen...), append(skipped, why...)
 	}
-	if state.Terminal {
+	if c.Accounts != "" {
+		skipped = append(skipped, "terminal: "+noPassword)
+	} else if state.Terminal {
 		options = append(options, ConnectOption{Protocol: ProtocolTerminal, Path: consolePath("tty", c.Member, "")})
 	} else {
 		skipped = append(skipped, "terminal: the VM has no serial console")
@@ -209,4 +216,25 @@ func ProbeRDP(c MemberClaim) (string, error) {
 	}
 	_ = conn.Close()
 	return addr, nil
+}
+
+// AuthorizeAccounts decides whether the actor may open a console on a VM that
+// signs its person in without a password. AuthorizeConsole leaves a VM without
+// a claim to the other gates; this one refuses it.
+func (b *Broker) AuthorizeAccounts(a Actor, namespace, member string) error {
+	if b.everyoneAdmin {
+		return ErrAccountsNeedAdmins
+	}
+	if !b.serves(namespace) {
+		return ErrAccountsNeedBroker
+	}
+	ref := MemberRef{Kind: PoolKindVM, Namespace: namespace, Name: member}
+	c, found, err := b.cluster.GetClaim(ref)
+	if err != nil {
+		return fmt.Errorf("read claim of %s: %w", ref.ID(), err)
+	}
+	if !found || c.Holder == "" {
+		return fmt.Errorf("%w: nobody has %s", ErrForbidden, ref.ID())
+	}
+	return b.AuthorizeConsole(a, namespace, member)
 }

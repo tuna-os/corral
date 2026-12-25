@@ -247,3 +247,24 @@ func TestHoldsMember_ClaimReadFailureIsAnErrorNotADenial(t *testing.T) {
 		t.Fatalf("HoldsMember = %v, %v; want false and an error wrapping the read failure", held, err)
 	}
 }
+
+// The account of such a desktop has no password, so a console that asks for one
+// is of no use.
+func TestResolveConnect_AccountsHaveNoPassword(t *testing.T) {
+	c := vdi.MemberClaim{Member: desk1, Accounts: "true"}
+	probe := func(vdi.MemberClaim) (string, error) {
+		t.Error("the guest's own RDP was asked")
+		return "10.0.0.1:3389", nil
+	}
+	got, err := vdi.ResolveConnect(c, vdi.MemberState{Running: true, VNC: true, Terminal: true}, probe)
+	if err != nil || got.Protocol != vdi.ProtocolVNC || len(got.Fallbacks) != 0 || len(got.Skipped) != 2 {
+		t.Errorf("target = %+v, %v", got, err)
+	}
+	got, err = vdi.ResolveConnect(c, vdi.MemberState{Running: true, Terminal: true, Integrated: true}, probe)
+	if err != nil || !got.Integrated || len(got.Fallbacks) != 0 {
+		t.Errorf("integrated target = %+v, %v", got, err)
+	}
+	if _, err = vdi.ResolveConnect(c, vdi.MemberState{Running: true, Terminal: true}, probe); !errors.Is(err, vdi.ErrUnreachable) {
+		t.Errorf("a desktop without a screen: %v", err)
+	}
+}

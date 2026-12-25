@@ -3,7 +3,7 @@
 
 use crate::console::Status;
 use crate::hardware::{Forward, Hardware, Logs, Share, Usb, UsbPorts, UsbShare};
-use crate::model::{Capabilities, Snapshot, Vm};
+use crate::model::{Capabilities, Snapshot, VdiDesktop, VdiPool, Vm};
 use crate::state::{Ask, Corral, HERE, Server, Tab, Use};
 use adw::Shell;
 
@@ -152,6 +152,38 @@ pub fn open_remote_usb(a: &mut Corral) {
     }));
 }
 
+/// The Desktops page of a server, with an update that waits.
+pub fn open_desktops(a: &mut Corral) {
+    fill(a);
+    let server = a.servers[1].id.clone();
+    let pool = |name: &str, free| VdiPool {
+        id: format!("vm/default/{name}"),
+        name: name.into(),
+        namespace: "default".into(),
+        kind: "vm".into(),
+        mode: "persistent".into(),
+        free,
+        members: 5,
+        reserved: 0,
+    };
+    let desktop = VdiDesktop {
+        id: "vm/default/build-runner".into(),
+        member: "build-runner".into(),
+        pool: "office".into(),
+        namespace: "default".into(),
+        kind: "vm".into(),
+        phase: "Running".into(),
+        running: true,
+        update_ready: "2".into(),
+        ..VdiDesktop::default()
+    };
+    a.vdi_listed(
+        &server,
+        Ok((vec![pool("office", 3), pool("lab", 0)], vec![desktop])),
+    );
+    a.show_desktops(&server);
+}
+
 type Scene = fn(&mut Shell<Corral>);
 
 pub const ALL: &[(&str, Scene)] = &[
@@ -165,6 +197,7 @@ pub const ALL: &[(&str, Scene)] = &[
     ("usage", |s| open(&mut s.app, Tab::Usage)),
     ("hardware", |s| open(&mut s.app, Tab::Hardware)),
     ("remote-usb", |s| open_remote_usb(&mut s.app)),
+    ("desktops", |s| open_desktops(&mut s.app)),
     ("snapshots", |s| open(&mut s.app, Tab::Snapshots)),
     ("logs", |s| open(&mut s.app, Tab::Logs)),
     ("create", |s| {
