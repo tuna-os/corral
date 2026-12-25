@@ -73,9 +73,12 @@ done
 # systemctl succeeds for a program that stops right after it starts.
 sleep 5
 systemctl --user is-active --quiet "$unit" || { echo "Sunshine does not stay running: see journalctl --user -u $unit in the guest" >&2; exit 1; }
-sum=$(sed -n '/BEGIN CERTIFICATE/,/END CERTIFICATE/{/-----/!p;}' "$cert" | base64 -d | sha256sum)
-echo "fingerprint=${sum%% *}"`
+` + fingerprintScript
 }
+
+// fingerprintScript prints the SHA-256 of the certificate at $cert.
+const fingerprintScript = `sum=$(sed -n '/BEGIN CERTIFICATE/,/END CERTIFICATE/{/-----/!p;}' "$cert" | base64 -d | sha256sum)
+echo "fingerprint=${sum%% *}"`
 
 var (
 	startScript   = serviceScript("start")

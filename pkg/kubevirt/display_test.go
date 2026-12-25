@@ -89,13 +89,29 @@ func TestFindDisplay(t *testing.T) {
 	args := []string{"get", "pods", "-n", "vms", "-l", "vm.kubevirt.io/name=desk",
 		"--field-selector=status.phase=Running", "-o", displayTemplate}
 	fake := shell.NewFake()
-	fake.AddResponseKV("kubectl", args, "virt-launcher-desk-a  \nvirt-launcher-desk-c  files\nvirt-launcher-desk-b hook-sidecar-0 clipboard,files\n", nil)
+	fake.AddResponseKV("kubectl", args, "virt-launcher-desk-a n1  \nvirt-launcher-desk-c n1  files\nvirt-launcher-desk-b n1 hook-sidecar-0 clipboard,files\n", nil)
 	d, ok := Kube{pkg: fake}.FindDisplay("vms", "desk")
 	if !ok || d != (Display{Pod: "virt-launcher-desk-b", Container: "hook-sidecar-0", Allows: "clipboard,files"}) {
 		t.Fatalf("d = %+v, %v", d, ok)
 	}
 	if _, ok := (Kube{pkg: fake}).FindDisplay("vms", "desk,a=b"); ok {
 		t.Fatal("a name must not change the selector")
+	}
+}
+
+// While a VM migrates, and just after, the pods of both nodes run. The VM is on
+// the node that its VMI names.
+func TestFindDisplay_Migration(t *testing.T) {
+	args := []string{"get", "pods", "-n", "vms", "-l", "vm.kubevirt.io/name=desk",
+		"--field-selector=status.phase=Running", "-o", displayTemplate}
+	vmi := []string{"get", "vmi", "desk", "-n", "vms", "-o", "jsonpath={.status.nodeName}"}
+	for node, want := range map[string]string{"n1": "pod-a", "n2": "pod-b"} {
+		fake := shell.NewFake()
+		fake.AddResponseKV("kubectl", args, "pod-a n1 hook-sidecar-0 \npod-b n2 hook-sidecar-0 \n", nil)
+		fake.AddResponseKV("kubectl", vmi, node, nil)
+		if d, ok := (Kube{pkg: fake}).FindDisplay("vms", "desk"); !ok || d.Pod != want {
+			t.Errorf("VM on %s: d = %+v, %v, want %s", node, d, ok, want)
+		}
 	}
 }
 
@@ -143,7 +159,7 @@ func TestDialFolder(t *testing.T) {
 			return exec.Command("sh", "-c", program)
 		}
 		fake := shell.NewFake()
-		fake.AddResponseKV("kubectl", args, "pod-a "+allows+"\n", nil)
+		fake.AddResponseKV("kubectl", args, "pod-a n1 "+allows+"\n", nil)
 		return Kube{pkg: fake}.DialFolder(context.Background(), "vms", "desk")
 	}
 	conn, err := dial("hook-sidecar-0 files,folder", "echo ready; cat")
@@ -172,7 +188,7 @@ func TestDialFolder(t *testing.T) {
 	for allows, want := range map[string]error{"files,folder": ErrPrinterOff, "printer": nil} {
 		consoleCommand = func(_ string, _ string, _ ...string) *exec.Cmd { return exec.Command("sh", "-c", "echo ready; cat") }
 		fake := shell.NewFake()
-		fake.AddResponseKV("kubectl", args, "pod-a hook-sidecar-0 "+allows+"\n", nil)
+		fake.AddResponseKV("kubectl", args, "pod-a n1 hook-sidecar-0 "+allows+"\n", nil)
 		conn, err := Kube{pkg: fake}.DialPrinter(context.Background(), "vms", "desk")
 		if !errors.Is(err, want) {
 			t.Errorf("printer with %q: %v, want %v", allows, err, want)

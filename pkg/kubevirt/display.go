@@ -73,7 +73,7 @@ var (
 )
 
 // displayTemplate reads the running pods of a VM and their display container.
-const displayTemplate = `jsonpath={range .items[*]}{.metadata.name}{" "}{.metadata.annotations.corral\.dev/display}{" "}{.metadata.annotations.corral\.dev/display-allows}{"\n"}{end}`
+const displayTemplate = `jsonpath={range .items[*]}{.metadata.name}{" "}{.spec.nodeName}{" "}{.metadata.annotations.corral\.dev/display}{" "}{.metadata.annotations.corral\.dev/display-allows}{"\n"}{end}`
 
 // Display is where the integrated display of a running VM is.
 type Display struct {
@@ -100,22 +100,30 @@ func (k Kube) FindDisplay(namespace, name string) (d Display, ok bool) {
 	if err != nil {
 		return d, false
 	}
+	var found []Display
+	var nodes []string
 	for _, line := range strings.Split(string(out), "\n") {
-		// Two pods run while a VM migrates. The later line is not certain to
-		// be the newer one, and both show the same screen.
-		// Without a display there is one word, or two spaces between the
-		// first and the list.
+		// Without a display there are two words, or three spaces between the
+		// node and the list.
 		f := strings.Split(strings.TrimSpace(line), " ")
-		if len(f) < 2 || f[1] == "" {
+		if len(f) < 3 || f[2] == "" {
 			continue
 		}
-		d = Display{Pod: f[0], Container: f[1]}
-		if len(f) > 2 {
-			d.Allows = f[2]
+		d = Display{Pod: f[0], Container: f[2]}
+		if len(f) > 3 {
+			d.Allows = f[3]
 		}
-		return d, true
+		found, nodes = append(found, d), append(nodes, f[1])
 	}
-	return d, false
+	if len(found) > 1 {
+		// Two pods run while a VM migrates. Only the one on the VM's node
+		// shows its screen.
+		node, err := k.runPkg("kubectl", "get", "vmi", name, "-n", namespace, "-o", "jsonpath={.status.nodeName}")
+		if i := slices.Index(nodes, string(node)); err == nil && i >= 0 {
+			return found[i], true
+		}
+	}
+	return d, len(found) > 0
 }
 
 // The images that Corral publishes for the display, with a tag of the version of

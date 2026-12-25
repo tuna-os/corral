@@ -1,12 +1,14 @@
 //! Which machines on this computer have a [`Link`], and what the app does with
 //! it. Without one, a console uses VNC through the engine.
 
+#[cfg(test)]
+use super::picture::Surface;
 use super::{Change, Link, Seen, Shape, input::motion};
 use crate::api::ApiError;
 use crate::console::{Console, Kind, Status};
 use crate::model::Vm;
 use crate::state::{Answer, Corral, HERE, local, take_frame};
-use rune::{Cursor, CursorImage, Pixels, PointerButton, PointerMode, Tx};
+use rune::{Cursor, CursorImage, NativeSurface, Pixels, PointerButton, PointerMode, Tx};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
@@ -52,6 +54,8 @@ fn born(socket: &Path) -> Option<Born> {
 pub struct Pointer {
     /// The console that has a link.
     console: Option<u64>,
+    /// The guest's screen on the GPU, in place of the picture.
+    gpu: Option<NativeSurface>,
     shape: Option<Shape>,
     pixels: Pixels,
     at: (i32, i32),
@@ -244,6 +248,10 @@ impl Corral {
         }
         match seen {
             Seen::Picture => self.on_console(id, take_frame),
+            Seen::Gpu(surface) => {
+                self.pointer.gpu = surface.map(|s| s.0);
+                self.on_console(id, take_frame);
+            }
             Seen::Shape(s) => {
                 self.pointer.pixels.set(s.size.0, s.size.1, s.rgba.clone());
                 self.pointer.shape = Some(s);
@@ -253,14 +261,22 @@ impl Corral {
                 self.pointer.at = (x, y);
                 self.pointer.hidden = !on;
             }
-            Seen::Failed(why) => self.on_console(id, |c| {
-                // The first reason is the real one.
-                if !matches!(c.status, Status::Closed(_)) {
-                    c.status = Status::Closed(why);
-                }
-                (c.out, c.focused) = (None, false);
-            }),
+            Seen::Failed(why) => {
+                self.pointer.gpu = None;
+                self.on_console(id, |c| {
+                    // The first reason is the real one.
+                    if !matches!(c.status, Status::Closed(_)) {
+                        c.status = Status::Closed(why);
+                    }
+                    (c.out, c.focused) = (None, false);
+                });
+            }
         }
+    }
+
+    /// What to draw in place of the console's picture.
+    pub fn gpu_screen(&self, c: &Console) -> Option<&NativeSurface> {
+        self.pointer.gpu.as_ref().filter(|_| self.is_linked(c))
     }
 
     // ── The pointer ─────────────────────────────────────────────
@@ -494,6 +510,26 @@ mod tests {
         };
         assert!(why.contains("SSH"), "{why}");
         assert!(c.out.is_none(), "there is no VNC to fall back on");
+    }
+
+    #[test]
+    fn a_screen_on_the_gpu_is_drawn_until_it_is_gone() {
+        let (mut a, _rx) = linked(false);
+        let id = a.console.as_ref().unwrap().id;
+        let drawn = |a: &Corral| a.gpu_screen(a.console.as_ref().unwrap()).map(NativeSurface::id);
+        let surface = NativeSurface::new();
+        a.seen(id + 1, Seen::Gpu(Some(Surface(surface.clone()))));
+        assert!(drawn(&a).is_none(), "that is another console");
+        a.seen(id, Seen::Gpu(Some(Surface(surface.clone()))));
+        assert_eq!(drawn(&a), Some(surface.id()));
+        a.seen(id, Seen::Gpu(None));
+        assert!(drawn(&a).is_none());
+        a.seen(id, Seen::Gpu(Some(Surface(surface.clone()))));
+        a.seen(id, Seen::Failed("no".into()));
+        assert!(drawn(&a).is_none());
+        a.seen(id, Seen::Gpu(Some(Surface(surface))));
+        a.show_link();
+        assert!(drawn(&a).is_none(), "a new connection starts without it");
     }
 
     #[test]
