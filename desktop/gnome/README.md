@@ -81,15 +81,18 @@ only. A udev rule can give it to you. Machines keep running after you quit.
 
 ## The serial port of a local machine
 
-This is a prototype and it is off by default. Start the app with
-`CORRAL_QEMU_SERIAL=1` (in the Flatpak:
-`flatpak run --env=CORRAL_QEMU_SERIAL=1 io.github.tuna_os.Corral`). A machine
-that you make then has **Terminal** in its menu, on its serial port. The log of
-the serial port stays as it is. Machines that you made before do not change.
+A new machine has **Terminal** in its menu, on its serial port. The log of the
+serial port stays as it is. Machines that you made before do not change.
 
 - The guest needs a login on the port. On Linux, the kernel argument
   `console=ttyS0` gives one.
 - One terminal at a time gets the port.
+- A machine whose folder has a very long path gets the log only, and no
+  **Terminal**: the path of a Unix socket has a limit. A shorter name helps. In
+  the Flatpak the folder's path is long already.
+- To make a machine with the log only, start the app with
+  `CORRAL_QEMU_SERIAL=0` (in the Flatpak:
+  `flatpak run --env=CORRAL_QEMU_SERIAL=0 io.github.tuna_os.Corral`).
 
 ## The console of a local machine
 

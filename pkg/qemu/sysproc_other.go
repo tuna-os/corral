@@ -7,6 +7,10 @@ import (
 	"syscall"
 )
 
+// maxSocketPath is the smallest limit of the Unix builds: js/wasm has no
+// sockaddr_un to take one from.
+const maxSocketPath = 104
+
 // newSessionAttr has no session to create off Unix. The only such build is
 // the js/wasm demo (#284), which never starts a real QEMU.
 func newSessionAttr() *syscall.SysProcAttr {

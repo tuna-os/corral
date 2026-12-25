@@ -125,6 +125,8 @@ func List() ([]types.VM, error) {
 				CPU:     meta.CPU,
 				Mem:     meta.Memory,
 				Disk:    meta.Disk,
+
+				Capabilities: creatingCapabilities(),
 			})
 			continue
 		}
@@ -163,6 +165,14 @@ func List() ([]types.VM, error) {
 		})
 	}
 	return vms, nil
+}
+
+// creatingCapabilities are those of a VM that is still being made: it has no
+// serial port yet, so no terminal.
+func creatingCapabilities() types.InstanceCapabilities {
+	caps := types.CapabilitiesForBackend("qemu")
+	caps.TTY = false
+	return caps
 }
 
 // Exists checks if a QEMU VM exists.
@@ -365,7 +375,7 @@ func create(opts types.CreateOpts, gpu, twoMonitors bool) error {
 	serialLog := filepath.Join(vmDir, "serial.log")
 
 	var serialSocket string
-	if serialConsoleEnabled() {
+	if serialConsoleEnabled() && serialSocketFits(name) {
 		serialSocket = serialSocketPath(name)
 	}
 
@@ -1141,7 +1151,7 @@ func qemuArgs(opts generateUnitOpts) []string {
 	if opts.SerialLog != "" {
 		// append=on: a restart adds to the log rather than truncating it, so
 		// the record of a failed first boot survives the retry that follows.
-		chardev := fmt.Sprintf("file,id=serial0,path=%s,append=on", opts.SerialLog)
+		chardev := serialLogChardev(opts.SerialLog)
 		if opts.SerialSocket != "" {
 			// The same log, also while nothing is connected to the socket.
 			chardev = fmt.Sprintf("socket,id=serial0,path=%s,server=on,wait=off,logfile=%s,logappend=on",
