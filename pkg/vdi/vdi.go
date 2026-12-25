@@ -70,7 +70,8 @@ var (
 	// poolCloneTimeout is long because some storage copies the whole disk, and
 	// for a disk of 10 GB that alone can take longer than two minutes.
 	poolCloneTimeout = 30 * time.Minute
-	// cloneWaitTimeout is for a release, which holds up the broker's others.
+	// cloneWaitTimeout is for a release, which has one of the few jobs of the
+	// broker. See releaseJobLimit too.
 	cloneWaitTimeout  = 2 * time.Minute
 	clonePollInterval = time.Second
 )

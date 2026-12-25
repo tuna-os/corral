@@ -68,6 +68,7 @@ func claimOf(namespace string, l lease) MemberClaim {
 	c.Session.DisconnectedAt, _ = time.Parse(time.RFC3339Nano, l.Metadata.Annotations[annoDisconnectedAt])
 	c.Golden, c.Home = l.Metadata.Annotations[annoGolden], l.Metadata.Annotations[annoHome]
 	c.Accounts = l.Metadata.Annotations[annoAccounts]
+	c.Release = parseReleaseMark(l.Metadata.Annotations[annoRelease])
 	c.Update = UpdateMarks{Ready: l.Metadata.Annotations[annoUpdateReady], Now: l.Metadata.Annotations[annoUpdateNow]}
 	return c
 }
@@ -91,7 +92,7 @@ func claimLease(c MemberClaim) lease {
 	if !c.Session.DisconnectedAt.IsZero() {
 		marks[annoDisconnectedAt] = c.Session.DisconnectedAt.UTC().Format(time.RFC3339Nano)
 	}
-	for key, value := range map[string]string{annoGolden: c.Golden, annoHome: c.Home, annoAccounts: c.Accounts, annoUpdateReady: c.Update.Ready, annoUpdateNow: c.Update.Now} {
+	for key, value := range map[string]string{annoRelease: c.Release.String(), annoGolden: c.Golden, annoHome: c.Home, annoAccounts: c.Accounts, annoUpdateReady: c.Update.Ready, annoUpdateNow: c.Update.Now} {
 		if value != "" {
 			marks[key] = value
 		}
@@ -180,6 +181,23 @@ func (kubeBrokerCluster) Claims(namespace string) ([]MemberClaim, error) {
 	var out []MemberClaim
 	for _, l := range leases {
 		if c := claimOf(namespace, l); c.Member.Name != "" && c.Holder != "" && c.Holder != CTReconcilerHolder {
+			out = append(out, c)
+		}
+	}
+	return out, nil
+}
+
+// UnfinishedReleases finds CT members only: a VM member keeps its holder until
+// the end of the release, with a ReleaseMark.
+func (kubeBrokerCluster) UnfinishedReleases(namespace string) ([]MemberClaim, error) {
+	leases, err := listClaimLeases(namespace)
+	if err != nil {
+		return nil, err
+	}
+	var out []MemberClaim
+	for _, l := range leases {
+		c := claimOf(namespace, l)
+		if c.Member.Kind == PoolKindCT && c.Member.Name != "" && c.Holder == CTReconcilerHolder && leaseExpired(l, ctNow()) {
 			out = append(out, c)
 		}
 	}

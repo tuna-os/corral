@@ -244,6 +244,20 @@ records the failure, and the next pass tries again. Before the recreate starts, 
 writes the golden VM on the claim. Thus the next pass also recreates the
 member when the failed recreate left a clone without the ephemeral mark.
 
+**Many releases at once.** A release can take minutes, because it waits for the
+VM to stop and for a clone. The broker does releases beside its 30-second pass,
+at most 4 at the same time. The others wait for their turn, also one that a
+person asked for. A slow or failed release does not delay the renewal of
+claims, and does not delay other releases while fewer than 4 run. When a
+person opens a console before the turn of a disconnect reclaim, the reclaim does
+not happen.
+
+A desktop has one release at a time. While it is asked for or runs, a claim, a
+start, or an update of this desktop answers 409. A second release of it waits
+for the first one. The broker marks the claim for this, in the
+`corral.dev/vdi-release` annotation of the Lease. The mark says which broker
+process does it, and until when no other one may touch the desktop.
+
 A desktop response shows the session: `connected`, `disconnectedAt`, and
 `reclaimAt` with `reclaimReason` (`disconnect-grace` or `max-duration`).
 
@@ -274,7 +288,16 @@ Leases. A desktop that was connected when the old process stopped gets
 a full grace period from the restart, because the restart closed its
 consoles. A desktop that was already disconnected keeps its recorded time.
 A restart therefore never reclaims a desktop at once only because the
-broker restarted. Run one replica of `corral web` with the broker. Each
+broker restarted.
+
+The restart also stops the releases that run. Their marks stay on the Leases,
+and the new broker takes these releases up. It waits until 15 minutes after
+the release began (10 minutes for a CT), because the old process could still
+be at work. A release that waited for its turn is taken up at once. To free a
+desktop earlier, use `corral vdi unassign`, but only when no other
+`corral web` runs.
+
+Run one replica of `corral web` with the broker. Each
 process counts only its own consoles.
 
 **Admin release and audit.** An admin can release any desktop, also one
@@ -288,6 +311,7 @@ with an open console; its consoles close when the member stops. The task log
 | `vdi release` | the holder | the holder released the desktop |
 | `vdi force-release` | the admin | an admin released another user's desktop; the target names the holder |
 | `vdi reclaim (disconnect-grace)`, `vdi reclaim (max-duration)` | `corral-vdi/broker` | the policy reclaimed the desktop; an error status means that the next pass retries |
+| `vdi reclaim (unfinished-release)` | `corral-vdi/broker` | the broker took up a release that a restart stopped |
 
 ### Example
 
