@@ -26,6 +26,7 @@ shared!(
 
 mod asks;
 mod config;
+mod desktops;
 mod direct;
 mod display;
 mod engine;

@@ -3,6 +3,7 @@
 use crate::api::{self, Client, console_path, vm_path};
 use crate::config::{self, Address, Config, Remote};
 use crate::console::{Console, Kind, Status};
+use crate::desktops::{At, Vdi};
 use crate::direct::{Direct, Pointer};
 use crate::engine::Engine;
 use crate::hardware::{Hardware, Logs, Stats, Usb, UsbPorts, UsbShare, tag};
@@ -38,6 +39,9 @@ pub struct Server {
     pub loaded: bool,
     pub error: Option<String>,
     busy: bool,
+    /// None if this server gives out no desktops.
+    pub vdi: Option<Vdi>,
+    pub vdi_busy: bool,
 }
 
 impl Server {
@@ -50,6 +54,8 @@ impl Server {
             loaded: false,
             error: None,
             busy: false,
+            vdi: None,
+            vdi_busy: false,
         }
     }
 }
@@ -117,6 +123,8 @@ pub enum Ask {
     /// The account inside the guest, for Remote Desktop: user, password, sound.
     SignIn(String, String, bool),
     ForgetServer(String),
+    ReleaseDesktop(At),
+    UpdateDesktop(At),
     /// Machines here still run, and end with the app.
     Quit,
     Shortcuts,
@@ -187,6 +195,10 @@ pub struct Corral {
     pub servers: Vec<Server>,
     /// The machine on screen: its server and its key there.
     pub selected: Option<(String, String)>,
+    /// The page with the desktops of the servers is open, or under the machine on screen.
+    pub desktops: bool,
+    /// This desktop opens as soon as it runs.
+    pub opening: Option<At>,
     pub tab: Tab,
     pub details: Details,
     pub console: Option<Console>,
@@ -220,6 +232,8 @@ impl Corral {
             config,
             servers,
             selected: None,
+            desktops: false,
+            opening: None,
             tab: Tab::default(),
             details: Details::default(),
             console: None,
@@ -438,6 +452,9 @@ impl Corral {
         for id in self.servers.iter().map(|s| s.id.clone()).collect::<Vec<_>>() {
             self.refresh(&id);
         }
+        if self.on_desktops() || self.turns.is_multiple_of(5) {
+            self.load_desktops();
+        }
         self.measure();
         if self.selected.is_none() && self.turns.is_multiple_of(3) {
             for vm in self.running_here() {
@@ -460,6 +477,7 @@ impl Corral {
             return;
         }
         self.close_console();
+        self.opening = None;
         // Noted when a person leaves, so the list does not move under the pointer.
         if let Some((s, key)) = &self.selected {
             let now = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_secs());

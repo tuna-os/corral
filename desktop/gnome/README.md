@@ -27,6 +27,10 @@ has the plan for desktop clients.
 - **Logs** of the hypervisor and of the guest's serial port, and screenshots.
 - **Servers**: add any `corral web` server. Its machines are in the same list,
   with their console (VNC, terminal or RDP), power and snapshots.
+- **Desktops**: a server with a [desktop broker](../../docs/vdi.md#self-service-broker)
+  adds a page with your desktops and the pools. Get a desktop, and its console
+  opens as soon as it runs. Update it or give it back there too. The server must
+  know who you are, for example through `tailscale serve`.
 - **USB devices for servers**: a KubeVirt machine on a server can use a USB
   device of this computer. The server must allow it, see
   [USB devices](../../docs/usb.md).

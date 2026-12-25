@@ -12,6 +12,7 @@ use adw::{Build, Raw, Shell};
 use rune::{Color, El, SurfaceFit, col, el, row, text};
 
 const ALL: &str = "all";
+const DESKTOPS: &str = "desktops";
 
 /// In a window narrower than this, the pages of a machine move to the bottom.
 const NARROW: f32 = 1080.0;
@@ -32,6 +33,7 @@ impl App for Corral {
             _ => {
                 let page = match (&self.selected, self.vm()) {
                     (Some((server, _)), Some(vm)) => self.machine(server, vm, cx),
+                    _ if self.on_desktops() => self.desktops_page(),
                     _ => self.overview(cx),
                 };
                 let page = match &self.toast {
@@ -107,7 +109,12 @@ impl Corral {
             .section(
                 wanted
                     .is_empty()
-                    .then(|| SidebarItem::new(ALL, "All Machines").icon("view-grid-symbolic")),
+                    .then(|| SidebarItem::new(ALL, "All Machines").icon("view-grid-symbolic"))
+                    .into_iter()
+                    .chain(
+                        (wanted.is_empty() && self.vdi_servers().next().is_some())
+                            .then(|| SidebarItem::new(DESKTOPS, "Desktops").icon("video-display-symbolic")),
+                    ),
             );
         for s in &self.servers {
             let shown = s.vms.iter().filter(|v| v.matches(&wanted));
@@ -124,8 +131,12 @@ impl Corral {
         }
         let selected = self.selected.as_ref().map(|(s, k)| format!("{s}\n{k}"));
         sidebar
-            .selected(selected.unwrap_or_else(|| ALL.into()))
+            .selected(selected.unwrap_or_else(|| if self.desktops { DESKTOPS } else { ALL }.into()))
             .on_select(|a: &mut Self, id, _| {
+                if id == DESKTOPS {
+                    return a.show_desktops();
+                }
+                a.desktops = false;
                 a.select(id.split_once('\n').map(|(s, k)| (s.into(), k.into())));
             })
     }

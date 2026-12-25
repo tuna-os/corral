@@ -494,6 +494,10 @@ pub struct VdiPool {
     pub free: u32,
     pub members: u32,
     pub reserved: u32,
+    /// The size of the home disk that each person gets, or empty.
+    pub home: String,
+    /// The desktops sign their person in without a password.
+    pub accounts: bool,
 }
 
 impl VdiPool {
@@ -504,6 +508,13 @@ impl VdiPool {
             n => format!(", {n} updating"),
         };
         format!("{} of {} free{updating}, {}", self.free, self.members, self.mode)
+    }
+
+    /// What each person gets besides a desktop.
+    pub fn gives(&self) -> Vec<String> {
+        let home = (!self.home.is_empty()).then(|| format!("{} for your files", self.home));
+        let account = self.accounts.then(|| "signs you in".to_string());
+        home.into_iter().chain(account).collect()
     }
 }
 
@@ -521,6 +532,8 @@ pub struct VdiDesktop {
     /// The version of an update that waits for the owner, or empty.
     pub update_ready: String,
     pub update_accepted: bool,
+    /// The files are on a disk that the next desktop has too.
+    pub home: bool,
 }
 
 impl VdiDesktop {
@@ -561,6 +574,9 @@ mod tests {
         let pool: VdiPool =
             serde_json::from_str(r#"{"free":1,"members":3,"reserved":2,"mode":"persistent"}"#).unwrap();
         assert_eq!(pool.free_text(), "1 of 3 free, 2 updating, persistent");
+        assert!(pool.gives().is_empty());
+        let pool: VdiPool = serde_json::from_str(r#"{"home":"20Gi","accounts":true}"#).unwrap();
+        assert_eq!(pool.gives(), ["20Gi for your files", "signs you in"]);
     }
 
     fn vm(json: &str) -> Vm {

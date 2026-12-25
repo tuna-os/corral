@@ -228,6 +228,31 @@ impl Corral {
                     move |a, _| a.forget(&id, true),
                 )
             }
+            Ask::ReleaseDesktop(at) => {
+                let (d, at) = (self.vdi_desktop(at).cloned().unwrap_or_default(), at.clone());
+                let body = if d.home {
+                    "The desktop stops, and what you changed outside your files can be lost. Your files stay for the next one."
+                } else {
+                    "The desktop stops, and what you saved on it can be lost."
+                };
+                question(
+                    format!("Give {} back?", d.member),
+                    body,
+                    "Give Back",
+                    Destructive,
+                    move |a, _| a.release_desktop(&at),
+                )
+            }
+            Ask::UpdateDesktop(at) => {
+                let (d, at) = (self.vdi_desktop(at).cloned().unwrap_or_default(), at.clone());
+                question(
+                    format!("Restart and update {}?", d.member),
+                    "Save your work first. If you do nothing, it updates after you give it back.",
+                    "Restart and Update",
+                    Suggested,
+                    move |a, _| a.update_desktop(&at),
+                )
+            }
             Ask::Quit => {
                 let names: Vec<String> = self.running_here().into_iter().map(|v| v.name).collect();
                 AlertDialog::new(

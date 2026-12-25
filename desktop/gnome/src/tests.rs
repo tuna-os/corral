@@ -723,3 +723,90 @@ fn key_to_picture() {
         );
     }
 }
+
+const LAB: &str = "https://lab.example:8006";
+
+fn lab_desktop(name: &str) -> (String, String) {
+    (LAB.into(), format!("vm/default/{name}"))
+}
+
+#[test]
+fn a_server_without_a_broker_has_no_desktops() {
+    let mut t = tester(fill);
+    assert!(!t.reads("Desktops"));
+    t.act(|a, _| crate::scenes::desktops(a));
+    t.settle();
+    assert!(t.reads("Desktops") && t.reads("office-2"));
+    // The broker was turned off.
+    let gone = api::ApiError {
+        message: "404 page not found".into(),
+        status: 404,
+    };
+    t.act(|a, _| a.desktops_listed(LAB, Err(gone)));
+    t.settle();
+    assert!(!t.reads("Get a Desktop") && !t.app().on_desktops());
+}
+
+#[test]
+fn a_desktop_has_what_its_state_allows() {
+    let mut t = tester(crate::scenes::desktops);
+    let has = |t: &Tester<Corral>, what: &str, name: &str| t.has(&format!("{what}-{LAB}-vm/default/{name}"));
+    assert!(has(&t, "connect", "office-2") && t.reads("an update is ready"));
+    assert!(has(&t, "start", "build-1") && !has(&t, "connect", "build-1"));
+    assert!(t.reads("20Gi for your files"));
+    t.click(&format!("more-{LAB}-vm/default/office-2"));
+    assert!(t.reads("Update…"));
+    t.act(|a, _| a.ask = Some(Ask::ReleaseDesktop(lab_desktop("office-2"))));
+    t.settle();
+    assert!(t.reads("Your files stay for the next one"));
+}
+
+#[test]
+fn connect_opens_the_console_that_the_broker_chose() {
+    let target = |protocol: &str, member: &str| -> crate::desktops::VdiTarget {
+        serde_json::from_str(&format!(
+            r#"{{"protocol":"{protocol}","desktop":{{"kind":"vm","namespace":"default","member":"{member}"}}}}"#
+        ))
+        .unwrap()
+    };
+    for (protocol, kind) in [("vnc", Kind::Display), ("terminal", Kind::Terminal)] {
+        let mut a = app();
+        crate::scenes::desktops(&mut a);
+        a.show_desktop(lab_desktop("office-2"), &target(protocol, "office-2"));
+        assert_eq!(a.vm().unwrap().name, "office-2");
+        assert_eq!(a.console.as_ref().map(|c| c.kind), Some(kind), "{protocol}");
+        // The way back leads to the desktops.
+        a.select(None);
+        assert!(a.on_desktops());
+    }
+    // A new desktop that the list of machines does not have yet.
+    let mut a = app();
+    crate::scenes::desktops(&mut a);
+    a.show_desktop(lab_desktop("office-9"), &target("vnc", "office-9"));
+    assert!(a.selected.is_none());
+    assert_eq!(a.opening, Some(lab_desktop("office-9")));
+}
+
+#[test]
+fn a_desktop_that_does_not_come_is_not_waited_for() {
+    let mut a = app();
+    crate::scenes::desktops(&mut a);
+    let vdi = a.servers[1].vdi.clone().unwrap();
+    // It starts: wait.
+    a.opening = Some(lab_desktop("build-1"));
+    a.desktops_listed(LAB, Ok(vdi.clone()));
+    assert_eq!(a.opening, Some(lab_desktop("build-1")));
+    // The start failed: say so.
+    let mut failed = vdi.clone();
+    failed.mine[1].start_error = "no room on the node".into();
+    a.desktops_listed(LAB, Ok(failed));
+    assert_eq!(a.opening, None);
+    assert_eq!(
+        a.toast.as_ref().map(|t| t.0.as_str()),
+        Some("no room on the node")
+    );
+    // Somebody took it back.
+    a.opening = Some(lab_desktop("office-7"));
+    a.desktops_listed(LAB, Ok(vdi));
+    assert_eq!(a.opening, None);
+}
