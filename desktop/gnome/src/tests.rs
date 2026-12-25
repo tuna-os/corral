@@ -986,3 +986,15 @@ fn a_machine_on_a_server_opens_a_folder_of_this_computer() {
     t.settle();
     assert!(!t.reads("Shared Folder"));
 }
+
+#[test]
+fn full_screen_says_why_the_picture_ended() {
+    let t = tester(|a| {
+        fill(a);
+        a.tab = Tab::Console;
+        a.select(here(a, 0));
+        a.full_screen = true;
+        a.console.as_mut().unwrap().status = Status::Closed("No picture.".into());
+    });
+    assert!(t.has("reconnect"));
+}

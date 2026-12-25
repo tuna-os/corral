@@ -397,7 +397,7 @@ impl Corral {
         let mut menu = Menu::new();
         if vm.running {
             for kind in [Kind::Display, Kind::Terminal, Kind::Remote] {
-                if kind.offered(vm) {
+                if self.offers(kind, vm) {
                     let on = self.wanted() == Some(kind);
                     menu = menu.check_item(kind.label(), on, move |a: &mut Self, _| {
                         a.kind = Some(kind);
@@ -1101,6 +1101,8 @@ fn keys(c: &Console, agent: bool) -> MenuButton<Corral> {
 /// touches the top edge.
 struct FullScreen {
     screen: El,
+    /// Why there is no picture, in place of the last one.
+    closed: Option<String>,
     bar: Option<HeaderBar<Corral>>,
 }
 
@@ -1115,6 +1117,10 @@ impl FullScreen {
         );
         Self {
             screen: display::surface(app, c, &cx.style),
+            closed: match &c.status {
+                Status::Closed(why) => Some(why.clone()),
+                _ => None,
+            },
             bar: bar.then(|| {
                 HeaderBar::new(&c.vm.name)
                     .end(leave)
@@ -1126,7 +1132,21 @@ impl FullScreen {
 
 impl Widget<Corral> for FullScreen {
     fn build(self: Box<Self>, b: &mut Build<'_, Corral>) -> El {
-        let root = el().w_full().h_full().child(self.screen);
+        let screen = match self.closed {
+            Some(why) => Box::new(
+                StatusPage::new("network-offline-symbolic", "Disconnected")
+                    .description(why)
+                    .button(
+                        Button::new("reconnect", "Connect Again")
+                            .pill()
+                            .on_press(|a: &mut Corral, _| a.reconnect()),
+                    ),
+            )
+            .build(b)
+            .fill(b.style.window_bg),
+            None => self.screen,
+        };
+        let root = el().w_full().h_full().child(screen);
         let Some(bar) = self.bar else { return root };
         let bar = Box::new(bar).build(b).fill(b.style.window_bg);
         let lane = el()

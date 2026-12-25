@@ -104,6 +104,10 @@ itself when QEMU has no D-Bus display, and for a machine that was started
 before Corral had it. On Debian and Ubuntu, the display is in the package
 `qemu-system-modules-opengl`.
 
+A machine with 3D graphics (`CORRAL_QEMU_GPU=1`) has no VNC. Its console works
+only over this display, and it cannot show the picture that the guest draws on
+the GPU: use SSH or the serial terminal then. Not tried on a real QEMU or GPU.
+
 ### How fast it is
 
 Time from a key press to the new letter in the app's copy of the screen, in a

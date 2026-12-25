@@ -58,6 +58,9 @@ type VM struct {
 	// IntegratedDisplay says that Corral serves this VM's screen over RDP. VNC
 	// does not work for it then.
 	IntegratedDisplay bool `json:"integratedDisplay,omitempty"`
+	// DirectDisplay says that a local VM's screen is on QEMU's D-Bus display
+	// only, for a program on the same computer: it has 3D graphics and no VNC.
+	DirectDisplay bool `json:"directDisplay,omitempty"`
 	// DisplayFiles says that this display also takes files for the guest.
 	DisplayFiles bool `json:"displayFiles,omitempty"`
 	// DisplayFolder says that who opens the console can share a folder.

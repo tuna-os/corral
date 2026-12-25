@@ -151,12 +151,13 @@ impl Link {
         for _ in 0..3 {
             let console = self.console()?;
             let painter = picture::Painter::new(feed.clone(), on.clone());
+            let drawn = painter.clone();
             zbus::block_on(async {
                 let listener = console.listener(painter.clone()).await?;
                 listener.serve_map(painter).await?.register().await
             })?;
             for _ in 0..200 {
-                if feed.rfb().ready() {
+                if feed.rfb().ready() || drawn.is_on_gpu() {
                     return Ok(console);
                 }
                 std::thread::sleep(Duration::from_millis(5));
