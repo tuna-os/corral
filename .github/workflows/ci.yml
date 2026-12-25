@@ -1209,6 +1209,10 @@ jobs:
       - name: UI smoke
         run: node scripts/ui-smoke.mjs
 
+      - name: The notice of an unused VDI desktop
+        working-directory: e2e
+        run: CORRAL_E2E=idle npx playwright test
+
       - name: Upload grid acceptance screenshot
         if: always()
         uses: actions/upload-artifact@v7.0.2

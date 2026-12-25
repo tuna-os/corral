@@ -1,7 +1,8 @@
 // Multiview screen: several live VNC consoles in one persisted grid.
 
 import { registerScreen } from '../ui/screens.js';
-import { vmKey, wsURL } from '../api.js';
+import { api, vmKey, wsURL } from '../api.js';
+import { idleURL, watchIdle } from '../console/idle.js';
 import { renderContent, select } from '../router.js';
 import { icon } from '../icons.js';
 import { state } from '../state.js';
@@ -12,6 +13,7 @@ import { $, esc } from '../ui/dom.js';
 // a tile by its title. Arrow buttons are the equivalent of that drag action.
 
 let multiviewRFBs = [];
+let multiviewIdle = [];
 const MULTIVIEW_KEY = 'corral.multiview.v1';
 
 // The connected tile grid, kept across renders. disconnectMultiview() owns
@@ -23,6 +25,8 @@ let liveGridKey = '';
 export function disconnectMultiview() {
   for (const r of multiviewRFBs) { try { r.disconnect(); } catch { /* gone */ } }
   multiviewRFBs = [];
+  multiviewIdle.forEach((idle) => idle.stop());
+  multiviewIdle = [];
   liveGrid = null;
   liveGridKey = '';
 }
@@ -137,7 +141,11 @@ export async function renderMultiview(main) {
       tileRFB.viewOnly = false;
       tileRFB.scaleViewport = true;
       tile.querySelector('.mv-screen').onclick = () => tileRFB.focus();
+      // Only input in the tile: the page shows the desktops of several people.
+      const idle = vm.peer ? null : watchIdle({ stage: tile, within: tile, ask: (method) => api(idleURL('vm', vm), { method }) });
+      if (idle) multiviewIdle.push(idle);
       tileRFB.addEventListener('disconnect', () => {
+        idle?.ended();
         tile.querySelector('.mv-screen').innerHTML = `<p class="console-msg">disconnected</p>`;
       });
       multiviewRFBs.push(tileRFB);

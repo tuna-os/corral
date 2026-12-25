@@ -32,6 +32,10 @@ func EnableDemo() {
 // websocket console plumbing without pretending to run a guest display.
 func serveDemoVNC(ws *websocket.Conn) {
 	ws.PayloadType = websocket.BinaryFrame
+	answerDemoVNC(ws)
+}
+
+func answerDemoVNC(ws io.ReadWriter) {
 	if _, err := ws.Write([]byte("RFB 003.008\n")); err != nil {
 		return
 	}

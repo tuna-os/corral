@@ -215,11 +215,11 @@ type Actor struct {
 
 // AuditEvent records one broker decision.
 type AuditEvent struct {
-	Action string // claim, start, release, force-release, reclaim, stop
+	Action string // claim, start, release, force-release, reclaim, stop, disconnect
 	Actor  string
 	Target string // a pool or member ID
 	Holder string // the claim holder, when it differs from Actor
-	Reason string // why a reclaim or stop happened, such as ReclaimDisconnected
+	Reason string // why the policy acted, such as ReclaimDisconnected or DisconnectIdle
 	Err    error
 }
 
@@ -243,6 +243,9 @@ type BrokerConfig struct {
 	// MaxJobs is how many releases and stops run at the same time (default
 	// DefaultMaxJobs). The others wait.
 	MaxJobs int
+	// IdleTimes returns the idle time of each pool in namespace that has one
+	// (#957). The broker asks before each Reconcile. Nil: no pool has one.
+	IdleTimes IdleTimes
 	// EveryoneAdmin says that the server has no list of admins, so every
 	// caller is one. Pools with accounts are then refused.
 	EveryoneAdmin bool
@@ -271,6 +274,11 @@ type Desktop struct {
 	// Connected reports an open console on this broker.
 	Connected      bool       `json:"connected"`
 	DisconnectedAt *time.Time `json:"disconnectedAt,omitempty"`
+	// LastInputAt is when a key or the mouse was last used in the open consoles,
+	// or when the last of them opened. InputUnknown reports an open console that
+	// cannot be measured; such a desktop never counts as idle.
+	LastInputAt  *time.Time `json:"lastInputAt,omitempty"`
+	InputUnknown bool       `json:"inputUnknown,omitempty"`
 	// ReclaimAt is when the policy will end the session if nothing changes, and
 	// ReclaimReason why. ReclaimAction is ActionStop or ActionRelease.
 	ReclaimAt     *time.Time `json:"reclaimAt,omitempty"`
@@ -300,6 +308,8 @@ type Broker struct {
 
 	everyoneAdmin bool
 
+	idle idlePools
+
 	mu       sync.Mutex
 	presence map[string]*presence // namespace/member → open consoles
 
@@ -313,6 +323,7 @@ type Broker struct {
 func NewBroker(c Cluster, cfg BrokerConfig) *Broker {
 	b := &Broker{cluster: c, now: cfg.Now, audit: cfg.Audit, grace: cfg.DisconnectGrace, maxSession: cfg.MaxSession, everyoneAdmin: cfg.EveryoneAdmin, presence: map[string]*presence{},
 		id: rand.Text(), jobs: newJobRunner(cfg.MaxJobs)}
+	b.idle.times = cfg.IdleTimes
 	for _, ns := range cfg.Namespaces {
 		if ns = strings.TrimSpace(ns); ns != "" && !slices.Contains(b.namespaces, ns) {
 			b.namespaces = append(b.namespaces, ns)
@@ -593,6 +604,7 @@ func (b *Broker) desktopWithState(c MemberClaim, state MemberState) Desktop {
 		at := marks.StoppedAt
 		d.StoppedAt = &at
 	}
+	b.reportInput(&d, c)
 	d.Phase, d.Running = state.Phase, state.Running
 	d.Waiting, d.waitReason = state.Unschedulable != "", state.Unschedulable
 	d.Home = c.Home != ""

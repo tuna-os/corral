@@ -293,11 +293,9 @@ A desktop response shows the session: `connected`, `disconnectedAt`, and
 
 The broker does not do these things:
 
-- **It does not detect idle input.** An open console proves only that a
-  connection exists. It does not prove that somebody types or moves the
-  mouse. The broker never treats the age of a connection as idleness.
-  True input-idle reclaim needs a signal from a guest agent or the display
-  protocol. Corral does not have that signal.
+- **It does not stop a desktop that somebody only looks at**, unless its pool
+  has an [idle time](#idle-time). The broker never treats the age of a
+  connection as idleness.
 - **No grace period without a console.** A user can use a native client, which
   the broker cannot see. Only an explicit release or the maximum duration
   ends such a session. This also holds after a start: until the first console
@@ -343,10 +341,75 @@ with an open console; its consoles close when the member stops. The task log
 | `vdi start` | the caller | a start through the API |
 | `vdi release` | the holder | the holder released the desktop |
 | `vdi force-release` | the admin | an admin released another user's desktop; the target names the holder |
+| `vdi disconnect (idle)` | `corral-vdi/broker` | nobody used the desktop for the [idle time](#idle-time), and the broker closed its consoles |
 | `vdi stop (disconnect-grace)`, `vdi stop (max-duration)` | `corral-vdi/broker` | the policy stopped a desktop of a persistent pool, which stays with its person; an error status means that the next pass retries |
 | `vdi stop (unfinished-stop)` | `corral-vdi/broker` | the broker took up a stop that did not end |
 | `vdi reclaim (disconnect-grace)`, `vdi reclaim (max-duration)` | `corral-vdi/broker` | the policy released an ephemeral desktop; an error status means that the next pass retries |
 | `vdi reclaim (unfinished-release)` | `corral-vdi/broker` | the broker took up a release that did not end |
+
+### When a desktop was last used
+
+`corral web` reads along with what a console sends to the guest, and notes when
+a key or the mouse was last used. It does not change, delay or keep the data. A
+desktop response has the time in `lastInputAt`, while a console is open. The
+start is when the console opened. With several consoles, the latest use counts.
+
+Only keys and the mouse count: a key, a button, the wheel, and a movement to
+another place. What a client sends by itself does not count, such as the request
+for the next picture, the state of Caps Lock, or the answer of a terminal to a
+program that asks where the cursor is. (A terminal sends the same bytes for
+Shift+F3 and for "the cursor is in row 1, column 2". Those count.)
+
+| Console | Measured |
+|---|---|
+| VNC in the browser, and the console page | yes |
+| RDP in the browser, and Corral's integrated display | yes |
+| Terminal | yes |
+| Raw RDP through `corral web` | no: the client and the guest encrypt it |
+| A console that a Corral peer relays | no |
+| A console that Corral does not understand, for example a damaged one | no, until it closes |
+| A native client that does not go through `corral web` | the broker does not see it |
+
+A desktop with an open console that cannot be measured has `inputUnknown: true`
+in place of a time. It counts as used.
+
+### Idle time
+
+A VM pool can have an idle time. No pool has one unless an admin sets it:
+
+```bash
+corral vdi pool set devpool --idle 30m
+corral vdi pool set devpool --idle ""     # take it away
+```
+
+It is from `1m` to `168h`, and `corral web` uses a new one within 30 seconds.
+When nobody used a key or the mouse in any console of a desktop
+for that long:
+
+1. Every console of the desktop in the browser shows a notice for two minutes.
+   A key, a movement of the mouse, a touch or **Stay connected** cancels it, in
+   any of them.
+2. Without that, the broker closes the consoles.
+3. The time to come back starts, as after any disconnect
+   (`CORRAL_VDI_DISCONNECT_GRACE`). Then the session ends: a persistent desktop
+   stops and stays with its person, and an ephemeral one is released. With
+   `CORRAL_VDI_DISCONNECT_GRACE=0` the desktop runs on.
+
+**Unsaved work is lost when the desktop stops.** Corral does not look into the
+guest. **A long job without input, such as a build or a film, counts as idle.**
+Give a pool for such work no idle time, or a long one.
+
+A desktop with a console that cannot be measured is never idle: the
+[table](#when-a-desktop-was-last-used) says which ones those are. So one raw RDP
+connection keeps a desktop on. A native client that does not go through `corral
+web` is the other way round: the broker does not see it. If its person also has
+a console open in the browser and does not use that, the desktop is idle.
+
+A page asks `GET /api/vdi/desktops/{kind}/{ns}/{member}/idle` when the notice
+comes, and says with `POST` that somebody is there. The
+[console page](api.md) does not connect again by itself after this; it waits for a
+key or a click. A program that keeps a console open without input should send a
+key or that `POST`.
 
 ### Example
 
@@ -397,7 +460,8 @@ namespace. It has the label `corral.dev/vdi-pool=<pool>` and two keys:
 | `status` | Corral, after it changed the pool | What it did (`create`, `update` or `scale`), when, the count of the desktops at that moment, and the errors |
 
 `pool set` accepts only settings that something acts on, or that are for people,
-such as the description. Later versions add more.
+such as the description. One of them is the [idle time](#idle-time). Later
+versions add more.
 
 - **The marks on the VMs win.** A claim and a release go by them, and `pool show`
   prints what they say. `source` is for what they do not say, for example the
@@ -413,7 +477,8 @@ such as the description. Later versions add more.
 - A CT pool with the same name has a ConfigMap of its own.
 
 An admin needs `get`, `list`, `create`, `patch` and `delete` of `configmaps` in the
-namespace. `corral web` does not read these settings yet.
+namespace. `corral web` needs `list`, for the idle time. If it cannot read the
+settings of a pool, no desktop of that pool counts as idle, and its log says why.
 
 ## The size of a pool
 
@@ -778,8 +843,6 @@ When a golden VM asks for host devices or GPUs (via `gpus` or `hostDevices` in i
 
 ## Current limitations (by design, not bugs)
 
-- **Nothing happens when a connected user does not type.** A session ends after a
-  console disconnect or a maximum duration (see [Sessions and reclaim](#sessions-and-reclaim)).
 - **The size changes only when an admin says so**, with
   [`pool scale`](#the-size-of-a-pool). Nothing watches the demand.
 - **No update of persistent pools.** `pool update` is for ephemeral ones.

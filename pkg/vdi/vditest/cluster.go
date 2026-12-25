@@ -62,11 +62,20 @@ func New(now func() time.Time) *Cluster {
 
 // AddPool defines a pool with stopped members named <pool>-1..<pool>-size.
 func (c *Cluster) AddPool(ref vdi.PoolRef, mode string, size int) {
+	var names []string
+	for i := 1; i <= size; i++ {
+		names = append(names, ref.Name+"-"+strconv.Itoa(i))
+	}
+	c.AddPoolOf(ref, mode, names...)
+}
+
+// AddPoolOf defines a pool with these stopped members.
+func (c *Cluster) AddPoolOf(ref vdi.PoolRef, mode string, names ...string) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	p := &pool{ref: ref, mode: mode}
-	for i := 1; i <= size; i++ {
-		m := &member{ref: vdi.MemberRef{Kind: ref.Kind, Namespace: ref.Namespace, Name: ref.Name + "-" + strconv.Itoa(i)}, pool: ref.Name}
+	for _, name := range names {
+		m := &member{ref: vdi.MemberRef{Kind: ref.Kind, Namespace: ref.Namespace, Name: name}, pool: ref.Name}
 		c.members[m.ref.ID()] = m
 		p.members = append(p.members, m.ref.ID())
 	}
