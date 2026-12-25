@@ -11,6 +11,7 @@ import { icon } from '../icons.js';
 import { state } from '../state.js';
 import { bindBreadcrumb, breadcrumb } from '../ui/breadcrumb.js';
 import { openMenuFrom } from '../ui/menu.js';
+import { vmRules } from '../vdi.js';
 import { bindTags, tagChips } from '../tags.js';
 import { ask, confirmAction, confirmPower, sizeProblem } from '../ui/ask.js';
 import { $, esc, toast } from '../ui/dom.js';
@@ -211,7 +212,8 @@ function renderTab(vm) {
         <dt>Guest agent</dt><dd>${vm.agentConnected ? 'connected' : 'not connected'}</dd>
         <dt>Tailnet proxy</dt><dd>${esc(vm.vnc || 'off')}</dd>
         <dt>SSH</dt><dd><code>corral ssh ${esc(vm.name)}</code></dd>
-        <dt>RDP</dt><dd id="vm-rdp">${vm.running ? 'checking…' : '—'}</dd>
+        <dt>RDP</dt><dd id="vm-rdp">${vm.running && capability.rdp ? 'checking…' : '—'}</dd>
+        ${vmRules(vm) ? `<dt>Off in its pool</dt><dd>${esc(vmRules(vm))}</dd>` : ''}
       </dl>
       <div id="usage-charts" class="panel-section">
         <h2 class="section">${icon('cpu')} Usage</h2>

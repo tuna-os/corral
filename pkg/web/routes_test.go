@@ -91,6 +91,7 @@ func TestRoutes_PatternTable(t *testing.T) {
 		"POST /api/vms/{ns}/{name}/options",
 		"GET /api/vms/{ns}/{name}/guestinfo",
 		"GET /api/vms/{ns}/{name}/rdp",
+		"GET /api/vms/{ns}/{name}/rules",
 		"POST /api/vms/{ns}/{name}/bootc/rebuild",
 		"GET /api/vms/{ns}/{name}/events",
 		"GET /api/vms/{ns}/{name}/metrics",

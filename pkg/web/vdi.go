@@ -353,7 +353,7 @@ func vdiRDPProbe(c vdi.MemberClaim) (string, error) {
 // fallbacks in order, and why other protocols were skipped. 409 tells the
 // caller what to do first: start the desktop, or claim it again.
 func handleVDIConnect(w http.ResponseWriter, r *http.Request, b *vdi.Broker, a vdi.Actor) {
-	t, err := b.Connect(a, memberRef(r), vdiRDPProbe)
+	t, err := b.Connect(a, memberRef(r), ruledRDPProbe(r))
 	if err != nil {
 		errResp(w, vdiStatus(err), err)
 		return
