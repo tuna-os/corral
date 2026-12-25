@@ -136,6 +136,7 @@ func TestHomeCommands(t *testing.T) {
 
 func TestPoolCreate_Accounts(t *testing.T) {
 	fake, ran := vdiFake(t)
+	noPoolSettings(fake)
 	fake.AddPrefixResponse("kubectl get vm -n ns1 -o name", "", nil)
 	if _, err := runVDI("", "pool", "create", "desk", "--image", "bluefin", "--accounts"); !errors.Is(err, vdi.ErrAccountsPersistent) || len(*ran) != 0 {
 		t.Errorf("a persistent pool: %v, ran %q", err, *ran)

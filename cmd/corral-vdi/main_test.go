@@ -30,10 +30,17 @@ func TestPoolCmd_Subcommands(t *testing.T) {
 	}
 }
 
+// noPoolSettings answers for a pool without a ConfigMap, and lets Corral make it.
+func noPoolSettings(fake *shell.Fake) {
+	fake.AddPrefixResponse("kubectl get configmap corral-vdi-pool-", "", nil)
+	fake.AddResponseKV("kubectl", []string{"create", "-f", "-"}, "", nil)
+}
+
 func TestPoolCreateCmd_RegistryFailureRetainsMembers(t *testing.T) {
 	for _, failure := range []string{"open", "write"} {
 		t.Run(failure, func(t *testing.T) {
 			fake := shell.NewFake()
+			noPoolSettings(fake)
 			fake.AddResponseKV("kubectl", []string{"get", "vm", "golden", "-n", "corral-vms", "-o", "name"}, "vm/golden", nil)
 			fake.AddResponseKV("kubectl", []string{"apply", "-f", "-"}, "applied", nil)
 			for _, name := range []string{"devpool-1", "devpool-2"} {
@@ -251,6 +258,7 @@ func TestPoolCreateCmd_NeedsOneTemplate(t *testing.T) {
 func TestPoolCreateCmd_ImageIsBuiltAndNeverStarted(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	fake := shell.NewFake()
+	noPoolSettings(fake)
 	fake.AddResponseKV("kubectl", []string{"get", "vm", "-n", "corral-vms", "-o", "name"}, "virtualmachine.kubevirt.io/other", nil)
 	fake.AddResponseKV("kubectl", []string{"apply", "-f", "-"}, "applied", nil)
 	fake.AddResponseKV("kubectl", []string{"get", "vm", "desk-1", "-n", "corral-vms", "-o", "name"}, "vm/desk-1", nil)
@@ -302,6 +310,7 @@ func TestNsOrDefault(t *testing.T) {
 
 func TestPoolCreateCmd_Success(t *testing.T) {
 	fake := shell.NewFake()
+	noPoolSettings(fake)
 	fake.AddResponseKV("kubectl", []string{"get", "vm", "golden", "-n", "corral-vms", "-o", "name"}, "vm/golden", nil)
 	fake.AddResponseKV("kubectl", []string{"apply", "-f", "-"}, "applied", nil)
 	fake.AddResponseKV("kubectl", []string{"get", "vm", "devpool-1", "-n", "corral-vms", "-o", "name"}, "vm/devpool-1", nil)
