@@ -65,7 +65,7 @@ func newVDIBroker() (*vdi.Broker, error) {
 	}
 	return vdi.NewBroker(vdiCluster, vdi.BrokerConfig{
 		Namespaces: namespaces, Audit: auditVDI, DisconnectGrace: grace, MaxSession: maxSession,
-		EveryoneAdmin: len(adminLogins()) == 0, IdleTimes: vdiIdleTimes, Now: func() time.Time { return vdiNow() },
+		EveryoneAdmin: len(adminLogins()) == 0, IdleTimes: vdiIdleTimes, Now: vdiNow,
 	}), nil
 }
 
