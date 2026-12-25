@@ -63,9 +63,8 @@ func (g guestEnd) expect(t *testing.T, want []byte) {
 
 func (f *vdiFixture) consoleTo(t *testing.T, path, login string, header http.Header) (*websocket.Conn, guestEnd) {
 	t.Helper()
-	serverSide, guestSide := net.Pipe()
+	conn, guestSide := net.Pipe()
 	orig := consoleDialer
-	var conn net.Conn = serverSide
 	if f.displayOf != nil {
 		conn = f.displayOf(conn)
 	}
