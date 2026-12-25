@@ -17,6 +17,8 @@
 #   settings    a pool of the previous release has no ConfigMap and works; `corral
 #               vdi pool set` makes one, and settings that cannot be read are an
 #               error with the name of the pool
+#   rules       `pool set --rule` marks the desktops, `corral web` refuses what is off,
+#               and settings that are gone turn everything off
 #   home        a person gets the same home disk in another desktop, two people
 #               never share one, a release keeps it, and only the admin command
 #               deletes it, not while a desktop has it
@@ -285,6 +287,19 @@ grep -q "An older Corral" "$BODY" || fail "pool show does not say that $POOL has
 [ "$(spec_of "$config" | jq -r .description)" = "made by $OLD_REF" ] || fail "pool set wrote '$(spec_of "$config")'"
 [ "$(spec_of "$config" | jq -r .source.mode)" = persistent ] || fail "the settings do not say what $POOL is: '$(spec_of "$config")'"
 ok "pool show and pool set work on a pool of $OLD_REF"
+
+# ── rules of the pool ────────────────────────────────────────────
+rules_of() { expect 200 "$(call root@e2e GET "/api/vms/$NS/$legacymember/rules")" "read the rules of $legacymember" >&2; jq -c .off "$BODY"; }
+"$OLD/new-vdi" -n "$NS" pool set "$POOL" --rule usb=off || fail "pool set --rule"
+[ "$(kubectl get vm -n "$NS" -l "corral.dev/vdi-pool=$POOL" -o jsonpath='{.items[*].metadata.annotations.corral\.dev/vdi-rules}' | tr ' ' '\n' | sort -u)" = usb ] ||
+  fail "not every desktop of $POOL has the mark of the rule"
+[ "$(rules_of)" = '["usb"]' ] || fail "the rules are $(cat "$BODY")"
+expect 403 "$(call root@e2e GET "/api/usb/$NS/$legacymember")" "a USB device is refused"
+kubectl delete configmap "$config" -n "$NS" >/dev/null
+[ "$(rules_of | jq length)" = 5 ] || fail "without its settings the pool turns off only $(cat "$BODY")"
+"$OLD/new-vdi" -n "$NS" pool set "$POOL" --rule "" || fail "pool set takes no rule away"
+[ "$(rules_of)" = '[]' ] || fail "the rules stay: $(cat "$BODY")"
+ok "the rules of a pool hold, and lost settings turn everything off"
 
 kubectl patch configmap "$config" -n "$NS" --type merge -p '{"data":{"spec":"{\"version\":1,\"limit\":5}"}}' >/dev/null
 if "$OLD/new-vdi" -n "$NS" pool show "$POOL" >"$BODY" 2>&1; then fail "pool show ignores a setting that it does not know"; fi

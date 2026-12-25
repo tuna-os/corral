@@ -709,8 +709,9 @@ browser.
 
 The way for a folder of the client's computer into a running KubeVirt VM with
 Corral's [integrated display](../display/README.md#a-shared-folder). The client is
-the file server. The checks are those of the consoles, and somebody must have allowed
-it for the VM (`corral display on --folder`). `?context=<name>` selects the cluster.
+the file server. The checks are those of the consoles, somebody must have allowed
+it for the VM (`corral display on --folder`), and no
+[rule](vdi.md#rules-for-the-clipboard-files-and-devices) of its desktop pool may turn it off (`403`). `?context=<name>` selects the cluster.
 
 The server first sends one line: `{}` when it reached the VM, or `{"error": "…"}`.
 After that line, both sides speak the protocol of `spice-webdavd` in binary messages:
@@ -734,6 +735,14 @@ routes exist only for the app:
 | `GET /api/local/folders/remote` | The folders that VMs elsewhere can open: `id`, the same fields without the token, `active`, and `error` if it ended by itself. |
 | `DELETE /api/local/folders/remote/{id}` | Ends one. |
 
+### `GET /api/vms/{ns}/{name}/rules`
+
+What the [rules](vdi.md#rules-for-the-clipboard-files-and-devices) of the VM's
+desktop pool turn off: `{"off": ["clipboard", "usb"]}`. The list is empty for a VM
+without rules. `/api/vms` has the same list as `rulesOff`, and leaves out what is
+off: `displayFiles`, `displayFolder`, and `capabilities.rdp` for a VM without the
+integrated display.
+
 ### `POST /api/files/{ns}/{name}?name=<file>`
 
 Puts a file into the guest of a running KubeVirt VM that has Corral's
@@ -748,7 +757,7 @@ desktop.
 
 - `400`: there is no name, or the VM is on another Corral.
 - `403`: the caller may not open the console, or nobody allowed files for the
-  VM (`corral display on --files`).
+  VM (`corral display on --files`), or a rule of its pool turns them off.
 - `409`: the VM runs without the display, or the guest has no agent.
 - `411`: the request does not say how large the file is.
 - `413`: the file is larger than 4 GiB.
