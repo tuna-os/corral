@@ -35,7 +35,8 @@ has the plan for desktop clients.
   to something else. A container desktop opens its terminal. If nobody uses it, the
   console shows a [notice](../../docs/vdi.md#idle-time) before it closes.
 - **A shared folder for servers**: a KubeVirt machine with Corral's display can open
-  a folder of this computer, if somebody allowed it. See
+  a folder of this computer, if somebody allowed it. It ends when you leave the
+  machine or quit. See
   [a shared folder](../../display/README.md#a-shared-folder).
 - **USB devices for servers**: a KubeVirt machine on a server can use a USB
   device of this computer. The server must allow it, see
