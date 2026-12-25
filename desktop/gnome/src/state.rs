@@ -1355,6 +1355,16 @@ impl Corral {
         }
     }
 
+    /// Asks a guest that follows the window for its size, once that has settled.
+    pub fn follow_later(&mut self, id: u64, change: u64) {
+        match self.handle.clone() {
+            Some(handle) => crate::console::after_settle(move || {
+                handle.update(move |s, _| s.app.on_console(id, |c| c.settled(change)));
+            }),
+            None => self.on_console(id, |c| c.settled(change)),
+        }
+    }
+
     pub fn connect(&mut self) {
         if self.show_link() {
             return;
