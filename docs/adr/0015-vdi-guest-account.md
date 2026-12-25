@@ -23,21 +23,60 @@ rights, and a server without `CORRAL_ADMINS` refuses the feature.
 
 ### Opt-in and refusal
 
-`corral vdi pool create --ephemeral --autologin` marks the members
-(`corral.dev/vdi-autologin`). `--autologin` without `--ephemeral` is an error.
-A release keeps the mark on the recreated member, also when a failed recycle
-is retried.
+`corral vdi pool create --ephemeral --autologin` labels the members
+`corral.dev/vdi-autologin`. These are the **marked desktops**. `--autologin`
+without `--ephemeral`, or for a CT pool, is an error. A release keeps the label
+on the recreated member, also when a failed recycle is retried.
 
 A claim on a marked pool fails, and takes no member, when `CORRAL_ADMINS` is
 unset: in that mode every caller may open every console. `corral vdi assign`
 refuses marked pools, because only the broker sets up the account.
 
-### Delivery: cloud-init, per claim
+### The gate on marked desktops
 
-After the claim and before the start, the broker writes a cloud-config to a
-Secret owned by the VM, and points the member's `cloudInitNoCloud.secretRef`
-at it. This replaces the golden VM's cloud-init volume and any password in it.
-A member that runs is restarted.
+A desktop can outlive the settings it was claimed under. So the refusal is
+also checked on every access: Connect and the VNC, terminal, RDP, USB and file
+routes. They refuse a marked desktop, for the holder and for admins, when:
+
+- `CORRAL_ADMINS` is unset;
+- the caller is a Corral peer with the peer token. The peer may have no
+  `CORRAL_ADMINS`, and this server cannot tell;
+- setup has not succeeded for the current claim (see below), or there is no
+  claim.
+
+After that, only the holder and admins pass. The check reads the label from the
+VM in the cluster that the request names (`context`). It does not depend on
+`CORRAL_VDI_BROKER` or `CORRAL_VDI_NAMESPACES`; `vdiConsoleGate` today passes
+everything when the broker is off. If the VM cannot be read, the route refuses.
+
+### Delivery: cloud-init, once per claim
+
+The claim does not start a marked desktop. The broker sets it up first:
+
+1. Stop the member if it runs, and wait until its VMI is gone. A clone is
+   usually running, with the golden VM's config.
+2. Write a cloud-config to a Secret owned by the VM.
+3. In one patch, point `cloudInitNoCloud.secretRef` at the Secret and record
+   the holder's hash on the VM (`corral.dev/vdi-provisioned-for`). This
+   replaces the golden VM's cloud-init volume and any password in it.
+4. Check that no VMI from before step 3 exists (something else may have
+   started the member), then record on the claim's Lease that setup succeeded
+   (`corral.dev/vdi-setup-done`).
+5. Start the member.
+
+**Set up** means that the Lease has the mark of step 4 and the VM has the
+holder's hash of step 3. Both survive a restart of `corral web`.
+
+- A repeated claim of a desktop that is set up changes nothing: no new config
+  and no restart. It starts a stopped member, as today.
+- A renewal of an expired claim by the same holder keeps the Lease mark.
+  `acquireLease` and the Lease writes of `Reconcile` must carry it over.
+- A new claim has a new Lease, without the mark.
+- A recreated member has no hash on the VM, so a release that fails halfway
+  leaves it not set up.
+
+Setup and release of one member do not run at the same time, and setup checks
+before each step that the claim is still the same.
 
 | Way | Why not, or why |
 |---|---|
@@ -47,25 +86,48 @@ A member that runs is restarted.
 
 ### The account
 
-- The name is the part of the login before `@`, reduced to `[a-z0-9-]`, plus
-  `-` and 8 hex digits of SHA-256 of the whole login. It starts with a letter
-  and has at most 32 characters. The hash separates `alice@a.example` from
-  `alice@b.example`. The UID also comes from the hash, so that the home disk
-  of #925 has the same owner on every member. The implementation must refuse
-  a UID that another account already has.
+- The name is a readable part, `-`, and 8 hex digits of SHA-256 of the whole
+  login. The hash separates `alice@a.example` from `alice@b.example`.
+- The readable part is reduced to `[a-z0-9-]` and starts with a letter. Only
+  this part is cut, to 23 characters, so the name has at most 32. The hash is
+  never cut. If nothing is left, the readable part is `user`.
+- For a Tailscale login, the readable part is the part before `@`. A
+  `corral-auth` login has a `|` (`issuer|subject`, `basic|alice`,
+  `passkey|id`), and its parts do not name the person. There the source is, in
+  order: the verified email before `@` (`gatewayEmail`), then
+  `Tailscale-User-Name` if it is not the login itself, then `user`.
+- The UID and the home directory (`/home/u-<hash>`) come from the hash alone.
+  A new email or display name changes the account name, but not the owner or
+  the path of the home disk of #925. If the guest already uses the UID, the
+  account is not created.
 - The login comes from the trusted identity contract (ADR-0003, ADR-0006),
-  never from a request body. The config is built with a YAML encoder.
+  and so do the email and name headers. Nothing comes from a request body. The
+  config is built with a YAML encoder.
 - The account has no password, no `sudo` rule and no admin group. The config
   also locks the passwords of root and of the image's other accounts.
 - It turns on the display manager's automatic sign-in and turns off the screen
   lock, which would ask for a password that does not exist.
-- The name and login are only in the Secret and the guest, not in a label, a
-  log or a command line.
+
+### Passwords and names
+
+The account has no password, so there is none to put in a label, a log or a
+command line. The cloud-config goes to `kubectl` on standard input, never as an
+argument, and is not logged.
+
+The login is **not** secret in Corral today. A claim puts it in the VM label and
+annotation `corral.dev/vdi-assigned-to` (on the `kubectl label` and
+`kubectl annotate` command lines), in the Lease `holderIdentity`, and in the
+task log. This design does not change that. The hash on the VM is not
+anonymous either.
+
+The account name is new, and the guest agent reports it. So
+`GET /api/vms/{ns}/{name}/guestinfo` leaves out `users` for a marked desktop,
+except for its holder and admins.
 
 ### Connect
 
 Connect offers VNC or the integrated display for a marked desktop. It does not
-offer guest RDP, which asks for a guest password.
+offer guest RDP or the serial terminal, which ask for a password.
 
 ### Leaving
 
@@ -73,17 +135,24 @@ A release recreates the member from the golden VM, so the account and its
 session are gone. There is nothing to lock. A failed release keeps the claim,
 so nobody else gets the member.
 
-Before the first start, the broker records the holder's hash on the VM
-(`corral.dev/vdi-provisioned-for`). If a member without a claim, or claimed by
-another person, has this record (someone deleted the Lease by hand), the
-broker does not hand it out. It recreates it first.
+If a member without a claim, or claimed by another person, has a holder's hash
+(someone deleted the Lease by hand), the broker does not hand it out. It
+recreates it first.
 
 ### Failure
 
-If the Secret or the patch fails, the broker does not start the desktop. It
-reports `startError` and keeps the claim, and `start` tries the whole setup
-again. A guest without cloud-init or a supported display manager shows its
-sign-in screen: nobody gets in by mistake.
+If one of steps 1 to 4 fails, the broker does not start the member. It reports
+`startError` and keeps the claim. The gate stays closed. The holder's next
+claim or `start` does the whole setup again. `start` therefore checks whether
+the desktop is set up, not only whether it runs. If only step 5 fails, the
+desktop is set up, and `start` just starts it. An admin's `start` of another
+person's desktop that is not set up is refused, because the account name comes
+from the holder's own request.
+
+Corral cannot see inside the guest. A successful setup means that the VM has
+the config, not that the guest applied it. So the golden image must not sign
+anybody in by itself: if cloud-init does not run, the guest then shows its
+sign-in screen.
 
 ### Scope
 
@@ -93,23 +162,30 @@ persistent pools are not covered. The home disk is #925.
 ## Who can reach the session
 
 - The holder.
-- Every `CORRAL_ADMINS` login, and a Corral peer with the peer token: the
-  console gate lets them open any desktop.
-- Whoever has Kubernetes rights to the VM's screen, or to change the VM or its
-  Secret.
+- Every `CORRAL_ADMINS` login: the gate lets them open any desktop that is set
+  up.
+- Whoever has Kubernetes rights to the VM's screen, or to change the VM, its
+  Lease or its Secret. This includes the CLI, which uses those rights.
 
 This relies on the single-ingress guarantee of ADR-0003. A caller who can
 forge the identity headers gets the session without a password.
 
+The gate covers the screen, terminal, USB and file routes. A server without
+`CORRAL_ADMINS` still gives every caller full control of the VMs, for example
+a disk export with the person's files. A version of Corral from before this
+design has no gate.
+
 ## Rollout
 
 1. Account name and cloud-config, as code with unit tests.
-2. The pool mark, the refusals and the broker setup, with tests on the fake
-   cluster.
-3. An end-to-end check on a cluster, and `docs/vdi.md`. It must show that
+2. The gate, with tests for each route and refusal.
+3. The pool label, the claim refusals and the broker setup, with tests on the
+   fake cluster. Nothing can mark a pool before the gate exists.
+4. An end-to-end check on a cluster, and `docs/vdi.md`. It must show that
    cloud-init runs the config on a clone of a golden VM that had booted
-   before. If it does not, marked pools need a golden VM that never ran
-   (`pool create --image`).
+   before, and before the display manager starts. If it does not run, marked
+   pools need a golden VM that never ran (`pool create --image`).
 
-To turn it off, delete the marked pool and create it without `--autologin`.
-No data moves, and other pools do not change.
+To turn it off, delete the marked pool and create it without `--autologin`. Do
+this before a downgrade of Corral. No data moves, and other pools do not
+change.
