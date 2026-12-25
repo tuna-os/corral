@@ -54,6 +54,7 @@ var notConsoles = map[string][]string{
 		"GET /api/vms/{ns}/{name}/metrics/history",
 		"GET /api/vms/{ns}/{name}/powerschedule",
 		"GET /api/vms/{ns}/{name}/rdp",
+		"GET /api/vms/{ns}/{name}/rules",
 		"GET /api/vms/{ns}/{name}/snapschedule",
 		"GET /api/vms/{ns}/{name}/snapshots",
 		"GET /api/vms/{ns}/{name}/usb",

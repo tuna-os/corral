@@ -13,6 +13,8 @@ import (
 	"time"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/tuna-os/corral/pkg/shell"
 )
 
 // The settings of a VM pool (#952). They are in a ConfigMap for each pool, like
@@ -61,6 +63,8 @@ type PoolSettings struct {
 	// Allow says who may use the pool: logins, and groups such as
 	// "group:design". Nil: everybody who signs in. See access.go.
 	Allow AllowList `json:"allow,omitempty"`
+	// Rules turn things off for all desktops of the pool: see rules.go.
+	Rules map[string]string `json:"rules,omitempty"`
 	// Idle is how long nobody may use a key or the mouse before the consoles of
 	// a desktop close, such as "30m". Empty: that never happens. See idle.go.
 	Idle string `json:"idle,omitempty"`
@@ -98,6 +102,9 @@ func (s PoolSettings) Validate() error {
 	}
 	if utf8.RuneCountInString(s.Description) > poolDescriptionMax || strings.ContainsFunc(s.Description, unicode.IsControl) {
 		return fmt.Errorf("the description must be one line of at most %d characters", poolDescriptionMax)
+	}
+	if err := validateRules(s.Rules); err != nil {
+		return err
 	}
 	if err := s.Allow.validate(); err != nil {
 		return err
@@ -229,18 +236,18 @@ func decodeSpec(spec string, version int, v any) error {
 	return nil
 }
 
-func readPoolConfigMap(namespace, pool string) (poolConfigMap, bool, error) {
-	m, found, err := readConfigMap(namespace, poolConfigName(pool))
+func readPoolConfigMap(r shell.Runner, namespace, pool string) (poolConfigMap, bool, error) {
+	m, found, err := readConfigMap(r, namespace, poolConfigName(pool))
 	if err != nil {
 		err = fmt.Errorf("pool %q in ns/%s: %w: %w", pool, namespace, ErrPoolSettings, err)
 	}
 	return m, found, err
 }
 
-func readConfigMap(namespace, name string) (m poolConfigMap, found bool, err error) {
-	out, err := run("kubectl", "get", "configmap", name, "-n", namespace, "--ignore-not-found", "-o", "json")
+func readConfigMap(r shell.Runner, namespace, name string) (m poolConfigMap, found bool, err error) {
+	out, err := r.Run("kubectl", "get", "configmap", name, "-n", namespace, "--ignore-not-found", "-o", "json")
 	if err != nil {
-		return m, false, err
+		return m, false, withOutput(out, err)
 	}
 	if len(bytes.TrimSpace(out)) == 0 {
 		return m, false, nil
@@ -254,7 +261,12 @@ func readConfigMap(namespace, name string) (m poolConfigMap, found bool, err err
 // SettingsOf reads the settings of a VM pool. A pool that never had a ConfigMap
 // is not an error: Found is false. Every other doubt is an ErrPoolSettings.
 func SettingsOf(namespace, pool string) (PoolConfig, error) {
-	m, found, err := readPoolConfigMap(namespace, pool)
+	return settingsWith(runner, namespace, pool)
+}
+
+// settingsWith is SettingsOf in the cluster of r.
+func settingsWith(r shell.Runner, namespace, pool string) (PoolConfig, error) {
+	m, found, err := readPoolConfigMap(r, namespace, pool)
 	if err == nil && found {
 		return m.decode(namespace, pool)
 	}
@@ -262,7 +274,7 @@ func SettingsOf(namespace, pool string) (PoolConfig, error) {
 	if err != nil {
 		return c, err
 	}
-	had, err := hadSettings(namespace, pool)
+	had, err := hadSettings(r, namespace, pool)
 	if err == nil && had {
 		err = fmt.Errorf("%w: the ConfigMap %s is missing. Say who may use the pool, with corral vdi pool set %s and --allow or --everybody", errSettingsGone, poolConfigName(pool), pool)
 	}
@@ -277,13 +289,17 @@ func SettingsOf(namespace, pool string) (PoolConfig, error) {
 // not read, and the list has the others. It is for views: it does not see a
 // ConfigMap that lost its label, and SettingsOf does.
 func ListPoolSettings(namespace string) ([]PoolConfig, error) {
+	return listPoolSettings(runner, namespace)
+}
+
+func listPoolSettings(r shell.Runner, namespace string) ([]PoolConfig, error) {
 	args := []string{"get", "configmap", "-A", "-l", labelPool, "-o", "json"}
 	if namespace != "" {
 		args = []string{"get", "configmap", "-n", namespace, "-l", labelPool, "-o", "json"}
 	}
-	out, err := run("kubectl", args...)
+	out, err := r.Run("kubectl", args...)
 	if err != nil {
-		return nil, fmt.Errorf("list the settings of the pools: %w", err)
+		return nil, fmt.Errorf("list the settings of the pools: %w", withOutput(out, err))
 	}
 	var res struct {
 		Items []poolConfigMap `json:"items"`
@@ -360,7 +376,7 @@ func changeSettings(namespace, pool string, again bool, change func(*PoolSetting
 			if err != nil {
 				return c, fmt.Errorf("pool %q: %w", pool, err)
 			}
-			s = PoolSettings{Version: poolSettingsVersion, Source: source}
+			s = PoolSettings{Version: poolSettingsVersion, Source: source, Rules: rulesOfMark(items)}
 		}
 		was, err := json.Marshal(c.Settings)
 		if err != nil {
@@ -454,7 +470,11 @@ func recordNewPool(namespace, pool string, source PoolSource) error {
 		return err
 	}
 	if !c.Found {
-		s := PoolSettings{Version: poolSettingsVersion, Source: source}
+		items, err := listPoolVMs(namespace, pool)
+		if err != nil {
+			return err
+		}
+		s := PoolSettings{Version: poolSettingsVersion, Source: source, Rules: rulesOfMark(items)}
 		if err := s.Validate(); err != nil {
 			return fmt.Errorf("pool %q: %w", pool, err)
 		}
@@ -508,7 +528,7 @@ func reportPool(namespace, pool, change string, workErr error) {
 func writeReport(namespace, pool, change string, workErr error) error {
 	var err error
 	for range 3 { // an admin may change the settings in this moment
-		m, found, readErr := readPoolConfigMap(namespace, pool)
+		m, found, readErr := readPoolConfigMap(runner, namespace, pool)
 		if readErr != nil || !found {
 			return readErr
 		}

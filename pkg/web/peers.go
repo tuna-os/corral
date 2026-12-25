@@ -163,6 +163,7 @@ func bridgePeerConsole(ws *websocket.Conn, kind string) bool {
 // dialPeerConsole uses the least-indirect route: advertised guest IP first
 // for protocols with a real TCP port, then the remote Corral websocket. The
 // connection is nil if the VM is not on a peer, or if neither route answers.
+// A VM with rules is only reached through its Corral, which keeps them.
 func dialPeerConsole(ws *websocket.Conn, kind string) (conn net.Conn, isPeer bool) {
 	ns, name := ws.Request().PathValue("ns"), ws.Request().PathValue("name")
 	peer, remoteNS, ok := parsePeerNamespace(ns)
@@ -181,7 +182,7 @@ func dialPeerConsole(ws *websocket.Conn, kind string) (conn net.Conn, isPeer boo
 		if address == "" && vm.IP != "" && port != "" {
 			address = net.JoinHostPort(vm.IP, port)
 		}
-		if address != "" {
+		if address != "" && !peerHasRules(ws.Request(), peer, remoteNS, name) {
 			if conn, err := net.DialTimeout("tcp", address, 1500*time.Millisecond); err == nil {
 				return conn, true
 			}

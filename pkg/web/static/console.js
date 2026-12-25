@@ -271,7 +271,8 @@ function bindConsoleControls(vm, body) {
   body.querySelectorAll('[name=vnc-scale-mode]').forEach((input) => {
     input.onchange = () => { if (input.checked) applyScale(input.value); };
   });
-  $('#vnc-paste').onclick = pasteConsoleText;
+  const paste = $('#vnc-paste'); // not there when the pool turns the clipboard off
+  if (paste) paste.onclick = pasteConsoleText;
   $('#vnc-zoom').onclick = () => { vnc?.view.resetZoom(); vnc?.focus(); };
   const keysMenu = body.querySelector('.send-keys');
   keysMenu.addEventListener('focusout', (e) => { if (!keysMenu.contains(e.relatedTarget)) keysMenu.open = false; });
@@ -305,7 +306,7 @@ export async function connectVNC(vm, body) {
           <input type="radio" name="vnc-scale-mode" id="vnc-resize" value="remote" ${on('remote')}> Resize the guest</label>
       </fieldset>
       <button class="btn sm" id="vnc-zoom" title="Show the whole screen again" hidden></button>
-      <button class="btn sm" id="vnc-paste" title="Type the clipboard into the guest">Paste as text</button>
+      ${vm.rulesOff?.includes('clipboard') ? '' : '<button class="btn sm" id="vnc-paste" title="Type the clipboard into the guest">Paste as text</button>'}
       <details class="send-keys"><summary class="btn sm">Send keys</summary>
         <div class="send-keys-menu" role="menu">
           ${key('cad', 'Ctrl+Alt+Del')}

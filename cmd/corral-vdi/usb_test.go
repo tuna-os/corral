@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"io"
 	"net"
 	"strings"
@@ -23,6 +24,7 @@ type redirCall struct {
 func redirFixture(t *testing.T, assignee, status string, ports bool) (*shell.Fake, *[]redirCall) {
 	t.Helper()
 	fake := shell.NewFake()
+	fake.AddPrefixResponse("kubectl get configmap corral-vdi-pool-", "", nil)
 	fake.AddResponseKV("kubectl", []string{"get", "vm", "devpool-1", "-n", "corral-vms", "-o", `jsonpath={.metadata.labels.corral\.dev/vdi-pool}`}, "devpool", nil)
 	labels := `"corral.dev/vdi-pool":"devpool"`
 	if assignee != "" {
@@ -120,5 +122,18 @@ func TestUSBRedir_HonoursContext(t *testing.T) {
 	}
 	if n := len(fake.Calls()); n != 0 {
 		t.Errorf("%d commands ran", n)
+	}
+}
+
+// A rule of the pool holds for a device of this computer too.
+func TestUSBRedir_RuleOfThePool(t *testing.T) {
+	fake, calls := redirFixture(t, "alice", "Running", true)
+	settings := `{"metadata":{"name":"corral-vdi-pool-devpool","labels":{"corral.dev/vdi-pool":"devpool"}},"data":{"spec":"{\"version\":1,\"rules\":{\"usb\":\"off\"},\"source\":{\"from\":\"gold\",\"mode\":\"persistent\"}}"}}`
+	fake.AddPrefixResponse("kubectl get configmap corral-vdi-pool-devpool", settings, nil)
+	if err := runRedir(t, "--yes"); !errors.Is(err, vdi.ErrRuleOff) || !strings.Contains(err.Error(), "off: usb") {
+		t.Errorf("err = %v, want ErrRuleOff", err)
+	}
+	if len(*calls) != 0 {
+		t.Errorf("attached %+v", *calls)
 	}
 }

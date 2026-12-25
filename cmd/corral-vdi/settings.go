@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"strings"
@@ -18,6 +19,12 @@ type poolSetting struct {
 	get         func(vdi.PoolSettings) string
 	// set takes what the admin typed. An empty value takes the setting away.
 	set func(s *vdi.PoolSettings, value string) error
+	// list says that the flag can be given more than once. set gets the values
+	// with commas between them.
+	list bool
+	// apply makes a change reach the desktops that are there. It runs after the
+	// settings are written, also when they were so before.
+	apply func(out io.Writer, namespace, pool string) error
 }
 
 // poolSettings are all of them. A setting belongs here only when something acts
@@ -43,6 +50,33 @@ var poolSettings = []poolSetting{
 			return err
 		},
 	},
+	{
+		flag:  "rule",
+		usage: "Turn something off for all desktops of the pool, such as clipboard=off: " + strings.Join(vdi.RuleNames, ", ") + ". =on takes the rule away. Can be repeated",
+		get: func(s vdi.PoolSettings) string {
+			var off []string
+			for _, what := range s.RulesOff() {
+				off = append(off, what+"=off")
+			}
+			return strings.Join(off, ", ")
+		},
+		set:   (*vdi.PoolSettings).SetRules,
+		list:  true,
+		apply: applyRules,
+	},
+}
+
+func applyRules(out io.Writer, namespace, pool string) error {
+	later, err := vdi.ApplyPoolRules(namespace, pool)
+	if len(later) > 0 {
+		if _, printErr := fmt.Fprintf(out, "these desktops get the rules for the clipboard when they start next: %s\n", strings.Join(later, ", ")); printErr != nil {
+			return errors.Join(err, printErr)
+		}
+	}
+	if err != nil {
+		return fmt.Errorf("the rules are in the settings, but not yet on every desktop; run the command again: %w", err)
+	}
+	return nil
 }
 
 func poolSetCmd() *cobra.Command {
@@ -60,9 +94,15 @@ groups are those of the OIDC sign-in and those of corral vdi group.
 A pool of an older Corral has no settings. The first change makes them.`,
 		Args: cobra.ExactArgs(1),
 	}
-	values, flags := map[string]*string{}, []string{}
+	values, flags := map[string]func() string{}, []string{}
 	for _, s := range poolSettings {
-		values[s.flag] = c.Flags().String(s.flag, "", s.usage)
+		if s.list {
+			all := c.Flags().StringSlice(s.flag, nil, s.usage)
+			values[s.flag] = func() string { return strings.Join(*all, ",") }
+		} else {
+			one := c.Flags().String(s.flag, "", s.usage)
+			values[s.flag] = func() string { return *one }
+		}
 		flags = append(flags, s.flag)
 	}
 	var allow []string
@@ -77,7 +117,7 @@ A pool of an older Corral has no settings. The first change makes them.`,
 				if !cmd.Flags().Changed(s.flag) {
 					continue
 				}
-				if err := s.set(settings, *values[s.flag]); err != nil {
+				if err := s.set(settings, values[s.flag]()); err != nil {
 					return fmt.Errorf("--%s: %w", s.flag, err)
 				}
 			}
@@ -91,6 +131,13 @@ A pool of an older Corral has no settings. The first change makes them.`,
 		}
 		if err != nil {
 			return err
+		}
+		for _, s := range poolSettings {
+			if s.apply != nil && cmd.Flags().Changed(s.flag) {
+				if err := s.apply(cmd.OutOrStdout(), nsOrDefault(), args[0]); err != nil {
+					return err
+				}
+			}
 		}
 		if err := noteGroups(cmd.OutOrStdout(), allow); err != nil {
 			return err

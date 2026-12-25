@@ -9,6 +9,8 @@ import (
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/tuna-os/corral/pkg/shell"
 )
 
 // Who may use a pool (#960, docs/rfc/0007-pools-that-scale.md). The setting
@@ -268,7 +270,7 @@ func (s groupSpec) validate() error {
 // GroupsOf reads the list of groups. A missing list is not an error: Found is
 // false. Every other doubt is an ErrGroups.
 func GroupsOf(namespace string) (GroupList, error) {
-	m, found, err := readConfigMap(namespace, groupsConfig)
+	m, found, err := readConfigMap(runner, namespace, groupsConfig)
 	if err != nil {
 		return GroupList{}, fmt.Errorf("%w: %w", ErrGroups, err)
 	}
@@ -427,14 +429,14 @@ func markPoolSettings(namespace, pool string) error {
 
 // hadSettings reports whether a pool without a ConfigMap had one. While the only
 // member of a pool is made again, its claim has the mark.
-func hadSettings(namespace, pool string) (bool, error) {
-	items, err := listPoolVMs(namespace, pool)
+func hadSettings(r shell.Runner, namespace, pool string) (bool, error) {
+	items, err := poolVMs(r, namespace, pool)
 	if err != nil || settingsMark(items) != "" {
 		return err == nil, err
 	}
 	if len(items) > 0 {
 		return false, nil
 	}
-	leases, err := poolLeases(namespace, pool)
+	leases, err := leasesOfPool(r, namespace, pool)
 	return slices.ContainsFunc(leases, func(l lease) bool { return l.Metadata.Annotations[annoSettings] != "" }), err
 }

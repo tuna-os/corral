@@ -14,6 +14,7 @@ import (
 	"github.com/tuna-os/corral/pkg/relay"
 	"github.com/tuna-os/corral/pkg/types"
 	"github.com/tuna-os/corral/pkg/usbattach"
+	"github.com/tuna-os/corral/pkg/vdi"
 )
 
 var usbCmd = &cobra.Command{
@@ -59,6 +60,11 @@ func setUSB(name string, on bool) error {
 	vm, kube, err := usbVM(name)
 	if err != nil {
 		return err
+	}
+	if on {
+		if err := poolRules(vm, kube).Err(vdi.RuleUSB); err != nil {
+			return err
+		}
 	}
 	if err := kube.SetUSB(vm.Namespace, vm.Name, on); err != nil {
 		return err
@@ -127,6 +133,9 @@ func usbDialer(target string) (name string, dial func(context.Context) (net.Conn
 	}
 	vm, kube, err := usbVM(target)
 	if err != nil {
+		return "", nil, err
+	}
+	if err := poolRules(vm, kube).Err(vdi.RuleUSB); err != nil {
 		return "", nil, err
 	}
 	dial, err = usbattach.Cluster(kube, vm.Namespace, vm.Name)

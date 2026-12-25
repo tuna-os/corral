@@ -11,18 +11,19 @@ import (
 	"github.com/tuna-os/corral/pkg/kubevirt"
 	"github.com/tuna-os/corral/pkg/logging"
 	"github.com/tuna-os/corral/pkg/relay"
+	"github.com/tuna-os/corral/pkg/vdi"
 )
 
 // A folder of a person's own computer, for a KubeVirt VM with the integrated
 // display. The folder is never on this server: the client is the file server
 // (package davshare), and this server only joins it to the VM's port.
 //
-// Two things must agree: the caller may open the VM's console, and somebody
-// allowed a folder for the VM.
+// Three things must agree: the caller may open the VM's console, somebody
+// allowed a folder for the VM, and no rule of its desktop pool turns it off.
 
 func registerFolder(mux *http.ServeMux) {
-	mux.Handle("GET /api/folder/{ns}/{name}", requireConsole(vdiConsoleGate(consoleWebSocket(folderBridge))))
-	mux.Handle("GET /api/printer/{ns}/{name}", requireConsole(vdiConsoleGate(consoleWebSocket(printerBridge))))
+	mux.Handle("GET /api/folder/{ns}/{name}", requireConsole(vdiConsoleGate(ruleGate(vdi.RuleFolders, consoleWebSocket(folderBridge)))))
+	mux.Handle("GET /api/printer/{ns}/{name}", requireConsole(vdiConsoleGate(ruleGate(vdi.RulePrinters, consoleWebSocket(printerBridge)))))
 }
 
 // folderDial connects to the VM. Tests change it.

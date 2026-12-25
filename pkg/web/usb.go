@@ -10,6 +10,7 @@ import (
 
 	"github.com/tuna-os/corral/pkg/kubevirt"
 	"github.com/tuna-os/corral/pkg/logging"
+	"github.com/tuna-os/corral/pkg/vdi"
 )
 
 // USB devices of a person's own computer, for KubeVirt VMs. The device is
@@ -37,7 +38,7 @@ func usbGate(next http.Handler) http.Handler {
 func registerUSB(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/vms/{ns}/{name}/usb", noLocal(handleGetUSB))
 	mux.HandleFunc("PUT /api/vms/{ns}/{name}/usb", noLocal(handleSetUSB))
-	mux.Handle("GET /api/usb/{ns}/{name}", usbGate(requireConsole(vdiConsoleGate(consoleWebSocket(usbBridge)))))
+	mux.Handle("GET /api/usb/{ns}/{name}", usbGate(requireConsole(vdiConsoleGate(ruleGate(vdi.RuleUSB, consoleWebSocket(usbBridge))))))
 }
 
 // usbDial connects to the VM. Tests change it.
@@ -87,7 +88,12 @@ func handleGetUSB(w http.ResponseWriter, r *http.Request) {
 		errResp(w, http.StatusInternalServerError, err)
 		return
 	}
-	jsonResp(w, http.StatusOK, usbAnswer{USBState: state, Allowed: usbAllowed()})
+	allowed := usbAllowed()
+	if desktopRules(r, ns, name).Off(vdi.RuleUSB) {
+		// The switch of the VM does nothing then, and nobody should offer it.
+		state.Enabled, state.Ready, allowed = false, false, false
+	}
+	jsonResp(w, http.StatusOK, usbAnswer{USBState: state, Allowed: allowed})
 }
 
 // PUT /api/vms/{ns}/{name}/usb gives the VM USB ports, or takes them away.
@@ -106,6 +112,10 @@ func handleSetUSB(w http.ResponseWriter, r *http.Request) {
 	}
 	if *b.Enabled && !usbAllowed() {
 		errResp(w, http.StatusForbidden, errUSBOff)
+		return
+	}
+	if err := desktopRules(r, ns, name).Err(vdi.RuleUSB); *b.Enabled && err != nil {
+		errResp(w, http.StatusForbidden, err)
 		return
 	}
 	done := taskBegin(requestUser(r), "USB ports", ns+"/"+name)
