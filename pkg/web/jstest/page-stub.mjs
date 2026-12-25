@@ -72,6 +72,7 @@ class Element extends EventTarget {
   close() { delete this.attrs.open; }
   getAttribute(k) { return this.attrs[k] ?? null; }
   setAttribute(k, v) { this.attrs[k] = String(v); }
+  hasAttribute(k) { return k in this.attrs; }
   removeAttribute(k) { delete this.attrs[k]; }
   get options() { return this.querySelectorAll('option'); }
   // A select shows the chosen option, or its first one.
@@ -91,6 +92,14 @@ class Element extends EventTarget {
   closest(sel) { return hits(this, sel) ? this : this.parentNode?.closest(sel) ?? null; }
   append(...els) { for (const el of els) { el.remove(); el.parentNode = this; this.children.push(el); } }
   appendChild(el) { this.append(el); return el; }
+  prepend(el) { this.insertBefore(el, this.firstChild); }
+  get firstChild() { return this.children[0] ?? null; }
+  get nextSibling() { const all = this.parentNode?.children ?? []; return all[all.indexOf(this) + 1] ?? null; }
+  insertBefore(el, next) {
+    this.append(el);
+    if (next && next !== el) { this.children.pop(); this.children.splice(this.children.indexOf(next), 0, el); }
+    return el;
+  }
   replaceChildren(...els) { for (const c of [...this.children]) c.remove(); this.text = ''; this.append(...els); }
   remove() {
     if (this.parentNode) this.parentNode.children = this.parentNode.children.filter((c) => c !== this);
