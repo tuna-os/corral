@@ -1,0 +1,76 @@
+name: GNOME monitors
+
+# The second monitor of a machine here (#921), through the GNOME app's own code,
+# with a real Linux guest of plain QEMU. The window is not drawn.
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/gnome-monitors.yml
+      - desktop/gnome/**
+      - display/e2e/guest/**
+      - pkg/qemu/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: gnome-monitors-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  guest-monitors:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Install the headers, QEMU and GRUB
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libasound2-dev libfontconfig-dev \
+            qemu-system-x86 qemu-system-modules-opengl qemu-utils grub-common grub-pc-bin xorriso
+      - name: Open /dev/kvm
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo udevadm settle
+      - name: Build the guest and Corral
+        run: |
+          docker build -t localhost/corral-display-guest:test -f display/e2e/guest/Containerfile display/e2e
+          # The image has files only, so the command is never run.
+          guest=$(docker create localhost/corral-display-guest:test none)
+          docker cp "$guest:/boot" "$RUNNER_TEMP/guest"
+          docker rm "$guest"
+          sh display/e2e/guest/iso.sh "$RUNNER_TEMP/guest/vmlinuz" "$RUNNER_TEMP/guest/initrd.gz" "$RUNNER_TEMP/guest.iso"
+          CGO_ENABLED=0 go build -o "$RUNNER_TEMP/corral" .
+      # A test that is skipped or filtered out passes, so its pass is looked for.
+      - name: Give a guest two monitors
+        shell: bash
+        working-directory: desktop/gnome
+        env:
+          CORRAL_BIN: ${{ runner.temp }}/corral
+          CORRAL_MONITOR_ISO: ${{ runner.temp }}/guest.iso
+          CORRAL_MONITOR_SERIAL: ${{ runner.temp }}/evidence/guest-serial.log
+        run: |
+          mkdir -p "$RUNNER_TEMP/evidence"
+          cargo test --locked -- --ignored --exact tests::a_linux_guest_has_two_monitors |
+            tee "$RUNNER_TEMP/evidence/test.log"
+          grep -qx "test tests::a_linux_guest_has_two_monitors ... ok" "$RUNNER_TEMP/evidence/test.log"
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: gnome-monitors
+          path: ${{ runner.temp }}/evidence

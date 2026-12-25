@@ -115,7 +115,11 @@ shares the memory of the picture; QEMU 8.2 sends a copy.
 
 ### A second monitor
 
-This is a prototype, off by default and not tried on a real virtual machine.
+This is a prototype, off by default.
+[A test](../../.github/workflows/gnome-monitors.yml) runs it with a real Linux
+guest of QEMU and `virtio` graphics: both monitors take their sizes, keys reach
+the guest, and it turns the second one off again. The test does not draw the GTK
+window, and its guest has no desktop, so no compositor places the monitors.
 Start the app with `CORRAL_QEMU_MONITORS=2` (in the Flatpak:
 `flatpak run --env=CORRAL_QEMU_MONITORS=2 io.github.tuna_os.Corral`). A machine
 that you make then has a graphics card with two outputs, and **Second Monitor**

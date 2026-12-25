@@ -15,6 +15,11 @@ pub struct Engine {
 impl Engine {
     /// Starts the server and waits until it listens.
     pub fn start() -> Result<(Self, Client), String> {
+        Self::start_with(&[])
+    }
+
+    /// The same, with more in the server's environment.
+    pub fn start_with(env: &[(&str, &str)]) -> Result<(Self, Client), String> {
         let token = token().map_err(|e| format!("Cannot make a token: {e}"))?;
         let program = program();
         let mut child = Command::new(&program)
@@ -22,6 +27,7 @@ impl Engine {
             .env("CORRAL_DESKTOP", "1")
             .env("CORRAL_AUTH_REQUIRED", "1")
             .env("CORRAL_PEER_TOKEN", &token)
+            .envs(env.iter().copied())
             // The server ends when this end closes, also after a crash here.
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
