@@ -1,8 +1,10 @@
 package vdi
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"maps"
 	"sync"
 	"time"
@@ -16,7 +18,12 @@ import (
 // Then the broker closes the consoles, and DisconnectGrace starts as after any
 // other disconnect (session.go).
 //
-// A console that cannot be measured keeps the desktop in use.
+// The relay cannot see into the connection of a desktop app to Corral's own
+// display. The display can say when it was last used (#958), and Corral asks it
+// only when that could matter: before a notice, during it, and before the end.
+//
+// A console that cannot be measured keeps the desktop in use. A display that
+// does not answer was in use until then.
 
 // IdleNotice is how long people see that the console will close.
 const IdleNotice = 2 * time.Minute
@@ -24,6 +31,14 @@ const IdleNotice = 2 * time.Minute
 // DisconnectIdle is the AuditEvent.Reason when the broker closed the consoles of
 // a desktop that nobody used.
 const DisconnectIdle = "idle"
+
+const (
+	// askPatience is how long a display may take to answer.
+	askPatience = 10 * time.Second
+	// answerAge is how old an answer may be for a decision. A pass comes later
+	// than this, so each one asks again.
+	answerAge = askPatience + 5*time.Second
+)
 
 // An idle time is at least idleMin, because a person who reads does not touch
 // anything for a while. idleMax finds typing errors.
@@ -73,9 +88,28 @@ type Console struct {
 	// time if that has not happened. known is false for a console that cannot
 	// be measured. The desktop then counts as used. Nil: never known.
 	LastInput func() (at time.Time, known bool)
+	// Ask returns how to ask the console's display when it was last used, or nil
+	// if there is none that can say it. It counts while LastInput knows nothing.
+	Ask func() AskInput
 	// Close ends the console. It must not wait for that. The broker calls it
 	// only for a console that can be measured.
 	Close func()
+}
+
+// AskInput asks a display how long ago a key or the mouse was last used.
+type AskInput func(ctx context.Context) (ago time.Duration, err error)
+
+func (c *Console) ask() AskInput {
+	if c.Ask == nil {
+		return nil
+	}
+	return c.Ask()
+}
+
+// answer is what a display said last.
+type answer struct {
+	asked time.Time // when the question began
+	input time.Time // the last use
 }
 
 func (c *Console) lastInput() (time.Time, bool) {
@@ -87,7 +121,9 @@ func (c *Console) lastInput() (time.Time, bool) {
 
 // idlePresence is what presence knows about the use of a member's consoles.
 type idlePresence struct {
-	consoles map[*Console]struct{}
+	consoles map[*Console]*answer
+	// asking is there while displays are asked. It closes when that is over.
+	asking chan struct{}
 	// used is the last use that no open console reports: one of them opened, or
 	// one closed that had a later input, or a page said that somebody is there.
 	used time.Time
@@ -100,9 +136,9 @@ type idlePresence struct {
 // opened counts as use: somebody asked for the console.
 func (p *idlePresence) opened(c *Console, now time.Time) {
 	if p.consoles == nil {
-		p.consoles = map[*Console]struct{}{}
+		p.consoles = map[*Console]*answer{}
 	}
-	p.consoles[c] = struct{}{}
+	p.consoles[c] = &answer{}
 	p.used = latest(p.used, now.UTC())
 	p.closedIdle = false
 }
@@ -119,17 +155,31 @@ func (p *idlePresence) closed(c *Console, now time.Time) {
 }
 
 // lastUse is the latest use of all consoles of the member. known is false if
-// one of the open ones cannot be measured.
+// one of the open ones cannot be measured. If a display has to be asked, at is
+// from its last answer, and the real last use can be later.
 func (p *idlePresence) lastUse() (at time.Time, known bool) {
 	at = p.used
-	for c := range p.consoles {
+	for c, said := range p.consoles {
 		input, known := c.lastInput()
 		if !known {
-			return time.Time{}, false
+			if c.ask() == nil {
+				return time.Time{}, false
+			}
+			input = said.input
 		}
 		at = latest(at, input.UTC())
 	}
 	return at, true
+}
+
+// toAsk returns the consoles whose display gave no answer lately.
+func (p *idlePresence) toAsk(now time.Time) (consoles []*Console) {
+	for c, said := range p.consoles {
+		if _, known := c.lastInput(); !known && now.Sub(said.asked) > answerAge {
+			consoles = append(consoles, c)
+		}
+	}
+	return consoles
 }
 
 // noticed reports whether the notice stands, for a desktop that was last used
@@ -139,26 +189,29 @@ func (p *idlePresence) noticed(used time.Time) bool {
 }
 
 // check starts, cancels or ends the notice. It returns what to close when the
-// time is up.
-func (p *idlePresence) check(claimed, now time.Time, after time.Duration) []func() {
+// time is up, or which displays to ask before it can decide.
+func (p *idlePresence) check(claimed, now time.Time, after time.Duration) (end []func(), ask []*Console) {
 	used, known := p.lastUse()
 	used = latest(used, claimed)
-	switch {
-	case after <= 0 || !known || now.Before(used.Add(after)):
+	if after <= 0 || !known || now.Before(used.Add(after)) {
 		p.noticeAt = time.Time{}
+		return nil, nil
+	}
+	if ask = p.toAsk(now); len(ask) > 0 {
+		return nil, ask
+	}
+	switch {
 	case !p.noticed(used):
 		p.noticeAt = now
 	case !now.Before(p.noticeAt.Add(IdleNotice)):
 		p.noticeAt, p.closedIdle = time.Time{}, true
-		var all []func()
 		for c := range p.consoles {
 			if c.Close != nil {
-				all = append(all, c.Close)
+				end = append(end, c.Close)
 			}
 		}
-		return all
 	}
-	return nil
+	return end, nil
 }
 
 // idlePools is what the broker last read about the pools with an idle time.
@@ -205,13 +258,19 @@ func (b *Broker) idleAfter(c MemberClaim) time.Duration {
 }
 
 // applyIdle starts, cancels or ends the notice of c. At its end, the consoles
-// close.
+// close. If a display has to be asked first, that happens beside the pass, and
+// this runs again with the answer.
 func (b *Broker) applyIdle(c MemberClaim, now time.Time) {
 	after := b.idleAfter(c)
 	b.mu.Lock()
 	var consoles []func()
 	if p := b.presence[presenceKey(c.Member.Namespace, c.Member.Name)]; p != nil && p.conns > 0 {
-		consoles = p.check(c.AcquiredAt, now, after)
+		var ask []*Console
+		consoles, ask = p.check(c.AcquiredAt, now, after)
+		if len(ask) > 0 && p.asking == nil {
+			p.asking = make(chan struct{})
+			go b.askDisplays(c, p, ask)
+		}
 	}
 	b.mu.Unlock()
 	if len(consoles) > 0 {
@@ -219,6 +278,62 @@ func (b *Broker) applyIdle(c MemberClaim, now time.Time) {
 	}
 	for _, end := range consoles {
 		end()
+	}
+}
+
+// askDisplays asks all displays at the same time, and then decides about c.
+func (b *Broker) askDisplays(c MemberClaim, p *presence, consoles []*Console) {
+	ctx, cancel := context.WithTimeout(context.Background(), askPatience)
+	defer cancel()
+	var all sync.WaitGroup
+	for _, console := range consoles {
+		all.Go(func() {
+			asked := b.now()
+			ago, err := time.Duration(0), errors.New("the console has no display any more")
+			if ask := console.ask(); ask != nil {
+				ago, err = ask(ctx)
+			}
+			if err != nil {
+				slog.Info("a desktop counts as used, because its display does not say when that was", "desktop", c.Member.ID(), "error", err)
+			}
+			b.mu.Lock()
+			defer b.mu.Unlock()
+			p.answered(console, asked, b.now(), ago, err)
+		})
+	}
+	all.Wait()
+	b.applyIdle(c, b.now().UTC())
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	close(p.asking)
+	p.asking = nil
+}
+
+// answered notes what a display said. The answer can be on its way for a while,
+// so the use is rather taken for later than for earlier.
+func (p *idlePresence) answered(c *Console, asked, now time.Time, ago time.Duration, err error) {
+	said := p.consoles[c]
+	switch {
+	case said == nil: // it closed
+	case err != nil || ago < 0:
+		p.used, p.noticeAt = latest(p.used, now.UTC()), time.Time{}
+	default:
+		said.asked, said.input = asked, latest(said.input, now.Add(-ago))
+	}
+}
+
+// waitForDisplays waits until all displays that are asked now have answered.
+func (b *Broker) waitForDisplays() {
+	b.mu.Lock()
+	var all []chan struct{}
+	for _, p := range b.presence {
+		if p.asking != nil {
+			all = append(all, p.asking)
+		}
+	}
+	b.mu.Unlock()
+	for _, asking := range all {
+		<-asking
 	}
 }
 
@@ -231,7 +346,8 @@ func (b *Broker) reportInput(d *Desktop, c MemberClaim) {
 		return
 	}
 	at, known := p.lastUse()
-	if !known {
+	// Nobody asks a display only for this.
+	if !known || len(p.toAsk(b.now())) > 0 {
 		d.InputUnknown = true
 		return
 	}
@@ -246,7 +362,8 @@ type IdleStatus struct {
 	Desktop bool `json:"desktop"`
 	// After is the idle time of the pool, or 0.
 	After float64 `json:"after"`
-	// NoticeIn is when the notice comes if nobody uses the desktop. It is absent
+	// NoticeIn is when the notice comes if nobody uses the desktop. It can come
+	// later if Corral has to ask the display when that was. It is absent
 	// if there is no idle time, no console, or one that cannot be measured.
 	NoticeIn *float64 `json:"noticeIn,omitempty"`
 	// ClosesIn is there during the notice: the consoles close then.

@@ -215,13 +215,14 @@ func (b *Broker) reclaimAt(c MemberClaim, marks SessionMarks, connected bool) (t
 }
 
 // Reconcile applies the reclaim policy to every claim once, and waits for the
-// stops and releases that it started. It ends the session of claims whose
+// questions, stops and releases that it started. It ends the session of claims whose
 // disconnect grace or maximum duration has run out, takes up work that stopped
 // half way, records console presence on the remaining claims, and renews their
 // Leases so that they do not expire while the broker runs. A stop or release that
 // fails keeps the claim and is retried by the next Reconcile.
 func (b *Broker) Reconcile() error {
 	started, err := b.pass()
+	b.waitForDisplays()
 	errs := []error{err}
 	for _, j := range started {
 		errs = append(errs, reclaimError(j.wait()))
