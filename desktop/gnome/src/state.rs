@@ -147,6 +147,8 @@ pub struct NewMachine {
     pub memory: f64,
     pub disk: f64,
     pub uefi: bool,
+    /// Only for a local machine with UEFI.
+    pub secure_boot: bool,
     pub tpm: bool,
     pub contexts: Vec<(String, String)>,
     pub images: Vec<Image>,
@@ -1171,6 +1173,7 @@ impl Corral {
             memory: 4.0,
             disk: 30.0,
             uefi: true,
+            secure_boot: false,
             tpm: false,
             contexts: Vec::new(),
             images: Vec::new(),
@@ -1580,6 +1583,9 @@ impl NewMachine {
             "target": if here { "local" } else { &self.target },
             "firmware": if self.uefi { "uefi" } else { "bios" },
         });
+        if here && self.uefi && self.secure_boot {
+            body["secureBoot"] = json!(true);
+        }
         let address = match &self.source {
             Source::File(f) if f.is_empty() => return Err("Choose a file.".into()),
             Source::Url(u) if !u.starts_with("https://") && !u.starts_with("http://") => {

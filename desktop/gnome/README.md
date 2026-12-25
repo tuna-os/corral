@@ -54,6 +54,11 @@ flatpak run io.github.tuna_os.Corral
 QEMU, the UEFI firmware and the TPM are inside. You need KVM, which most
 computers have on. Machines run slowly without it.
 
+The **Secure Boot** switch of a new machine needs host firmware with enrolled
+keys (`edk2-ovmf` on Fedora, `ovmf` on Debian and Ubuntu). The Flatpak does not
+provide it yet, so there the create fails with "Secure Boot firmware was not
+found".
+
 ### In the Flatpak
 
 - Machines are in `~/.var/app/io.github.tuna_os.Corral`. They are not those of
