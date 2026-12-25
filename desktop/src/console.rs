@@ -10,6 +10,17 @@ use crate::wire::Outgoing;
 use rune::{Key, KeyEvent, Mods, Pixels, PointerButton};
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+/// How long the area keeps one size before the guest is asked for it. A drag
+/// of the window changes the area at each frame.
+const SETTLE: Duration = Duration::from_millis(300);
+
+/// Runs `done` once the area had time to settle, off the interface's thread.
+pub fn after_settle(done: impl FnOnce() + Send + 'static) {
+    // It fails only with no thread left. The next change of the area tries again.
+    let _ = rune::task::spawn_after("settle", SETTLE, done);
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -135,6 +146,14 @@ pub struct Console {
     pub more_keys: bool,
     /// Ask the guest for the window's size as soon as it can take one.
     pub resize_at_start: bool,
+    /// A person chose that the guest's screen keeps the size of the area.
+    pub follow: bool,
+    /// It keeps the size whatever a person chose, as over a machine's own display.
+    pub always_follow: bool,
+    /// Counts the changes of the area, so only the last one is sent.
+    changes: u64,
+    /// The size that the guest was asked for last.
+    asked: Option<(u16, u16)>,
     buttons: u8,
     at: (u16, u16),
     wheel: (f32, f32),
@@ -219,6 +238,10 @@ impl Console {
             sticky: Vec::new(),
             more_keys: false,
             resize_at_start: false,
+            follow: false,
+            always_follow: false,
+            changes: 0,
+            asked: None,
             buttons: 0,
             at: (0, 0),
             wheel: (0.0, 0.0),
@@ -629,13 +652,40 @@ impl Console {
         self.pan = (0.0, 0.0);
     }
 
-    pub fn ask_for_size(&self) {
-        let rfb = self.feed.rfb.lock().unwrap_or_else(|e| e.into_inner());
-        let (w, h) = (
+    fn area_size(&self) -> (u16, u16) {
+        (
             self.area.0.clamp(320.0, 7680.0) as u16,
             self.area.1.clamp(200.0, 4320.0) as u16,
-        );
-        self.send(rfb.set_size(w, h));
+        )
+    }
+
+    pub fn ask_for_size(&mut self) {
+        if self.out.is_none() || self.status != Status::Open {
+            return;
+        }
+        let (w, h) = self.area_size();
+        self.asked = Some((w, h));
+        let bytes = self.feed.rfb().set_size(w, h);
+        self.send(bytes);
+    }
+
+    fn follows(&self) -> bool {
+        (self.follow || self.always_follow) && self.can_resize && !self.actual_size
+    }
+
+    /// The area has a new size. If the guest follows it, this gives the number
+    /// to hand to [`Console::settled`] after a while.
+    pub fn area_changed(&mut self) -> Option<u64> {
+        self.changes += 1;
+        self.follows().then_some(self.changes)
+    }
+
+    /// Asks for the area's size, unless it changed again since `change` or the
+    /// guest was asked for this size last.
+    pub fn settled(&mut self, change: u64) {
+        if change == self.changes && self.follows() && self.asked != Some(self.area_size()) {
+            self.ask_for_size();
+        }
     }
 }
 
@@ -816,5 +866,54 @@ mod tests {
         let e = c.with_sticky(&typed);
         assert_eq!(terminal_bytes(&e, false), Some(vec![3]));
         assert!(c.sticky.is_empty());
+    }
+
+    /// Gives the area a new size, and returns the number that waits for it.
+    fn area(c: &mut Console, w: f32, h: f32) -> Option<u64> {
+        c.area = (w, h);
+        c.area_changed()
+    }
+
+    fn size(c: &Console, w: u16, h: u16) -> Vec<u8> {
+        c.feed.rfb().set_size(w, h)
+    }
+
+    #[test]
+    fn quick_changes_of_the_area_ask_for_the_last_size_once() {
+        let (mut c, rx) = console();
+        (c.follow, c.can_resize) = (true, true);
+        let first = area(&mut c, 900.0, 700.0).unwrap();
+        let last = area(&mut c, 1000.0, 700.0).unwrap();
+        c.settled(first);
+        assert!(sent(&rx).is_empty(), "the area still changes");
+        c.settled(last);
+        assert_eq!(sent(&rx), size(&c, 1000, 700));
+        area(&mut c, 800.0, 700.0).unwrap();
+        let back = area(&mut c, 1000.0, 700.0).unwrap();
+        c.settled(back);
+        assert!(sent(&rx).is_empty(), "the guest was asked for this size last");
+    }
+
+    #[test]
+    fn nothing_follows_unless_it_is_on_possible_and_not_in_actual_size() {
+        for (follow, can_resize, actual_size) in
+            [(false, true, false), (true, false, false), (true, true, true)]
+        {
+            let (mut c, rx) = console();
+            (c.follow, c.can_resize, c.actual_size) = (follow, can_resize, actual_size);
+            assert_eq!(area(&mut c, 900.0, 700.0), None);
+            c.settled(1);
+            assert!(sent(&rx).is_empty(), "{follow} {can_resize} {actual_size}");
+        }
+    }
+
+    #[test]
+    fn a_change_that_waits_is_dropped_when_following_stops() {
+        let (mut c, rx) = console();
+        (c.follow, c.can_resize) = (true, true);
+        let change = area(&mut c, 900.0, 700.0).unwrap();
+        c.follow = false;
+        c.settled(change);
+        assert!(sent(&rx).is_empty());
     }
 }

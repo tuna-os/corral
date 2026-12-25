@@ -13,11 +13,11 @@ import (
 // which is Vulkan on this computer's GPU (#922). It is a prototype: set
 // CORRAL_QEMU_GPU=1 to have it.
 //
-// Such a VM has no graphical console at all, in any client: not for the
-// firmware, the boot loader or an installer either. QEMU does not start with
-// VNC beside a display that uses OpenGL, and our apps offer a local VM's
-// Display console only where it has VNC. SSH and the serial terminal
-// (CORRAL_QEMU_SERIAL) are the ways in.
+// Such a VM has no VNC: QEMU does not start with it beside a display that uses
+// OpenGL. So the dashboard and `corral vnc` have no graphical console for it.
+// The GNOME app shows its Display console over the D-Bus display, on the same
+// computer, but not the picture that the guest draws on the GPU. SSH and the
+// serial terminal (CORRAL_QEMU_SERIAL) always work.
 func gpuEnabled() bool { return os.Getenv("CORRAL_QEMU_GPU") == "1" }
 
 // CheckGPU says why a new VM cannot have the 3D graphics that were asked for,

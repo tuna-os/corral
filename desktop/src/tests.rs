@@ -623,3 +623,40 @@ fn only_a_guest_that_offers_it_has_the_remote_desktop_page() {
     settle(&mut rt);
     assert!(rt.state.consoles.is_empty());
 }
+
+/// The sizes that the client asked the guest for.
+fn asked(rx: &Receiver<Vec<u8>>) -> Vec<(u16, u16)> {
+    let be = |b: &[u8]| u16::from_be_bytes([b[0], b[1]]);
+    rx.try_iter()
+        .filter(|m| m.first() == Some(&251))
+        .map(|m| (be(&m[2..]), be(&m[4..])))
+        .collect()
+}
+
+#[test]
+fn with_resize_set_the_guest_follows_the_window() {
+    for (setting, follows) in [("resize", true), ("fit", false), ("actual", false)] {
+        let (mut rt, _) = with_console(Kind::Display);
+        rt.state.config.display = setting.into();
+        let vm = rt.state.consoles[0].vm.clone();
+        rt.state.consoles.clear();
+        rt.state.open_console(vm, Kind::Display, "main".into());
+        let (out, rx) = Outgoing::test();
+        let c = &mut rt.state.consoles[0];
+        (c.out, c.status, c.can_resize) = (Some(out), Status::Open, true);
+        settle(&mut rt);
+        let first = asked(&rx);
+        rt.state.full_screen.insert("main".into());
+        settle(&mut rt);
+        let then = asked(&rx);
+        if follows {
+            let (w, h) = rt.state.consoles[0].area;
+            assert_eq!(then.last(), Some(&(w as u16, h as u16)), "{first:?} {then:?}");
+        } else {
+            assert!(
+                first.is_empty() && then.is_empty(),
+                "{setting}: {first:?} {then:?}"
+            );
+        }
+    }
+}
