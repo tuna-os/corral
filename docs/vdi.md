@@ -128,6 +128,19 @@ corral vdi unassign devpool-1
 corral vdi pool delete devpool
 ```
 
+## Change the image of a pool
+
+```bash
+corral vdi pool update devpool --image bluefin
+```
+
+This builds `devpool-golden-2` (then `-3`, and so on) beside the old template.
+A failed build changes no member. After a successful build, free stopped members
+are made again at once. Claimed and running members keep their session and get
+the new image at their next release. Only ephemeral pools can be updated. Corral
+does not delete the old template. Give `--disk`, `--mem` and `--cpu` again if
+the pool does not use the defaults.
+
 ## Self-service broker
 
 `corral web` serves an optional self-service API on `/api/vdi/`

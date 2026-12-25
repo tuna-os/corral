@@ -22,7 +22,7 @@ func TestRootCmd_Subcommands(t *testing.T) {
 
 func TestPoolCmd_Subcommands(t *testing.T) {
 	pool := poolCmd()
-	for _, want := range []string{"create", "list", "delete"} {
+	for _, want := range []string{"create", "list", "update", "delete"} {
 		c, _, err := pool.Find([]string{want})
 		if err != nil || c == pool {
 			t.Errorf("pool: missing subcommand %q", want)
