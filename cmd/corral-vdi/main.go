@@ -63,7 +63,7 @@ func poolCmd() *cobra.Command {
 		Use:   "pool",
 		Short: "Manage desktop pools",
 	}
-	pool.AddCommand(poolCreateCmd(), poolUpdateCmd(), poolListCmd(), poolShowCmd(), poolSetCmd(), poolDeleteCmd())
+	pool.AddCommand(poolCreateCmd(), poolScaleCmd(), poolUpdateCmd(), poolListCmd(), poolShowCmd(), poolSetCmd(), poolDeleteCmd())
 	return pool
 }
 
