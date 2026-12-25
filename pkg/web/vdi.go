@@ -335,7 +335,7 @@ func handleVDIRelease(w http.ResponseWriter, r *http.Request, b *vdi.Broker, a v
 // vdiRDPProbe asks the guest for RDP the way GET /api/vms/{ns}/{name}/rdp
 // does: TCP 3389 on its address, from this server.
 func vdiRDPProbe(c vdi.MemberClaim) (string, error) {
-	info, ok := vmiIndex()[c.Member.Namespace+"/"+c.Member.Name]
+	info, ok := vmiIndex(defaultRunner)[c.Member.Namespace+"/"+c.Member.Name]
 	if !ok || info.IP == "" {
 		return "", fmt.Errorf("the VM has no guest address yet")
 	}

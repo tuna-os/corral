@@ -5,7 +5,9 @@ use crate::input::{ALT, CTRL, DELETE, Reserved, press_together, terminal_bytes};
 use crate::state::{Corral, paste};
 use crate::term;
 use adw::{Shell, Style};
-use rune::{Color, Cursor, El, Key, KeyEvent, Phase, PointerButton, Span, TextStyle, Tx, el, text};
+use rune::{
+    Color, Cursor, El, Key, KeyEvent, Phase, PointerButton, Span, SurfaceFit, TextStyle, Tx, el, text,
+};
 
 type S = Shell<Corral>;
 
@@ -77,8 +79,11 @@ fn picture(area: El, app: &Corral, c: &Console) -> El {
     let screen = el()
         .absolute(p.x, p.y)
         .size(c.screen.0 * p.scale, c.screen.1 * p.scale)
-        .pixels(&c.pixels)
         .inert();
+    let screen = match app.gpu_screen(c) {
+        Some(surface) => screen.native_surface(surface, SurfaceFit::Fill),
+        None => screen.pixels(&c.pixels),
+    };
     area.child(screen)
         .children(pointer)
         .cursor(look.cursor)

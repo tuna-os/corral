@@ -16,8 +16,9 @@ import (
 // Such a VM has no VNC: QEMU does not start with it beside a display that uses
 // OpenGL. So the dashboard and `corral vnc` have no graphical console for it.
 // The GNOME app shows its Display console over the D-Bus display, on the same
-// computer, but not the picture that the guest draws on the GPU. SSH and the
-// serial terminal (CORRAL_QEMU_SERIAL) always work.
+// computer, and the guest's buffer on the GPU where its window can import it
+// (not tried on a real GPU). SSH and the serial terminal (CORRAL_QEMU_SERIAL)
+// always work.
 func gpuEnabled() bool { return os.Getenv("CORRAL_QEMU_GPU") == "1" }
 
 // CheckGPU says why a new VM cannot have the 3D graphics that were asked for,
