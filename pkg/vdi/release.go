@@ -25,6 +25,10 @@ const annoRelease = "corral.dev/vdi-release"
 // all the waits of a release: homeStopTimeout and two times cloneWaitTimeout.
 const releaseJobLimit = 15 * time.Minute
 
+// markPatience is how long writing a mark may take. A mark that took longer has
+// lost too much of its time, so it is written again.
+const markPatience = time.Minute
+
 // ErrReleasing refuses a desktop whose release was asked for or runs, and
 // ErrStopping one that the policy is stopping.
 var (
@@ -118,6 +122,11 @@ func (b *Broker) markRelease(c MemberClaim, limit time.Duration, want func(Membe
 		marked, err := b.sameClaim(c)
 		if err == nil && marked.Release.By != b.id {
 			err = fmt.Errorf("%s: %w (by another Corral server)", c.Member.ID(), marked.Release.Busy())
+		}
+		if err == nil && limit > 0 && b.now().Sub(now.RenewedAt) > markPatience {
+			// Others would take the work up before it can end. The decision stands.
+			want = func(MemberClaim) (string, error) { return action, nil }
+			continue
 		}
 		return marked, err
 	}
