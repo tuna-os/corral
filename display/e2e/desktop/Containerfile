@@ -1,0 +1,15 @@
+# The guest of the GNOME app's test of two monitors under a desktop's compositor
+# (#921): a whole Ubuntu with systemd and GNOME's mutter, in an initramfs.
+# guest/iso.sh makes the disc from it, so there is no login and nothing to
+# download in the guest.
+FROM docker.io/library/ubuntu:24.04@sha256:541f4bc68ba6724c7bbf055e3f8e9fd1be134f690a5521a22e7904249ed82f09 AS build
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends busybox-static cpio dbus jq kmod libegl-mesa0 libgl1-mesa-dri \
+    libpam-systemd linux-image-virtual mutter systemd udev zstd \
+ && apt-get install -y --no-install-recommends \
+    "linux-modules-extra-$(ls /lib/modules)"
+COPY desktop/build.sh desktop/init desktop/session desktop/report.jq desktop/mutter.service /src/
+RUN sh /src/build.sh /out
+
+FROM scratch
+COPY --from=build /out /boot

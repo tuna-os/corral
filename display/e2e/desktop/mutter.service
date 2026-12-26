@@ -1,0 +1,18 @@
+[Unit]
+Description=GNOME's compositor on the guest's graphics card
+After=systemd-user-sessions.service systemd-logind.service systemd-udev-settle.service dbus.service
+Wants=systemd-udev-settle.service
+
+[Service]
+# A session of logind on the first seat, which mutter needs for the card.
+User=root
+PAMName=login
+TTYPath=/dev/tty1
+TTYReset=yes
+StandardInput=tty-fail
+UtmpIdentifier=tty1
+Environment=XDG_SESSION_TYPE=wayland
+ExecStart=/usr/bin/dbus-run-session -- /usr/local/bin/corral-session
+
+[Install]
+WantedBy=multi-user.target
