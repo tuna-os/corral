@@ -80,12 +80,16 @@ def lpadmin(*arguments):
 
 
 def add(uri):
-    """Adds the queue, or makes it again. Reports whether it did."""
+    """Adds the queue, or makes it again. Returns whose it was, and whether
+    lpadmin added it, which is None if lpadmin did not run."""
     whose = owner(uri)
     if whose in (None, "other"):
-        return False, whose
+        return whose, None
     done = lpadmin("-p", QUEUE, "-E", "-v", uri, "-m", "everywhere")
-    return done, "ours" if done else None
+    # CUPS can keep the queue of an add that failed. One from before stays.
+    if not done and whose == "none":
+        remove(uri)
+    return whose, done
 
 
 def remove(uri):
@@ -110,8 +114,10 @@ def main(port=PORT, address="127.0.0.1:9843", interval="5", timeout="3"):
         misses = 0 if there else misses + 1
         if time.monotonic() >= later and not stop:
             if there and not added:
-                added, whose = add(uri)
-                left = left or added
+                whose, done = add(uri)
+                added = bool(done)
+                # A queue can be there, or come later, even if lpadmin failed.
+                left = left or done is not None
                 # A queue of somebody else stays; look again at the next check.
                 if not added and whose != "other":
                     later = time.monotonic() + LATER * interval

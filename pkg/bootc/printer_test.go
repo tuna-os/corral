@@ -110,9 +110,12 @@ fi
 
 const fakeLpadmin = `#!/bin/sh
 echo "$*" >>"$FAKE_CUPS/calls"
-[ ! -f "$FAKE_CUPS/broken" ] || exit 1
 case $1 in
-  -p) echo "$5" >"$FAKE_CUPS/queue" ;;
+  -p)
+    [ ! -f "$FAKE_CUPS/broken" ] || exit 1
+    echo "$5" >"$FAKE_CUPS/queue"
+    # CUPS makes the queue before it asks the printer for its driver.
+    [ ! -f "$FAKE_CUPS/half" ] || exit 1 ;;
   -x) rm "$FAKE_CUPS/queue" ;;
 esac
 `
@@ -266,6 +269,49 @@ func TestPrinterScript_TriesAFailedLpadminLater(t *testing.T) {
 		t.Fatal(err)
 	}
 	eventually(t, "the queue is added", g.has)
+}
+
+// noPrinterYet starts the program in a guest that shares nothing, and waits until
+// it has seen that no queue of its own is there.
+func noPrinterYet(t *testing.T) (g *printerGuest, stop func()) {
+	t.Helper()
+	g = newPrinterGuest(t)
+	_, stop, _ = printerProgram(t, g.address, g.env...)
+	g.more(6)
+	return g, stop
+}
+
+func TestPrinterScript_DropsTheHalfMadeQueueOfAFailedAdd(t *testing.T) {
+	g, _ := noPrinterYet(t)
+	g.write("half", "")
+	g.mode.Store(printer)
+	// While the printer is still there.
+	eventually(t, "the queue is removed", func() bool { return len(g.calls()) >= 2 && g.none() })
+	if got := g.calls(); got[0] != g.added() || got[1] != "-x corral" {
+		t.Fatalf("lpadmin ran as %q", got)
+	}
+}
+
+// lpadmin that took too long is killed, and cupsd can finish the queue later.
+func TestPrinterScript_DropsAQueueThatComesAfterAFailedAdd(t *testing.T) {
+	for _, what := range []string{"the printer goes", "the service stops"} {
+		t.Run(what, func(t *testing.T) {
+			g, stop := noPrinterYet(t)
+			g.write("broken", "")
+			g.mode.Store(printer)
+			eventually(t, "lpadmin runs", func() bool { return len(g.calls()) > 0 })
+			g.write("queue", g.uri())
+			if what == "the service stops" {
+				stop()
+			} else {
+				g.mode.Store(noComputer)
+				eventually(t, "the queue is removed", g.none)
+			}
+			if !g.none() {
+				t.Error("the queue is still there")
+			}
+		})
+	}
 }
 
 func TestPrinterScript_DropsTheQueueWhenItOrThePortGoes(t *testing.T) {
