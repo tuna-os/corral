@@ -190,7 +190,7 @@ func bootcBuildDisk(k Kube, name, namespace, imageURI, sshPublicKey, diskSize, s
 	// later `corral bootc create --resume` pick up from here instead of Step 4.
 	fmt.Fprintf(progress, "  Builder VM started — installing (this can take 20-40 min)...\n")
 	if err := k.waitForBuilderVM(builderName, namespace, progress); err != nil {
-		k.bestEffort("kubectl", "delete", "vm", builderName, "-n", namespace, "--ignore-not-found")
+		k.cleanupBuilder(builderName, namespace)
 		return nil, fmt.Errorf("bootc build failed: %w", err)
 	}
 
@@ -209,9 +209,8 @@ func (k Kube) cleanupBuilder(builderName, namespace string) {
 }
 
 // bootcResumeState checks whether name has a completed-but-unfinished bootc
-// build: a builder VM that reports "Succeeded" (the guest shut itself down
-// after `bootc install to-disk`, the only path that reaches CORRAL_BUILD_OK)
-// and a disk PVC that exists — the state left behind when the CLI that
+// build: a builder VM that reports "Succeeded" (the guest shut itself down)
+// and a disk PVC that says CORRAL_BUILD_OK — the state left behind when the CLI that
 // started the build is interrupted (Ctrl+C, SSH drop) before it can run
 // Step 4/create the final VM. imageURI is read back from the annotation
 // generateBuilderVM records. ready=false means there's nothing to resume;
@@ -235,6 +234,10 @@ func bootcResumeState(k Kube, name, namespace string) (imageURI, pvcName string,
 
 	if _, err := k.runPkg("kubectl", "get", "pvc", pvcName, "-n", namespace); err != nil {
 		return imageURI, pvcName, false, false // builder succeeded but the disk is gone — can't resume
+	}
+	// A build that failed powers off too.
+	if result, err := k.bootcDiskResult(builderName, namespace); err != nil || result != buildOK {
+		return imageURI, pvcName, false, true
 	}
 	return imageURI, pvcName, true, false
 }
@@ -452,7 +455,7 @@ func generateBuilderVM(name, namespace, pvcName, secretName, imageURI string, ka
 // builderCloudInit is the #cloud-config the builder VM runs. __IMAGE__,
 // __SSHKEY__, __MIRRORCONF__, __PROVISIONB64__ and __KARGS__ are substituted
 // by builderScript. Markers CORRAL_BUILD_OK / CORRAL_BUILD_FAIL on the serial
-// console signal the result to waitForBuilderVM.
+// console and in sector 40 of the disk signal the result to waitForBuilderVM.
 const builderCloudInit = `#cloud-config
 write_files:
   - path: /etc/containers/registries.conf.d/corral-mirror.conf
@@ -470,7 +473,15 @@ write_files:
       #!/bin/bash
       exec > >(tee /dev/ttyS0) 2>&1
       set -x
-      echo CORRAL_BUILD_START
+      # Corral reads the result from the disk: the console can lose it. Sector 40
+      # is between the partition table and the first partition, which begins at 1 MiB.
+      result() {
+        echo "$1"
+        echo "$1" > /dev/ttyS0 2>/dev/null || true
+        printf '%-512s' "$1" | dd of=/dev/disk/by-id/virtio-target bs=512 seek=40 conv=notrunc,fsync status=none
+      }
+      # A disk that was built before has a result, which must go first.
+      result CORRAL_BUILD_START
       mkfs.xfs -f /dev/disk/by-id/virtio-scratch
       mount /dev/disk/by-id/virtio-scratch /var/lib/containers
       # Blob downloads stage in $TMPDIR (default /var/tmp) before landing in
@@ -483,11 +494,11 @@ write_files:
       # this podman errors out instead of falling back to a full pull.
       printf '[storage]\ndriver = "overlay"\nrunroot = "/run/containers/storage"\ngraphroot = "/var/lib/containers/storage"\n\n[storage.options.pull_options]\nenable_partial_images = "false"\n' > /etc/containers/storage.conf
       IMG=__IMAGE__
-      podman pull "$IMG" || { echo CORRAL_BUILD_FAIL pull; echo CORRAL_BUILD_FAIL pull > /dev/ttyS0 2>/dev/null; sync; sleep 2; poweroff; exit 1; }
+      podman pull "$IMG" || { result "CORRAL_BUILD_FAIL pull"; sync; sleep 2; poweroff; exit 1; }
       # Inspect real GRUB update payloads, not just bootupctl: Marlin ships
       # both executables but installs with systemd-boot/composefs. Never run
       # image commands for this probe (foreign architecture/uutils).
-      CTR=$(podman create "$IMG" /corral-probe-does-not-execute) || { echo CORRAL_BUILD_FAIL probe; poweroff; exit 1; }
+      CTR=$(podman create "$IMG" /corral-probe-does-not-execute) || { result "CORRAL_BUILD_FAIL probe"; sync; sleep 2; poweroff; exit 1; }
       imghas() { podman cp "$CTR:$1" - >/dev/null 2>&1; }
       imgEFI() { podman cp "$CTR:$1" - 2>/dev/null | tar -tf - 2>/dev/null | grep -Eq "/$2[^/]*\\.efi$"; }
       if imgEFI /usr/lib/bootupd/updates/EFI grub \
@@ -522,7 +533,7 @@ write_files:
         -v /var/lib/containers:/var/lib/containers -v /dev:/dev -v /root/buildkey.pub:/buildkey.pub:ro \
         "$IMG" bootc install to-disk $BACKEND --filesystem "$FS" --wipe__KARGS__ \
         --root-ssh-authorized-keys /buildkey.pub /dev/disk/by-id/virtio-target \
-        || { echo CORRAL_BUILD_FAIL install; echo CORRAL_BUILD_FAIL install > /dev/ttyS0 2>/dev/null; sync; sleep 2; poweroff; exit 1; }
+        || { result "CORRAL_BUILD_FAIL install"; sync; sleep 2; poweroff; exit 1; }
       udevadm settle
       # ESP partition index varies by layout (--generic-image, backend);
       # probe for the FAT partition that actually contains /EFI.
@@ -534,7 +545,7 @@ write_files:
           umount /mnt/esp
         fi
       done
-      [ "$ESP_OK" = 1 ] || { echo CORRAL_BUILD_FAIL espmount; echo CORRAL_BUILD_FAIL espmount > /dev/ttyS0 2>/dev/null; sync; sleep 2; poweroff; exit 1; }
+      [ "$ESP_OK" = 1 ] || { result "CORRAL_BUILD_FAIL espmount"; sync; sleep 2; poweroff; exit 1; }
       if [ "$COMPOSEFS" = 1 ]; then
         # bootc's composefs backend writes the ESP kernel/initrd from the EROFS
         # store, which zero-fills large files past the inline threshold (corrupt
@@ -584,16 +595,14 @@ write_files:
         base64 -d /root/runner.b64 > /root/corral-provision/runner.sh
         chmod 0600 /root/corral-provision/provision.sh /root/corral-provision/runner.sh
         mount /dev/disk/by-id/virtio-target-part3 /mnt/root || {
-          echo CORRAL_BUILD_FAIL rootmount
-          echo CORRAL_BUILD_FAIL rootmount > /dev/ttyS0 2>/dev/null || true
+          result "CORRAL_BUILD_FAIL rootmount"
           sync; sleep 2; poweroff; exit 1
         }
         if ! podman run --rm --privileged --network=none --security-opt label=type:unconfined_t \
           -v /mnt/root:/corral-sysroot -v /root/corral-provision:/corral-provision:ro \
           "$IMG" sh -x /corral-provision/runner.sh /corral-sysroot /corral-provision/provision.sh > /root/provision.out 2>&1; then
           sed 's/^/CORRAL_PROVISION_OUT: /' /root/provision.out | tail -n 80 > /dev/ttyS0 2>/dev/null || true
-          echo CORRAL_BUILD_FAIL provision
-          echo CORRAL_BUILD_FAIL provision > /dev/ttyS0 2>/dev/null || true
+          result "CORRAL_BUILD_FAIL provision"
           sync; sleep 2; poweroff; exit 1
         fi
         grep '^CORRAL_BUILD_NOTE ' /root/provision.out > /dev/ttyS0 2>/dev/null || true
@@ -601,11 +610,7 @@ write_files:
         sync; umount /mnt/root
       fi
 
-      echo CORRAL_BUILD_OK
-      # Ensure the marker reaches the serial console even if the early
-      # tee-to-ttyS0 redirect hit an I/O error (KubeVirt serial can be
-      # transiently unavailable at boot). Write directly + flush.
-      echo CORRAL_BUILD_OK > /dev/ttyS0 2>/dev/null || true
+      result CORRAL_BUILD_OK
       sync; sleep 2; poweroff
 runcmd:
   - [ bash, -c, "nohup /root/build.sh &" ]
@@ -617,10 +622,16 @@ var builderProgressRe = regexp.MustCompile(`CORRAL_|bootc install|Installing|Ini
 
 var ansiRe = regexp.MustCompile(`\x1b\[[0-9;:]*[a-zA-Z]`)
 
+// buildOK is what a build that is done says.
+const buildOK = "CORRAL_BUILD_OK"
+
+var builderPoll = 5 * time.Second // tests make it short
+
 // waitForBuilderVM polls the builder VM's serial console (via the virt-launcher
 // pod's guest-console-log) until it prints CORRAL_BUILD_OK or CORRAL_BUILD_FAIL,
-// or the VMI ends, streaming relevant lines to progress. Times out per
-// bootcBuildTimeout.
+// or the VMI ends, streaming relevant lines to progress. A builder that ended
+// without a word on the console has its result on the disk. Without a result, the
+// build failed. Times out per bootcBuildTimeout.
 func (k Kube) waitForBuilderVM(name, namespace string, progress io.Writer) error {
 	deadline := time.Now().Add(bootcBuildTimeout())
 	seen := map[string]bool{}
@@ -655,64 +666,44 @@ func (k Kube) waitForBuilderVM(name, namespace string, progress io.Writer) error
 				return fmt.Errorf("builder reported failure (%s)", lastFail)
 			}
 		}
-		// If the VMI has ended (guest powered off), read the final log and
-		// decide. Retry the read for a while: right after poweroff the
-		// virt-launcher pod is tearing down and `kubectl logs` can come back
-		// empty for several seconds — a single read here used to declare
-		// completed builds failed ("ended without success" with a finished
-		// disk PVC sitting right there).
 		if phase := k.builderVMIPhase(name, namespace); phase == "Succeeded" || phase == "Failed" {
-			// Try reading the serial log for up to 60s — the virt-launcher pod
-			// may linger briefly after the guest powers off.
-			for attempt := 0; attempt < 12; attempt++ {
-				time.Sleep(5 * time.Second)
-				log := k.builderSerialLog(name, namespace)
-				if log == "" {
-					continue
+			result, err := k.bootcDiskResult(name, namespace)
+			if err != nil {
+				// Then the console is all there is. Right after poweroff the
+				// logs of the virt-launcher pod can be empty for some seconds.
+				for range 12 {
+					time.Sleep(builderPoll)
+					if log := k.builderSerialLog(name, namespace); log != "" {
+						ok, fail := emit(log)
+						if ok {
+							return nil
+						}
+						if fail {
+							return fmt.Errorf("builder reported failure (%s)", lastFail)
+						}
+						break
+					}
 				}
-				ok, fail := emit(log)
-				if ok {
-					return nil
-				}
-				if fail {
-					return fmt.Errorf("builder reported failure (%s)", lastFail)
-				}
-				break
+				return fmt.Errorf("the builder VM ended (%s), and its result cannot be read: %w", phase, err)
 			}
-			// Serial log lost (common: virt-launcher pod terminates before we
-			// read). Fall back to the durable ground truth: did the build
-			// actually write data to the disk? A successful bootc install
-			// produces a 4-8 GB disk image; a failed/empty one is <1 MB.
-			if phase == "Succeeded" {
-				size := k.bootcDiskSizeBytes(name, namespace)
-				if size > 500*1024*1024 { // >500MB = real OS installed
-					fmt.Fprintf(progress, "  Builder powered off cleanly; disk has %d MB of data — success.\n", size/1024/1024)
-					return nil
-				}
-				if size >= 0 {
-					return fmt.Errorf("builder ended (Succeeded) but disk is only %d MB — install likely failed; retry with --resume or check the image", size/1024/1024)
-				}
+			switch {
+			case result == buildOK:
+				return nil
+			case strings.HasPrefix(result, "CORRAL_BUILD_FAIL"):
+				return fmt.Errorf("builder reported failure (%s)", result)
 			}
-			return fmt.Errorf("builder VM ended (%s) without a build marker — if the build actually finished (disk PVC exists), retry with --resume; console: kubectl logs <virt-launcher-%s-*> -c guest-console-log -n %s", phase, name, namespace)
+			return fmt.Errorf("the builder VM ended (%s) before the build was done", phase)
 		}
-		time.Sleep(5 * time.Second)
+		time.Sleep(builderPoll)
 	}
 	return fmt.Errorf("timeout waiting for bootc build (%d minutes)", int(bootcBuildTimeout()/time.Minute))
 }
 
-// bootcDiskSizeBytes checks the real data size of the built disk by launching a
-// short-lived pod that mounts the PVC and stats disk.img. Returns -1 if the
-// check fails (PVC doesn't exist, pod can't schedule, etc). This is the durable
-// ground-truth for build success: a real bootc install writes 4-8 GB, a
-// failed/empty one stays at the sparse file header size (<1 MB).
-func (k Kube) bootcDiskSizeBytes(builderName, namespace string) int64 {
+// bootcDiskResult reads the result that the builder wrote on the disk, with a
+// short-lived pod. It is empty when there is none. An error means that nobody knows.
+func (k Kube) bootcDiskResult(builderName, namespace string) (string, error) {
 	base := strings.TrimSuffix(builderName, "-bootc-builder")
-	pvcName := base + "-bootc-disk"
-	podName := base + "-sizecheck"
-
-	// Clean up any leftover from a prior attempt.
-	k.bestEffort("kubectl", "delete", "pod", podName, "-n", namespace, "--ignore-not-found", "--wait=false")
-	time.Sleep(2 * time.Second)
+	podName := base + "-sizecheck" // delete.go knows this name
 
 	manifest := fmt.Sprintf(`{
 		"apiVersion": "v1", "kind": "Pod",
@@ -720,44 +711,43 @@ func (k Kube) bootcDiskSizeBytes(builderName, namespace string) int64 {
 		"spec": {
 			"restartPolicy": "Never",
 			"containers": [{"name": "c", "image": "busybox",
-				"command": ["sh", "-c", "du -sb /disk/ 2>/dev/null | cut -f1"],
-				"volumeMounts": [{"name": "d", "mountPath": "/disk"}]}],
+				"command": ["sh", "-c", "set -o pipefail; dd if=/disk/disk.img bs=512 skip=40 count=1 status=none | tr -cd 'A-Za-z_ '"],
+				"volumeMounts": [{"name": "d", "mountPath": "/disk", "readOnly": true}]}],
 			"volumes": [{"name": "d", "persistentVolumeClaim": {"claimName": %q}}]
 		}
-	}`, podName, namespace, VMLabel, base, pvcName)
+	}`, podName, namespace, VMLabel, base, base+"-bootc-disk")
 
-	if out, err := k.runPkgStdin(manifest, "kubectl", "apply", "-f", "-"); err != nil {
+	// One from a prior attempt would answer for the prior build.
+	remove := func() {
 		k.bestEffort("kubectl", "delete", "pod", podName, "-n", namespace, "--ignore-not-found")
-		_ = out
-		return -1
 	}
+	remove()
+	if _, err := k.runPkgStdin(manifest, "kubectl", "apply", "-f", "-"); err != nil {
+		return "", fmt.Errorf("start pod %s: %w", podName, err)
+	}
+	defer remove()
 
-	// Wait for the pod to complete (up to 60s).
-	deadline := time.Now().Add(60 * time.Second)
-	for time.Now().Before(deadline) {
-		out, err := k.runPkg("kubectl", "get", "pod", podName, "-n", namespace,
-			"-o", "jsonpath={.status.phase}")
-		if err == nil && strings.TrimSpace(string(out)) == "Succeeded" {
+	phase := ""
+	for range 40 {
+		out, err := k.runPkg("kubectl", "get", "pod", podName, "-n", namespace, "-o", "jsonpath={.status.phase}")
+		if phase = strings.TrimSpace(string(out)); err == nil && (phase == "Succeeded" || phase == "Failed") {
 			break
 		}
-		if err == nil && strings.TrimSpace(string(out)) == "Failed" {
-			k.bestEffort("kubectl", "delete", "pod", podName, "-n", namespace, "--ignore-not-found")
-			return -1
-		}
-		time.Sleep(3 * time.Second)
+		time.Sleep(builderPoll)
 	}
-
-	out, err := k.runPkg("kubectl", "logs", podName, "-n", namespace)
-	k.bestEffort("kubectl", "delete", "pod", podName, "-n", namespace, "--ignore-not-found")
+	if phase != "Succeeded" {
+		return "", fmt.Errorf("pod %s, which reads the disk, is %q", podName, phase)
+	}
+	out, err := k.runPkg("kubectl", "logs", podName, "-c", "c", "-n", namespace)
 	if err != nil {
-		return -1
+		return "", fmt.Errorf("read the log of pod %s: %w", podName, err)
 	}
-	sizeStr := strings.TrimSpace(string(out))
-	var size int64
-	if _, err := fmt.Sscanf(sizeStr, "%d", &size); err != nil {
-		return -1
+	for _, line := range strings.Split(string(out), "\n") { // dd counts its records too
+		if i := strings.Index(line, "CORRAL_BUILD_"); i >= 0 {
+			return strings.TrimSpace(line[i:]), nil
+		}
 	}
-	return size
+	return "", nil
 }
 
 // builderSerialLog returns the captured serial console of the builder VM, read
