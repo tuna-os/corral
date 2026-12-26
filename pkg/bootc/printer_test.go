@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -20,6 +21,13 @@ import (
 
 // printerProgram runs the guest's program with a port that is there.
 func printerProgram(t *testing.T, address string, env ...string) (port string, stop, exits func()) {
+	t.Helper()
+	return printerProgramHolding(t, "3600", address, env...)
+}
+
+// printerProgramHolding is printerProgram with the seconds for which a job keeps
+// the queue of a printer that does not answer.
+func printerProgramHolding(t *testing.T, hold, address string, env ...string) (port string, stop, exits func()) {
 	t.Helper()
 	python, err := exec.LookPath("python3")
 	if err != nil {
@@ -34,7 +42,7 @@ func printerProgram(t *testing.T, address string, env ...string) (port string, s
 		}
 	}
 	// The interval and the timeout of a check, in seconds.
-	cmd := exec.Command(python, "-I", script, port, address, "0.05", "0.5")
+	cmd := exec.Command(python, "-I", script, port, address, "0.05", "0.5", hold)
 	cmd.Env = append(os.Environ(), env...)
 	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
 	if err := cmd.Start(); err != nil {
@@ -95,12 +103,21 @@ type printerGuest struct {
 	address string
 	mode    atomic.Int32
 	checks  atomic.Int32
-	dir     string
-	env     []string
+	// fail is the number of checks that get no answer, before mode counts again.
+	fail atomic.Int32
+	// uuid and model are the printer-uuid and the printer-make-and-model.
+	uuid, model atomic.Value
+	dir         string
+	env         []string
 }
 
+// A job is unfinished while there is a file "jobs". CUPS does not list the jobs
+// while there is a file "mute".
 const fakeLpstat = `#!/bin/sh
-if [ -f "$FAKE_CUPS/queue" ]; then
+if [ "$1" = -o ] && [ -f "$FAKE_CUPS/queue" ]; then
+  [ ! -f "$FAKE_CUPS/mute" ] || { echo 'lpstat: Bad file descriptor' >&2; exit 1; }
+  [ ! -f "$FAKE_CUPS/jobs" ] || echo 'corral-1 root 1024 Sat 26 Dec 2026'
+elif [ -f "$FAKE_CUPS/queue" ]; then
   echo "device for corral: $(cat "$FAKE_CUPS/queue")"
 else
   echo 'lpstat: Invalid destination name in list "corral".' >&2
@@ -142,6 +159,9 @@ func newPrinterGuest(t *testing.T) *printerGuest {
 		g.checks.Add(1)
 		body, _ := io.ReadAll(r.Body)
 		mode := g.mode.Load()
+		if g.fail.Add(-1) >= 0 {
+			mode = noComputer
+		}
 		switch mode {
 		case noComputer:
 			panic(http.ErrAbortHandler)
@@ -157,11 +177,24 @@ func newPrinterGuest(t *testing.T) *printerGuest {
 			len(body) < 9 || binary.BigEndian.Uint16(body[2:]) != 0x000b {
 			t.Errorf("the check is %s %q", r.URL.Path, body)
 		}
-		answer := []byte{2, 0, 0, 0, 0, 0, 0, 0, 3}
+		answer := []byte{2, 0, 0, 0, 0, 0, 0, 0}
 		if mode == printerGone {
 			answer[2], answer[3] = 0x05, 0x02
 		}
 		copy(answer[4:8], body[4:8])
+		answer = append(answer, 0x04) // the attributes of the printer
+		for _, a := range []struct {
+			tag   byte
+			name  string
+			value *atomic.Value
+		}{{0x45, "printer-uuid", &g.uuid}, {0x41, "printer-make-and-model", &g.model}} {
+			if v, _ := a.value.Load().(string); v != "" {
+				answer = binary.BigEndian.AppendUint16(append(answer, a.tag), uint16(len(a.name)))
+				answer = binary.BigEndian.AppendUint16(append(answer, a.name...), uint16(len(v)))
+				answer = append(answer, v...)
+			}
+		}
+		answer = append(answer, 3)
 		w.Header().Set("Content-Type", "application/ipp")
 		_, _ = w.Write(answer)
 	})}
@@ -333,6 +366,123 @@ func TestPrinterScript_DropsTheQueueWhenItOrThePortGoes(t *testing.T) {
 				t.Error("the queue is still there")
 			}
 		})
+	}
+}
+
+// A check can fail while the printer prints: the job fills the port that the
+// check shares, or the printer takes no second request. CUPS cancels the jobs of
+// a queue that is removed.
+func TestPrinterScript_KeepsTheQueueWhileAJobPrints(t *testing.T) {
+	for name, tc := range map[string]struct {
+		mode int32
+		mute bool
+	}{
+		"a check takes too long":  {mode: hangs},
+		"the printer is busy":     {mode: printerGone},
+		"the port closes":         {mode: noComputer},
+		"CUPS does not list jobs": {mode: hangs, mute: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newPrinterGuest(t)
+			g.mode.Store(printer)
+			printerProgram(t, g.address, g.env...)
+			eventually(t, "the queue is added", g.has)
+			g.write("jobs", "")
+			if tc.mute {
+				g.write("mute", "")
+			}
+			g.mode.Store(tc.mode)
+			g.more(8)
+			if got := g.calls(); len(got) != 1 || !g.has() {
+				t.Fatalf("lpadmin ran as %q", got)
+			}
+			// The job ends, with the printer still away.
+			for _, file := range []string{"jobs", "mute"} {
+				if err := os.Remove(filepath.Join(g.dir, file)); err != nil && !os.IsNotExist(err) {
+					t.Fatal(err)
+				}
+			}
+			eventually(t, "the queue is removed", g.none)
+		})
+	}
+}
+
+// A job can stay for ever when the computer has gone.
+func TestPrinterScript_DropsTheQueueOfAJobThatDoesNotEnd(t *testing.T) {
+	g := newPrinterGuest(t)
+	g.mode.Store(printer)
+	printerProgramHolding(t, "2", g.address, g.env...)
+	eventually(t, "the queue is added", g.has)
+	g.write("jobs", "")
+	// The time counts from the last answer, not from the start of the program.
+	time.Sleep(2500 * time.Millisecond)
+	g.more(2)
+	gone := time.Now()
+	g.mode.Store(noComputer)
+	eventually(t, "the queue is removed", g.none)
+	if held := time.Since(gone); held < 1500*time.Millisecond {
+		t.Errorf("the job kept the queue for %v only", held)
+	}
+}
+
+// The driver of the queue is made for one printer.
+func TestPrinterScript_MakesTheQueueAgainForAnotherPrinter(t *testing.T) {
+	for name, tc := range map[string]struct {
+		uuid, model, newUUID, newModel string
+		again                          bool
+	}{
+		"another uuid":           {"urn:uuid:1", "Laser", "urn:uuid:2", "Laser", true},
+		"another model, no uuid": {"", "Laser", "", "Inkjet", true},
+		"the same printer, back": {"urn:uuid:1", "Laser", "urn:uuid:1", "Laser", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newPrinterGuest(t)
+			g.uuid.Store(tc.uuid)
+			g.model.Store(tc.model)
+			g.mode.Store(printer)
+			printerProgram(t, g.address, g.env...)
+			eventually(t, "the queue is added", g.has)
+			g.more(3)
+			// Fewer failed checks than make the printer gone.
+			g.uuid.Store(tc.newUUID)
+			g.model.Store(tc.newModel)
+			g.fail.Store(2)
+			g.more(10)
+			want := []string{g.added()}
+			if tc.again {
+				want = append(want, g.added())
+			}
+			if got := g.calls(); !slices.Equal(got, want) {
+				t.Errorf("lpadmin ran as %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+// The guest reaches pkg/ippshare, not the printer itself, so what identifies the
+// printer has to come through it.
+func TestPrinterScript_SeesAnotherPrinterThroughTheShare(t *testing.T) {
+	g := newPrinterGuest(t) // its printer is the one of the computer here
+	g.uuid.Store("urn:uuid:1")
+	g.mode.Store(printer)
+	shared, err := ippshare.Open("ipp://" + g.address + "/ipp/print")
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &http.Server{Handler: shared, ReadHeaderTimeout: time.Minute}
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(func() { _ = server.Close() })
+
+	printerProgram(t, listener.Addr().String(), g.env...)
+	eventually(t, "the queue is added", func() bool { return len(g.calls()) == 1 })
+	g.uuid.Store("urn:uuid:2")
+	eventually(t, "the queue is made again", func() bool { return len(g.calls()) == 2 })
+	if got := g.calls(); got[1] != got[0] {
+		t.Errorf("lpadmin ran as %q", got)
 	}
 }
 

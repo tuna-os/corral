@@ -217,7 +217,10 @@ corral display printer desk ipp://localhost/printers/office       # until you pr
 
 A Linux desktop that `corral bootc create --session-disk` builds adds the printer
 by itself, as the queue `corral`, and removes it some seconds after you press
-Ctrl+C. It does not make it the default printer, and it leaves a queue of that
+Ctrl+C. While the queue has a job that is not done, it keeps the queue for up to
+an hour after the printer last answered, because a printer may not answer while
+it prints. If you share another printer in its place, it makes the queue again
+for that one. It does not make it the default printer, and it leaves a queue of that
 name alone if it is for another device. This needs `python3` and CUPS (`lpadmin`,
 `lpstat`) in the image; the build says when one is missing. The program is
 `pkg/bootc/printer.py`, the service `corral-printer`. It has not been tried in a

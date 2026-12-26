@@ -5,7 +5,8 @@
 # program carries it over a port of the VM. A shared folder can be there instead,
 # so only an IPP answer counts. This changes and removes a queue only while its
 # device is that address. Its arguments are for tests: the port, the address, the
-# seconds between checks and the seconds that a check can take.
+# seconds between checks, the seconds that a check can take and the seconds for
+# which a job keeps the queue of a printer that does not answer.
 import http.client
 import os
 import re
@@ -19,33 +20,52 @@ PORT = "/dev/virtio-ports/org.spice-space.webdav.0"
 QUEUE = "corral"
 MISSES = 3  # Failed checks in a row before the printer is gone.
 LATER = 12  # Intervals before a failed lpadmin is tried again.
+# The attributes that tell one printer from another.
+IDENTITY = (b"printer-uuid", b"printer-make-and-model")
 
 
 def attribute(tag, name, value):
     return struct.pack(">BH", tag, len(name)) + name + struct.pack(">H", len(value)) + value
 
 
+def identity(attributes):
+    """The values of IDENTITY in the attributes of an answer."""
+    found, name, at = [], b"", 0
+    while at < len(attributes) and attributes[at] != 0x03:
+        if attributes[at] < 0x10:  # the start of a group
+            at += 1
+            continue
+        end = at + 3 + int.from_bytes(attributes[at + 1:at + 3], "big")
+        name = attributes[at + 3:end] or name  # no name: one more value
+        at = end + 2 + int.from_bytes(attributes[end:end + 2], "big")
+        if name in IDENTITY:
+            found.append((name, attributes[end + 2:at]))
+    return sorted(found)
+
+
 def answers(host, port, uri, timeout):
-    """Reports whether a printer answers Get-Printer-Attributes with success."""
+    """The identity of the printer that answers Get-Printer-Attributes with
+    success, or None if no printer does."""
     request = (
         struct.pack(">BBHIB", 2, 0, 0x000B, 1, 0x01)
         + attribute(0x47, b"attributes-charset", b"utf-8")
         + attribute(0x48, b"attributes-natural-language", b"en")
         + attribute(0x45, b"printer-uri", uri.encode())
-        + attribute(0x44, b"requested-attributes", b"printer-state")
+        + attribute(0x44, b"requested-attributes", IDENTITY[0])
+        + attribute(0x44, b"", IDENTITY[1])
         + b"\x03"
     )
     conn = http.client.HTTPConnection(host, port, timeout=timeout)
     try:
         conn.request("POST", "/ipp/print", request, {"Content-Type": "application/ipp"})
         answer = conn.getresponse()
-        head = answer.read(8)
-        if answer.status != 200 or answer.getheader("Content-Type") != "application/ipp" or len(head) != 8:
-            return False
-        _, _, status, number = struct.unpack(">BBHI", head)
-        return status < 0x0100 and number == 1
+        body = answer.read(4 << 20)
+        if answer.status != 200 or answer.getheader("Content-Type") != "application/ipp" or len(body) < 8:
+            return None
+        _, _, status, number = struct.unpack(">BBHI", body[:8])
+        return identity(body[8:]) if status < 0x0100 and number == 1 else None
     except (OSError, http.client.HTTPException):
-        return False
+        return None
     finally:
         conn.close()
 
@@ -79,6 +99,17 @@ def lpadmin(*arguments):
     return code == 0
 
 
+def printing(uri):
+    """Reports whether our queue has a job that is not done, or may have one.
+    CUPS cancels the jobs of a queue that is removed."""
+    if owner(uri) != "ours":
+        return False
+    code, out, err = run("lpstat", "-o", QUEUE)
+    if code != 0:
+        print("corral-printer: lpstat:", err.strip(), file=sys.stderr, flush=True)
+    return code != 0 or out.strip() != ""
+
+
 def add(uri):
     """Adds the queue, or makes it again. Returns whose it was, and whether
     lpadmin added it, which is None if lpadmin did not run."""
@@ -100,28 +131,38 @@ def remove(uri):
     return whose is not None
 
 
-def main(port=PORT, address="127.0.0.1:9843", interval="5", timeout="3"):
+def main(port=PORT, address="127.0.0.1:9843", interval="5", timeout="3", hold="3600"):
     host, tcp = address.rsplit(":", 1)
     uri = "ipp://localhost:%s/ipp/print" % tcp
-    interval, timeout = float(interval), float(timeout)
+    interval, timeout, hold = float(interval), float(timeout), float(hold)
     stop = []
     signal.signal(signal.SIGTERM, lambda *_: stop.append(True))
     added = False  # in this run, so that a queue from before is made again
     left = True  # a queue of ours may be there
     misses, later = 0, 0.0
+    made = None  # the identity of the printer for which the queue was added
+    seen = time.monotonic()  # when a printer last answered
     while not stop and os.path.exists(port):
         there = answers(host, int(tcp), uri, timeout)
-        misses = 0 if there else misses + 1
+        if there is None:
+            misses += 1
+        else:
+            misses, seen = 0, time.monotonic()
         if time.monotonic() >= later and not stop:
-            if there and not added:
+            # The driver of a queue is for one printer, so another one needs
+            # the queue made again.
+            if there is not None and (not added or there != made):
                 whose, done = add(uri)
-                added = bool(done)
+                added, made = bool(done), there
                 # A queue can be there, or come later, even if lpadmin failed.
                 left = left or done is not None
                 # A queue of somebody else stays; look again at the next check.
                 if not added and whose != "other":
                     later = time.monotonic() + LATER * interval
-            elif misses >= MISSES and left:
+            # A check can also fail while a job prints: the job fills the port,
+            # or the printer is busy. So a job keeps the queue, but not for
+            # ever, because it can stay when the computer has gone.
+            elif misses >= MISSES and left and not (time.monotonic() - seen < hold and printing(uri)):
                 if remove(uri):
                     added = left = False
                 else:
