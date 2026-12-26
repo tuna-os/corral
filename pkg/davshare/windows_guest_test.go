@@ -7,6 +7,7 @@ import (
 	"encoding/xml"
 	"math/rand/v2"
 	"net"
+	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -39,7 +40,7 @@ func TestWindowsGuestOpensTheFolder(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 75*time.Minute)
 	defer cancel()
 	shared := windowsFolder(t, dir)
-	answers, disk := windowsMedia(ctx, t, dir, env["MSI"])
+	answers, disk := windowsMedia(ctx, t, dir, "testdata/windows/guest.ps1", env["MSI"])
 	console := os.Getenv("CORRAL_WINFOLDER_CONSOLE")
 	if console == "" {
 		console = filepath.Join(dir, "console.txt")
@@ -141,9 +142,9 @@ func windowsFolder(t *testing.T, dir string) (shared string) {
 	return shared
 }
 
-// windowsMedia makes an empty disk, and a CD with the answer file, the script
-// and spice-webdavd.
-func windowsMedia(ctx context.Context, t *testing.T, dir, msi string) (answers, disk string) {
+// windowsMedia makes an empty disk, and a CD with the answer file, the script,
+// which the guest runs at its first logon, and spice-webdavd.
+func windowsMedia(ctx context.Context, t *testing.T, dir, script, msi string) (answers, disk string) {
 	t.Helper()
 	cd := filepath.Join(dir, "cd")
 	if err := os.Mkdir(cd, 0o700); err != nil {
@@ -151,7 +152,7 @@ func windowsMedia(ctx context.Context, t *testing.T, dir, msi string) (answers, 
 	}
 	for name, from := range map[string]string{
 		"autounattend.xml": "testdata/windows/autounattend.xml",
-		"guest.ps1":        "testdata/windows/guest.ps1",
+		"guest.ps1":        script,
 		"webdavd.msi":      msi,
 	} {
 		data, err := os.ReadFile(from)
@@ -267,7 +268,15 @@ func shareOnPort(ctx context.Context, t *testing.T, shared, sock string, write b
 	if err != nil {
 		t.Fatal(err)
 	}
+	return serveOnPort(ctx, t, sock, folder, folder.Close)
+}
+
+// serveOnPort answers the guest on the port with h, until the function that it
+// returns is called, which then calls ended.
+func serveOnPort(ctx context.Context, t *testing.T, sock string, h http.Handler, ended func() error) (closeShare func()) {
+	t.Helper()
 	var port net.Conn
+	var err error
 	for end := time.Now().Add(30 * time.Second); ; time.Sleep(100 * time.Millisecond) {
 		if port, err = net.Dial("unix", sock); err == nil {
 			break
@@ -278,7 +287,7 @@ func shareOnPort(ctx context.Context, t *testing.T, shared, sock string, write b
 	}
 	serving, stop := context.WithCancel(ctx)
 	done := make(chan error, 1)
-	go func() { done <- folder.Serve(serving, port) }()
+	go func() { done <- davshare.ServeHandler(serving, port, h) }()
 	closed := false
 	closeShare = func() {
 		if closed {
@@ -294,7 +303,7 @@ func shareOnPort(ctx context.Context, t *testing.T, shared, sock string, write b
 		case <-time.After(30 * time.Second):
 			t.Error("serving does not end")
 		}
-		if err := folder.Close(); err != nil {
+		if err := ended(); err != nil {
 			t.Error(err)
 		}
 	}
