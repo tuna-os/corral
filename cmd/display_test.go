@@ -27,13 +27,17 @@ func TestDisplayPrinterHelpUsesBackendAddresses(t *testing.T) {
 	if len(localParts) != 2 {
 		t.Fatal("help has no local-VM instructions")
 	}
-	if !strings.Contains(localParts[0], "Corral bootc desktop of a local VM adds this computer's default printer") ||
-		!strings.Contains(localParts[0], "Other local VM guests and Windows guests add the printer by hand") {
-		t.Error("help does not distinguish automatic bootc setup from other local guests")
+	if !strings.Contains(localParts[0], "Corral bootc desktop of a local VM adds this computer's default printer") {
+		t.Error("help does not describe automatic bootc setup for a local VM")
 	}
 	kubevirtParts := strings.SplitN(localParts[1], "On KubeVirt,", 2)
 	if len(kubevirtParts) != 2 {
 		t.Fatal("help has no KubeVirt instructions")
+	}
+	if !strings.Contains(displayPrintCmd.Long, "A local Windows guest adds") ||
+		!strings.Contains(displayPrintCmd.Long, "this computer's default printer by itself") ||
+		!strings.Contains(displayPrintCmd.Long, "corral-printer.ps1 -Local") {
+		t.Error("help does not describe automatic Windows setup for a local VM")
 	}
 	if !strings.Contains(kubevirtParts[0], "ipp://10.0.2.100:631/ipp/print") ||
 		strings.Contains(kubevirtParts[0], "localhost:9843") {
@@ -41,6 +45,9 @@ func TestDisplayPrinterHelpUsesBackendAddresses(t *testing.T) {
 	}
 	if !strings.Contains(kubevirtParts[1], "ipp://localhost:9843/ipp/print") {
 		t.Errorf("KubeVirt instructions have no spice-webdavd address: %s", kubevirtParts[1])
+	}
+	if !strings.Contains(localParts[1], "Add-Printer -Name office -IppURL http://10.0.2.100:631/printers/office") {
+		t.Error("help does not retain the manual by-address setup for a named queue")
 	}
 }
 
