@@ -463,7 +463,8 @@ curl -X POST https://corral.example.ts.net/api/vdi/desktops/vm/corral-vms/devpoo
 Corral does not update what is in a desktop. Another program can, and this
 contract keeps it from restarting a desktop under a person. The
 [bootc-vdi](https://github.com/tuna-os/bootc-vdi) plugin uses it for bootc
-images and Flight Control. All of it is on the Lease `corral-vdi-<member>`:
+images and Flight Control; `corral marketplace add tuna-os` makes it available
+to `corral plugin install`. All of it is on the Lease `corral-vdi-<member>`:
 
 - **A free desktop.** The program creates the Lease with its own holder name
   and the label `corral.dev/vdi-reserved=<member>`, without
