@@ -1032,11 +1032,16 @@ To add a named queue by hand, in a Linux guest with CUPS:
 sudo lpadmin -p office -E -v ipp://10.0.2.100:631/printers/office -m everywhere
 ```
 
-On Windows, add a printer by its address,
-`http://10.0.2.100:631/printers/office`. Use a queue of a driverless (IPP
-Everywhere) printer, such as one made with `-m everywhere`: it is the only kind
-that has printed from Windows in testing. Windows could also add a queue with the
-`generic.ppd` driver, but printing on such a queue is not yet tested.
+On Windows, add a printer by its address:
+
+```powershell
+Add-Printer -Name office -IppURL http://10.0.2.100:631/printers/office
+```
+
+Use a queue of a driverless (IPP Everywhere) printer, such as one made with
+`-m everywhere`: it is the only kind that has printed from Windows in testing.
+Windows could also add a queue with the `generic.ppd` driver, but printing on
+such a queue is not yet tested.
 
 The guest needs no driver. It can print on each of your CUPS queues, see and
 cancel its own jobs, and do no administration of CUPS. It does not see the jobs
@@ -1049,10 +1054,10 @@ and prints a short text file with `lp`. In both tests the queue of this computer
 is stopped, so no page comes out of a printer.
 
 A CI test covers a Windows Server 2025 guest that adds the default printer,
-prints on a driverless (IPP Everywhere) stand-in printer, and removes it when
-the host stops sharing it. A Windows guest in a cluster, a physical printer,
-Windows 10 or 11, other Linux distributions and the print dialog of a desktop
-are **not yet tested**.
+adds a named queue by address, prints on both driverless (IPP Everywhere)
+stand-in queues, and removes the default printer when the host stops sharing it.
+A Windows guest in a cluster, a physical printer, Windows 10 or 11, other Linux
+distributions and the print dialog of a desktop are **not yet tested**.
 
 ### 3. Bootable Container Images (`bootc`)
 

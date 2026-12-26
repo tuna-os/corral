@@ -2,7 +2,8 @@ name: Windows printer
 
 # The printers of a local VM (docs/user-guide.md) with a Windows guest: plain
 # QEMU installs the evaluation of Windows Server 2025, which installs Corral's
-# printer task, prints on the default printer, and removes it when CUPS stops.
+# printer task, prints on the default and by-address printers, and removes the
+# default when CUPS stops.
 # The ISO and the disk are never cached or uploaded.
 
 on:
@@ -73,21 +74,30 @@ jobs:
             >"$RUNNER_TEMP/ippeveprinter.log" 2>&1 &
           for _ in $(seq 30); do
             if sudo lpadmin -p eve -E -v ipp://localhost:8631/ipp/print -m everywhere; then
-              lpoptions -d eve
-              exit 0
+              break
             fi
             sleep 2
           done
-          log=$(tail -c 3000 "$RUNNER_TEMP/ippeveprinter.log")
-          log=${log//'%'/%25}
-          echo "::error title=Make a driverless queue::${log//$'\n'/%0A}"
-          exit 1
+          for _ in $(seq 30); do
+            if sudo lpadmin -p office -E -v ipp://localhost:8631/ipp/print -m everywhere; then
+              break
+            fi
+            sleep 2
+          done
+          if ! sudo lpstat -p eve >/dev/null || ! sudo lpstat -p office >/dev/null; then
+            log=$(tail -c 3000 "$RUNNER_TEMP/ippeveprinter.log")
+            log=${log//'%'/%25}
+            echo "::error title=Make driverless queues::${log//$'\n'/%0A}"
+            exit 1
+          fi
+          sudo lpadmin -d eve
       # A failure says what the guest and Windows said in annotations, which can
       # be read without the log. Each holds about 4 kB.
       - name: Print from Windows
         env:
           CORRAL_PRINT_WINDOWS_ISO: ${{ runner.temp }}/windows.iso
           CORRAL_PRINT_CORRAL: ${{ runner.temp }}/corral
+          CORRAL_PRINT_OUTPUT: ${{ runner.temp }}/printed
           CORRAL_PRINT_CONSOLE: ${{ runner.temp }}/evidence/windows-printer-console.txt
           CORRAL_PRINT_TRAFFIC: ${{ runner.temp }}/evidence/windows-printer-traffic.txt
         run: |
@@ -113,7 +123,7 @@ jobs:
               tail -c 1500 "$RUNNER_TEMP/ippeveprinter.log"
               sudo tail -n 20 /var/log/cups/error_log | tail -c 1500
             } 2>&1)"
-            annotate "Windows printer task" "$(grep '^GUEST-' "$console" | tail -c 3800)"
+            annotate "Windows printer task" "$(grep '^GUEST-' "$console" | grep -E '^GUEST-(ERROR|LOG|STATE|EVENT|UNINSTALL|PRINTER|PRINTED|REMOVED)' | tail -c 3800)"
             annotate "Requests of the guest" "$(grep -A2 -E '^(==|>|not )' "$traffic" | grep -v '^--' | cut -c1-500 | head -c 3800)"
             annotate "Answers to the guest" "$(grep -A2 -E '^<' "$traffic" | grep -v '^--' | cut -c1-500 | head -c 3800)"
             # Answers to different requests repeat values: each line once.
@@ -129,10 +139,15 @@ jobs:
       - name: Find the page at the printer
         run: |
           for _ in $(seq 60); do
-            sudo lpstat -W completed -o eve | tee "$RUNNER_TEMP/evidence/windows-printer-queue.txt" >/dev/null
+            {
+              sudo lpstat -W completed -o eve
+              sudo lpstat -W completed -o office
+            } | tee "$RUNNER_TEMP/evidence/windows-printer-queue.txt" >/dev/null
             document=$(find "$RUNNER_TEMP/printed" -type f -size +0 -print -quit)
+            documents=$(find "$RUNNER_TEMP/printed" -type f -size +0 | wc -l)
             if grep -q "^eve-[0-9]* .*corral-guest" "$RUNNER_TEMP/evidence/windows-printer-queue.txt" &&
-              [ -n "$document" ]; then
+              grep -q "^office-[0-9]* .*corral-guest" "$RUNNER_TEMP/evidence/windows-printer-queue.txt" &&
+              [ "$documents" -ge 2 ] && [ -n "$document" ]; then
               cat "$RUNNER_TEMP/evidence/windows-printer-queue.txt"
               ls -l "$RUNNER_TEMP/printed"
               exit 0
@@ -143,7 +158,7 @@ jobs:
             local text=${2//'%'/%25}
             echo "::error title=$1::${text//$'\n'/%0A}"
           }
-          annotate "Find the page at the printer" "$({ sudo lpstat -W all -o eve; ls -l "$RUNNER_TEMP/printed"; } 2>&1)"
+          annotate "Find the page at the printer" "$({ sudo lpstat -W all -o eve; sudo lpstat -W all -o office; ls -l "$RUNNER_TEMP/printed"; } 2>&1)"
           annotate "Log of the stand-in" "$(tail -c 3000 "$RUNNER_TEMP/ippeveprinter.log")"
           annotate "Log of CUPS" "$(sudo tail -n 40 /var/log/cups/error_log 2>&1 | tail -c 3000)"
           exit 1
