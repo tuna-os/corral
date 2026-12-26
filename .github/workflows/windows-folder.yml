@@ -72,6 +72,8 @@ jobs:
           echo "$VIRTIO_SHA256  virtio-win.iso" | sha256sum --check
           fetch spice-webdavd.msi "$WEBDAVD_URL"
           echo "$WEBDAVD_SHA256  spice-webdavd.msi" | sha256sum --check
+      # A failure says what the test and the guest said in annotations, which
+      # can be read without the log. Each holds about 4 kB.
       - name: Open a shared folder in Windows
         env:
           CORRAL_WINFOLDER_ISO: ${{ runner.temp }}/downloads/windows.iso
@@ -79,8 +81,21 @@ jobs:
           CORRAL_WINFOLDER_MSI: ${{ runner.temp }}/downloads/spice-webdavd.msi
           CORRAL_WINFOLDER_CONSOLE: ${{ runner.temp }}/evidence/windows-console.txt
         run: |
-          mkdir -p "$RUNNER_TEMP/evidence"
-          go test ./pkg/davshare -run '^TestWindowsGuestOpensTheFolder$' -count=1 -timeout 80m -v
+          mkdir -p "$RUNNER_TEMP/evidence" "$RUNNER_TEMP/vm"
+          set -o pipefail
+          # The disk of the guest does not fit in a /tmp in memory.
+          result=0
+          TMPDIR="$RUNNER_TEMP/vm" go test ./pkg/davshare -run '^TestWindowsGuestOpensTheFolder$' -count=1 -timeout 80m -v 2>&1 |
+            tee "$RUNNER_TEMP/test.txt" || result=$?
+          if [ "$result" -ne 0 ]; then
+            annotate() {
+              local text=${2//'%'/%25}
+              echo "::error title=$1::${text//$'\n'/%0A}"
+            }
+            annotate "The test" "$(grep -A2 -E 'windows_guest_test\.go|^panic|^FAIL' "$RUNNER_TEMP/test.txt" | head -c 3800)"
+            annotate "The guest" "$(tr -d '\r' <"$CORRAL_WINFOLDER_CONSOLE" | grep -a '^CORRAL-WIN' | tail -c 3800)"
+            exit "$result"
+          fi
       - uses: actions/upload-artifact@v7.0.2
         if: always()
         with:

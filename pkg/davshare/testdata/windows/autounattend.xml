@@ -1,7 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!--
   Installs Windows Server 2022 evaluation, Desktop Experience, with no question,
-  on the SATA disk of a BIOS machine. See pkg/windows/autounattend.go. The
+  on the SATA disk of a BIOS machine. See pkg/windows/autounattend.go. A
+  command that fails ends Setup, and Windows PE has no COM1. The
   password is for a guest with no network, which lives as long as the test.
 -->
 <unattend xmlns="urn:schemas-microsoft-com:unattend" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State">
@@ -14,12 +15,6 @@
       <UserLocale>en-US</UserLocale>
     </component>
     <component name="Microsoft-Windows-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
-      <RunSynchronous>
-        <RunSynchronousCommand wcm:action="add">
-          <Order>1</Order>
-          <Path>cmd /c echo CORRAL-WIN setup: Windows PE &gt;COM1</Path>
-        </RunSynchronousCommand>
-      </RunSynchronous>
       <DiskConfiguration>
         <Disk wcm:action="add">
           <DiskID>0</DiskID>
@@ -67,7 +62,7 @@
       <RunSynchronous>
         <RunSynchronousCommand wcm:action="add">
           <Order>1</Order>
-          <Path>cmd /c echo CORRAL-WIN setup: specialize &gt;COM1</Path>
+          <Path>cmd /c echo CORRAL-WIN setup: specialize &gt; COM1 &amp; exit /b 0</Path>
         </RunSynchronousCommand>
       </RunSynchronous>
     </component>

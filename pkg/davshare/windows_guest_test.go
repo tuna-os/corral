@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/xml"
 	"math/rand/v2"
 	"net"
 	"os"
@@ -82,6 +83,34 @@ func TestWindowsGuestOpensTheFolder(t *testing.T) {
 	}
 	if strings.Contains(text, "CORRAL-WIN FAIL ") {
 		t.Error("the guest says that something failed")
+	}
+}
+
+// A command of Setup that fails ends Setup, and the guest then waits at an
+// error until the test gives up. Windows PE, which installs, has no COM1, so
+// it must run none. Later commands must say that they succeeded.
+func TestWindowsAnswerFileCannotEndSetup(t *testing.T) {
+	data, err := os.ReadFile("testdata/windows/autounattend.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var answers struct {
+		Settings []struct {
+			Pass     string   `xml:"pass,attr"`
+			Commands []string `xml:"component>RunSynchronous>RunSynchronousCommand>Path"`
+		} `xml:"settings"`
+	}
+	if err := xml.Unmarshal(data, &answers); err != nil {
+		t.Fatal(err)
+	}
+	for _, settings := range answers.Settings {
+		for _, command := range settings.Commands {
+			if settings.Pass == "windowsPE" {
+				t.Errorf("Windows PE runs %q", command)
+			} else if !strings.HasSuffix(command, "& exit /b 0") {
+				t.Errorf("%s can end Setup: %q", settings.Pass, command)
+			}
+		}
 	}
 }
 

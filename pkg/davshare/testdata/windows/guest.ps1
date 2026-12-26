@@ -94,9 +94,18 @@ try {
     }
     $drive = $null
     $mapped = Until 120 {
-        $out = "$(Bounded 60 { net.exe use '*' 'http://localhost:9843/' 2>&1 | Out-String })"
-        if ($out -match '([A-Z]:)') { $script:drive = $Matches[1]; return $true }
-        $script:why = $out
+        try {
+            $use = Bounded 60 {
+                $text = net.exe use '*' 'http://localhost:9843/' 2>&1 | Out-String
+                @{ Code = $LASTEXITCODE; Text = $text }
+            }
+        } catch {
+            $script:why = "$_"
+            return $false
+        }
+        # The case matters: the address has "p:" and "t:" in it.
+        if ($use.Code -eq 0 -and $use.Text -cmatch '\b([A-Z]:)') { $script:drive = $Matches[1]; return $true }
+        $script:why = "exit $($use.Code): $($use.Text)"
         return $false
     }
     if (-not $mapped) { throw "net use: $why" }
@@ -116,8 +125,9 @@ try {
     try {
         Bounded 60 { param($d) Set-Content -Path "$d\guest.txt" -Value 'from the guest' -ErrorAction Stop } @($drive)
     } catch {
-        $refused = $true
         $why = "$_"
+        # No answer is not a refusal.
+        $refused = $why -notlike '*no answer in*'
     }
     Check 'read-only-drive' $refused $why
     $put = Request PUT 'guest-http.txt' 'from the guest'
