@@ -451,10 +451,10 @@ impl Agent {
     // ── The mouse ───────────────────────────────────────────────
 
     /// Moves the guest's pointer. For a VM whose own mouse has no positions.
-    pub fn mouse(&self, x: u32, y: u32, buttons: u32) {
+    pub fn mouse(&self, monitor: u8, x: u32, y: u32, buttons: u32) {
         if self.has(CAP_MOUSE) {
             let mut body = le32([x, y, buttons]);
-            body.push(0); // the first monitor
+            body.push(monitor);
             self.send(MOUSE, body);
         }
     }
@@ -824,7 +824,7 @@ mod tests {
         s.guest.say(FILE_STATUS, le32([id(&first), 3])).await;
         a.next().await;
         drop(a);
-        s.agent.mouse(1, 2, 0);
+        s.agent.mouse(0, 1, 2, 0);
         s.agent.send(RELEASE, Vec::new());
         assert_eq!(s.guest.next().await.kind, RELEASE);
     }
@@ -832,7 +832,7 @@ mod tests {
     #[tokio::test]
     async fn a_viewer_without_a_tablet_moves_the_mouse() {
         let mut s = setup("mouse", false, 1 << CAP_MOUSE).await;
-        s.agent.mouse(300, 200, 2);
+        s.agent.mouse(0, 300, 200, 2);
         let m = s.guest.next().await;
         let want = [le32([300, 200, 2]), vec![0]].concat();
         assert_eq!((m.kind, m.body), (MOUSE, want));

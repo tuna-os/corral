@@ -83,6 +83,7 @@ async fn input_receive_task(
     mut rx: UnboundedReceiver<InputEvent>,
     console: Console,
     agent: Option<Agent>,
+    monitor: u8,
 ) {
     let mut at = (0, 0);
     let mut waiting = None;
@@ -124,7 +125,7 @@ async fn input_receive_task(
                 if agent.is_some() && !console.mouse.is_absolute().await.unwrap_or(true) =>
             {
                 if let Some(agent) = &agent {
-                    by_agent(agent, &ev, &mut at, &mut buttons);
+                    by_agent(agent, monitor, &ev, &mut at, &mut buttons);
                 }
                 Ok(())
             }
@@ -183,7 +184,7 @@ async fn input_receive_task(
         let _ = console.keyboard.release(key).await;
     }
     if let (Some(agent), false) = (agent, buttons.is_empty()) {
-        agent.mouse(at.0, at.1, 0);
+        agent.mouse(monitor, at.0, at.1, 0);
     }
     for button in buttons {
         let _ = console.mouse.release(button).await;
@@ -193,12 +194,14 @@ async fn input_receive_task(
 impl InputHandler {
     pub async fn connect(
         display: &Display<'_>,
+        monitor: u8,
         agent: Option<Agent>,
         last: LastInput,
     ) -> anyhow::Result<InputHandler> {
-        let console = display.console(0).await?;
+        let console = display.console(monitor.into()).await?;
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
-        let _task = task::spawn(async move { input_receive_task(rx, console, agent).await });
+        let _task =
+            task::spawn(async move { input_receive_task(rx, console, agent, monitor).await });
 
         Ok(Self {
             tx,
@@ -224,7 +227,13 @@ fn known(button: RdpMouseButton) -> Option<MouseButton> {
 }
 
 /// The same over the guest agent, which takes the whole state each time.
-fn by_agent(agent: &Agent, ev: &MouseEvent, at: &mut (u32, u32), buttons: &mut Vec<MouseButton>) {
+fn by_agent(
+    agent: &Agent,
+    monitor: u8,
+    ev: &MouseEvent,
+    at: &mut (u32, u32),
+    buttons: &mut Vec<MouseButton>,
+) {
     let mut wheel = None;
     match ev {
         MouseEvent::Move { x, y } => *at = ((*x).into(), (*y).into()),
@@ -243,9 +252,9 @@ fn by_agent(agent: &Agent, ev: &MouseEvent, at: &mut (u32, u32), buttons: &mut V
     }
     let held = buttons.iter().map(|b| mask(*b)).sum();
     if let Some(wheel) = wheel {
-        agent.mouse(at.0, at.1, held | mask(wheel));
+        agent.mouse(monitor, at.0, at.1, held | mask(wheel));
     }
-    agent.mouse(at.0, at.1, held);
+    agent.mouse(monitor, at.0, at.1, held);
 }
 
 /// A button as the guest agent names it.

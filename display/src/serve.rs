@@ -2,7 +2,7 @@
 
 use crate::agent::{self, Agent};
 use crate::clipboard::Clipboard;
-use crate::display::DisplayHandler;
+use crate::display::{self, DisplayHandler, Layouts, UiInfo};
 use crate::graphics::Graphics;
 use crate::idle::{self, LastInput};
 use crate::input::InputHandler;
@@ -10,7 +10,7 @@ use crate::peer::Keys;
 use crate::sound::SoundHandler;
 use anyhow::{Context, Result, bail};
 use futures_util::StreamExt;
-use ironrdp_server::RdpServer;
+use ironrdp_server::{DesktopSize, RdpServer};
 use qemu_display::Display;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -31,6 +31,8 @@ pub struct Allow {
     pub folder: bool,
     /// The same port as for the folder.
     pub printer: bool,
+    /// A second monitor, on a socket of its own.
+    pub monitor: bool,
 }
 
 impl Allow {
@@ -43,12 +45,22 @@ impl Allow {
                 "files" => allow.files = true,
                 "folder" => allow.folder = true,
                 "printer" => allow.printer = true,
+                "monitor" => allow.monitor = true,
                 other => bail!("nobody can allow {other}"),
             }
         }
         Ok(allow)
     }
 }
+
+/// The socket of the second monitor, beside the one of the first.
+const SECOND: &str = "rdp2.sock";
+
+/// The largest screen that a viewer of the second monitor can start with.
+const LARGEST: DesktopSize = DesktopSize {
+    width: 4096,
+    height: 4096,
+};
 
 /// Where everything is that the display shares with QEMU and Corral.
 pub struct Files {
@@ -91,6 +103,13 @@ pub async fn run(bus: &str, at: Files, allow: Allow) -> Result<()> {
             Err(e) => warn!("listen on {}: {e:#}", path.display()),
         }
     }
+    let second = match allow.monitor {
+        true => second_monitor(&vm, &socket)
+            .await
+            .map_err(|e| warn!("no second monitor: {e:#}"))
+            .ok(),
+        false => None,
+    };
     println!("ready");
 
     // Once for all sessions: QEMU takes one listener, and keeps it.
@@ -98,6 +117,7 @@ pub async fn run(bus: &str, at: Files, allow: Allow) -> Result<()> {
         .await
         .map_err(|e| info!("no sound: {e:#}"))
         .ok();
+    let layouts = display::layouts(&vm, 0).await?;
     let guest = Guest {
         vm: &vm,
         keys: &keys,
@@ -110,8 +130,30 @@ pub async fn run(bus: &str, at: Files, allow: Allow) -> Result<()> {
     let mut gone = vm.inner_proxy().receive_owner_changed().await?;
     tokio::select! {
         _ = gone.next() => { info!("the VM is gone"); Ok(()) }
-        r = accept(guest, &listener) => r,
+        r = accept(guest, &listener, 0, layouts) => r,
+        // Never ends: without the second monitor the first goes on.
+        _ = async {
+            if let Some((listener, layouts)) = second
+                && let Err(e) = accept(guest, &listener, 1, layouts).await
+            {
+                warn!("the second monitor is gone: {e:#}");
+            }
+            std::future::pending::<()>().await
+        } => Ok(()),
     }
+}
+
+/// The socket of the second monitor, if the graphics card has a second output.
+async fn second_monitor(vm: &Display<'_>, first: &Path) -> Result<(UnixListener, Layouts)> {
+    let console = vm.console(1).await?;
+    let kind = console.proxy.type_().await.context("QEMU has one screen")?;
+    if kind != "Graphic" {
+        bail!("QEMU's second console is no screen");
+    }
+    let layouts = display::layouts(vm, 1).await?;
+    let path = first.with_file_name(SECOND);
+    let listener = agent::listen(&path).with_context(|| format!("listen on {}", path.display()))?;
+    Ok((listener, layouts))
 }
 
 /// What a session needs of the VM.
@@ -125,15 +167,24 @@ struct Guest<'a> {
     allow: Allow,
 }
 
-/// One viewer at a time. A new one takes the place of the one before, so a
-/// connection that the network lost does not keep people out.
-async fn accept(guest: Guest<'_>, listener: &UnixListener) -> Result<()> {
+/// One viewer of a monitor at a time. A new one takes the place of the one
+/// before, so a connection that the network lost does not keep people out.
+async fn accept(
+    guest: Guest<'_>,
+    listener: &UnixListener,
+    monitor: u8,
+    layouts: Layouts,
+) -> Result<()> {
     let tls = acceptor()?;
     let mut next = listener.accept().await?.0;
     loop {
         tokio::select! {
-            r = session(guest, tls.clone(), next) => {
+            r = session(guest, monitor, &layouts, tls.clone(), next) => {
                 if let Err(e) = r { warn!("a session ended: {e:#}"); }
+                // The guest has the second monitor only while somebody sees it.
+                if monitor > 0 {
+                    let _ = layouts.send(UiInfo::OFF);
+                }
                 next = listener.accept().await?.0;
             }
             newer = listener.accept() => next = newer?.0,
@@ -141,7 +192,14 @@ async fn accept(guest: Guest<'_>, listener: &UnixListener) -> Result<()> {
     }
 }
 
-async fn session(guest: Guest<'_>, tls: TlsAcceptor, stream: UnixStream) -> Result<()> {
+/// Sound, the clipboard and files go with the first monitor only.
+async fn session(
+    guest: Guest<'_>,
+    monitor: u8,
+    layouts: &Layouts,
+    tls: TlsAcceptor,
+    stream: UnixStream,
+) -> Result<()> {
     let Guest {
         vm,
         keys,
@@ -150,15 +208,26 @@ async fn session(guest: Guest<'_>, tls: TlsAcceptor, stream: UnixStream) -> Resu
         input,
         allow,
     } = guest;
-    let clipboard = agent.filter(|_| allow.clipboard).map(Clipboard::new);
+    let first = monitor == 0;
+    let clipboard = agent
+        .filter(|_| allow.clipboard && first)
+        .map(Clipboard::new);
+    let sound = sound.filter(|_| first);
     let graphics = Graphics::default();
+    let display =
+        DisplayHandler::connect(vm, monitor, layouts.clone(), graphics.clone(), keys.clone())
+            .await?;
     let mut server = RdpServer::builder()
         // Never used: the stream comes from the socket.
         .with_addr(([127, 0, 0, 1], 0))
         // TLS only because RDP clients insist. The socket is the protection.
         .with_tls(tls)
-        .with_input_handler(InputHandler::connect(vm, agent.cloned(), input.clone()).await?)
-        .with_display_handler(DisplayHandler::connect(vm, graphics.clone(), keys.clone()).await?)
+        .with_input_handler(
+            InputHandler::connect(vm, monitor, agent.cloned(), input.clone()).await?,
+        )
+        .with_display_handler(display)
+        // FreeRDP takes the server's size at the start, unless this is on.
+        .with_honor_client_desktop_size((!first).then_some(LARGEST))
         .with_gfx_factory(Some(Box::new(graphics)))
         .with_cliprdr_factory(clipboard.map(|h| Box::new(h) as _))
         .with_sound_factory(sound.map(|h| Box::new(h.clone()) as _))
@@ -250,5 +319,6 @@ mod tests {
         let files = Allow::from("files").unwrap();
         assert!(files.files && !files.clipboard);
         assert!(Allow::from("clipboard,everything").is_err());
+        assert!(!files.monitor && Allow::from("monitor").unwrap().monitor);
     }
 }

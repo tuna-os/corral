@@ -3,6 +3,7 @@ use std::{
     os::unix::net::UnixStream,
     sync::{Arc, Mutex, mpsc},
     thread,
+    time::Duration,
 };
 
 use anyhow::Result;
@@ -26,12 +27,48 @@ use crate::{cast, utils::PixmanFormat};
 mod queue;
 use queue::DisplayQueue;
 
+/// How long a new viewer of the second monitor waits for the guest to take its size.
+const PATIENCE: Duration = Duration::from_secs(5);
+
+/// What QEMU tells the guest about a monitor. No size turns it off.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct UiInfo {
+    mm: (u16, u16),
+    at: (i32, i32),
+    size: (u32, u32),
+}
+
+impl UiInfo {
+    pub const OFF: Self = Self {
+        mm: (0, 0),
+        at: (0, 0),
+        size: (0, 0),
+    };
+}
+
+/// The way of those to one monitor. All its sessions share it, so that what
+/// one asked for cannot arrive after the monitor was turned off.
+pub type Layouts = mpsc::Sender<UiInfo>;
+
+pub async fn layouts(display: &Display<'_>, monitor: u8) -> Result<Layouts> {
+    let proxy = display.console(monitor.into()).await?.proxy.clone();
+    Ok(in_order(move |info: UiInfo| {
+        let ((width_mm, height_mm), (xoff, yoff), (width, height)) = (info.mm, info.at, info.size);
+        crate::utils::block_on(async {
+            let _ = proxy
+                .set_ui_info(width_mm, height_mm, xoff, yoff, width, height)
+                .await;
+        });
+    }))
+}
+
 pub struct DisplayHandler {
     console: Console,
+    monitor: u8,
     graphics: Graphics,
     keys: Keys,
     /// The sizes that clients ask for, on their way to QEMU.
-    layouts: mpsc::Sender<DisplayControlMonitorLayout>,
+    layouts: Layouts,
 }
 
 struct DisplayUpdates {
@@ -42,26 +79,16 @@ struct DisplayUpdates {
 }
 
 impl DisplayHandler {
-    pub async fn connect(display: &Display<'_>, graphics: Graphics, keys: Keys) -> Result<Self> {
-        let console = display.console(0).await?;
-        let proxy = console.proxy.clone();
-        let layouts = in_order(move |layout: DisplayControlMonitorLayout| {
-            // TODO: multi-monitor
-            let Some(monitor) = layout.monitors().first() else {
-                return;
-            };
-            let (xoff, yoff) = monitor.position().unwrap_or_default();
-            let (width, height) = monitor.dimensions();
-            let (width_mm, height_mm) = monitor.physical_dimensions().unwrap_or_default();
-            crate::utils::block_on(async {
-                let _ = proxy
-                    .set_ui_info(width_mm as u16, height_mm as u16, xoff, yoff, width, height)
-                    .await;
-            });
-        });
-
+    pub async fn connect(
+        display: &Display<'_>,
+        monitor: u8,
+        layouts: Layouts,
+        graphics: Graphics,
+        keys: Keys,
+    ) -> Result<Self> {
         Ok(Self {
-            console,
+            console: display.console(monitor.into()).await?,
+            monitor,
             graphics,
             keys,
             layouts,
@@ -129,6 +156,27 @@ impl RdpServerDisplay for DisplayHandler {
         DesktopSize { height, width }
     }
 
+    /// The second monitor is off until a viewer comes, so the guest hears the
+    /// viewer's size at once. The first one keeps the size that it has.
+    async fn request_initial_size(&mut self, client_size: DesktopSize) -> DesktopSize {
+        if self.monitor == 0 {
+            return self.size().await;
+        }
+        let asked = UiInfo {
+            size: (client_size.width.into(), client_size.height.into()),
+            ..UiInfo::default()
+        };
+        let _ = self.layouts.send(asked);
+        let end = tokio::time::Instant::now() + PATIENCE;
+        loop {
+            let size = self.size().await;
+            if size == client_size || tokio::time::Instant::now() >= end {
+                return size;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    }
+
     async fn updates(
         &mut self,
         ctx: DisplayContext,
@@ -142,7 +190,16 @@ impl RdpServerDisplay for DisplayHandler {
     }
 
     fn request_layout(&mut self, layout: DisplayControlMonitorLayout) {
-        let _ = self.layouts.send(layout);
+        // One monitor for each connection.
+        let Some(monitor) = layout.monitors().first() else {
+            return;
+        };
+        let (width_mm, height_mm) = monitor.physical_dimensions().unwrap_or_default();
+        let _ = self.layouts.send(UiInfo {
+            mm: (width_mm as u16, height_mm as u16),
+            at: monitor.position().unwrap_or_default(),
+            size: monitor.dimensions(),
+        });
     }
 }
 
@@ -376,7 +433,6 @@ impl ConsoleListenerHandler for Listener {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
 
     #[test]
     fn size_requests_are_applied_in_order_so_the_last_one_wins() {
