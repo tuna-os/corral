@@ -1,0 +1,88 @@
+name: Windows shared folder
+
+# A Windows guest of plain QEMU opens a shared folder with spice-webdavd
+# (pkg/davshare/windows_guest_test.go). It installs Windows Server from
+# Microsoft's evaluation ISO first. Neither that ISO nor the installed disk is
+# uploaded or cached.
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/windows-folder.yml
+      - pkg/davshare/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-folder-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  windows-guest:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    env:
+      # Each download and its SHA-256. Change them together.
+      WINDOWS_URL: https://software-static.download.prss.microsoft.com/sg/download/888969d5-f34g-4e03-ac9d-1f9786c66749/SERVER_EVAL_x64FRE_en-us.iso
+      WINDOWS_SHA256: 3e4fa6d8507b554856fc9ca6079cc402df11a8b79344871669f0251535255325
+      VIRTIO_URL: https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/archive-virtio/virtio-win-0.1.302-1/virtio-win-0.1.302.iso
+      VIRTIO_SHA256: 303f7ae40dad495d6ae474fdc571df58958a4dbc5c37a522d80f9a203867949d
+      WEBDAVD_URL: https://www.spice-space.org/download/windows/spice-webdavd/spice-webdavd-x64-2.4.msi
+      WEBDAVD_SHA256: f278c17fca6b129eb5c9a46b8634af2ecfaf3bca8903eb9a5c7874f0e45f82b9
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Install QEMU
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils genisoimage
+          # The two ISOs and the installed disk need room.
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet
+          df -h "$RUNNER_TEMP" /tmp
+      - name: Open /dev/kvm
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo udevadm settle
+      - name: Download Windows Server, virtio-win and spice-webdavd
+        timeout-minutes: 30
+        run: |
+          mkdir "$RUNNER_TEMP/downloads"
+          cd "$RUNNER_TEMP/downloads"
+          # The servers can end a long download early, so go on where it ended.
+          fetch() {
+            for _ in $(seq 30); do
+              if curl -fsSL --speed-limit 100000 --speed-time 60 -C - -o "$1" "$2"; then return 0; fi
+              sleep 10
+            done
+            return 1
+          }
+          fetch windows.iso "$WINDOWS_URL"
+          echo "$WINDOWS_SHA256  windows.iso" | sha256sum --check
+          fetch virtio-win.iso "$VIRTIO_URL"
+          echo "$VIRTIO_SHA256  virtio-win.iso" | sha256sum --check
+          fetch spice-webdavd.msi "$WEBDAVD_URL"
+          echo "$WEBDAVD_SHA256  spice-webdavd.msi" | sha256sum --check
+      - name: Open a shared folder in Windows
+        env:
+          CORRAL_WINFOLDER_ISO: ${{ runner.temp }}/downloads/windows.iso
+          CORRAL_WINFOLDER_VIRTIO: ${{ runner.temp }}/downloads/virtio-win.iso
+          CORRAL_WINFOLDER_MSI: ${{ runner.temp }}/downloads/spice-webdavd.msi
+          CORRAL_WINFOLDER_CONSOLE: ${{ runner.temp }}/evidence/windows-console.txt
+        run: |
+          mkdir -p "$RUNNER_TEMP/evidence"
+          go test ./pkg/davshare -run '^TestWindowsGuestOpensTheFolder$' -count=1 -timeout 80m -v
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: windows-folder-console
+          path: ${{ runner.temp }}/evidence/windows-console.txt
