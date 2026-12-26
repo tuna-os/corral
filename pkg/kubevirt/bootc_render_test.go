@@ -263,7 +263,7 @@ func TestBuilderScript_AccountProvisioning(t *testing.T) {
 	// A failed runner's trace reaches the serial console before the failure
 	// marker, so the caller sees why provisioning failed.
 	dump := strings.Index(build, `sed 's/^/CORRAL_PROVISION_OUT: /' /root/provision.out | tail -n 80 > /dev/ttyS0`)
-	fail := strings.Index(build, "echo CORRAL_BUILD_FAIL provision")
+	fail := strings.Index(build, `result "CORRAL_BUILD_FAIL provision"`)
 	if dump < 0 || fail < dump {
 		t.Errorf("build.sh must dump the runner trace to ttyS0 before CORRAL_BUILD_FAIL provision (dump %d, fail %d)", dump, fail)
 	}
