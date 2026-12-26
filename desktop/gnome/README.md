@@ -115,7 +115,14 @@ shares the memory of the picture; QEMU 8.2 sends a copy.
 
 ### A second monitor
 
-This is a prototype, off by default.
+For a KubeVirt VM of a server, turn it on with
+`corral display on <vm> --second-monitor` and restart the VM. **Second Monitor**
+is then in its menu while its Display console is open, and opens it in a window
+of its own, as a second session with Corral's display
+([details](../../display/README.md#a-second-monitor)). Unit tests cover this,
+not yet a run against a cluster.
+
+For a machine on this computer it is a prototype, off by default.
 [Two tests](../../.github/workflows/gnome-monitors.yml) run it with real Linux
 guests of QEMU and `virtio` graphics. On a text console, both monitors take
 their sizes, keys reach the guest, and it turns the second one off again. Under
@@ -131,8 +138,8 @@ in its menu while its Display console is open. It opens a second window, and the
 guest turns the monitor on at that window's size. When you close the window, or
 the first console, the guest turns it off.
 
-- Machines that you made before do not change. Machines with 3D graphics, those
-  on servers and consoles over VNC have one monitor.
+- Machines that you made before do not change. Machines with 3D graphics and
+  consoles over VNC have one monitor.
 - A guest that takes positions of the pointer (it has a USB tablet) can put the
   pointer in the wrong place on the second monitor.
 - When you quit the app while the window is open, the guest can keep the monitor
