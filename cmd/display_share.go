@@ -98,13 +98,15 @@ Corral's source (-Uninstall removes it):
 Windows names that printer after the shared one, not corral. A test in CI does
 this with Windows Server 2022 in plain QEMU.
 
-On a local VM, add a printer there once by hand:
+On a local VM, other Linux guests and Windows add the default printer by hand:
 
-  Linux    lpadmin -p corral -E -v ipp://localhost:9843/ipp/print -m everywhere
-  Windows  Add-Printer -Name corral -IppURL http://localhost:9843/ipp/print   (PowerShell)
+  Linux    lpadmin -p corral -E -v ipp://10.0.2.100:631/ipp/print -m everywhere
+  Windows  Add-Printer -Name corral -IppURL http://10.0.2.100:631/ipp/print   (PowerShell)
 
-Windows wants the -Name, but may give the printer the name of the shared one.
-For KubeVirt, the Windows script above can add and remove it automatically.`,
+On KubeVirt, another Linux guest adds the printer by hand at
+ipp://localhost:9843/ipp/print. Windows wants -Name for a manual setup, but may
+give the printer the name of the shared one. The Windows script above can add
+and remove it automatically.`,
 	Example: `  corral display printer desk ipp://localhost/printers/office
   corral display printer lab/desk ipp://192.168.1.9/ipp/print   # a VM of the peer "lab"`,
 	Args: cobra.ExactArgs(2),

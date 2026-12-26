@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -33,6 +34,10 @@ func Queues(server, socket, address, jobs string) http.Handler {
 	type key struct{ name, path string }
 	var mu sync.Mutex
 	queues := map[key]*Printer{}
+	defaultPrinter, defaultErr := Open(strings.TrimSuffix(server, "/") + "/")
+	if defaultErr == nil {
+		useSocket(defaultPrinter, socket)
+	}
 	open := func(name, path string) (*Printer, error) {
 		cacheKey := key{name, path}
 		mu.Lock()
@@ -45,22 +50,18 @@ func Queues(server, socket, address, jobs string) http.Handler {
 			return nil, err
 		}
 		p.host, p.path, p.dir = address, path, filepath.Join(jobs, name)
-		if _, err := os.Stat(socket); err == nil {
-			p.client.Transport.(*http.Transport).DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
-				return (&net.Dialer{}).DialContext(ctx, "unix", socket)
-			}
-		}
+		useSocket(p, socket)
 		queues[cacheKey] = p
 		return p, nil
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == Path {
-			guestHost, _, _ := net.SplitHostPort(address)
-			if r.Host != address && r.Host != guestHost {
+		at := path.Clean(r.URL.Path)
+		if at == Path || path.Dir(at) == Path {
+			if !(&Printer{host: address}).at(r.Host) {
 				http.Error(w, "use the address of the printer", http.StatusForbidden)
 				return
 			}
-			name, err := defaultQueue(r, server, socket)
+			name, err := defaultQueue(r, defaultPrinter, defaultErr)
 			if err != nil {
 				http.NotFound(w, r)
 				return
@@ -88,16 +89,22 @@ func Queues(server, socket, address, jobs string) http.Handler {
 	})
 }
 
+func useSocket(p *Printer, socket string) {
+	if socket == "" {
+		return
+	}
+	if _, err := os.Stat(socket); err != nil {
+		return
+	}
+	p.client.Transport.(*http.Transport).DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+		return (&net.Dialer{}).DialContext(ctx, "unix", socket)
+	}
+}
+
 // defaultQueue resolves CUPS' default destination for each guest connection.
-func defaultQueue(r *http.Request, server, socket string) (string, error) {
-	p, err := Open(strings.TrimSuffix(server, "/") + "/")
+func defaultQueue(r *http.Request, p *Printer, err error) (string, error) {
 	if err != nil {
 		return "", err
-	}
-	if _, err := os.Stat(socket); err == nil {
-		p.client.Transport.(*http.Transport).DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return (&net.Dialer{}).DialContext(ctx, "unix", socket)
-		}
 	}
 	request := &message{version: [2]byte{2, 0}, code: opGetDefault, id: 1, groups: []group{{
 		groupOperation, []attribute{text(tagCharset, "attributes-charset", "utf-8"), text(tagLanguage, "attributes-natural-language", "en")},
@@ -126,8 +133,11 @@ func defaultQueue(r *http.Request, server, socket string) (string, error) {
 		if g.tag != groupPrinter {
 			continue
 		}
-		if a := g.find("printer-name"); a != nil && len(a.values) == 1 && queueName.MatchString(string(a.values[0].data)) {
-			return string(a.values[0].data), nil
+		if a := g.find("printer-name"); a != nil && len(a.values) == 1 {
+			name := string(a.values[0].data)
+			if queueName.MatchString(name) && name != "." && name != ".." {
+				return name, nil
+			}
 		}
 	}
 	return "", errors.New("CUPS-Get-Default returned no printer name")

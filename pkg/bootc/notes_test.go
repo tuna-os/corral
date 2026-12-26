@@ -122,26 +122,11 @@ func TestSessionDiskProvisionScript_AddsASharedPrinter(t *testing.T) {
 			if script != printerScript {
 				t.Error("the image has another program")
 			}
+			if localUnit+enabledLocalUnit != "" {
+				t.Error("KubeVirt setup installed the local-VM printer service")
+			}
 			if !strings.Contains(unit, "/printer.py") {
 				t.Errorf("unit:\n%s", unit)
-			}
-			for _, want := range []string{
-				"ExecStart=/usr/bin/env python3 -I ",
-				"printer.py --local",
-				"After=network-online.target cups.socket cups.service",
-				"WantedBy=multi-user.target",
-			} {
-				if !strings.Contains(localUnit, want) {
-					t.Errorf("local unit has no %q:\n%s", want, localUnit)
-				}
-			}
-			for _, want := range []string{"LOCAL_ADDRESS = \"10.0.2.100:631\"", "LOCAL_URI = \"ipp://10.0.2.100:631/ipp/print\""} {
-				if !strings.Contains(script, want) {
-					t.Errorf("printer script has no %q", want)
-				}
-			}
-			if enabledLocalUnit != localUnit {
-				t.Errorf("local printer service is not enabled at boot")
 			}
 			// It comes after the rule of the shared folder, and adds to it.
 			for _, want := range []string{`ATTR{name}=="org.spice-space.webdav.0"`, `ENV{SYSTEMD_WANTS}+="corral-printer.service"`} {
@@ -150,6 +135,43 @@ func TestSessionDiskProvisionScript_AddsASharedPrinter(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestLocalPrinterProvisionScript_InstallsOnlyLocalService(t *testing.T) {
+	setup := LocalPrinterProvisionScript()
+	check := exec.Command("sh", "-n")
+	check.Stdin = strings.NewReader(setup)
+	if out, err := check.CombinedOutput(); err != nil {
+		t.Fatalf("%v: %s", err, out)
+	}
+	out, read := provision(t, setup, []string{"python3", "lpadmin", "lpstat"})
+	if out != "" {
+		t.Errorf("said %q", out)
+	}
+	script := read("corral/printer.py")
+	localUnit := read("systemd/system/corral-printer-local.service")
+	enabled := read("systemd/system/multi-user.target.wants/corral-printer-local.service")
+	if script != printerScript || read("systemd/system/corral-printer.service") != "" ||
+		read("udev/rules.d/91-corral-printer.rules") != "" {
+		t.Error("local setup installed the wrong printer files")
+	}
+	for _, want := range []string{
+		"/printer.py --local",
+		"After=network-online.target cups.socket cups.service",
+		"WantedBy=multi-user.target",
+	} {
+		if !strings.Contains(localUnit, want) {
+			t.Errorf("local unit has no %q:\n%s", want, localUnit)
+		}
+	}
+	for _, want := range []string{"LOCAL_ADDRESS = \"10.0.2.100:631\"", "LOCAL_URI = \"ipp://10.0.2.100:631/ipp/print\""} {
+		if !strings.Contains(script, want) {
+			t.Errorf("printer script has no %q", want)
+		}
+	}
+	if enabled != localUnit {
+		t.Errorf("local printer service is not enabled at boot")
 	}
 }
 

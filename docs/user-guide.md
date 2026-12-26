@@ -1011,12 +1011,12 @@ default. Turn on **Printers** on the Hardware page of the GNOME app, or set
 again.
 
 `lpstat -p` on this computer lists the names of the printers. A Corral bootc
-desktop with CUPS adds this computer's default printer by itself, using the
-queue name `corral`, and removes it when the printer goes away. The guest needs
-python3 and CUPS.
+desktop built for a local VM with CUPS adds this computer's default printer by
+itself, using the queue name `corral`, and removes it when the printer goes
+away. The guest needs python3 and CUPS. Other local VM guests, including
+Windows, still add the printer by hand.
 
-Other guests, including Windows guests, add a printer by hand. In a Linux guest
-with CUPS:
+To add a named queue by hand, in a Linux guest with CUPS:
 
 ```sh
 sudo lpadmin -p office -E -v ipp://10.0.2.100:631/printers/office -m everywhere

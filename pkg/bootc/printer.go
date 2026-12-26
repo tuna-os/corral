@@ -12,28 +12,40 @@ import (
 //go:embed printer.py
 var printerScript string
 
-// printerSetup is sh for a desktop that is built. It gets the program that adds
-// a shared printer, whether spice-webdavd or Corral's own program carries it.
-// The rule comes after the one of the shared folder, which sets what the port
-// wants, and adds to it.
-var printerSetup = `if command -v python3 >/dev/null 2>&1 && PATH="$PATH:/usr/sbin" command -v lpadmin >/dev/null 2>&1 &&
+var printerSetupStart = `if command -v python3 >/dev/null 2>&1 && PATH="$PATH:/usr/sbin" command -v lpadmin >/dev/null 2>&1 &&
   PATH="$PATH:/usr/sbin" command -v lpstat >/dev/null 2>&1; then
   mkdir -p /etc/corral /etc/systemd/system /etc/udev/rules.d
   cat >/etc/corral/printer.py <<'CORRAL_EOF'
 ` + printerScript + `CORRAL_EOF
+`
+
+var printerSetupEnd = `else
+  echo "` + buildNote + `this image has no python3 or no CUPS (lpadmin, lpstat), so this desktop does not add a shared printer by itself"
+fi
+`
+
+// printerSetup is sh for a KubeVirt desktop. The udev rule starts the service
+// when spice-webdavd's port appears; it does not install the local-VM service.
+var printerSetup = printerSetupStart + `
   cat >/etc/systemd/system/corral-printer.service <<'CORRAL_EOF'
 ` + printerUnit + `CORRAL_EOF
+  cat >/etc/udev/rules.d/91-corral-printer.rules <<'CORRAL_EOF'
+SUBSYSTEM=="virtio-ports", ATTR{name}=="` + davshare.Port + `", TAG+="systemd", ENV{SYSTEMD_WANTS}+="corral-printer.service"
+CORRAL_EOF
+` + printerSetupEnd
+
+// localPrinterSetup installs only the service that polls QEMU's printer
+// forwarder, so it cannot make a KubeVirt guest add a local-only queue.
+var localPrinterSetup = printerSetupStart + `
   cat >/etc/systemd/system/corral-printer-local.service <<'CORRAL_EOF'
 ` + localPrinterUnit + `CORRAL_EOF
   mkdir -p /etc/systemd/system/multi-user.target.wants
   ln -sfn ../corral-printer-local.service /etc/systemd/system/multi-user.target.wants/corral-printer-local.service
-  cat >/etc/udev/rules.d/91-corral-printer.rules <<'CORRAL_EOF'
-SUBSYSTEM=="virtio-ports", ATTR{name}=="` + davshare.Port + `", TAG+="systemd", ENV{SYSTEMD_WANTS}+="corral-printer.service"
-CORRAL_EOF
-else
-  echo "` + buildNote + `this image has no python3 or no CUPS (lpadmin, lpstat), so this desktop does not add a shared printer by itself"
-fi
-`
+` + printerSetupEnd
+
+// LocalPrinterProvisionScript installs automatic default-printer discovery in
+// a locally built bootc image. KubeVirt images use SessionDiskProvisionScript.
+func LocalPrinterProvisionScript() string { return localPrinterSetup }
 
 // After cups, so that the queue can still be removed when the guest stops.
 const printerUnit = `[Unit]

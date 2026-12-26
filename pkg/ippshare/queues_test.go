@@ -16,10 +16,14 @@ const atGuest = "10.0.2.100:631"
 // askQueue sends one request over a connection of its own, as QEMU gives each
 // connection of the guest to a process of its own.
 func askQueue(t *testing.T, server, jobs, host, path string, m *message, document string) (int, *message) {
+	return askQueueAt(t, server, jobs, atGuest, host, path, m, document)
+}
+
+func askQueueAt(t *testing.T, server, jobs, address, host, path string, m *message, document string) (int, *message) {
 	t.Helper()
 	guest, host2 := net.Pipe()
 	done := make(chan error, 1)
-	go func() { done <- ServeStream(host2, host2, Queues(server, "", atGuest, jobs)) }()
+	go func() { done <- ServeStream(host2, host2, Queues(server, "", address, jobs)) }()
 	body := append(m.bytes(), document...)
 	r, err := http.NewRequest("POST", "http://"+host+path, bytes.NewReader(body))
 	if err != nil {
@@ -126,7 +130,10 @@ func TestQueues(t *testing.T) {
 }
 
 func TestQueuesDefault(t *testing.T) {
-	q := &queue{answer: func(*message) *message {
+	q := &queue{answer: func(m *message) *message {
+		if m.code == opPrintJob {
+			return ok(job(8))
+		}
 		return ok(group{groupPrinter, []attribute{text(tagURI, "printer-uri-supported", "ipp://localhost/printers/office")}})
 	}}
 	defaultName := "office"
@@ -162,12 +169,30 @@ func TestQueuesDefault(t *testing.T) {
 		strings.Contains(string(got.bytes()), "localhost") {
 		t.Errorf("the guest gets %q", got.bytes())
 	}
-	if len(q.asked) != 1 || defaults != 1 {
+	_, printed := askQueue(t, server, jobs, atGuest, "/ipp/print", operation(opPrintJob), "paper")
+	if printed == nil || printed.code != 0 || !strings.Contains(string(printed.bytes()), "ipp://10.0.2.100:631/ipp/print/8") || q.paper != "paper" {
+		t.Errorf("default print: answer %v, paper %q", printed, q.paper)
+	}
+	for _, tc := range []struct {
+		path  string
+		op    uint16
+		attrs []attribute
+	}{
+		{"/ipp/print/8", opGetJobAttributes, []attribute{text(tagURI, "job-uri", "ipp://10.0.2.100:631/ipp/print/8")}},
+		{"/ipp/print/8", opCancelJob, []attribute{integer("job-id", 8)}},
+	} {
+		if got := askQueueForTest(t, server, jobs, tc.path, operation(tc.op, tc.attrs...)); got.code != 0 {
+			t.Errorf("operation %#x on default job: status %#x", tc.op, got.code)
+		}
+	}
+	if len(q.asked) != 4 || defaults != 4 {
 		t.Fatalf("CUPS got %d printer requests and %d default requests", len(q.asked), defaults)
 	}
-	requested := q.asked[0].groups[0].find("printer-uri")
-	if requested == nil || string(requested.values[0].data) != server+"/printers/office" {
-		t.Errorf("the default destination request is %+v", requested)
+	for _, request := range q.asked {
+		requested := request.groups[0].find("printer-uri")
+		if requested == nil || string(requested.values[0].data) != server+"/printers/office" {
+			t.Errorf("the default destination request is %+v", requested)
+		}
 	}
 
 	defaultName = ""
@@ -175,8 +200,60 @@ func TestQueuesDefault(t *testing.T) {
 	if code != http.StatusNotFound {
 		t.Errorf("without a default: HTTP %d", code)
 	}
-	if len(q.asked) != 1 || defaults != 2 {
-		t.Errorf("no-default request reached printer; got %d printer requests and %d default requests", len(q.asked), defaults)
+	for _, invalid := range []string{".", ".."} {
+		defaultName = invalid
+		code, _ = askQueue(t, server, jobs, atGuest, "/ipp/print", operation(opGetPrinterAttribs), "")
+		if code != http.StatusNotFound {
+			t.Errorf("default %q: HTTP %d", invalid, code)
+		}
+	}
+	if len(q.asked) != 4 || defaults != 7 {
+		t.Errorf("invalid default reached printer; got %d printer requests and %d default requests", len(q.asked), defaults)
+	}
+}
+
+func TestQueuesDefaultHostValidation(t *testing.T) {
+	q := &queue{answer: func(*message) *message {
+		return ok(group{groupPrinter, []attribute{text(tagURI, "printer-uri-supported", "ipp://localhost/printers/office")}})
+	}}
+	var defaults int
+	cups := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/" {
+			defaults++
+			_, _ = w.Write(ok(group{groupPrinter, []attribute{text(tagName, "printer-name", "office")}}).bytes())
+			return
+		}
+		q.ServeHTTP(w, r)
+	}))
+	defer cups.Close()
+	server := strings.Replace(cups.URL, "http:", "ipp:", 1)
+	handler := Queues(server, "", "localhost", t.TempDir())
+	request := httptest.NewRequest(http.MethodPost, "http://localhost/ipp/print", bytes.NewReader(operation(opGetPrinterAttribs).bytes()))
+	request.Host = ""
+	request.Header.Set("Content-Type", "application/ipp")
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, request)
+	if response.Code != http.StatusForbidden || defaults != 0 || len(q.asked) != 0 {
+		t.Errorf("empty Host: HTTP %d, %d default lookups, %d printer requests", response.Code, defaults, len(q.asked))
+	}
+}
+
+func TestQueuesDefaultLoopbackHost(t *testing.T) {
+	q := &queue{answer: func(*message) *message {
+		return ok(group{groupPrinter, []attribute{text(tagURI, "printer-uri-supported", "ipp://localhost/printers/office")}})
+	}}
+	cups := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/" {
+			_, _ = w.Write(ok(group{groupPrinter, []attribute{text(tagName, "printer-name", "office")}}).bytes())
+			return
+		}
+		q.ServeHTTP(w, r)
+	}))
+	defer cups.Close()
+	server := strings.Replace(cups.URL, "http:", "ipp:", 1)
+	code, _ := askQueueAt(t, server, t.TempDir(), "", "localhost:9843", "/ipp/print", operation(opGetPrinterAttribs), "")
+	if code != http.StatusOK || len(q.asked) != 1 {
+		t.Errorf("loopback default printer: HTTP %d, %d printer requests", code, len(q.asked))
 	}
 }
 
