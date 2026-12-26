@@ -57,6 +57,12 @@ func TestPluginInstall_BareNameIsRefusedWhileASourceIsUnread(t *testing.T) {
 		t.Fatalf("%s exists: the build from env-2 was installed under the bare name", installed)
 	}
 
+	// With the name of the unread source, it says what is wrong with that source.
+	err = pluginInstallCmd.RunE(pluginInstallCmd, []string{"env-1/bootc"})
+	if err == nil || !strings.Contains(err.Error(), "502") {
+		t.Errorf("install env-1/bootc = %v, want why env-1 could not be read", err)
+	}
+
 	// The source/name form selects one source and still installs.
 	if err := pluginInstallCmd.RunE(pluginInstallCmd, []string{"env-2/bootc"}); err != nil {
 		t.Fatalf("install env-2/bootc: %v", err)

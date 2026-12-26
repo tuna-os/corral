@@ -360,8 +360,12 @@ func TestResolve_BareNameIsRefusedWhileASourceIsUnread(t *testing.T) {
 	if e, err := idx.Resolve("env-2/bootc"); err != nil || e == nil || e.Source != "env-2" {
 		t.Errorf("Resolve(env-2/bootc) = %+v, %v; want the env-2 entry", e, err)
 	}
-	if _, err := idx.Resolve("env-1/bootc"); !errors.Is(err, ErrPluginNotFound) {
-		t.Errorf("Resolve(env-1/bootc) = %v, want ErrPluginNotFound", err)
+	// Nobody knows whether env-1 has it, so it must not say that it does not.
+	if _, err := idx.Resolve("env-1/bootc"); err == nil || errors.Is(err, ErrPluginNotFound) || !strings.Contains(err.Error(), "500") {
+		t.Errorf("Resolve(env-1/bootc) = %v, want why env-1 could not be read", err)
+	}
+	if _, err := idx.Resolve("env-2/missing"); !errors.Is(err, ErrPluginNotFound) {
+		t.Errorf("Resolve(env-2/missing) = %v, want ErrPluginNotFound", err)
 	}
 }
 

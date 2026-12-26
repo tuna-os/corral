@@ -81,6 +81,9 @@ var pluginInstallCmd = &cobra.Command{
 		}
 		e, err := idx.Resolve(args[0])
 		if errors.Is(err, plugin.ErrPluginNotFound) {
+			if source := plugin.KnownSourceOf(args[0]); source != "" {
+				return fmt.Errorf("%s comes from the marketplace %s, which you have not added; add it with `corral marketplace add %s`, then try again", args[0], source, source)
+			}
 			return fmt.Errorf("no plugin %q in the marketplace (corral plugin search)", args[0])
 		}
 		if err != nil {
@@ -196,14 +199,28 @@ var marketplaceListCmd = &cobra.Command{Use: "list", Args: cobra.NoArgs, Run: fu
 		fmt.Printf("%-16s %-7v %-10s %s\n", s.Name, s.Enabled, verification, s.URL)
 	}
 }}
-var marketplaceAddCmd = &cobra.Command{Use: "add <name> <https-url>", Args: cobra.ExactArgs(2), RunE: func(cmd *cobra.Command, args []string) error {
+var marketplaceAddCmd = &cobra.Command{Use: "add <name> [https-url]", Short: "Add a marketplace; one that Corral knows, such as tuna-os, needs only its name", Args: cobra.RangeArgs(1, 2), RunE: func(cmd *cobra.Command, args []string) error {
 	allowUnverified, _ := cmd.Flags().GetBool("allow-unverified")
+	identity, _ := cmd.Flags().GetString("signer-identity")
+	issuer, _ := cmd.Flags().GetString("signer-issuer")
+	if len(args) == 1 {
+		known, ok := plugin.KnownSource(args[0])
+		if !ok {
+			return fmt.Errorf("corral does not know a marketplace %q; give its URL too", args[0])
+		}
+		if allowUnverified || identity != "" || issuer != "" {
+			return fmt.Errorf("corral knows the signer of %s; to set another, give the URL too", args[0])
+		}
+		if err := plugin.AddSource(known); err != nil {
+			return err
+		}
+		fmt.Printf("Added %s: %s\nSigned by: %s\n", known.Name, known.URL, known.Signer.Identity)
+		return nil
+	}
 	if allowUnverified {
 		fmt.Fprintf(os.Stderr, "warning: %s may serve a pre-v2 index — plugins from it install with no publisher, license or checksum verification\n", args[0])
 	}
 	source := plugin.Source{Name: args[0], URL: args[1], Enabled: true, AllowUnverified: allowUnverified}
-	identity, _ := cmd.Flags().GetString("signer-identity")
-	issuer, _ := cmd.Flags().GetString("signer-issuer")
 	if identity != "" || issuer != "" {
 		source.Signer = &plugin.Signer{Identity: identity, Issuer: issuer}
 	}
