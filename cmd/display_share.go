@@ -82,7 +82,11 @@ printer at a time. Somebody has to allow it first: corral display on --printer.
 A queue of CUPS on this computer is ipp://localhost/printers/NAME; lpstat -p lists
 the names.
 
-The guest needs spice-webdavd. Add the printer there once:
+A Linux desktop that corral bootc create --session-disk builds adds the printer
+by itself and removes it afterwards, if its image has python3 and CUPS. This has
+not been tried in a real desktop VM.
+
+Another guest needs spice-webdavd. Add the printer there once:
 
   Linux    lpadmin -p corral -E -v ipp://localhost:9843/ipp/print -m everywhere`,
 	Example: `  corral display printer desk ipp://localhost/printers/office
