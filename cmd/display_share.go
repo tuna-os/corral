@@ -88,7 +88,11 @@ not been tried in a real desktop VM.
 
 Another guest needs spice-webdavd. Add the printer there once:
 
-  Linux    lpadmin -p corral -E -v ipp://localhost:9843/ipp/print -m everywhere`,
+  Linux    lpadmin -p corral -E -v ipp://localhost:9843/ipp/print -m everywhere
+  Windows  Add-Printer -IppURL http://localhost:9843/ipp/print   (PowerShell)
+
+The Windows command is tested with Windows Server 2022 in plain QEMU, not with
+Windows in a cluster or with a physical printer.`,
 	Example: `  corral display printer desk ipp://localhost/printers/office
   corral display printer lab/desk ipp://192.168.1.9/ipp/print   # a VM of the peer "lab"`,
 	Args: cobra.ExactArgs(2),
