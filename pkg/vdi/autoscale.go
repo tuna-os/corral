@@ -116,6 +116,8 @@ type PoolScaling struct {
 	Max    int `json:"max"`
 	Ready  int `json:"ready"`
 	Making int `json:"making"`
+	// Busy says that Min is the minimum of the busy hours now.
+	Busy bool `json:"busy,omitempty"`
 	// CanGrow says that a person who asks gets a desktop, also if none is free.
 	CanGrow bool `json:"canGrow"`
 	// Failing says that the last try to make a desktop failed. NextTry is when
@@ -779,7 +781,7 @@ func (b *Broker) withScaling(ns string, pools []PoolStatus) []PoolStatus {
 		}
 		c, r, rule := p.count(b.id, b.now()), p.report(), p.view.Rule
 		pools[at].Scale = &PoolScaling{
-			Min: rule.Min, Max: rule.Max, Ready: rule.Ready,
+			Min: rule.Min, Max: rule.Max, Ready: rule.Ready, Busy: rule.Busy != (BusyHours{}),
 			InUse: p.view.count(MemberClaimed), Free: c.free, Making: c.making,
 			CanGrow: p.closed == "" && p.limit == "" && c.places > p.waiting(c.places),
 			Failing: r.Failures > 0, NextTry: r.NextTry, Reason: cmp.Or(p.closed, r.Reason),
