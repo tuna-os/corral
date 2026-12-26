@@ -13,6 +13,9 @@ import zlib
 SPEC = importlib.util.spec_from_file_location("e2e_usb", Path(__file__).with_name("e2e-usb.py"))
 usb = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(usb)
+SPEC = importlib.util.spec_from_file_location("e2e_usb_portal", Path(__file__).with_name("e2e-usb-portal.py"))
+portal = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(portal)
 
 
 class Tests(unittest.TestCase):
@@ -119,6 +122,19 @@ class Tests(unittest.TestCase):
         for line in lines:
             # kubectl would read a URL or $from by itself, with no check.
             self.assertNotRegex(line, r"kubectl (create|apply) .*-f [\"']?(\$|https?:)")
+
+    def test_the_cloud_image_needs_its_published_sum(self):
+        sums = f"{'a' * 64} *{portal.IMAGE}.manifest\n{'b' * 64} *{portal.IMAGE}\n"
+        self.assertEqual(portal.published_sum(sums, portal.IMAGE), "b" * 64)
+        with self.assertRaises(SystemExit):
+            portal.published_sum(sums, "another.img")
+
+    def test_an_old_flatpak_or_portal_is_refused(self):
+        portal.at_least("Flatpak", "Flatpak 1.16.1", 1, 16)
+        portal.at_least("xdg-desktop-portal", "1.21.0+ds-1ubuntu1", 1, 20)
+        for found in ("Flatpak 1.14.10", "no version"):
+            with self.assertRaises(SystemExit):
+                portal.at_least("Flatpak", found, 1, 16)
 
 
 if __name__ == "__main__":

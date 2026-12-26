@@ -96,6 +96,14 @@ attach`. It passes only if the guest reads the stick with the right checksum and
 writes to it, and the computer gets it back with that data.
 `scripts/e2e-usb.py --cluster` is that test.
 
+`scripts/e2e-usb-portal.py` tests the Flatpak, in the job `usb-portal` of the
+workflow `Flatpak`. The real Flatpak runs in Ubuntu 26.04 with the real
+xdg-desktop-portal, and a memory stick that QEMU makes. A test program answers in
+place of the desktop's dialog, and a second QEMU takes the place of the KubeVirt
+VM. It passes only if "no" gives the VM nothing, and after "yes" the VM reads
+the stick with the right checksum and writes to it. Then the app takes the stick
+back, and the stick has that data.
+
 The rows below are from a second QEMU that played the KubeVirt VM, and a small
 program that played `virtctl`. `scripts/e2e-usb.py` repeats the tests of the
 stick, the keyboard and unplugging.
@@ -108,8 +116,8 @@ stick, the keyboard and unplugging.
 | Speaker | A tone, with one short gap in 3 seconds |
 | Unplugging | The guest loses the device and Corral says why |
 
-Not tested: real devices, a cluster with hardware virtualisation, the USB portal
-with this path, a microphone or a camera, and devices that need USB 3 bulk
-streams. Corral does not offer streams, and a device then normally works without
+Not tested: real devices, a cluster with hardware virtualisation, the permission
+dialog of GNOME itself, the switch in the app's window, a microphone or a camera,
+and devices that need USB 3 bulk streams. Corral does not offer streams, and a device then normally works without
 them. A device that restarts with a new identity, as in a firmware update, leaves
 the VM.
