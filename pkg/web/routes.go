@@ -47,6 +47,9 @@ func routes(useDemoConsole bool) (*http.ServeMux, error) {
 		fileServer.ServeHTTP(w, r)
 	})
 
+	// The same app for a person who only wants their desktop: ui/desk.js.
+	mux.HandleFunc("GET /desk", serveIndex)
+
 	// One VM's console on its own page, for scripts and browser automation.
 	mux.HandleFunc("GET /console/{ns}/{name}", handleConsolePage)
 

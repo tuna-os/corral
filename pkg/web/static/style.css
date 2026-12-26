@@ -1779,3 +1779,20 @@ main .dash-narrow .widget-body table { display: table; width: 100%; }
   .set-actions { flex-wrap: wrap; }
   .set-actions #set-status { flex-basis: 100%; }
 }
+
+/* ── /desk: a person's desktops and nothing else ────────────────── */
+#btn-desks { display: none; }
+body.desk:has(.guest-head) #btn-desks { display: inline-flex; }
+body.desk :is(#btn-menu, #btn-palette, #btn-create, #btn-create-ct, #tree, #tree-resizer, #dock-resizer, #task-panel, .ro-badge, .brand span, .guest-head, .console-tabs, #vnc-popout, .skip-link) { display: none; }
+body.desk #content:has(.guest-head) { padding: 0; }
+.desk-page { max-width: 1000px; margin: 0 auto; padding: 5vh 12px; }
+.desk-page h1 { font-size: 1.5rem; margin: 0 0 16px; }
+.desk-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr)); gap: 16px; margin-bottom: 40px; }
+.desk-card { display: flex; flex-direction: column; gap: 8px; padding: 22px; background: var(--panel); border: 1px solid var(--border); border-radius: 14px; }
+.desk-card :is(h2, p) { margin: 0; }
+.desk-card h2 { display: flex; align-items: center; gap: 10px; font-size: 1.15rem; overflow-wrap: anywhere; }
+.desk-state { font-size: 1.05rem; }
+.desk-open { justify-content: center; margin-top: auto; padding: 12px; font-size: 1.05rem; }
+.desk-more { display: flex; flex-wrap: wrap; gap: 8px; justify-content: space-between; }
+.desk-more .btn.ghost { margin-left: auto; }
+.desk-none { text-align: center; padding-top: 15vh; }

@@ -17,6 +17,7 @@ import { loadCapabilities, loadWhoami } from './session.js';
 import { state } from './state.js';
 import { focusTreeFilter, nextTreeView, renderTree, setTreeView, treeRow, treeView, vmRow } from './tree.js';
 import { initDialogs } from './ui/dialogs.js';
+import { home, onDesk } from './ui/desk.js';
 import { $, esc, toast } from './ui/dom.js';
 import { attachContextMenu } from './ui/menu.js';
 import { initInteractionTracking, onSettled } from './ui/interaction.js';
@@ -56,6 +57,12 @@ async function openPool(path) {
 
 // ── Boot ──────────────────────────────────────────────────────────
 
+if (onDesk()) {
+  document.body.classList.add('desk');
+  document.title = 'Your desktops';
+  state.selected = home();
+  $('#btn-desks').onclick = () => select(home());
+}
 initWorkspace();
 initDialogs();
 initInteractionTracking();
@@ -105,7 +112,7 @@ bindPalette({
   themeMode,
   cycleTheme: () => { cycleThemeMode(); renderContent(); },
 });
-initKeys();
+if (!onDesk()) initKeys();
 
 // An address given to us decides where we start, applied by the first refresh
 // once the fleet is there to look in. Back and forward are live immediately.
