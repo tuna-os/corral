@@ -250,16 +250,16 @@ body > header {
 body.resizing { user-select: none; cursor: col-resize; }
 
 .tree-view-toggle {
-  display: flex;
+  display: grid;
+  grid-template-columns: auto auto;
   gap: 6px;
   padding: 0 2px 10px;
   margin-bottom: 4px;
   border-bottom: 1px solid var(--border);
 }
-/* Three buttons in a narrow sidebar: let them wrap rather than push the
-   sidebar wider than it is. */
-.tree-view-toggle { flex-wrap: wrap; }
-.tree-view-toggle .btn { flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Four views in two columns, so that each keeps its icon and its name in a
+   narrow sidebar. */
+.tree-view-toggle .btn { justify-content: center; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tree-view-toggle .btn.active { background: var(--accent); border-color: var(--accent); color: #14100b; font-weight: 600; }
 
 .tree-item {
@@ -369,6 +369,9 @@ body.read-only .mutate { display: none !important; }
 }
 .btn.sm { padding: 4px 9px; font-size: .8rem; }
 .btn.sm .icon { width: 14px; height: 14px; }
+/* A button with an icon and one without have different baselines, so in one
+   row of a table they line up by their middles. */
+:is(#vdi-mine, #vdi-others, #vdi-pools) td .btn { vertical-align: middle; }
 .btn:hover { border-color: var(--muted); }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: #14100b; font-weight: 600; }
 .btn.primary:hover { background: var(--accent-2); }
