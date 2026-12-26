@@ -1,0 +1,24 @@
+#!/bin/sh
+# Runs mutter, and says on the serial console what mutter says about the
+# monitors, each time that changes. See report.jq for the line.
+mutter --wayland --no-x11 --display-server >/tmp/mutter.log 2>&1 &
+mutter=$!
+seen=
+waited=0
+while kill -0 "$mutter" 2>/dev/null; do
+	now=$(busctl --user --json=short call org.gnome.Mutter.DisplayConfig /org/gnome/Mutter/DisplayConfig \
+		org.gnome.Mutter.DisplayConfig GetCurrentState 2>/tmp/busctl.log | jq -r -f /usr/local/share/corral-report.jq)
+	if [ -n "$now" ] && [ "$now" != "$seen" ]; then
+		echo "GUEST-MUTTER $now" >/dev/ttyS0
+		seen=$now
+	fi
+	waited=$((waited + 1))
+	# It does not answer: say why, once.
+	[ -n "$seen" ] || [ "$waited" != 60 ] || tail -n 50 /tmp/mutter.log /tmp/busctl.log >/dev/ttyS0
+	sleep 1
+done
+{
+	echo GUEST-MUTTER-ENDED
+	tail -n 50 /tmp/mutter.log
+	journalctl -b -n 80 --no-pager
+} >/dev/ttyS0

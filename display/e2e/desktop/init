@@ -1,0 +1,8 @@
+#!/usr/bin/busybox sh
+# The kernel unpacks the initramfs into a root that systemd cannot make its
+# sandboxes in. So the system moves to a tmpfs first.
+/usr/bin/busybox mount -t tmpfs -o size=90% root /new
+/usr/bin/busybox cp -a /bin /sbin /lib /lib64 /usr /etc /var /root /new/
+/usr/bin/busybox mkdir -p /new/proc /new/sys /new/dev /new/run /new/tmp
+/usr/bin/busybox chmod 1777 /new/tmp
+exec /usr/bin/busybox switch_root /new /usr/lib/systemd/systemd
