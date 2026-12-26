@@ -39,7 +39,8 @@ function Bounded([int]$seconds, [string]$what, [string]$code, [object[]]$with = 
 `$ErrorActionPreference = 'Stop'
 `$ProgressPreference = 'SilentlyContinue'
 try {
-    `$with = @(Import-Clixml '$in')
+    # The file gives the arguments back as one list. Its items are the arguments.
+    `$with = @(Import-Clixml '$in' | ForEach-Object { `$_ })
     `$result = @{ Out = @(& { $code } @with); Failed = '' }
 } catch { `$result = @{ Out = @(); Failed = "`$_" } }
 Export-Clixml -InputObject `$result -Path '$out'
@@ -148,7 +149,7 @@ try {
         Run pnputil.exe @('/add-driver', $inf, '/install') @(0, 259, 3010)
         Run msiexec.exe @('/i', 'C:\corral\webdavd.msi', '/qn', '/norestart') @(0, 3010)
         Set-ItemProperty 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce' corral `
-            'powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\corral\guest.ps1 -Stage 2'
+            'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File C:\corral\guest.ps1 -Stage 2'
         Say 'stage 1: restarting'
         $port.Close()
         Restart-Computer -Force
@@ -171,7 +172,7 @@ try {
     $script:since = Get-Date
     $failure = ''
     try {
-        Step 180 'add' 'param($url) Add-Printer -IppURL $url' @($url)
+        Step 180 'add' 'param($url) Add-Printer -Name corral -IppURL $url' @($url)
     } catch {
         $failure = "$_"
         Say-Events

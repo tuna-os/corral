@@ -3,6 +3,7 @@ package davshare_test
 import (
 	"context"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -81,6 +82,66 @@ func TestWindowsPrinterScriptCannotHang(t *testing.T) {
 	for i, line := range strings.Split(code, "\n") {
 		if call := hangs.FindString(line); call != "" {
 			t.Errorf("line %d calls %s with no time limit", i+1, call)
+		}
+	}
+}
+
+// Bounded hands its arguments to the other process through a file. Each must
+// arrive as itself, also at a compiled cmdlet, which takes no list for a string.
+// PowerShell of any system shows this; the test is skipped without one.
+func TestWindowsPrinterScriptPassesArguments(t *testing.T) {
+	pwsh, err := exec.LookPath("pwsh")
+	if err != nil {
+		t.Skip("no pwsh")
+	}
+	data, err := os.ReadFile("testdata/windows/printer.ps1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bounded := regexp.MustCompile(`(?ms)^function Bounded\(.*?^}$`).FindString(string(data))
+	if bounded == "" {
+		t.Fatal("the script has no function Bounded")
+	}
+	script := filepath.Join(t.TempDir(), "bounded.ps1")
+	err = os.WriteFile(script, []byte("$ErrorActionPreference = 'Stop'\n"+bounded+`
+Bounded 60 'none' '"$($with.Count) arguments"'
+Bounded 60 'one' 'param($name) New-Variable -Name $name -Value set -PassThru | ForEach-Object Name' @('PRN')
+Bounded 60 'two' 'param($name, $value) New-Variable -Name $name -Value $value -PassThru |
+    ForEach-Object { "$($_.Name)=$($_.Value)" }' @('corral', 'http://localhost:9843/ipp/print')
+Bounded 60 'three' 'param($text, $empty, $since) "$text,$($null -eq $empty),$($since.Year)"' @('a b', $null, (Get-Date '2001-02-03'))
+`), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, pwsh, "-NoProfile", "-NonInteractive", "-File", script).CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	want := "0 arguments\nPRN\ncorral=http://localhost:9843/ipp/print\na b,True,2001\n"
+	if got := strings.ReplaceAll(string(out), "\r", ""); got != want {
+		t.Errorf("Bounded gave\n%s\nwant\n%s", got, want)
+	}
+}
+
+// Windows Server 2022 adds a printer by its address only with a name too, and
+// asks for one that is missing. So the script and what a person is told to type
+// give one.
+func TestWindowsPrinterCommandHasAName(t *testing.T) {
+	for _, file := range []string{"testdata/windows/printer.ps1", "../../cmd/display_share.go", "../../display/README.md"} {
+		data, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		commands := regexp.MustCompile(`Add-Printer[^\n']*-IppURL[^\n']*`).FindAllString(string(data), -1)
+		if len(commands) == 0 {
+			t.Errorf("%s: no Add-Printer -IppURL", file)
+		}
+		for _, command := range commands {
+			if !strings.Contains(command, " -Name ") {
+				t.Errorf("%s: %q has no -Name", file, command)
+			}
 		}
 	}
 }

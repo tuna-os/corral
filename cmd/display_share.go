@@ -89,7 +89,7 @@ not been tried in a real desktop VM.
 Another guest needs spice-webdavd. Add the printer there once:
 
   Linux    lpadmin -p corral -E -v ipp://localhost:9843/ipp/print -m everywhere
-  Windows  Add-Printer -IppURL http://localhost:9843/ipp/print   (PowerShell)
+  Windows  Add-Printer -Name corral -IppURL http://localhost:9843/ipp/print   (PowerShell)
 
 The Windows command is not yet shown to work this way. A test in CI tries it
 with Windows Server 2022 in plain QEMU.`,

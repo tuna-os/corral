@@ -195,7 +195,7 @@ jobs:
             annotate "The queue eve" "$({
               sudo lpstat -W all -o eve
               tail -c 1500 "$RUNNER_TEMP/ippeveprinter.log"
-              sudo tail -n 20 /var/log/cups/error_log | tail -c 1500
+              sudo journalctl -u cups --no-pager -n 20 | tail -c 1500
             } 2>&1)"
             exit "$result"
           fi
@@ -220,7 +220,7 @@ jobs:
           }
           annotate "Find the page at the printer" "$({ sudo lpstat -W all -o eve; ls -l "$RUNNER_TEMP/printed"; } 2>&1)"
           annotate "Log of the stand-in" "$(tail -c 3000 "$RUNNER_TEMP/ippeveprinter.log")"
-          annotate "Log of CUPS" "$(sudo tail -n 40 /var/log/cups/error_log 2>&1 | tail -c 3000)"
+          annotate "Log of CUPS" "$(sudo journalctl -u cups --no-pager -n 40 2>&1 | tail -c 3000)"
           exit 1
       - uses: actions/upload-artifact@v7.0.2
         if: always()

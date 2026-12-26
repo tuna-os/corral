@@ -246,7 +246,7 @@ one below. The guest does not do this by itself. It is not yet shown to work thi
 way: a test in CI tries it with Windows Server 2022 in plain QEMU.
 
 ```powershell
-Add-Printer -IppURL http://localhost:9843/ipp/print
+Add-Printer -Name corral -IppURL http://localhost:9843/ipp/print
 ```
 
 The guest reaches this one printer. It cannot see your other printers, or the jobs
