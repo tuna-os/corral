@@ -138,11 +138,31 @@ function Say-Events {
     }
 }
 
-# What corral-printer.ps1 says that it did.
+# What corral-printer.ps1 says that it did. Not as EVENT lines, which the
+# workflow cuts off behind the events of Windows.
 function Say-Log {
     Get-Content "$env:ProgramFiles\Corral\corral-printer.log" -Tail 8 -ErrorAction SilentlyContinue |
-        ForEach-Object { Line "EVENT corral-printer: $_" }
+        ForEach-Object { Line "corral-printer: $_" }
 }
+
+# The printers that were not there before the script.
+function New-Printers {
+    Bounded 60 'list' 'Get-Printer | Select-Object Name, PortName, DriverName' |
+        Where-Object { $before -notcontains $_.Name }
+}
+
+# Waits for the script to add one printer, from its task, and to record it as
+# its own. This user sees it. Windows names it, so the name is not fixed.
+function Wait-Added {
+    Until 300 {
+        $script:new = @(New-Printers)
+        $record = Get-ItemProperty 'HKLM:\SOFTWARE\Corral\Printer' -ErrorAction SilentlyContinue
+        $new.Count -eq 1 -and $record.Name -eq $new[0].Name -and $record.Port -eq $new[0].PortName
+    }
+}
+
+# What Wait-Added saw last.
+function Show-New { ($new | ForEach-Object { "$($_.Name) [$($_.PortName); $($_.DriverName)]" }) -join ', ' }
 
 # Runs corral-printer.ps1 as a person does.
 function Setup([string]$what, [string]$option = '') {
@@ -189,19 +209,14 @@ try {
     $before = @(Step 60 'list' 'Get-Printer | ForEach-Object Name')
     $script:since = Get-Date
     Setup 'install'
-    # The script adds it, from its task, and this user sees it.
-    $added = Until 300 {
-        $script:printer = Bounded 60 'list' 'Get-Printer | Select-Object Name, PortName, DriverName' |
-            Where-Object { $before -notcontains $_.Name } | Select-Object -First 1
-        [bool]$script:printer
-    }
+    $added = Wait-Added
+    $runsAs = (Get-ScheduledTask -TaskName corral-printer).Principal.UserId
+    Check 'add' ($added -and $runsAs -eq 'SYSTEM') "$(Show-New) by a task of $runsAs $why"
     if (-not $added) {
         Say-Log
-        throw "no new printer came. $why"
+        throw 'the script did not add a printer that it knows as its own'
     }
-    $runsAs = (Get-ScheduledTask -TaskName corral-printer).Principal.UserId
-    Check 'add' ($printer.Name -eq 'corral' -and $runsAs -eq 'SYSTEM') "$($printer.Name) [$($printer.PortName); $($printer.DriverName)] by a task of $runsAs"
-    $name = $printer.Name
+    $name = $new[0].Name
 
     $took = $false
     try {
@@ -225,22 +240,33 @@ try {
         Start-Sleep -Seconds 30
     }
 
+    # -Uninstall while the printer is shared, so that it is what removes it.
+    Say-Log
+    Setup 'uninstall' '-Uninstall'
+    $unused = Until 120 { @(New-Printers).Count -eq 0 }
+    $task = Get-ScheduledTask -TaskName corral-printer -ErrorAction SilentlyContinue
+    $files = Test-Path "$env:ProgramFiles\Corral"
+    Check 'uninstall' ($unused -and -not $task -and -not $files) "printer gone: $unused, task: $([bool]$task), files: $files $why"
+
+    Setup 'install-again' ''
+    $added = Wait-Added
+    Check 'add-again' $added "$(Show-New) $why"
+    if (-not $added) {
+        Say-Log
+        throw 'the script did not add the printer again'
+    }
+
     # The computer closes the share. The guest then drops the printer.
     Say 'AT close'
     $gone = Until 180 { $script:answer = Ask-Printer; -not $script:answer.Ok }
     Check 'gone' $gone $answer.Text
     if (-not $gone) { Say-Events }
-    $removed = Until 300 {
-        @(Bounded 60 'list' 'param($name) Get-Printer | Where-Object Name -eq $name | ForEach-Object Name' @($name)).Count -eq 0
-    }
-    Check 'removed' $removed "$name $why"
+    $removed = Until 300 { @(New-Printers).Count -eq 0 }
+    Check 'removed' $removed "$($new[0].Name) $why"
     if (-not $removed) {
         Say-Events
         Say-Log
     }
-    Setup 'uninstall' '-Uninstall'
-    $left = Get-ScheduledTask -TaskName corral-printer -ErrorAction SilentlyContinue
-    Check 'uninstall' (-not $left -and -not (Test-Path "$env:ProgramFiles\Corral")) 'no task and no files'
 } catch {
     if (-not $port.IsOpen) { $port.Open() }
     Check 'script' $false "stage ${Stage}: $_ at $($_.InvocationInfo.PositionMessage)"

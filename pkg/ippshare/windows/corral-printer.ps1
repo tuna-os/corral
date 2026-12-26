@@ -9,8 +9,11 @@
 # it added and the copy.
 #
 # The printer is at port 9843 of the guest. A shared folder can be there instead,
-# so only an IPP answer counts. It changes and removes only a printer that it
-# added, which it records in the registry. It does not make it the default.
+# so only an IPP answer counts. It adds the printer as corral, but Windows gives
+# it the name of the shared printer instead (Windows Server 2022 did). So it
+# knows its printer as the one that the add created, and records that name and
+# port in the registry. It changes and removes only that printer. It does not
+# make it the default.
 # -Run is what the task runs. -Load only defines the functions, for tests.
 param([switch]$Uninstall, [switch]$Run, [switch]$Load)
 
@@ -42,8 +45,9 @@ function Log([string]$text) {
 # waits for the print spooler may never return. It gives what the code gives,
 # or throws.
 function Bounded([int]$seconds, [string]$what, [string]$code, [object[]]$with = @()) {
-    $in = Join-Path $PSScriptRoot "step-in-$PID.xml"
-    $out = Join-Path $PSScriptRoot "step-out-$PID.xml"
+    # Not beside this script, which a person may run from a CD.
+    $in = Join-Path $folder "step-in-$PID.xml"
+    $out = Join-Path $folder "step-out-$PID.xml"
     Remove-Item $in, $out -ErrorAction SilentlyContinue
     Export-Clixml -InputObject $with -Path $in
     $child = @"
@@ -120,34 +124,49 @@ function Ask-Printer {
     }
 }
 
-# What this added: the port of the printer, which is empty while the add runs,
-# and the identity of the printer that answered.
+# What this added: the name and port of the printer, and the identity of the
+# printer that answered. Until it knows which printer the add created, the name
+# and port are empty, and Before has the names of the printers from before it.
 function Read-Record { Get-ItemProperty $key -ErrorAction SilentlyContinue }
-function Write-Record([string]$port, [string]$identity) {
+function Write-Record([string]$name, [string]$port, [string]$identity, [string[]]$before) {
     New-Item $key -Force | Out-Null
-    Set-ItemProperty $key Port $port
+    # The port is last: with it, the record is complete.
+    Set-ItemProperty $key Before $before -Type MultiString
     Set-ItemProperty $key Identity $identity
+    Set-ItemProperty $key Name $name
+    Set-ItemProperty $key Port $port
 }
 function Clear-Record { Remove-Item $key -ErrorAction SilentlyContinue }
 
-function Find-Printer {
-    Bounded 60 'find' 'param($name) Get-Printer | Where-Object Name -eq $name |
-        Select-Object Name, PortName, DriverName' @($queue)
+function Get-Printers {
+    Bounded 60 'list' 'Get-Printer | Select-Object Name, PortName, DriverName'
 }
 
-# Whose the printer is: 'ours', 'other' or 'none'. It throws if Windows does not say.
+# Whose the printers are: 'ours' if ours is among them, 'other' if it is not and
+# one that it may not touch is in its way, else 'none'. An add can end after this
+# script gave up on it, or the script can end first, so a record with no port is
+# completed here. It throws if Windows does not say.
 function Get-Owner {
-    $printer = Find-Printer
-    if (-not $printer) { return 'none' }
+    $printers = @(Get-Printers)
     $record = Read-Record
-    if (-not $record) { return 'other' }
-    if ($record.Port -and $record.Port -eq $printer.PortName) { return 'ours' }
-    # This script ended while it added.
-    if (-not $record.Port -and $printer.DriverName -eq 'Microsoft IPP Class Driver') {
-        Write-Record $printer.PortName $record.Identity
-        return 'ours'
+    if ($record -and $record.Port) {
+        foreach ($p in $printers) {
+            if ($p.Name -eq $record.Name -and $p.PortName -eq $record.Port) { return 'ours' }
+        }
+    } elseif ($record -and $null -ne $record.Before) {
+        $new = @($printers | Where-Object {
+                $_.DriverName -eq 'Microsoft IPP Class Driver' -and @($record.Before) -notcontains $_.Name })
+        # With more than one, which is ours is not known, so none is claimed, and
+        # no further one is added.
+        if ($new.Count -gt 1) { return 'other' }
+        if ($new.Count -eq 1) {
+            Write-Record $new[0].Name $new[0].PortName $record.Identity @($record.Before)
+            Log "added the printer $($new[0].Name) on $($new[0].PortName)"
+            return 'ours'
+        }
     }
-    return 'other'
+    if ($printers | Where-Object Name -eq $queue) { return 'other' }
+    return 'none'
 }
 
 # Whether our printer has a job that is not done, or may have one. Removing the
@@ -155,7 +174,7 @@ function Get-Owner {
 function Test-Printing {
     try {
         $jobs = @(Bounded 60 'jobs' 'param($name) Get-PrintJob -PrinterName $name |
-            Where-Object { "$($_.JobStatus)" -notmatch "Printed|Completed" } | ForEach-Object Id' @($queue))
+            Where-Object { "$($_.JobStatus)" -notmatch "Printed|Completed" } | ForEach-Object Id' @((Read-Record).Name))
         return $jobs.Count -gt 0
     } catch {
         Log "$_"
@@ -163,11 +182,12 @@ function Test-Printing {
     }
 }
 
-# Removes the printer if it is ours.
+# Removes the printer if it is ours, and forgets the add.
 function Remove-Shared {
     if ((Get-Owner) -eq 'ours') {
-        Bounded 120 'remove' 'param($name) Remove-Printer -Name $name' @($queue)
-        Log "removed the printer $queue"
+        $name = (Read-Record).Name
+        Bounded 120 'remove' 'param($name) Remove-Printer -Name $name' @($name)
+        Log "removed the printer $name"
     }
     Clear-Record
 }
@@ -176,7 +196,7 @@ function Remove-Shared {
 function Add-Shared([string]$identity) {
     $whose = Get-Owner
     if ($whose -eq 'other') {
-        Log "a printer $queue of somebody else stays"
+        Log "a printer $queue of somebody else, or more than one new printer, stays"
         return $false
     }
     if ($whose -eq 'ours') {
@@ -184,22 +204,24 @@ function Add-Shared([string]$identity) {
         if (Test-Printing) { return $false }
         Remove-Shared
     }
-    Write-Record '' $identity
+    # An earlier add may still bring its printer, so its list stays.
+    $record = Read-Record
+    if ($record -and -not $record.Port -and $null -ne $record.Before) {
+        $before = @($record.Before)
+    } else {
+        $before = @(Get-Printers | ForEach-Object { $_.Name })
+    }
+    Write-Record '' '' $identity $before
     try {
         Bounded 180 'add' 'param($name, $url) Add-Printer -Name $name -IppURL $url' @($queue, $url)
     } catch {
         Log "$_"  # An error does not count if the printer comes all the same.
     }
     for ($i = 0; $i -lt 12; $i++) {
-        $printer = Find-Printer
-        if ($printer) {
-            Write-Record $printer.PortName $identity
-            Log "added the printer $queue on $($printer.PortName)"
-            return $true
-        }
+        if ((Get-Owner) -eq 'ours') { return $true }
         Start-Sleep -Seconds $interval
     }
-    Clear-Record
+    # The record stays: the printer may come later.
     return $false
 }
 
@@ -215,9 +237,10 @@ function Update-Printer($state, $there, [double]$now) {
     try {
         if ($null -ne $there) {
             if ($state.Made -cne $there) {
+                # A printer can be there, or come later, even if the add fails.
+                $state.Left = $true
                 if (Add-Shared $there) {
                     $state.Made = $there
-                    $state.Left = $true
                 } else {
                     $state.Later = $now + $later
                 }
@@ -278,4 +301,4 @@ $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) 
 Register-ScheduledTask -TaskName $task -Action $action -Trigger (New-ScheduledTaskTrigger -AtStartup) `
     -User 'SYSTEM' -RunLevel Highest -Settings $settings -Force | Out-Null
 Start-ScheduledTask -TaskName $task
-Write-Output "Installed $task. The printer $queue comes while the computer shares one."
+Write-Output "Installed $task. A printer comes while the computer shares one, under the name of the shared printer."

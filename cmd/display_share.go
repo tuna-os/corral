@@ -93,12 +93,15 @@ Corral's source (-Uninstall removes it):
 
   powershell -ExecutionPolicy Bypass -File corral-printer.ps1
 
-A test in CI does this with Windows Server 2022 in plain QEMU.
+Windows names that printer after the shared one, not corral. A test in CI does
+this with Windows Server 2022 in plain QEMU.
 
 Or add the printer there once by hand:
 
   Linux    lpadmin -p corral -E -v ipp://localhost:9843/ipp/print -m everywhere
-  Windows  Add-Printer -Name corral -IppURL http://localhost:9843/ipp/print   (PowerShell)`,
+  Windows  Add-Printer -Name corral -IppURL http://localhost:9843/ipp/print   (PowerShell)
+
+Windows wants the -Name, but may give the printer the name of the shared one.`,
 	Example: `  corral display printer desk ipp://localhost/printers/office
   corral display printer lab/desk ipp://192.168.1.9/ipp/print   # a VM of the peer "lab"`,
 	Args: cobra.ExactArgs(2),
