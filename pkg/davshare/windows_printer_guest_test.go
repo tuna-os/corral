@@ -13,8 +13,11 @@ import (
 	"github.com/tuna-os/corral/pkg/ippshare"
 )
 
+// installedScript is what a person runs in a Windows guest.
+const installedScript = "../ippshare/windows/corral-printer.ps1"
+
 // A real Windows guest of plain QEMU adds the shared printer through
-// spice-webdavd and prints on it: the way of `corral display printer`, without
+// spice-webdavd, with the script that a person installs, and prints on it: the way of `corral display printer`, without
 // a cluster. It installs Windows first, so it takes long, and is skipped unless
 // the environment names what it needs, as .github/workflows/windows-folder.yml
 // does:
@@ -40,7 +43,7 @@ func TestWindowsGuestPrintsOnTheSharedPrinter(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	answers, disk := windowsMedia(ctx, t, dir, "testdata/windows/printer.ps1", env["MSI"])
+	answers, disk := windowsMedia(ctx, t, dir, "testdata/windows/printer.ps1", env["MSI"], installedScript)
 	console := os.Getenv("CORRAL_WINPRINT_CONSOLE")
 	if console == "" {
 		console = filepath.Join(dir, "console.txt")
@@ -54,7 +57,7 @@ func TestWindowsGuestPrintsOnTheSharedPrinter(t *testing.T) {
 	guest.waits(t, "DONE", 20*time.Minute)
 
 	text := guest.said(t)
-	for _, check := range []string{"services", "printer-answers", "add", "print", "sent", "gone", "removed"} {
+	for _, check := range []string{"services", "printer-answers", "add", "print", "sent", "gone", "removed", "uninstall"} {
 		if !strings.Contains(text, "CORRAL-WIN PASS "+check+":") {
 			t.Errorf("the guest did not pass %q", check)
 		}
@@ -68,7 +71,14 @@ func TestWindowsGuestPrintsOnTheSharedPrinter(t *testing.T) {
 // return. The script then says nothing more, not even why, so it makes such
 // calls only as code in quotes, which Bounded runs in a process that it can end.
 func TestWindowsPrinterScriptCannotHang(t *testing.T) {
-	data, err := os.ReadFile("testdata/windows/printer.ps1")
+	for _, file := range []string{"testdata/windows/printer.ps1", installedScript} {
+		cannotHang(t, file)
+	}
+}
+
+func cannotHang(t *testing.T, file string) {
+	t.Helper()
+	data, err := os.ReadFile(file)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,10 +88,10 @@ func TestWindowsPrinterScriptCannotHang(t *testing.T) {
 	code = regexp.MustCompile(`'[^']*'`).ReplaceAllStringFunc(code, func(s string) string {
 		return strings.Repeat("\n", strings.Count(s, "\n"))
 	})
-	hangs := regexp.MustCompile(`\b((Add|Get|Remove)-Printer|Get-PrintJob|Out-Printer|Start-Service|Get-WinEvent|Get-PnpDevice)\b`)
+	hangs := regexp.MustCompile(`\b((Add|Get|Remove)-Printer|Get-PrintJob|Out-Printer|(Set|Start)-Service|Get-WinEvent|Get-PnpDevice)\b`)
 	for i, line := range strings.Split(code, "\n") {
 		if call := hangs.FindString(line); call != "" {
-			t.Errorf("line %d calls %s with no time limit", i+1, call)
+			t.Errorf("%s: line %d calls %s with no time limit", file, i+1, call)
 		}
 	}
 }
@@ -129,7 +139,7 @@ Bounded 60 'three' 'param($text, $empty, $since) "$text,$($null -eq $empty),$($s
 // asks for one that is missing. So the script and what a person is told to type
 // give one.
 func TestWindowsPrinterCommandHasAName(t *testing.T) {
-	for _, file := range []string{"testdata/windows/printer.ps1", "../../cmd/display_share.go", "../../display/README.md"} {
+	for _, file := range []string{installedScript, "../../cmd/display_share.go", "../../display/README.md"} {
 		data, err := os.ReadFile(file)
 		if err != nil {
 			t.Fatal(err)
@@ -143,5 +153,26 @@ func TestWindowsPrinterCommandHasAName(t *testing.T) {
 				t.Errorf("%s: %q has no -Name", file, command)
 			}
 		}
+	}
+}
+
+// The script adds, keeps and removes the printer as pkg/bootc/printer.py does.
+// PowerShell of any system shows this, with a spooler and a record in memory;
+// the test is skipped without one.
+func TestWindowsPrinterScriptKeepsToItsOwnPrinter(t *testing.T) {
+	pwsh, err := exec.LookPath("pwsh")
+	if err != nil {
+		t.Skip("no pwsh")
+	}
+	path, err := filepath.Abs(installedScript)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, pwsh, "-NoProfile", "-NonInteractive", "-File",
+		"testdata/windows/corral-printer_test.ps1", path).CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
 	}
 }

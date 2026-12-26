@@ -1,5 +1,6 @@
 # The Windows guest of TestWindowsGuestPrintsOnTheSharedPrinter. The test puts it
-# on the CD as guest.ps1. It says on COM1 what it finds, one line each:
+# on the CD as guest.ps1, with corral-printer.ps1, which adds and removes the
+# printer. It says on COM1 what it finds, one line each:
 #
 #   CORRAL-WIN PASS|FAIL <check>: <detail>
 #   CORRAL-WIN step <call>: <what became of it>
@@ -7,7 +8,8 @@
 #   CORRAL-WIN AT close       the computer's side now closes the share
 #   CORRAL-WIN DONE
 #
-# Stage 1 installs what the port needs and restarts. Stage 2 prints.
+# Stage 1 installs what the port needs and restarts. Stage 2 installs the script
+# and prints.
 param([int]$Stage = 1)
 
 $ErrorActionPreference = 'Stop'
@@ -136,12 +138,28 @@ function Say-Events {
     }
 }
 
+# What corral-printer.ps1 says that it did.
+function Say-Log {
+    Get-Content "$env:ProgramFiles\Corral\corral-printer.log" -Tail 8 -ErrorAction SilentlyContinue |
+        ForEach-Object { Line "EVENT corral-printer: $_" }
+}
+
+# Runs corral-printer.ps1 as a person does.
+function Setup([string]$what, [string]$option = '') {
+    Step 300 $what 'param($option)
+        $ErrorActionPreference = "Continue"
+        $more = @(if ($option) { $option })
+        $said = powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -File C:\corral\corral-printer.ps1 @more 2>&1 | Out-String
+        if ($LASTEXITCODE) { throw "ended with ${LASTEXITCODE}: $said" }
+        $said' @($option) | ForEach-Object { Line "step ${what}: $_" }
+}
+
 $script:since = Get-Date
 try {
     if ($Stage -eq 1) {
         Say 'stage 1: the driver and spice-webdavd'
         New-Item -ItemType Directory -Force C:\corral | Out-Null
-        Copy-Item "$PSScriptRoot\guest.ps1", "$PSScriptRoot\webdavd.msi" C:\corral
+        Copy-Item "$PSScriptRoot\guest.ps1", "$PSScriptRoot\webdavd.msi", "$PSScriptRoot\corral-printer.ps1" C:\corral
         $inf = Get-PSDrive -PSProvider FileSystem |
             ForEach-Object { "$($_.Root)vioserial\2k22\amd64\vioser.inf" } |
             Where-Object { Test-Path $_ } | Select-Object -First 1
@@ -170,21 +188,19 @@ try {
 
     $before = @(Step 60 'list' 'Get-Printer | ForEach-Object Name')
     $script:since = Get-Date
-    $failure = ''
-    try {
-        Step 180 'add' 'param($url) Add-Printer -Name corral -IppURL $url' @($url)
-    } catch {
-        $failure = "$_"
-        Say-Events
-    }
-    # An error of Add-Printer does not count if the printer comes all the same.
-    $added = Until 60 {
+    Setup 'install'
+    # The script adds it, from its task, and this user sees it.
+    $added = Until 300 {
         $script:printer = Bounded 60 'list' 'Get-Printer | Select-Object Name, PortName, DriverName' |
             Where-Object { $before -notcontains $_.Name } | Select-Object -First 1
         [bool]$script:printer
     }
-    if (-not $added) { throw "no new printer came. $failure $why" }
-    Check 'add' $true "$($printer.Name) [$($printer.PortName); $($printer.DriverName)]"
+    if (-not $added) {
+        Say-Log
+        throw "no new printer came. $why"
+    }
+    $runsAs = (Get-ScheduledTask -TaskName corral-printer).Principal.UserId
+    Check 'add' ($printer.Name -eq 'corral' -and $runsAs -eq 'SYSTEM') "$($printer.Name) [$($printer.PortName); $($printer.DriverName)] by a task of $runsAs"
     $name = $printer.Name
 
     $took = $false
@@ -214,18 +230,17 @@ try {
     $gone = Until 180 { $script:answer = Ask-Printer; -not $script:answer.Ok }
     Check 'gone' $gone $answer.Text
     if (-not $gone) { Say-Events }
-    $failure = ''
-    try {
-        Step 120 'remove' 'param($name) Remove-Printer -Name $name' @($name)
-    } catch {
-        $failure = "$_"
-        Say-Events
-    }
-    $removed = Until 60 {
+    $removed = Until 300 {
         @(Bounded 60 'list' 'param($name) Get-Printer | Where-Object Name -eq $name | ForEach-Object Name' @($name)).Count -eq 0
     }
-    Check 'removed' $removed "$name $failure $why"
-    if (-not $removed) { Say-Events }
+    Check 'removed' $removed "$name $why"
+    if (-not $removed) {
+        Say-Events
+        Say-Log
+    }
+    Setup 'uninstall' '-Uninstall'
+    $left = Get-ScheduledTask -TaskName corral-printer -ErrorAction SilentlyContinue
+    Check 'uninstall' (-not $left -and -not (Test-Path "$env:ProgramFiles\Corral")) 'no task and no files'
 } catch {
     if (-not $port.IsOpen) { $port.Open() }
     Check 'script' $false "stage ${Stage}: $_ at $($_.InvocationInfo.PositionMessage)"
@@ -235,7 +250,10 @@ try {
         Bounded 60 'devices' 'Get-PnpDevice | Where-Object { $_.FriendlyName -match "VirtIO" } |
             ForEach-Object { "device $($_.FriendlyName) $($_.Status)" }' | ForEach-Object { Line $_ }
     } catch { Line "step $_" }
-    if ($Stage -eq 2) { Say-Events }
+    if ($Stage -eq 2) {
+        Say-Events
+        Say-Log
+    }
 }
 Say 'DONE'
 $port.Close()
