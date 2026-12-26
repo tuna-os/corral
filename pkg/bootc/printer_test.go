@@ -112,9 +112,23 @@ type printerGuest struct {
 }
 
 // A job is unfinished while there is a file "jobs". CUPS does not list the jobs
-// while there is a file "mute".
+// while there is a file "mute". While there is a file "down", the scheduler does
+// not run. The next lpstat -v says what is in a file "glitch", and fails.
 const fakeLpstat = `#!/bin/sh
-if [ "$1" = -o ] && [ -f "$FAKE_CUPS/queue" ]; then
+if [ "$1" = -r ]; then
+  [ -f "$FAKE_CUPS/down" ] && echo 'scheduler is not running' || echo 'scheduler is running'
+  exit 0
+fi
+if [ "$1" = -v ] && [ -f "$FAKE_CUPS/glitch" ]; then
+  cat "$FAKE_CUPS/glitch" >&2
+  rm "$FAKE_CUPS/glitch"
+  exit 1
+fi
+# lpstat says the same when it cannot reach the scheduler as for no such queue.
+if [ -f "$FAKE_CUPS/down" ]; then
+  echo 'lpstat: Invalid destination name in list "corral".' >&2
+  exit 1
+elif [ "$1" = -o ] && [ -f "$FAKE_CUPS/queue" ]; then
   [ ! -f "$FAKE_CUPS/mute" ] || { echo 'lpstat: Bad file descriptor' >&2; exit 1; }
   [ ! -f "$FAKE_CUPS/jobs" ] || echo 'corral-1 root 1024 Sat 26 Dec 2026'
 elif [ -f "$FAKE_CUPS/queue" ]; then
@@ -127,6 +141,7 @@ fi
 
 const fakeLpadmin = `#!/bin/sh
 echo "$*" >>"$FAKE_CUPS/calls"
+[ ! -f "$FAKE_CUPS/down" ] || { echo 'lpadmin: Bad file descriptor' >&2; exit 1; }
 case $1 in
   -p)
     [ ! -f "$FAKE_CUPS/broken" ] || exit 1
@@ -407,6 +422,58 @@ func TestPrinterScript_KeepsTheQueueWhileAJobPrints(t *testing.T) {
 	}
 }
 
+// CUPS can be down when the printer goes, and lpstat then answers as if there
+// were no queue.
+func TestPrinterScript_DropsTheQueueAfterCUPSWasDown(t *testing.T) {
+	for _, what := range []string{"added by this run", "from before a restart"} {
+		t.Run(what, func(t *testing.T) {
+			g := newPrinterGuest(t)
+			if what == "added by this run" {
+				g.mode.Store(printer)
+			} else {
+				g.write("down", "")
+				g.write("queue", g.uri())
+			}
+			printerProgram(t, g.address, g.env...)
+			eventually(t, "the queue is there", g.has)
+			g.more(2)
+			g.write("down", "")
+			g.mode.Store(noComputer)
+			g.more(8)
+			if err := os.Remove(filepath.Join(g.dir, "down")); err != nil {
+				t.Fatal(err)
+			}
+			eventually(t, "the queue is removed", g.none)
+		})
+	}
+}
+
+// An lpstat that fails once does not say that the queue has no job.
+func TestPrinterScript_KeepsTheQueueOfAJobWhenLpstatFailsOnce(t *testing.T) {
+	for name, message := range map[string]string{
+		"an error":                  "lpstat: Bad file descriptor",
+		"CUPS starts again just so": `lpstat: Invalid destination name in list "corral".`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := newPrinterGuest(t)
+			g.mode.Store(printer)
+			printerProgram(t, g.address, g.env...)
+			eventually(t, "the queue is added", g.has)
+			g.more(2)
+			g.write("jobs", "")
+			g.write("glitch", message)
+			g.mode.Store(noComputer)
+			g.more(10)
+			if got := g.file("glitch"); got != "" {
+				t.Fatal("lpstat -v did not run")
+			}
+			if got := g.calls(); len(got) != 1 || !g.has() {
+				t.Fatalf("lpadmin ran as %q", got)
+			}
+		})
+	}
+}
+
 // A job can stay for ever when the computer has gone.
 func TestPrinterScript_DropsTheQueueOfAJobThatDoesNotEnd(t *testing.T) {
 	g := newPrinterGuest(t)
@@ -561,5 +628,9 @@ func TestPrinterScript_WithCUPS(t *testing.T) {
 	if err := server.Close(); err != nil {
 		t.Fatal(err)
 	}
-	eventually(t, "the queue goes away", func() bool { return !strings.Contains(queue(), "9843") })
+	eventually(t, "the queue goes away", func() bool {
+		scheduler, _ := exec.Command("lpstat", "-r").Output()
+		return strings.Contains(string(scheduler), "scheduler is running") &&
+			strings.Contains(queue(), "Invalid destination")
+	})
 }

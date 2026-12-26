@@ -99,7 +99,8 @@ func TestSessionDiskProvisionScript_AddsASharedPrinter(t *testing.T) {
 		"spice-webdavd": {has: []string{"spice-webdavd", "python3", "lpadmin", "lpstat"}, install: true},
 		"Corral's own":  {has: []string{"python3", "lpadmin", "lpstat"}, install: true},
 		"no python3":    {has: []string{"spice-webdavd", "lpadmin", "lpstat"}},
-		"no lpadmin":    {has: []string{"python3"}},
+		"no lpadmin":    {has: []string{"python3", "lpstat"}},
+		"no lpstat":     {has: []string{"python3", "lpadmin"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			out, read := provision(t, printerSetup, tc.has)
@@ -151,7 +152,7 @@ func provision(t *testing.T, setup string, has []string) (string, func(name stri
 			t.Fatal(err)
 		}
 	}
-	cmd := exec.Command("/bin/sh", "-c", "set -eu\n"+strings.ReplaceAll(setup, "/etc/", etc+"/"))
+	cmd := exec.Command("/bin/sh", "-c", "set -eu\n"+strings.NewReplacer("/etc/", etc+"/", ":/usr/sbin", "").Replace(setup))
 	cmd.Env = []string{"PATH=" + bin}
 	out, err := cmd.CombinedOutput()
 	if err != nil {

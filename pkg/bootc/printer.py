@@ -82,12 +82,18 @@ def run(*command):
 def owner(uri):
     """Whose the queue is: "ours", "other", "none", or None if CUPS does not say."""
     code, out, err = run("lpstat", "-v", QUEUE)
+    # lpstat says the same for no such queue as when it cannot reach the
+    # scheduler. So ask again, after the scheduler has said that it runs.
+    absent = ("Invalid destination", "No destinations")
+    if code != 0 and any(words in err for words in absent):
+        if run("lpstat", "-r")[1].strip() == "scheduler is running":
+            code, out, err = run("lpstat", "-v", QUEUE)
+            if code != 0 and any(words in err for words in absent):
+                return "none"
     if code == 0:
         device = re.search(r"(?mi)^device for %s: (.*)$" % QUEUE, out)
         if device:
             return "ours" if device[1].strip() == uri else "other"
-    elif "Invalid destination" in err or "No destinations" in err:
-        return "none"
     print("corral-printer: lpstat:", err.strip(), file=sys.stderr, flush=True)
     return None
 
@@ -102,8 +108,9 @@ def lpadmin(*arguments):
 def printing(uri):
     """Reports whether our queue has a job that is not done, or may have one.
     CUPS cancels the jobs of a queue that is removed."""
-    if owner(uri) != "ours":
-        return False
+    whose = owner(uri)
+    if whose != "ours":
+        return whose is None
     code, out, err = run("lpstat", "-o", QUEUE)
     if code != 0:
         print("corral-printer: lpstat:", err.strip(), file=sys.stderr, flush=True)
