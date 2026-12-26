@@ -18,6 +18,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
@@ -175,7 +176,9 @@ func (p *Printer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
-	if r.Method != http.MethodPost || r.Header.Get("Content-Type") != "application/ipp" || r.Header.Get("Content-Encoding") != "" {
+	// ParseMediaType gives the type in lower case, without its parameters.
+	kind, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
+	if r.Method != http.MethodPost || kind != "application/ipp" || r.Header.Get("Content-Encoding") != "" {
 		http.Error(w, "this is a printer, it speaks IPP only", http.StatusBadRequest)
 		return
 	}
@@ -384,6 +387,8 @@ func cleanAttributes(attrs []attribute, guestURI string) []attribute {
 			// The first two have one value for each address of the printer, which
 			// has one here. A compressed document cannot be checked.
 			a = text(tagKeyword, a.name, "none")
+		case (a.name == "printer-uuid" || a.name == "job-uuid") && isUUID(a):
+			// It identifies, and is no link.
 		case a.name == "operations-supported":
 			a.values = slices.DeleteFunc(a.values, func(v value) bool {
 				if v.tag != tagEnum || len(v.data) != 4 {
@@ -401,6 +406,10 @@ func cleanAttributes(attrs []attribute, guestURI string) []attribute {
 		}
 	}
 	return out
+}
+
+func isUUID(a attribute) bool {
+	return len(a.values) == 1 && bytes.HasPrefix(a.values[0].data, []byte("urn:uuid:"))
 }
 
 // loopback reports whether a request names this address. A web page in the

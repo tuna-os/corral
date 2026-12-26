@@ -115,21 +115,64 @@ const windowsAnswerFile = `<?xml version="1.0" encoding="utf-8"?>
 // windowsScript adds the printer by the address of docs/user-guide.md, and
 // prints. QUEUE is the name of the queue. Each result line has 0 for success.
 // The printer gets its name from Windows, so it is the one that is new.
+//
+// Before that it says whether the port answers, and whether the printer answers
+// a Get-Printer-Attributes of PowerShell, which tells a fault of the way there
+// from one of what Windows asks or reads. If Add-Printer fails, it tries once
+// more with the services of network discovery, which Windows Server leaves off
+// and the error of Add-Printer names. That is a finding only: GUEST-ADD stays 1.
 const windowsScript = `$ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $port = New-Object System.IO.Ports.SerialPort 'COM1', 115200
 $port.Open()
 function Say($text) { $port.WriteLine(($text | Out-String -Width 200).TrimEnd()) }
+$url = 'http://10.0.2.100:631/printers/QUEUE'
+
+# The smallest Get-Printer-Attributes of RFC 8010.
+function Ask-Printer {
+    $ascii = [Text.Encoding]::ASCII
+    [byte[]]$body = 2, 0, 0, 0x0b, 0, 0, 0, 1, 1
+    foreach ($a in @(
+        @(0x47, 'attributes-charset', 'utf-8'),
+        @(0x48, 'attributes-natural-language', 'en'),
+        @(0x45, 'printer-uri', 'ipp://10.0.2.100:631/printers/QUEUE'))) {
+        $body += [byte[]]@($a[0], 0, $a[1].Length) + $ascii.GetBytes($a[1])
+        $body += [byte[]]@(0, $a[2].Length) + $ascii.GetBytes($a[2])
+    }
+    $body += [byte]3
+    $r = Invoke-WebRequest -Uri $url -Method Post -ContentType 'application/ipp' -Body $body -UseBasicParsing -TimeoutSec 60
+    $answer = $r.RawContentStream.ToArray()
+    Say ('GUEST-ASK HTTP {0}, {1} bytes, IPP status 0x{2:x2}{3:x2}' -f [int]$r.StatusCode, $answer.Length, $answer[2], $answer[3])
+}
 
 try {
     Say 'GUEST-LOGON'
     $added = 1; $printed = 1; $sent = 1
+    $open = $false
     foreach ($try in 1..60) {
-        if (Test-NetConnection 10.0.2.100 -Port 631 -InformationLevel Quiet -WarningAction SilentlyContinue) { break }
+        $open = Test-NetConnection 10.0.2.100 -Port 631 -InformationLevel Quiet -WarningAction SilentlyContinue
+        if ($open) { break }
         Start-Sleep 2
     }
+    Say "GUEST-PORT open: $open"
+    if (-not $open) { throw 'port 631 of 10.0.2.100 never answered' }
+    # A failure here does not keep Add-Printer from its own try.
+    try { Ask-Printer } catch { Say "GUEST-ASK failed: $_" }
     $before = @(Get-Printer | ForEach-Object Name)
-    Add-Printer -IppURL 'http://10.0.2.100:631/printers/QUEUE'
+    try {
+        Add-Printer -IppURL $url
+    } catch {
+        $first = $_
+        try {
+            Get-Service fdPHost, FDResPub, DeviceAssociationService | ForEach-Object { Say "GUEST-SERVICE $($_.Name) $($_.Status) $($_.StartType)" }
+            foreach ($name in 'fdPHost', 'FDResPub') { Set-Service $name -StartupType Manual; Start-Service $name }
+            Add-Printer -IppURL $url
+            Say 'GUEST-DISCOVERY Add-Printer works with network discovery'
+        } catch {
+            Say "GUEST-DISCOVERY Add-Printer fails with network discovery too: $_"
+        }
+        throw $first
+    }
     $printer = Get-Printer | Where-Object { $before -notcontains $_.Name } | Select-Object -First 1
     if (-not $printer) { throw 'Add-Printer added no printer' }
     $added = 0
@@ -168,7 +211,8 @@ try {
 // printForward, and prints on it. It installs Windows first, which takes a long
 // time. It needs QEMU with KVM, genisoimage, CUPS on this computer and an
 // evaluation ISO of Windows Server 2025, so it is skipped unless the
-// environment names them, as windows-printer.yml does.
+// environment names them, as windows-printer.yml does. CORRAL_PRINT_TRAFFIC is
+// a file for what Windows and the printer said to each other.
 func TestLocalWindowsPrints(t *testing.T) {
 	env := map[string]string{}
 	for _, name := range []string{"WINDOWS_ISO", "CORRAL", "QUEUE"} {
@@ -199,6 +243,7 @@ func TestLocalWindowsPrints(t *testing.T) {
 		}
 	}
 	seed, disk := filepath.Join(dir, "seed.iso"), filepath.Join(dir, "disk.qcow2")
+	capture := filepath.Join(dir, "net0.pcap")
 	run("genisoimage", "-output", seed, "-joliet", "-rock", answers, script)
 	run("qemu-img", "create", "-f", "qcow2", disk, "40G")
 
@@ -213,6 +258,8 @@ func TestLocalWindowsPrints(t *testing.T) {
 		"-drive", "if=none,id=setup,media=cdrom,readonly=on,file="+env["WINDOWS_ISO"], "-device", "ide-cd,drive=setup,bus=ide.1,bootindex=1",
 		"-drive", "if=none,id=seed,media=cdrom,readonly=on,file="+seed, "-device", "ide-cd,drive=seed,bus=ide.2",
 		"-netdev", "user,id=net0,restrict=on"+printForward(dir), "-device", "e1000,netdev=net0,romfile=",
+		// The guest reaches only the printers, so this is their traffic.
+		"-object", "filter-dump,id=dump0,netdev=net0,file="+capture,
 	).CombinedOutput()
 	console := strings.ReplaceAll(string(out), "\r", "")
 	if file := os.Getenv("CORRAL_PRINT_CONSOLE"); file != "" {
@@ -238,7 +285,16 @@ func TestLocalWindowsPrints(t *testing.T) {
 	if err != nil || len(jobs) != 1 {
 		t.Errorf("want the number of the guest's one job under %s, have %v (%v)", dir, jobs, err)
 	}
+	// No capture is a finding too, so the error of reading it is not one.
+	packets, _ := os.ReadFile(capture)
+	traffic := printTraffic(packets)
+	if file := os.Getenv("CORRAL_PRINT_TRAFFIC"); file != "" {
+		if err := os.WriteFile(file, []byte(traffic), 0o644); err != nil {
+			t.Error(err)
+		}
+	}
 	if t.Failed() {
 		t.Log(console)
+		t.Log(traffic)
 	}
 }

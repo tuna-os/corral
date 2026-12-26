@@ -12,6 +12,7 @@ on:
       - cmd/ipp_forward.go
       - pkg/ippshare/**
       - pkg/qemu/printers.go
+      - pkg/qemu/printers_traffic_test.go
       - pkg/qemu/printers_winguest_test.go
   workflow_dispatch:
 
@@ -68,28 +69,35 @@ jobs:
           sudo cupsdisable hall
           echo "a secret of Carol" >"$RUNNER_TEMP/carol.txt"
           lp -U carol -d hall -t carol-secret "$RUNNER_TEMP/carol.txt" | grep -q "hall-1 "
-      # A failure says what the guest said in an annotation, which can be read
-      # without the log.
+      # A failure says what the guest and Windows said in annotations, which can
+      # be read without the log. Each holds about 4 kB.
       - name: Print from Windows
         env:
           CORRAL_PRINT_WINDOWS_ISO: ${{ runner.temp }}/windows.iso
           CORRAL_PRINT_CORRAL: ${{ runner.temp }}/corral
           CORRAL_PRINT_QUEUE: hall
           CORRAL_PRINT_CONSOLE: ${{ runner.temp }}/evidence/windows-printer-console.txt
+          CORRAL_PRINT_TRAFFIC: ${{ runner.temp }}/evidence/windows-printer-traffic.txt
         run: |
           mkdir -p "$RUNNER_TEMP/evidence" "$RUNNER_TEMP/vm"
           # The disk of the guest does not fit in a /tmp in memory.
           if ! TMPDIR="$RUNNER_TEMP/vm" go test ./pkg/qemu -run '^TestLocalWindowsPrints$' -count=1 -timeout 65m -v \
             >"$RUNNER_TEMP/test.txt" 2>&1; then
             cat "$RUNNER_TEMP/test.txt"
-            found=$({
+            annotate() {
+              local text=${2//'%'/%25}
+              echo "::error title=$1::${text//$'\n'/%0A}"
+            }
+            console="$RUNNER_TEMP/evidence/windows-printer-console.txt"
+            traffic="$RUNNER_TEMP/evidence/windows-printer-traffic.txt"
+            annotate "Print from Windows" "$({
               grep -E 'printers_winguest_test|^panic|^FAIL' "$RUNNER_TEMP/test.txt" | head -n 20
-              echo "the guest said:"
-              tail -c 3000 "$RUNNER_TEMP/evidence/windows-printer-console.txt"
+              grep -E '^GUEST-' "$console" | head -c 2500
               sudo lpstat -W all -o hall
-            } 2>&1)
-            found=${found//'%'/%25}
-            echo "::error title=Print from Windows::${found//$'\n'/%0A}"
+            } 2>&1)"
+            annotate "Requests of the guest" "$(grep -A2 -E '^(==|>|not )' "$traffic" | grep -v '^--' | cut -c1-500 | head -c 3800)"
+            annotate "Answers to the guest" "$(grep -A2 -E '^<' "$traffic" | grep -v '^--' | cut -c1-500 | head -c 3800)"
+            annotate "End of the console" "$(tail -c 3000 "$console")"
             exit 1
           fi
           cat "$RUNNER_TEMP/test.txt"
