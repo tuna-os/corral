@@ -86,13 +86,22 @@ A Linux desktop that corral bootc create --session-disk builds adds the printer
 by itself and removes it afterwards, if its image has python3 and CUPS. This has
 not been tried in a real desktop VM.
 
-Another guest needs spice-webdavd. Add the printer there once:
+Another guest needs spice-webdavd. A Windows guest then adds the printer by
+itself and removes it afterwards, once you have run this in it, as
+administrator, with the script pkg/ippshare/windows/corral-printer.ps1 of
+Corral's source (-Uninstall removes it):
+
+  powershell -ExecutionPolicy Bypass -File corral-printer.ps1
+
+Windows names that printer after the shared one, not corral. A test in CI does
+this with Windows Server 2022 in plain QEMU.
+
+Or add the printer there once by hand:
 
   Linux    lpadmin -p corral -E -v ipp://localhost:9843/ipp/print -m everywhere
   Windows  Add-Printer -Name corral -IppURL http://localhost:9843/ipp/print   (PowerShell)
 
-The Windows command is not yet shown to work this way. A test in CI tries it
-with Windows Server 2022 in plain QEMU.`,
+Windows wants the -Name, but may give the printer the name of the shared one.`,
 	Example: `  corral display printer desk ipp://localhost/printers/office
   corral display printer lab/desk ipp://192.168.1.9/ipp/print   # a VM of the peer "lab"`,
 	Args: cobra.ExactArgs(2),

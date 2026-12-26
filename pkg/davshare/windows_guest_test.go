@@ -143,18 +143,23 @@ func windowsFolder(t *testing.T, dir string) (shared string) {
 }
 
 // windowsMedia makes an empty disk, and a CD with the answer file, the script,
-// which the guest runs at its first logon, and spice-webdavd.
-func windowsMedia(ctx context.Context, t *testing.T, dir, script, msi string) (answers, disk string) {
+// which the guest runs at its first logon, spice-webdavd and more files under
+// their own names.
+func windowsMedia(ctx context.Context, t *testing.T, dir, script, msi string, more ...string) (answers, disk string) {
 	t.Helper()
 	cd := filepath.Join(dir, "cd")
 	if err := os.Mkdir(cd, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	for name, from := range map[string]string{
+	files := map[string]string{
 		"autounattend.xml": "testdata/windows/autounattend.xml",
 		"guest.ps1":        script,
 		"webdavd.msi":      msi,
-	} {
+	}
+	for _, from := range more {
+		files[filepath.Base(from)] = from
+	}
+	for name, from := range files {
 		data, err := os.ReadFile(from)
 		if err != nil {
 			t.Fatal(err)
