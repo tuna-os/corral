@@ -410,3 +410,79 @@ func FuzzReadMessage(f *testing.F) {
 		}
 	})
 }
+
+// A UUID identifies a printer or a job, and is no link to one, although its
+// type is uri. IPP Everywhere requires printer-uuid and job-uuid.
+func TestPassesUUIDs(t *testing.T) {
+	const printer, ofJob = "urn:uuid:11111111-2222-3333-4444-555555555555", "urn:uuid:66666666-7777-8888-9999-000000000000"
+	g := newGuest(t, &queue{answer: func(m *message) *message {
+		if m.code == opGetPrinterAttribs {
+			return ok(group{groupPrinter, []attribute{
+				text(tagURI, "printer-uuid", printer), text(tagURI, "printer-more-info", "urn:uuid:not-a-uuid-attribute"),
+			}})
+		}
+		j := job(8)
+		j.attrs = append(j.attrs, text(tagURI, "job-uuid", ofJob))
+		return ok(j)
+	}})
+	got := g.ask(operation(opGetPrinterAttribs), "").groups[0]
+	if a := got.find("printer-uuid"); a == nil || string(a.values[0].data) != printer || got.find("printer-more-info") != nil {
+		t.Errorf("the guest gets %+v", got)
+	}
+	made := g.ask(operation(opPrintJob), "x").groups[0]
+	if a := made.find("job-uuid"); a == nil || string(a.values[0].data) != ofJob {
+		t.Errorf("the guest gets %+v", made)
+	}
+}
+
+// An address under the name of a UUID is still an address.
+func TestDropsALinkThatIsCalledUUID(t *testing.T) {
+	g := newGuest(t, &queue{answer: func(*message) *message {
+		return ok(group{groupPrinter, []attribute{text(tagURI, "printer-uuid", "ipp://office/a"), text(tagName, "printer-info", "Hall")}})
+	}})
+	if got := g.ask(operation(opGetPrinterAttribs), "").groups[0]; got.find("printer-uuid") != nil {
+		t.Errorf("the guest gets %+v", got)
+	}
+}
+
+// A parameter does not change the type of a request.
+func TestTypeWithAParameter(t *testing.T) {
+	p := newGuest(t, &queue{answer: func(*message) *message { return ok() }}).printer
+	for kind, want := range map[string]int{
+		"application/ipp; charset=utf-8": http.StatusOK,
+		"Application/IPP":                http.StatusOK,
+		"application/ipp-other":          http.StatusBadRequest,
+		"text/plain; a=application/ipp":  http.StatusBadRequest,
+	} {
+		r := httptest.NewRequest("POST", "http://localhost:9843/ipp/print", bytes.NewReader(operation(opGetJobs).bytes()))
+		r.Header.Set("Content-Type", kind)
+		w := httptest.NewRecorder()
+		p.ServeHTTP(w, r)
+		if w.Code != want {
+			t.Errorf("%s: HTTP %d", kind, w.Code)
+		}
+	}
+}
+
+// A device ID picks a driver by its manufacturer and model. One without both is
+// left out: CUPS gives a queue with a generic driver only "CMD:PS;".
+func TestDropsAnIncompleteDeviceID(t *testing.T) {
+	for id, passes := range map[string]bool{
+		"MFG:Office;MDL:Laser 1;CMD:PS;":     true,
+		"MANUFACTURER:Office;MODEL:Laser 1;": true,
+		"mfg: Office; mdl: Laser 1":          true,
+		"CMD:PS;":                            false,
+		"MFG:Office;CMD:PS;":                 false,
+		"MDL:Laser 1;CMD:PS;":                false,
+		"MFG:;MDL:Laser 1;":                  false,
+		"DES:MFG:Office MDL:Laser 1;CMD:PS;": false,
+	} {
+		g := newGuest(t, &queue{answer: func(*message) *message {
+			return ok(group{groupPrinter, []attribute{text(0x41, "printer-device-id", id), text(tagName, "printer-info", "Hall")}})
+		}})
+		got := g.ask(operation(opGetPrinterAttribs), "").groups[0]
+		if a := got.find("printer-device-id"); (a != nil) != passes || a != nil && string(a.values[0].data) != id {
+			t.Errorf("%q: the guest gets %+v", id, got)
+		}
+	}
+}

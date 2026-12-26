@@ -8,8 +8,6 @@ package main
 import (
 	"cmp"
 	"context"
-	"crypto/sha256"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -109,24 +107,14 @@ func (v *vm) resolve(ctx context.Context, contextName string) error {
 		}
 		v.context = found.Context
 	}
-	if v.context == "" {
-		out, err := exec.CommandContext(ctx, "kubectl", "config", "current-context").Output()
-		if err != nil {
-			return fmt.Errorf("finding the Kubernetes context: %w", err)
-		}
-		v.context = strings.TrimSpace(string(out))
-	}
-	return nil
+	var err error
+	v.context, err = sunshine.KubeContext(ctx, v.context)
+	return err
 }
 
 // settingsPath is the file of the saved settings of one VM.
 func (v vm) settingsPath() (string, error) {
-	dir, err := config.LocateConfigDir()
-	if err != nil {
-		return "", err
-	}
-	sum := sha256.Sum256([]byte(v.context + "\x00" + v.namespace + "\x00" + v.name))
-	return filepath.Join(dir, "sunshine", hex.EncodeToString(sum[:16])+".json"), nil
+	return sunshine.SettingsPath(v.context, v.namespace, v.name)
 }
 
 // sshGuest runs scripts in a VM over SSH, with a pinned host key.
