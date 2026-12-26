@@ -10,6 +10,16 @@ on:
       - .github/workflows/flatpak.yml
       - desktop/gnome/data/**
       - desktop/gnome/flatpak/**
+      - pkg/kubevirt/usb*.go
+      - pkg/qemu/usb*.go
+      - pkg/relay/**
+      - pkg/usbredir/**
+      - pkg/web/folder.go
+      - pkg/web/local_usb.go
+      - pkg/web/usb.go
+      - scripts/e2e-usb.py
+      - scripts/e2e-usb-portal.py
+      - scripts/test_e2e_usb.py
   workflow_dispatch:
   workflow_call:
     inputs:
@@ -77,6 +87,45 @@ jobs:
           name: flatpak
           path: desktop/gnome/flatpak/corral-*.flatpak
           retention-days: 14
+
+  # A device from the Flatpak through the desktop's USB portal to a VM
+  # (docs/usb.md). Not for a release: it must not hold up `attach`.
+  usb-portal:
+    if: ${{ !inputs.release }}
+    needs: build
+    runs-on: ubuntu-26.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Install QEMU
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils cpio kmod zstd genisoimage
+      - name: Open /dev/kvm
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo udevadm settle
+      - name: The parts of the test that need no VM
+        run: python3 -m unittest discover -s scripts -p test_e2e_usb.py
+      - name: Build Corral
+        run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/corral" .
+      - uses: actions/download-artifact@v8.0.2
+        with:
+          name: flatpak
+          path: flatpak
+      - name: Give a VM a USB stick through the portal
+        run: scripts/e2e-usb-portal.py "$RUNNER_TEMP/corral" flatpak/corral-x86_64.flatpak
 
   attach:
     if: inputs.release && startsWith(github.ref, 'refs/tags/v')

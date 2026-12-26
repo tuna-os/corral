@@ -24,6 +24,7 @@ must listen on 127.0.0.1, which kind does. See .github/workflows/kubevirt-usb.ym
 """
 
 import base64
+import contextlib
 import glob
 import hashlib
 import json
@@ -503,39 +504,53 @@ def main():
         raise
 
 
-def no_cluster(corral):
+@contextlib.contextmanager
+def server_side(corral, work, kernel, root):
+    """The VM "guest", and `corral web` in front of it. There is no cluster.
+
+    Yields the guest. root must not have the person's programs yet.
+    """
+    pack(root, f"{work}/guest.gz")
+    usb, fakes = f"{work}/usb.sock", f"{work}/fakes"
+    os.mkdir(fakes)
+    for name, text in (("kubectl", KUBECTL), ("virtctl", VIRTCTL.replace("SOCKET)", repr(usb) + ")"))):
+        with open(f"{fakes}/{name}", "w") as f:
+            f.write(text)
+        os.chmod(f"{fakes}/{name}", 0o755)
+    env = dict(os.environ, HOME=f"{work}/home", PATH=f"{fakes}:{os.environ['PATH']}",
+               CORRAL_USB="1", CORRAL_AUTH_REQUIRED="1", CORRAL_PEER_TOKEN="secret")
+    env.pop("XDG_CONFIG_HOME", None)
+    os.mkdir(env["HOME"])
+    sh(corral, "context", "add", "prod", "--backend", "kubevirt", "--context", "prod", env=env)
     processes = []
+    try:
+        processes.append(subprocess.Popen(
+            [corral, "web", "--addr", f"127.0.0.1:{PORT}", "--allowed-host", f"10.0.2.2:{PORT}"], env=env))
+        guest = VM("guest", kernel, f"{work}/guest.gz",
+                   ["-nic", "none", "-device", "qemu-xhci", "-chardev", f"socket,id=usb,path={usb},server=on,wait=off",
+                    "-device", "usb-redir,chardev=usb"])
+        processes.append(guest.process)
+        yield guest
+    finally:
+        for p in processes:
+            p.kill()
+            p.wait()
+
+
+def no_cluster(corral):
     with tempfile.TemporaryDirectory(prefix="corral-usb-") as work:
         kernel, root = fetch(work)
-        pack(root, f"{work}/guest.gz")
-        shutil.copy(corral, f"{root}/bin/corral")
-        pack(root, f"{work}/person.gz")
         disk = stick(work)
-        usb, qmp, fakes = f"{work}/usb.sock", f"{work}/qmp.sock", f"{work}/fakes"
-        os.mkdir(fakes)
-        for name, text in (("kubectl", KUBECTL), ("virtctl", VIRTCTL.replace("SOCKET)", repr(usb) + ")"))):
-            with open(f"{fakes}/{name}", "w") as f:
-                f.write(text)
-            os.chmod(f"{fakes}/{name}", 0o755)
-        env = dict(os.environ, HOME=f"{work}/home", PATH=f"{fakes}:{os.environ['PATH']}",
-                   CORRAL_USB="1", CORRAL_AUTH_REQUIRED="1", CORRAL_PEER_TOKEN="secret")
-        env.pop("XDG_CONFIG_HOME", None)
-        os.mkdir(env["HOME"])
-        sh(corral, "context", "add", "prod", "--backend", "kubevirt", "--context", "prod", env=env)
-        try:
-            processes.append(subprocess.Popen(
-                [corral, "web", "--addr", f"127.0.0.1:{PORT}", "--allowed-host", f"10.0.2.2:{PORT}"], env=env))
-            guest = VM("guest", kernel, f"{work}/guest.gz",
-                       ["-nic", "none", "-device", "qemu-xhci", "-chardev", f"socket,id=usb,path={usb},server=on,wait=off",
-                        "-device", "usb-redir,chardev=usb"])
-            processes.append(guest.process)
+        qmp = f"{work}/qmp.sock"
+        with server_side(corral, work, kernel, root) as guest:
+            shutil.copy(corral, f"{root}/bin/corral")
+            pack(root, f"{work}/person.gz")
             person = person_vm(work, kernel, f"{work}/person.gz", qmp)
-            processes.append(person.process)
-            scenario(person, guest, disk, qmp)
-        finally:
-            for p in processes:
-                p.kill()
-                p.wait()
+            try:
+                scenario(person, guest, disk, qmp)
+            finally:
+                person.process.kill()
+                person.process.wait()
 
 
 if __name__ == "__main__":

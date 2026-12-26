@@ -96,20 +96,30 @@ attach`. It passes only if the guest reads the stick with the right checksum and
 writes to it, and the computer gets it back with that data.
 `scripts/e2e-usb.py --cluster` is that test.
 
-The rows below are from a second QEMU that played the KubeVirt VM, and a small
-program that played `virtctl`. `scripts/e2e-usb.py` repeats the tests of the
-stick, the keyboard and unplugging.
+`scripts/e2e-usb-portal.py` tests the Flatpak, in the job `usb-portal` of the
+workflow `Flatpak`. The real Flatpak runs in Ubuntu 26.04 with the real
+xdg-desktop-portal, and a memory stick that QEMU makes. A test program answers in
+place of the desktop's dialog, and a second QEMU takes the place of the KubeVirt
+VM. It passes only if "no" gives the VM nothing, and after "yes" the VM reads
+the stick with the right checksum and writes to it. Then the app takes the stick
+back, and the stick has that data.
 
-| Device | What worked |
-|---|---|
-| Memory stick (USB 3) | Reading 64 MiB with the right checksum, writing, giving it back |
-| Keyboard | Keys arrive in the guest |
-| Serial adapter (FTDI) | Data both ways |
-| Speaker | A tone, with one short gap in 3 seconds |
-| Unplugging | The guest loses the device and Corral says why |
+Each row says where it was tested. "Second QEMU" means that a second QEMU played
+the KubeVirt VM, and a small program played `virtctl`. `scripts/e2e-usb.py`
+repeats the tests of the stick, the keyboard and unplugging there.
 
-Not tested: real devices, a cluster with hardware virtualisation, the USB portal
-with this path, a microphone or a camera, and devices that need USB 3 bulk
-streams. Corral does not offer streams, and a device then normally works without
-them. A device that restarts with a new identity, as in a firmware update, leaves
-the VM.
+| Device, made by QEMU | Where | What worked |
+|---|---|---|
+| Memory stick | `corral usb`, real KubeVirt cluster (kind, software emulation) | Reading with the right checksum, writing, giving it back |
+| Memory stick | The Flatpak through the USB portal, second QEMU | "No" gives the VM nothing. After "yes": reading with the right checksum, writing, giving it back |
+| Memory stick (USB 3) | Second QEMU | Reading 64 MiB with the right checksum, writing, giving it back |
+| Keyboard | Second QEMU | Keys arrive in the guest |
+| Serial adapter (FTDI) | Second QEMU | Data both ways |
+| Speaker | Second QEMU | A tone, with one short gap in 3 seconds |
+| Unplugging | Second QEMU | The guest loses the device and Corral says why |
+
+Not tested: real devices, a cluster with hardware virtualisation, the permission
+dialog of GNOME itself, the switch in the app's window, a microphone or a camera,
+and devices that need USB 3 bulk streams. Corral does not offer streams, and a
+device then normally works without them. A device that restarts with a new
+identity, as in a firmware update, leaves the VM.
