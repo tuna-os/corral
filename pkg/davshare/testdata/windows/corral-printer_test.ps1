@@ -148,7 +148,7 @@ $late = $true
 Checks 1 'two' 120
 $late = $false
 Checks 1 'one' 120
-Expect 'the first printer returns after a failed replacement add' 'add, remove eve, add' 'eve'
+Expect 'the first printer returns after a failed replacement add' 'add, remove eve, add, add' 'eve'
 $jobs = 1
 Checks 1 'three'
 Expect 'another printer while a job is left' '' 'eve'
