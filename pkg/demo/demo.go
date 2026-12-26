@@ -11,6 +11,7 @@ package demo
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"math"
 	"math/rand"
 	"os"
@@ -119,6 +120,9 @@ type demoVM struct {
 	ExpiresAt      string
 	Load           float64 // baseline CPU load in millicores for the sparkline
 	pinnedNode     string
+	// A desktop of a pool, see vdi.go.
+	Pool                string
+	Labels, Annotations map[string]string
 }
 
 func (v *demoVM) running() bool {
@@ -139,6 +143,7 @@ type demoCluster struct {
 	cts          []*demoCT
 	localRunning map[string]bool // fake local (qemu) VMs' systemd state
 	start        time.Time
+	desks        *demoDesks // nil until EnableDesktopPools
 }
 
 func newDemoCluster() *demoCluster {
@@ -231,6 +236,10 @@ func (d *demoCluster) dispatch(stdin, name string, args []string) ([]byte, error
 	}
 	if filepath.Base(name) != "kubectl" {
 		return []byte{}, nil // ssh/systemctl/etc — succeed quietly
+	}
+
+	if out, handled, err := d.desktopCommand(stdin, args); handled {
+		return out, err
 	}
 
 	key := strings.Join(args, " ")
@@ -535,6 +544,8 @@ func (d *demoCluster) vmItem(v *demoVM) map[string]any {
 	if v.ExpiresAt != "" {
 		annotations["corral.dev/expires-at"] = v.ExpiresAt
 	}
+	maps.Copy(labels, v.Labels)
+	maps.Copy(annotations, v.Annotations)
 	domain := map[string]any{
 		"cpu":    map[string]any{"cores": v.CPU, "sockets": 1, "threads": 1},
 		"memory": map[string]any{"guest": v.Mem},
