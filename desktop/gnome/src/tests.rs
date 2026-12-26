@@ -1523,3 +1523,130 @@ fn open_console(kind: Kind, can_paste: bool) -> (Tester<Corral>, std::sync::mpsc
     rx.try_iter().for_each(drop);
     (t, rx)
 }
+
+/// An open console of the integrated display, at a server that answers the
+/// question about the display with `pods`, one for each time it is asked.
+fn displayed(pods: &[&str]) -> (Tester<Corral>, u64, std::sync::mpsc::Receiver<String>) {
+    let answers = pods
+        .iter()
+        .map(|pod| format!(r#"{{"open":true,"display":true,"pod":"{pod}"}}"#))
+        .collect();
+    let (client, requests) = fake_server(answers);
+    let mut t = tester(|a| {
+        fill(a);
+        let lab = &mut a.servers[1];
+        lab.vms[0].integrated_display = true;
+        lab.client = Some(client);
+        let at = (lab.id.clone(), lab.vms[0].key());
+        a.select(Some(at));
+        a.keep_console();
+    });
+    let id = t.app().console.as_ref().unwrap().id;
+    t.act(|a, _| a.remote_open(id));
+    (t, id, requests)
+}
+
+/// A server that gives each request the next of `answers`, and says what came.
+fn fake_server(answers: Vec<String>) -> (api::Client, std::sync::mpsc::Receiver<String>) {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for body in answers {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut lines = BufReader::new(&stream).lines().map(Result::unwrap);
+            let request = lines.next().unwrap();
+            for _ in lines.by_ref().take_while(|l| !l.is_empty()) {}
+            drop(lines);
+            tx.send(request).unwrap();
+            let length = body.len();
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}"
+            )
+            .unwrap();
+        }
+    });
+    (api::Client::new(url, None), rx)
+}
+
+#[test]
+fn a_display_that_moved_to_another_pod_connects_again() {
+    let (mut t, id, requests) = displayed(&["old", "old", "", "new"]);
+    t.act(|a, _| {
+        a.full_screen = true;
+        a.remote_ended(id, rdp::End::Closed("Gone.".into()));
+        for attempt in 0..3 {
+            a.send_moved(id, attempt);
+        }
+    });
+    let c = t.app().console.as_ref().unwrap();
+    assert_ne!(c.id, id, "it is a new session");
+    assert_eq!(c.kind, Kind::Display);
+    assert!(t.app().full_screen);
+    let asked = requests.try_iter().collect::<Vec<_>>();
+    assert_eq!(asked.len(), 4);
+    assert!(
+        asked[0].starts_with("GET /api/vms/") && asked[0].contains("/rdp"),
+        "{asked:?}"
+    );
+}
+
+#[test]
+fn a_display_in_the_same_pod_stays_closed() {
+    // Another viewer can have taken the console.
+    let (mut t, id, requests) = displayed(&["old"; 9]);
+    t.act(|a, _| {
+        a.remote_ended(id, rdp::End::Closed("Gone.".into()));
+        for attempt in 0..=8 {
+            a.send_moved(id, attempt);
+        }
+    });
+    let c = t.app().console.as_ref().unwrap();
+    assert_eq!((c.id, &c.status), (id, &Status::Closed("Gone.".into())));
+    assert_eq!(requests.try_iter().count(), 9);
+}
+
+#[test]
+fn a_console_closed_or_refused_is_left_alone() {
+    let (mut t, id, requests) = displayed(&["old", "new"]);
+    t.act(|a, _| {
+        a.remote_ended(id, rdp::End::Closed("Gone.".into()));
+        a.close_console();
+        a.send_moved(id, 0);
+    });
+    assert!(t.app().console.is_none());
+    assert_eq!(requests.try_iter().count(), 1);
+
+    let (mut t, id, requests) = displayed(&["old", "new"]);
+    t.act(|a, _| {
+        a.remote_ended(id, rdp::End::Refused("No.".into()));
+        a.send_moved(id, 0);
+    });
+    assert_eq!(t.app().console.as_ref().unwrap().id, id);
+    assert_eq!(requests.try_iter().count(), 1);
+}
+
+#[test]
+fn a_remote_desktop_of_the_guest_does_not_connect_again() {
+    let (client, requests) = fake_server(vec![r#"{"open":true,"pod":"new"}"#.into()]);
+    let mut t = tester(|a| {
+        fill(a);
+        let lab = &mut a.servers[1];
+        lab.vms[0].capabilities.rdp = true;
+        lab.client = Some(client);
+        let at = (lab.id.clone(), lab.vms[0].key());
+        a.select(Some(at));
+        a.kind = Some(Kind::Remote);
+        a.keep_console();
+    });
+    let id = t.app().console.as_ref().unwrap().id;
+    t.act(|a, _| {
+        a.remote_open(id);
+        a.remote_ended(id, rdp::End::Closed("Gone.".into()));
+        a.send_moved(id, 0);
+    });
+    assert_eq!(t.app().console.as_ref().unwrap().id, id);
+    assert!(requests.try_recv().is_err(), "the server is not asked");
+}

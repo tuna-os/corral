@@ -10,6 +10,7 @@ use crate::form::Form;
 use crate::idle;
 use crate::input::Release;
 use crate::model::*;
+use crate::moved;
 use crate::rdp;
 use crate::widgets::{Dash, Data};
 use crate::wire;
@@ -1358,7 +1359,7 @@ impl State {
         c.status = Status::Open;
         let login = c.login.take().unwrap_or_default();
         if c.kind.integrated(&c.vm) {
-            return;
+            return self.ask_pod(id);
         }
         let vm = c.vm.clone();
         let key = self.remote_key(&vm);
@@ -1387,10 +1388,62 @@ impl State {
                 c.login = None;
             }
             closed = matches!(c.status, Status::Closed(_));
+            c.awaits_move = closed && c.pod.is_some();
         });
         if closed {
             self.idle_ended(id);
+            self.ask_moved(id, 0);
         }
+    }
+
+    /// Notes where the integrated display of an open session is.
+    fn ask_pod(&mut self, id: u64) {
+        let Some(c) = self.consoles.iter().find(|c| c.id == id) else {
+            return;
+        };
+        let path = api::vm_path(&c.vm, "/rdp");
+        self.job(
+            move |client| client.get::<Value>(&path),
+            move |s, answer| {
+                let pod = answer.ok().and_then(|v| moved::pod(&v));
+                // An answer after the end can name the new pod already.
+                s.on_console(id, |c| {
+                    if c.status == Status::Open {
+                        c.pod = pod;
+                    }
+                });
+            },
+        );
+    }
+
+    fn ask_moved(&mut self, id: u64, attempt: u32) {
+        // Without a window a job runs at once, and would wait here.
+        if self.handle.is_some() {
+            self.after(moved::delay(attempt), move |s| s.send_moved(id, attempt));
+        }
+    }
+
+    /// Asks where the display of an ended session is now, and connects again if
+    /// it moved. A console that a person closed or connected again is gone.
+    pub fn send_moved(&mut self, id: u64, attempt: u32) {
+        let Some(c) = self.consoles.iter().find(|c| c.id == id && c.awaits_move) else {
+            return;
+        };
+        let path = api::vm_path(&c.vm, "/rdp");
+        self.job(
+            move |client| client.get::<Value>(&path),
+            move |s, answer| {
+                let Some(c) = s.consoles.iter_mut().find(|c| c.id == id && c.awaits_move) else {
+                    return;
+                };
+                let now = answer.ok().and_then(|v| moved::pod(&v));
+                match moved::next(c.pod.as_deref().unwrap_or_default(), now.as_deref(), attempt) {
+                    moved::Next::Reconnect => s.reconnect(id),
+                    moved::Next::Ask(attempt) => s.ask_moved(id, attempt),
+                    moved::Next::Stop => c.awaits_move = false,
+                }
+            },
+        );
     }
 
     /// A person accepted the certificate on screen.

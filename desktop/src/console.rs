@@ -148,6 +148,10 @@ pub struct Console {
     pub more_keys: bool,
     /// Ask the guest for the window's size as soon as it can take one.
     pub resize_at_start: bool,
+    /// The pod of the integrated display that this session is with.
+    pub pod: Option<String>,
+    /// The session ended, and the display can be in another pod now.
+    pub awaits_move: bool,
     /// The notice of a desktop that nobody uses.
     pub idle: Idle,
     /// A person chose that the guest's screen keeps the size of the area.
@@ -239,6 +243,8 @@ impl Console {
             cell: (0.0, 0.0),
             out: None,
             login: None,
+            pod: None,
+            awaits_move: false,
             keyboard: Keyboard::default(),
             actual_size: false,
             zoom: 1.0,

@@ -867,3 +867,104 @@ fn a_pool_that_refuses_says_why() {
     assert!(rt.state.taking.is_none());
     assert_eq!(rt.state.notices[0].title, "Desktop from office failed");
 }
+
+/// An open console of the integrated display, at a server that answers the
+/// question about the display with `pods`, one for each time it is asked.
+fn displayed(pods: &[&str]) -> (Runtime<State>, u64, Receiver<String>) {
+    let mut rt = client();
+    let web = key(&rt.state, "web");
+    let at = rt.state.fleet.vms.iter().position(|v| v.key() == web).unwrap();
+    rt.state.fleet.vms[at].integrated_display = true;
+    let answers = pods.iter().map(|pod| {
+        let body = format!(r#"{{"open":true,"display":true,"pod":"{pod}"}}"#);
+        ("200 OK", &*body.leak())
+    });
+    let (client, requests) = broker(answers.collect());
+    rt.state.client = Some(client);
+    let vm = rt.state.fleet.vms[at].clone();
+    rt.state.open_console(vm, Kind::Display, "main".into());
+    let id = rt.state.consoles[0].id;
+    rt.state.remote_open(id);
+    (rt, id, requests)
+}
+
+#[test]
+fn a_display_that_moved_to_another_pod_connects_again() {
+    use crate::rdp::End;
+    let (mut rt, id, requests) = displayed(&["old", "old", "", "new"]);
+    rt.state.full_screen.insert("main".into());
+    rt.state.remote_ended(id, End::Closed("Gone.".into()));
+    for attempt in 0..3 {
+        rt.state.send_moved(id, attempt);
+    }
+    let c = &rt.state.consoles[0];
+    assert_ne!(c.id, id, "it is a new session");
+    assert_eq!((c.status.clone(), &*c.window), (Status::Connecting, "main"));
+    assert!(rt.state.full_screen.contains("main"));
+    let asked = requests.try_iter().collect::<Vec<_>>();
+    assert_eq!(asked.len(), 4);
+    assert!(
+        asked[0].starts_with("GET /api/vms/") && asked[0].contains("/rdp"),
+        "{asked:?}"
+    );
+}
+
+#[test]
+fn a_display_in_the_same_pod_stays_closed() {
+    use crate::rdp::End;
+    // Another viewer can have taken the console.
+    let pods = ["old"; 1 + crate::moved::TRIES as usize];
+    let (mut rt, id, requests) = displayed(&pods);
+    rt.state.remote_ended(id, End::Closed("Gone.".into()));
+    for attempt in 0..=crate::moved::TRIES {
+        rt.state.send_moved(id, attempt);
+    }
+    assert_eq!(rt.state.consoles[0].id, id);
+    assert_eq!(rt.state.consoles[0].status, Status::Closed("Gone.".into()));
+    assert_eq!(requests.try_iter().count(), pods.len());
+}
+
+#[test]
+fn only_a_session_that_closed_waits_for_the_display_to_move() {
+    use crate::rdp::End;
+    for end in [End::Refused("No.".into()), End::Certificate("AA".into())] {
+        let (mut rt, id, requests) = displayed(&["old", "new"]);
+        rt.state.remote_ended(id, end);
+        rt.state.send_moved(id, 0);
+        assert_eq!(rt.state.consoles[0].id, id);
+        assert_eq!(requests.try_iter().count(), 1);
+    }
+}
+
+#[test]
+fn a_console_closed_or_connected_again_while_waiting_is_left_alone() {
+    use crate::rdp::End;
+    let (mut rt, id, requests) = displayed(&["old", "new"]);
+    rt.state.remote_ended(id, End::Closed("Gone.".into()));
+    rt.state.consoles.clear();
+    rt.state.send_moved(id, 0);
+    assert!(rt.state.consoles.is_empty());
+    assert_eq!(requests.try_iter().count(), 1);
+
+    let (mut rt, id, requests) = displayed(&["old", "new"]);
+    rt.state.remote_ended(id, End::Closed("Gone.".into()));
+    rt.state.reconnect(id);
+    let second = rt.state.consoles[0].id;
+    rt.state.send_moved(id, 0);
+    assert_eq!(rt.state.consoles[0].id, second);
+    assert_eq!(requests.try_iter().count(), 1);
+}
+
+#[test]
+fn a_remote_desktop_of_the_guest_does_not_connect_again() {
+    use crate::rdp::End;
+    let (mut rt, id, _) = remote();
+    let (client, requests) = broker(vec![("200 OK", r#"{"open":true,"pod":"new"}"#)]);
+    rt.state.client = Some(client);
+    sign_in(&mut rt);
+    rt.state.remote_open(id);
+    rt.state.remote_ended(id, End::Closed("Gone.".into()));
+    rt.state.send_moved(id, 0);
+    assert_eq!(rt.state.consoles[0].id, id);
+    assert!(requests.try_recv().is_err(), "the server is not asked");
+}

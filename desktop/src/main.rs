@@ -15,6 +15,7 @@ mod input;
 mod keys;
 mod layouts;
 mod model;
+mod moved;
 mod rdp;
 #[cfg(debug_assertions)]
 mod scenes;
