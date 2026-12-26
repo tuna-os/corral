@@ -227,6 +227,7 @@ function Add-Shared($state, [string]$identity, [double]$now) {
         if ($null -eq $state.Since) { $state.Since = $now }
         if ($now - $state.Since -lt $hold -and (Test-Printing)) { return $false }
         Remove-Shared
+        $state.Made = $null
     }
     $state.Since = $null  # No other printer waits for ours to go.
     # An earlier add may still bring its printer, so its list stays.

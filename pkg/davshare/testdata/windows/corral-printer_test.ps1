@@ -141,6 +141,14 @@ Checks 1 'one'
 Expect 'the same printer after a restart' '' 'eve'
 Checks 1 'two'
 Expect 'another printer' 'remove eve, add' 'eve'
+# If the replacement add fails, returning to the first share must try its add.
+Reset
+Checks 1 'one'
+$late = $true
+Checks 1 'two' 120
+$late = $false
+Checks 1 'one' 120
+Expect 'the first printer returns after a failed replacement add' 'add, remove eve, add' 'eve'
 $jobs = 1
 Checks 1 'three'
 Expect 'another printer while a job is left' '' 'eve'
