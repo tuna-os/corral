@@ -1086,6 +1086,9 @@ for a CT member. The `corral-auth` gateway signs in with a browser, so
   or `corral start <member>`), or run `corral vdi unassign` to back out.
 - **A release fails** — the member stops before its claim ends. If the stop
   fails, the holder keeps the claim and can send the release again.
+  An ephemeral member is made again first, and a release waits two minutes for
+  that. Storage that copies the whole disk can need longer. The next release
+  goes on with the same copy.
 
 ## Upgrade from v0.6.0
 
