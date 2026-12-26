@@ -688,7 +688,6 @@ func (k Kube) waitForBuilderVM(name, namespace string, progress io.Writer) error
 			}
 			switch {
 			case result == buildOK:
-				fmt.Fprintln(progress, "  Builder powered off; the disk says that the build succeeded.")
 				return nil
 			case strings.HasPrefix(result, "CORRAL_BUILD_FAIL"):
 				return fmt.Errorf("builder reported failure (%s)", result)
