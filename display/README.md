@@ -30,8 +30,8 @@ images for exactly that version:
 
 | Image | What it is |
 |---|---|
-| `ghcr.io/tuna-os/corral-display:v1.8.2-0.4.0` | The container beside the VM |
-| `ghcr.io/tuna-os/corral-virt-launcher:v1.8.2-0.4.0` | KubeVirt's own launcher with the D-Bus modules that CentOS builds for the same QEMU |
+| `ghcr.io/tuna-os/corral-display:v1.8.2-0.5.0` | The container beside the VM |
+| `ghcr.io/tuna-os/corral-virt-launcher:v1.8.2-0.5.0` | KubeVirt's own launcher with the D-Bus modules that CentOS builds for the same QEMU |
 
 The tag is the version of KubeVirt and the version in `Cargo.toml`. For another
 KubeVirt, see [Build the images](#build-the-images).
@@ -40,7 +40,7 @@ KubeVirt, see [Build the images](#build-the-images).
    VM that starts afterwards:
 
    ```sh
-   kubectl -n kubevirt set env deployment/virt-operator VIRT_LAUNCHER_IMAGE=ghcr.io/tuna-os/corral-virt-launcher:v1.8.2-0.4.0
+   kubectl -n kubevirt set env deployment/virt-operator VIRT_LAUNCHER_IMAGE=ghcr.io/tuna-os/corral-virt-launcher:v1.8.2-0.5.0
    kubectl -n kubevirt patch kubevirt kubevirt --type merge \
      -p '{"spec":{"configuration":{"developerConfiguration":{"featureGates":["Sidecar"]}}}}'
    ```
@@ -117,6 +117,38 @@ keep the card that you want, name it in `spec.domain.devices.video.type` of the 
 Only one program can hold the port of the agent. The container holds it, does
 the clipboard, and passes on what is about files between the guest and Corral.
 Corral reaches that through a second `kubectl exec`.
+
+## A second monitor
+
+A VM can have two monitors. Each is an RDP connection of its own:
+
+```sh
+corral display on desk --second-monitor    # once, then restart the VM
+corral display listen desk                                   # the first, on 127.0.0.1:3390
+corral display listen desk --monitor 2 --addr 127.0.0.1:3391 # the second
+```
+
+The guest has the second monitor while somebody views it, at the size of that
+viewer's window. Each monitor takes one viewer at a time, and the viewer of one
+does not end the viewer of the other. Sound, the clipboard and files stay with
+the first. The second needs a virtio graphics card with two outputs. If the VM
+names its own card in `spec.domain.devices.video.type`, there is no second
+monitor, unless that card has two outputs. It needs images from 0.5.0.
+
+**The pointer.** A USB tablet, which the VMs that Corral creates have, knows no
+monitors: a desktop spreads it over both, and a click lands in the wrong place.
+So while somebody views the second monitor, the guest agent (`spice-vdagent`)
+places the pointer on both. A guest without the agent keeps the tablet, and its
+pointer can be wrong on either monitor then. Also, if a guest restarts into a
+system without the agent, the pointer may not move until the second viewer
+leaves.
+
+If the guest does not take the size of the viewer's window within 5 seconds,
+the viewer gets the size that the guest has.
+
+The dashboard and the apps have no button for the second monitor yet. The test
+in a cluster has a Linux text console as its guest: not a desktop, and not
+Windows.
 
 ## When somebody last used the VM
 
@@ -225,6 +257,7 @@ in `Cargo.toml` and in that file. A tag that is published does not change.
 | A printer | `e2e/printer.sh`: a Linux guest prints through `spice-webdavd` on a queue of CUPS 2.4, sees only its own job, and cannot cancel the job of somebody else. It runs on a cluster in the same workflow. Not yet with a real printer, or with Windows |
 | Sound | Tested with QEMU 8.2 and 11.1: FreeRDP and the client of our apps. `e2e/agent.sh` checks in a cluster that the tone of a guest reaches FreeRDP, and that the client of our apps plays it through ALSA. The dashboard plays none |
 | Clipboard text, files, sound and size of the window in a cluster | `e2e/agent.sh` in the same workflow |
+| A second monitor | `e2e/monitors.sh` on a cluster, with two FreeRDP clients and a Linux text console: the second gets the size that it asks for, keys and a new size, and the first keeps its own. Where the pointer lands, and a guest that keeps another size, have unit tests only. Not yet with a desktop on KubeVirt, nor with Windows. No button in the dashboard or the apps |
 | VNC of the same VM | Off: QEMU shows the VM in one place |
 | Live migration | The `migration` job of the same workflow moves a VM with the display on to the other worker of a kind cluster with two workers, in software emulation. It uses the published images and `corral display on` without `--image`. The dashboard console connects again by itself, and typing works. The desktop and GNOME apps connect again by themselves too. Only unit tests with a fake server cover the apps, not the cluster `migration` job. The GNOME app's second monitor stays closed |
 

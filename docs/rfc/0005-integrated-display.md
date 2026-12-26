@@ -236,7 +236,7 @@ VM's name.
 | Drop files on the window | Built | Built, off by default for each VM, up to 4 GiB | Guest agent, file transfer |
 | Copy files out of the guest | Shared folder | Shared folder | See below |
 | Shared folder | Built (9p) | WebDAV | `spice-webdavd`, port `org.spice-space.webdav.0` |
-| Window size and more monitors | Window size is built. A second monitor is a prototype in the GNOME app, behind `CORRAL_QEMU_MONITORS=2` | Window size is built, one monitor | D-Bus `SetUIInfo`, guest agent |
+| Window size and more monitors | Window size is built. A second monitor is a prototype in the GNOME app, behind `CORRAL_QEMU_MONITORS=2` | Window size is built. A second monitor is opt-in (`corral display on --second-monitor`), as a second RDP connection (`corral display listen --monitor 2`), tested on a cluster with a Linux text console, not a desktop or Windows. No app or dashboard button yet | D-Bus `SetUIInfo`, guest agent |
 | USB devices | Built (USB portal) | Built: `corral usb` and the GNOME app, tested with emulated devices only | `clientPassthrough`, and our own usbredir client |
 | Printer | Yes | Yes | IPP, see below |
 | Smartcard, security key | As a USB device | As a USB device | — |

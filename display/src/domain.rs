@@ -40,13 +40,15 @@ const ALLOWS: &str = "/metadata/annotations/corral.dev~1display-allows";
 /// `vmi` is what the VM asks for, as JSON. If somebody allowed a shared folder
 /// or a printer there, the VM gets a port for it. If it does not name a graphics card,
 /// it gets virtio: the only one that tells a guest the size of the viewer's
-/// window. Without a driver for it, a guest sees a normal VGA card.
+/// window. It has two outputs if somebody allowed a second monitor. Without a driver for it, a guest sees a normal VGA card.
 pub fn with_dbus_display(xml: &str, vmi: &str, bus: &str, keys: &str) -> Result<String> {
     let vmi: serde_json::Value = serde_json::from_str(vmi).context("the VMI is not valid JSON")?;
     let chosen = vmi.pointer("/spec/domain/devices/video/type");
     let any_card = chosen.is_none_or(|t| t.as_str().unwrap_or_default().is_empty());
     let allowed = vmi.pointer(ALLOWS).and_then(|a| a.as_str());
-    let mut folder = allowed.is_some_and(|a| a.split(',').any(|w| w == "folder" || w == "printer"));
+    let allows = |word| allowed.is_some_and(|a| a.split(',').any(|w| w == word));
+    let mut folder = allows("folder") || allows("printer");
+    let heads = if allows("monitor") { "2" } else { "1" };
     let mut video = false;
     let mut reader = Reader::from_str(xml);
     let mut writer = Writer::new(Vec::new());
@@ -65,7 +67,7 @@ pub fn with_dbus_display(xml: &str, vmi: &str, bus: &str, keys: &str) -> Result<
             Event::Start(e) | Event::Empty(e) if any_card && video && plain_vga(e)? => {
                 let mut card = BytesStart::new("model");
                 card.push_attribute(("type", "virtio"));
-                card.push_attribute(("heads", "1"));
+                card.push_attribute(("heads", heads));
                 writer.write_event(match event {
                     Event::Start(_) => Event::Start(card),
                     _ => Event::Empty(card),
@@ -311,6 +313,30 @@ mod tests {
         let out = with_dbus_display(&vm, "{}", "b", "k").unwrap();
         assert!(out.contains("ramfb"), "{out}");
         assert!(with_dbus_display(VM, "no", "b", "k").is_err());
+    }
+
+    #[test]
+    fn a_second_monitor_needs_somebody_who_allowed_it() {
+        let vmi = |list: &str| {
+            format!(r#"{{"metadata":{{"annotations":{{"corral.dev/display-allows":"{list}"}}}}}}"#)
+        };
+        for (list, heads) in [
+            ("", 1),
+            ("folder", 1),
+            ("monitors", 1),
+            ("monitor", 2),
+            ("files,monitor", 2),
+        ] {
+            let card = format!(r#"<video><model type="virtio" heads="{heads}"/></video>"#);
+            let out = with_dbus_display(VM, &vmi(list), "b", "k").unwrap();
+            assert!(out.contains(&card), "{list}: {out}");
+            let twice = with_dbus_display(&out, &vmi(list), "b", "k").unwrap();
+            assert!(twice.contains(&card), "{list}: {twice}");
+        }
+        // The VM's own card stays as it is.
+        let own = r#"{"metadata":{"annotations":{"corral.dev/display-allows":"monitor"}},"spec":{"domain":{"devices":{"video":{"type":"vga"}}}}}"#;
+        let out = with_dbus_display(VM, own, "b", "k").unwrap();
+        assert!(out.contains(r#"<model type="vga"/>"#), "{out}");
     }
 
     #[test]

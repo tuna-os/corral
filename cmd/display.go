@@ -26,6 +26,8 @@ var (
 	displayFiles     bool
 	displayFolder    bool
 	displayPrinter   bool
+	displayMonitor2  bool
+	displayMonitor   int
 )
 
 var displayCmd = &cobra.Command{
@@ -67,6 +69,8 @@ func allowedByPool(rules vdi.Rules, allow []string) error {
 			rule = vdi.RuleFolders
 		case kubevirt.AllowPrinter:
 			rule = vdi.RulePrinters
+		case kubevirt.AllowMonitor:
+			continue // A screen is nothing that a pool turns off.
 		}
 		if err := rules.Err(rule); err != nil {
 			return err
@@ -96,7 +100,8 @@ var displayOnCmd = &cobra.Command{
 	Long: `Add the integrated display to a VM. It gives the picture, sound, keyboard and
 mouse to everyone who may open the VM's console. The clipboard, files, a
 shared folder and a printer reach further into the guest, so each has its own
-switch and is off without it. The first two need the guest agent: spice-vdagent on
+switch and is off without it. A second monitor is a switch too, and
+"corral display listen NAME --monitor 2" opens it. The first two need the guest agent: spice-vdagent on
 Linux, the SPICE guest tools on Windows. The others need spice-webdavd in the guest.
 
 The image is the one that Corral publishes for the KubeVirt of the cluster, or
@@ -119,6 +124,9 @@ Running the command again replaces the image and the switches.`,
 		}
 		if displayPrinter {
 			allow = append(allow, kubevirt.AllowPrinter)
+		}
+		if displayMonitor2 {
+			allow = append(allow, kubevirt.AllowMonitor)
 		}
 		vm, kube, err := displayVM(args[0])
 		if err != nil {
@@ -172,6 +180,7 @@ var displayStatusCmd = &cobra.Command{
 				"vm": vm.Name, "namespace": vm.Namespace, "display": ok, "pod": d.Pod, "container": d.Container,
 				"clipboard": d.Allowed(kubevirt.AllowClipboard), "files": d.Allowed(kubevirt.AllowFiles),
 				"folder": d.Allowed(kubevirt.AllowFolder), "printer": d.Allowed(kubevirt.AllowPrinter),
+				"monitor": d.Allowed(kubevirt.AllowMonitor),
 			})
 		}
 		if !ok {
@@ -234,12 +243,26 @@ var displayListenCmd = &cobra.Command{
 	Short: "Open a VM's display on a local port for any RDP client",
 	Long: `Open a local port that leads to a VM's RDP, so that Remmina, FreeRDP or Windows
 can show it. The port is for this computer only, and every program on this
-computer can use it while the command runs.`,
+computer can use it while the command runs.
+
+--monitor 2 opens the second monitor of a VM that was turned on with
+--second-monitor, as a connection of its own. Sound, the clipboard and files
+stay with the first.`,
+	Example: `  corral display listen desk
+  corral display listen desk --monitor 2 --addr 127.0.0.1:3391`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if displayMonitor != 1 && displayMonitor != 2 {
+			return fmt.Errorf("a VM has monitor 1 and 2, not %d", displayMonitor)
+		}
 		vm, kube, err := displayVM(args[0])
 		if err != nil {
 			return err
+		}
+		if displayMonitor == 2 {
+			if err := kube.CheckSecondMonitor(vm.Namespace, vm.Name); err != nil {
+				return err
+			}
 		}
 		ruled := poolRules(vm, kube).Any()
 		l, err := listenLoopback(displayAddr)
@@ -251,6 +274,9 @@ computer can use it while the command runs.`,
 		fmt.Fprintf(os.Stderr, "RDP of %s is on %s. Press Ctrl+C to end.\n", vm.Name, l.Addr())
 		dialer := kubevirt.RealConsoleDialer{Context: vm.Context}
 		return forward(ctx, l, func() (net.Conn, error) {
+			if displayMonitor == 2 {
+				return kube.DialSecondMonitor(vm.Namespace, vm.Name)
+			}
 			if ruled { // not to a server in the guest
 				return dialer.DialDisplay(vm.Namespace, vm.Name)
 			}
@@ -308,6 +334,8 @@ func forward(ctx context.Context, l net.Listener, dial func() (net.Conn, error))
 
 func init() {
 	displayListenCmd.Flags().StringVar(&displayAddr, "addr", "127.0.0.1:3390", "Address on this computer")
+	displayListenCmd.Flags().IntVar(&displayMonitor, "monitor", 1, "Which monitor of the VM: 1 or 2")
+	displayOnCmd.Flags().BoolVar(&displayMonitor2, "second-monitor", false, "Give the VM a second monitor")
 	displayOnCmd.Flags().StringVar(&displayImage, "image", "", "Image of the display container")
 	displayOnCmd.Flags().BoolVar(&displayClipboard, "clipboard", false, "Share the clipboard with the guest: text and pictures")
 	displayOnCmd.Flags().BoolVar(&displayFiles, "files", false, "Let who may open the console put files into the guest")
