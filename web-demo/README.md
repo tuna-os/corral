@@ -36,6 +36,15 @@ To publish the site from `main`, a maintainer must do two steps:
 1. Set **Settings > Pages > Source** to "GitHub Actions".
 2. Set the repository variable `CORRAL_WEB_DEMO_PAGES` to `true`.
 
+## Desktop pools
+
+The demo also has two pools of desktops, on the **Desktops** page
+(`#sel=desktops`). The real VDI broker runs against them. You hold one desktop,
+with an update that waits, and another person's desktop updates while nobody
+uses it. Nothing updates for real: timers in `pkg/demo/vdi.go` end the updates,
+after 15 seconds for yours and 90 seconds for the others. Reload the page to see
+the other desktops change.
+
 ## Limits
 
 - The consoles (VNC, serial and shell) use WebSockets. A service worker cannot

@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"io"
 	"net/http"
+	"os"
 
 	"github.com/tuna-os/corral/pkg/demo"
 	"github.com/tuna-os/corral/pkg/folder"
@@ -75,17 +76,46 @@ func answerDemoVNC(ws io.ReadWriter) {
 	_, _ = io.Copy(io.Discard, ws)
 }
 
+// The people of the browser demo. It has no sign-in, so every request is the
+// viewer's.
+const (
+	demoViewer = "you@example.com"
+	demoOther  = "ben@example.com"
+)
+
+// enableDemoDesktops adds desktop pools to the demo cluster and turns the VDI
+// broker on for the next newMux.
+func enableDemoDesktops() error {
+	demo.EnableDesktopPools(defaultRunner, demoViewer, demoOther)
+	return os.Setenv("CORRAL_VDI_BROKER", "1")
+}
+
+// asDemoViewer signs a request in as the viewer of the demo, unless something
+// before this handler signed somebody in. The broker gives no desktop to a
+// request without an identity.
+func asDemoViewer(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Tailscale-User-Login") == "" {
+			r.Header.Set("Tailscale-User-Login", demoViewer)
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
 // DemoHandler returns the full dashboard, wired to the fake cluster, as a
 // plain http.Handler with nothing listening. The browser-only demo site
 // (#284, web-demo/) runs it inside WebAssembly and feeds it the page's
 // requests from a service worker, since a browser cannot open a socket.
 func DemoHandler() (http.Handler, error) {
 	EnableDemo()
+	if err := enableDemoDesktops(); err != nil {
+		return nil, err
+	}
 	applyCLITheme()
 	mux, err := newMux()
 	if err != nil {
 		return nil, err
 	}
 	startMetricSampler(context.Background()) // as long as the page
-	return mux, nil
+	return asDemoViewer(mux), nil
 }
