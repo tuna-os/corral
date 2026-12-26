@@ -348,6 +348,9 @@ func TestPrinterScript_DropsAQueueThatComesAfterAFailedAdd(t *testing.T) {
 			g.write("broken", "")
 			g.mode.Store(printer)
 			eventually(t, "lpadmin runs", func() bool { return len(g.calls()) > 0 })
+			// The program looks for a queue right after the failure. The one
+			// that comes later is to come after that look.
+			g.more(2)
 			g.write("queue", g.uri())
 			if what == "the service stops" {
 				stop()
@@ -601,6 +604,12 @@ func TestPrinterScript_WithCUPS(t *testing.T) {
 	_, stop, _ := printerProgram(t, "127.0.0.1:9843")
 	t.Cleanup(stop)
 	eventually(t, "the queue appears", func() bool { return strings.Contains(queue(), "ipp://localhost:9843/ipp/print") })
+	// lpadmin makes the queue first and gives it the driver after that. A job
+	// from before then goes to the printer unconverted, and is lost.
+	eventually(t, "the queue has its driver", func() bool {
+		info, err := os.Stat("/etc/cups/ppd/corral.ppd")
+		return err == nil && info.Size() > 0
+	})
 
 	page := filepath.Join(t.TempDir(), "letter.txt")
 	if err := os.WriteFile(page, []byte("a letter from the guest\n"), 0o600); err != nil {
