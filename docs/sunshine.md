@@ -67,6 +67,23 @@ The password goes to the guest on standard input. But `sunshine --creds` takes
 it only as an argument, so for that moment other users and processes in the
 guest can see it in the process list.
 
+## Start from the TUI
+
+After `setup`, open the VM in `corral tui` and choose **Game stream (Moonlight,
+experimental)**. The TUI closes and runs `stream` for that VM. You type no PIN.
+
+The menu offers it only for a KubeVirt VM of your own (not from a peer) that is
+running, has an IP address, and has settings that `setup` saved on this
+computer, with the `sunshine` plugin already installed. The TUI installs
+nothing.
+
+Corral streams from the IP address it discovered for the VM. Your computer needs
+a network path to that address. A pod network address usually has none from
+outside the cluster: then run `corral sunshine stream <address> --vm <vm>` with
+an address that you can reach.
+
+The web UI has no button, because a browser cannot start Moonlight.
+
 ## Settings by hand
 
 The variables below win over the saved settings. Use them for an account that
