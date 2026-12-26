@@ -279,6 +279,12 @@ foreach ($end in 'share', 'uninstall', 'restart') {
 
 # Ask-Printer takes the identity and the names from the answer.
 function Invoke-WebRequest {
+    param(
+        [string]$Uri, [string]$Method, [string]$ContentType, [byte[]]$Body,
+        [switch]$UseBasicParsing, [int]$TimeoutSec, [switch]$DisableKeepAlive
+    )
+    $script:lastUri = $Uri
+    $script:lastBody = $Body
     $ascii = [Text.Encoding]::ASCII
     [byte[]]$answer = 2, 0, 0, 0, 0, 0, 0, 1, 4
     foreach ($a in @(
@@ -297,3 +303,18 @@ $names = @()
 $identity = Ask-Printer
 if ($identity -ne 'printer-make-and-model=Maker 9;printer-uuid=urn:uuid:1') { throw "identity '$identity'" }
 if (($names -join ', ') -ne 'Office printer, Maker 9, eve') { throw "names '$($names -join ', ')'" }
+$request = [Text.Encoding]::ASCII.GetString($lastBody)
+if ($url -ne 'http://localhost:9843/ipp/print' -or
+    $lastUri -ne 'http://localhost:9843/ipp/print' -or
+    -not $request.Contains('ipp://localhost:9843/ipp/print')) {
+    throw 'the default printer URL or printer-uri changed'
+}
+
+. $Script -Load -Local
+$null = Ask-Printer
+$request = [Text.Encoding]::ASCII.GetString($lastBody)
+if ($url -ne 'http://10.0.2.100:631/ipp/print' -or
+    $lastUri -ne 'http://10.0.2.100:631/ipp/print' -or
+    -not $request.Contains('ipp://10.0.2.100:631/ipp/print')) {
+    throw 'the local printer URL or printer-uri is wrong'
+}

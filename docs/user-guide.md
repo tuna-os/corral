@@ -1013,8 +1013,18 @@ again.
 `lpstat -p` on this computer lists the names of the printers. A Corral bootc
 desktop built for a local VM with CUPS adds this computer's default printer by
 itself, using the queue name `corral`, and removes it when the printer goes
-away. The guest needs python3 and CUPS. Other local VM guests, including
-Windows, still add the printer by hand.
+away. The guest needs python3 and CUPS. A Windows guest adds the default printer
+by itself after you copy
+[`corral-printer.ps1`](../pkg/ippshare/windows/corral-printer.ps1) into the guest
+and run it once in PowerShell as administrator:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File corral-printer.ps1 -Local
+```
+
+The script installs a task that runs as `SYSTEM` at each start of Windows. It
+adds the default printer while it is shared and removes it afterwards. Use the
+manual by-address instructions below to add a named queue.
 
 To add a named queue by hand, in a Linux guest with CUPS:
 
@@ -1038,10 +1048,11 @@ job. An Ubuntu 24.04 cloud image adds the queue with `lpadmin -m everywhere`
 and prints a short text file with `lp`. In both tests the queue of this computer
 is stopped, so no page comes out of a printer.
 
-A CI test covers a Windows Server 2025 guest that prints on a driverless (IPP
-Everywhere) queue through a stand-in printer. Windows auto-add on local VMs, a
-Windows guest in a cluster, a physical printer, other Linux distributions and
-the print dialog of a desktop are **not yet tested**.
+A CI test covers a Windows Server 2025 guest that adds the default printer,
+prints on a driverless (IPP Everywhere) stand-in printer, and removes it when
+the host stops sharing it. A Windows guest in a cluster, a physical printer,
+Windows 10 or 11, other Linux distributions and the print dialog of a desktop
+are **not yet tested**.
 
 ### 3. Bootable Container Images (`bootc`)
 

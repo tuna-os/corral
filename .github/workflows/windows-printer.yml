@@ -1,9 +1,9 @@
 name: Windows printer
 
 # The printers of a local VM (docs/user-guide.md) with a Windows guest: plain
-# QEMU installs the evaluation of Windows Server 2025, which adds the printer by
-# its address and prints. The installation takes long, so this is not a job of
-# kubevirt-display.yml. The ISO and the disk are never cached or uploaded.
+# QEMU installs the evaluation of Windows Server 2025, which installs Corral's
+# printer task, prints on the default printer, and removes it when CUPS stops.
+# The ISO and the disk are never cached or uploaded.
 
 on:
   pull_request:
@@ -73,6 +73,7 @@ jobs:
             >"$RUNNER_TEMP/ippeveprinter.log" 2>&1 &
           for _ in $(seq 30); do
             if sudo lpadmin -p eve -E -v ipp://localhost:8631/ipp/print -m everywhere; then
+              lpoptions -d eve
               exit 0
             fi
             sleep 2
@@ -81,32 +82,21 @@ jobs:
           log=${log//'%'/%25}
           echo "::error title=Make a driverless queue::${log//$'\n'/%0A}"
           exit 1
-      # A queue with a generic driver for a printer that is not there. The guest
-      # tries to add it and reports, which does not fail the job.
-      - name: Make a queue with a generic driver
-        run: sudo lpadmin -p hall -E -v socket://127.0.0.1:9 -m drv:///sample.drv/generic.ppd
       # A failure says what the guest and Windows said in annotations, which can
       # be read without the log. Each holds about 4 kB.
       - name: Print from Windows
         env:
           CORRAL_PRINT_WINDOWS_ISO: ${{ runner.temp }}/windows.iso
           CORRAL_PRINT_CORRAL: ${{ runner.temp }}/corral
-          CORRAL_PRINT_QUEUE: eve
-          CORRAL_PRINT_SECOND: hall
           CORRAL_PRINT_CONSOLE: ${{ runner.temp }}/evidence/windows-printer-console.txt
           CORRAL_PRINT_TRAFFIC: ${{ runner.temp }}/evidence/windows-printer-traffic.txt
         run: |
           mkdir -p "$RUNNER_TEMP/evidence" "$RUNNER_TEMP/vm"
           # The disk of the guest does not fit in a /tmp in memory.
           result=0
-          TMPDIR="$RUNNER_TEMP/vm" go test ./pkg/qemu -run '^TestLocalWindowsPrints$' -count=1 -timeout 65m -v \
+          TMPDIR="$RUNNER_TEMP/vm" go test ./pkg/qemu -run '^TestLocalWindowsAutoAddsPrinter$' -count=1 -timeout 65m -v \
             >"$RUNNER_TEMP/test.txt" 2>&1 || result=$?
           console="$RUNNER_TEMP/evidence/windows-printer-console.txt"
-          # What became of the second queue, whether or not the test passed.
-          if hall=$(grep '^GUEST-HALL' "$console"); then
-            hall=${hall//'%'/%25}
-            echo "::notice title=Queue with a generic driver::${hall//$'\n'/%0A}"
-          fi
           if [ "$result" -ne 0 ]; then
             cat "$RUNNER_TEMP/test.txt"
             annotate() {
@@ -123,10 +113,7 @@ jobs:
               tail -c 1500 "$RUNNER_TEMP/ippeveprinter.log"
               sudo tail -n 20 /var/log/cups/error_log | tail -c 1500
             } 2>&1)"
-            annotate "Windows before Add-Printer" "$(grep '^GUEST-STATE before' "$console" | cut -c13-212 | head -c 3800)"
-            annotate "Windows after Add-Printer" "$(grep -E '^GUEST-STATE (after|hall|at the end)' "$console" | cut -c13-212 | head -c 3800)"
-            annotate "Events of the print service" "$(grep '^GUEST-EVENT print' "$console" | cut -c19-268 | head -c 3800)"
-            annotate "Events of device setup" "$(grep '^GUEST-EVENT setup' "$console" | cut -c19-268 | head -c 3800)"
+            annotate "Windows printer task" "$(grep '^GUEST-' "$console" | tail -c 3800)"
             annotate "Requests of the guest" "$(grep -A2 -E '^(==|>|not )' "$traffic" | grep -v '^--' | cut -c1-500 | head -c 3800)"
             annotate "Answers to the guest" "$(grep -A2 -E '^<' "$traffic" | grep -v '^--' | cut -c1-500 | head -c 3800)"
             # Answers to different requests repeat values: each line once.

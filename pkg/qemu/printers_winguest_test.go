@@ -1,7 +1,10 @@
 package qemu
 
 import (
+	"bufio"
 	"context"
+	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -330,6 +333,236 @@ func TestLocalWindowsPrints(t *testing.T) {
 			t.Skip("set CORRAL_PRINT_" + name + " to run a Windows guest that prints")
 		}
 	}
+	runLocalWindowsPrintsByAddress(t, env)
+}
+
+const windowsLocalPrinterScript = `$ErrorActionPreference = 'Stop'
+	$ProgressPreference = 'SilentlyContinue'
+	$port = New-Object System.IO.Ports.SerialPort 'COM1', 115200
+	$port.Open()
+	function Say($text) { $port.WriteLine(($text | Out-String -Width 200).TrimEnd()) }
+
+	try {
+	    $script = Join-Path $PSScriptRoot 'corral-printer.ps1'
+	    $install = 'C:\corral-printer.ps1'
+	    Copy-Item $script $install -Force
+	    & $install -Local
+	    $task = Get-ScheduledTask -TaskName corral-printer
+	    if (($task.Actions | ForEach-Object Arguments) -notmatch '-Run\s+-Local') {
+	        throw 'the task did not keep -Local'
+	    }
+
+	    $before = @(Get-Printer | ForEach-Object Name)
+	    $printer = $null
+	    foreach ($try in 1..300) {
+	        $printer = Get-Printer | Where-Object {
+	            $before -notcontains $_.Name -and $_.DriverName -eq 'Microsoft IPP Class Driver'
+	        } | Select-Object -First 1
+	        if ($printer) { break }
+	        Start-Sleep 2
+	    }
+	    if (-not $printer) { throw 'the task did not add the default printer' }
+	    Say "GUEST-PRINTER $($printer.Name)"
+
+	    'a letter from the guest' | Out-Printer -Name $printer.Name
+	    $sent = $false
+	    foreach ($try in 1..120) {
+	        Start-Sleep 2
+	        if (@(Get-PrintJob -PrinterName $printer.Name).Count -eq 0) {
+	            $sent = $true
+	            break
+	        }
+	    }
+	    if (-not $sent) { throw 'the guest print job did not leave the spooler' }
+	    Say 'GUEST-PRINTED'
+
+	    $removed = $false
+	    foreach ($try in 1..180) {
+	        if (-not (Get-Printer -Name $printer.Name -ErrorAction SilentlyContinue)) {
+	            $removed = $true
+	            break
+	        }
+	        Start-Sleep 2
+	    }
+	    if (-not $removed) { throw 'the task did not remove the printer after it went away' }
+	    Say 'GUEST-REMOVED'
+
+	    & $install -Uninstall
+	    if (Get-ScheduledTask -TaskName corral-printer -ErrorAction SilentlyContinue) {
+	        throw 'uninstall left the scheduled task'
+	    }
+	    Say 'GUEST-UNINSTALLED'
+	} catch {
+	    Say "GUEST-ERROR $_"
+	} finally {
+	    Say 'GUEST-DONE'
+	    Start-Sleep 2
+	    $port.Close()
+	    shutdown.exe /s /t 0 /f
+	}
+	`
+
+func runPrinterTestCommand(ctx context.Context, t *testing.T, name string, args ...string) error {
+	t.Helper()
+	out, err := exec.CommandContext(ctx, name, args...).CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%s: %w\n%s", name, err, out)
+	}
+	return nil
+}
+
+// A local Windows guest installs the real printer task, prints on the default
+// CUPS queue, and removes its printer when the host stops sharing that queue.
+// The workflow supplies the evaluation ISO, the Corral binary, and CUPS.
+func TestLocalWindowsAutoAddsPrinter(t *testing.T) {
+	env := map[string]string{}
+	for _, name := range []string{"WINDOWS_ISO", "CORRAL"} {
+		if env[name] = os.Getenv("CORRAL_PRINT_" + name); env[name] == "" {
+			t.Skip("set CORRAL_PRINT_" + name + " to run a Windows guest that prints")
+		}
+	}
+
+	original := corralBinary
+	corralBinary = func() string { return env["CORRAL"] }
+	t.Cleanup(func() { corralBinary = original })
+
+	dir := t.TempDir()
+	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Minute)
+	defer cancel()
+
+	answers, script := filepath.Join(dir, "autounattend.xml"), filepath.Join(dir, "print.ps1")
+	if err := os.WriteFile(answers, []byte(windowsAnswerFile), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(script, []byte(windowsLocalPrinterScript), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	printerScript, err := filepath.Abs("../ippshare/windows/corral-printer.ps1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seed, disk := filepath.Join(dir, "seed.iso"), filepath.Join(dir, "disk.qcow2")
+	capture := filepath.Join(dir, "net0.pcap")
+	if err := runPrinterTestCommand(ctx, t, "genisoimage", "-output", seed, "-joliet", "-rock", answers, script, printerScript); err != nil {
+		t.Fatal(err)
+	}
+	if err := runPrinterTestCommand(ctx, t, "qemu-img", "create", "-f", "qcow2", disk, "40G"); err != nil {
+		t.Fatal(err)
+	}
+
+	cmd := exec.CommandContext(ctx, "qemu-system-x86_64",
+		"-machine", "q35", "-accel", "kvm", "-cpu", "host", "-m", "4G", "-smp", "4",
+		"-display", "none", "-monitor", "none", "-serial", "stdio",
+		"-drive", "if=none,id=disk,format=qcow2,file="+disk, "-device", "ide-hd,drive=disk,bus=ide.0,bootindex=0",
+		"-drive", "if=none,id=setup,media=cdrom,readonly=on,file="+env["WINDOWS_ISO"], "-device", "ide-cd,drive=setup,bus=ide.1,bootindex=1",
+		"-drive", "if=none,id=seed,media=cdrom,readonly=on,file="+seed, "-device", "ide-cd,drive=seed,bus=ide.2",
+		"-netdev", "user,id=net0,restrict=on"+printForward(dir), "-device", "e1000,netdev=net0,romfile=",
+		"-object", "filter-dump,id=dump0,netdev=net0,file="+capture,
+	)
+	reader, writer := io.Pipe()
+	cmd.Stdout = writer
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+
+	lines := make(chan string, 128)
+	scanDone := make(chan error, 1)
+	var console strings.Builder
+	go func() {
+		scanner := bufio.NewScanner(reader)
+		scanner.Buffer(make([]byte, 4096), 1<<20)
+		for scanner.Scan() {
+			line := strings.TrimSuffix(scanner.Text(), "\r")
+			console.WriteString(line + "\n")
+			lines <- line
+		}
+		scanDone <- scanner.Err()
+		close(lines)
+	}()
+	waited := make(chan error, 1)
+	go func() {
+		waited <- cmd.Wait()
+		_ = writer.Close()
+	}()
+
+	cupsStopped := false
+	t.Cleanup(func() {
+		if cupsStopped {
+			out, err := exec.Command("sudo", "systemctl", "start", "cups.socket", "cups.service").CombinedOutput()
+			if err != nil {
+				t.Errorf("restart CUPS: %v\n%s", err, out)
+			}
+		}
+	})
+	waitDone, linesDone := false, false
+	var waitErr error
+	for !waitDone || !linesDone {
+		select {
+		case line, ok := <-lines:
+			if !ok {
+				linesDone = true
+				lines = nil
+				continue
+			}
+			switch line {
+			case "GUEST-PRINTED":
+				cupsStopped = true
+				if err := runPrinterTestCommand(ctx, t, "sudo", "systemctl", "stop", "cups.service", "cups.socket"); err != nil {
+					t.Fatalf("stop CUPS after the guest printed: %v", err)
+				}
+			case "GUEST-REMOVED":
+				if err := runPrinterTestCommand(ctx, t, "sudo", "systemctl", "start", "cups.socket", "cups.service"); err != nil {
+					t.Fatalf("restart CUPS after the task removed its printer: %v", err)
+				}
+				cupsStopped = false
+			}
+		case waitErr = <-waited:
+			waitDone = true
+			waited = nil
+		case <-ctx.Done():
+			t.Fatalf("Windows guest timed out: %v", ctx.Err())
+		}
+	}
+	if err := <-scanDone; err != nil {
+		t.Errorf("read Windows guest console: %v", err)
+	}
+	if err := reader.Close(); err != nil {
+		t.Errorf("close Windows guest console: %v", err)
+	}
+	if waitErr != nil {
+		t.Errorf("QEMU: %v", waitErr)
+	}
+	if cupsStopped {
+		t.Error("CUPS remained stopped after the guest test")
+	}
+	if file := os.Getenv("CORRAL_PRINT_CONSOLE"); file != "" {
+		if err := os.WriteFile(file, []byte(console.String()), 0o644); err != nil {
+			t.Error(err)
+		}
+	}
+	if file := os.Getenv("CORRAL_PRINT_TRAFFIC"); file != "" {
+		packets, _ := os.ReadFile(capture)
+		if err := os.WriteFile(file, []byte(printTraffic(packets)), 0o644); err != nil {
+			t.Error(err)
+		}
+	}
+	for _, marker := range []string{"GUEST-PRINTER ", "GUEST-PRINTED", "GUEST-REMOVED", "GUEST-UNINSTALLED", "GUEST-DONE"} {
+		if !strings.Contains(console.String(), marker) {
+			t.Errorf("the guest did not report %q", marker)
+		}
+	}
+	if strings.Contains(console.String(), "GUEST-ERROR") {
+		t.Error("the guest says that something failed")
+	}
+	if t.Failed() {
+		t.Log(console.String())
+		t.Log(stderr.String())
+	}
+}
+
+func runLocalWindowsPrintsByAddress(t *testing.T, env map[string]string) {
 	original := corralBinary
 	corralBinary = func() string { return env["CORRAL"] }
 	t.Cleanup(func() { corralBinary = original })
