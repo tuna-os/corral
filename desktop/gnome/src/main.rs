@@ -19,6 +19,7 @@ shared!(
     input "../../src/input.rs",
     layouts "../../src/layouts.rs",
     model "../../src/model.rs",
+    moved "../../src/moved.rs",
     rdp "../../src/rdp.rs",
     term "../../src/term.rs",
     touch "../../src/touch.rs",

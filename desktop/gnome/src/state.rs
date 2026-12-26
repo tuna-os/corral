@@ -8,7 +8,7 @@ use crate::engine::Engine;
 use crate::hardware::{FolderShare, Hardware, Logs, Stats, Usb, UsbPorts, UsbShare, tag};
 use crate::model::{Contexts, Image, Power, Sample, Snapshot, Vm};
 use crate::vdi::{Vdi, Waiting};
-use crate::{idle, rdp, wire};
+use crate::{idle, moved, rdp, wire};
 use adw::{Event, Shell};
 use base64::prelude::{BASE64_STANDARD, Engine as _};
 use rune::{AppHandle, Pixels};
@@ -1700,14 +1700,14 @@ impl Corral {
     }
 
     /// The guest let the person in, so the password is not needed any more.
-    fn remote_open(&mut self, id: u64) {
+    pub fn remote_open(&mut self, id: u64) {
         let Some(c) = self.console.as_mut().filter(|c| c.id == id) else {
             return;
         };
         c.status = Status::Open;
         let user = c.login.take().unwrap_or_default().user;
         if c.kind.integrated(&c.vm) {
-            return;
+            return self.ask_pod(id);
         }
         let key = self.remote_key();
         self.config.remote.entry(key).or_default().user = user;
@@ -1731,10 +1731,71 @@ impl Corral {
                 c.login = None;
             }
             closed = matches!(c.status, Status::Closed(_));
+            c.awaits_move = closed && c.pod.is_some();
         });
         if closed {
             self.idle_ended(id);
+            self.ask_moved(id, 0);
         }
+    }
+
+    /// Asks the console's server where its integrated display is. Without a
+    /// window the answer comes at once.
+    fn ask_display(&mut self, vm: &Vm, done: impl FnOnce(&mut Corral, Option<String>) + Send + 'static) {
+        let server = self.console_server();
+        let Some(client) = server.and_then(|s| self.server(&s)?.client.clone()) else {
+            return;
+        };
+        let path = api::vm_path(vm, "/rdp");
+        let ask = move || client.get::<Value>(&path).ok().and_then(|v| moved::pod(&v));
+        match self.handle.clone() {
+            Some(handle) => {
+                std::thread::spawn(move || {
+                    let pod = ask();
+                    handle.update(move |s, _| done(&mut s.app, pod));
+                });
+            }
+            None => done(self, ask()),
+        }
+    }
+
+    /// Notes where the integrated display of an open session is.
+    fn ask_pod(&mut self, id: u64) {
+        let Some(vm) = self.console.as_ref().filter(|c| c.id == id).map(|c| c.vm.clone()) else {
+            return;
+        };
+        self.ask_display(&vm, move |s, pod| {
+            // An answer after the end can name the new pod already.
+            s.on_console(id, |c| {
+                if c.status == Status::Open {
+                    c.pod = pod;
+                }
+            });
+        });
+    }
+
+    fn ask_moved(&mut self, id: u64, attempt: u32) {
+        self.after(moved::delay(attempt), move |s| s.send_moved(id, attempt));
+    }
+
+    /// Asks where the display of an ended session is now, and connects again if
+    /// it moved. A console that a person closed or connected again is gone.
+    pub fn send_moved(&mut self, id: u64, attempt: u32) {
+        let waits = |c: &&Console| c.id == id && c.awaits_move;
+        let Some(vm) = self.console.as_ref().filter(waits).map(|c| c.vm.clone()) else {
+            return;
+        };
+        self.ask_display(&vm, move |s, now| {
+            let Some(c) = s.console.as_mut().filter(|c| c.id == id && c.awaits_move) else {
+                return;
+            };
+            match moved::next(c.pod.as_deref().unwrap_or_default(), now.as_deref(), attempt) {
+                // The second monitor stays closed. A person can open it again.
+                moved::Next::Reconnect => s.reconnect(),
+                moved::Next::Ask(attempt) => s.ask_moved(id, attempt),
+                moved::Next::Stop => c.awaits_move = false,
+            }
+        });
     }
 
     /// A person accepted the certificate on screen.
