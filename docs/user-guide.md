@@ -1056,8 +1056,9 @@ is stopped, so no page comes out of a printer.
 A CI test covers a Windows Server 2025 guest that adds the default printer,
 adds a named queue by address, prints on both driverless (IPP Everywhere)
 stand-in queues, and removes the default printer when the host stops sharing it.
-A Windows guest in a cluster, a physical printer, Windows 10 or 11, other Linux
-distributions and the print dialog of a desktop are **not yet tested**.
+A Windows guest in a cluster, a physical printer, Windows 10 or 11, restarting a
+Windows guest with the script installed, other Linux distributions and the print
+dialog of a desktop are **not yet tested**.
 
 ### 3. Bootable Container Images (`bootc`)
 
