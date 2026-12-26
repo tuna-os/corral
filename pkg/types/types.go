@@ -63,6 +63,9 @@ type VM struct {
 	DirectDisplay bool `json:"directDisplay,omitempty"`
 	// DisplayFiles says that this display also takes files for the guest.
 	DisplayFiles bool `json:"displayFiles,omitempty"`
+	// DisplayMonitor says that this display has a second monitor, on
+	// /api/rdp/{ns}/{name}?monitor=2.
+	DisplayMonitor bool `json:"displayMonitor,omitempty"`
 	// DisplayFolder says that who opens the console can share a folder.
 	DisplayFolder bool `json:"displayFolder,omitempty"`
 	// RulesOff is what the desktop pool of the VM turns off: clipboard, files,

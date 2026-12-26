@@ -1,6 +1,9 @@
-//! The second monitor of a machine here, in a window of its own (#921).
+//! The second monitor of a machine, in a window of its own (#921).
 //!
-//! It is a prototype: the machine must be made with `CORRAL_QEMU_MONITORS=2`.
+//! For a machine here it is a prototype: it must be made with
+//! `CORRAL_QEMU_MONITORS=2`. For a KubeVirt VM of a server, somebody turned it
+//! on with `corral display on --second-monitor`, and it is a second session
+//! with Corral's display.
 
 use super::Pointer;
 #[cfg(test)]
@@ -8,7 +11,8 @@ use super::Seen;
 use crate::console::{Console, Kind, Status};
 use crate::display;
 use crate::model::Vm;
-use crate::state::Corral;
+use crate::rdp;
+use crate::state::{Corral, connect_rdp};
 use adw::{App, Preferences, Shell, Style};
 use rune::{Cx, El, Key, KeyEvent, Modifier, Mods, PhysicalInput, SharedWindowSpec, Tx, WindowHandle, el};
 
@@ -39,14 +43,16 @@ impl Second {
 }
 
 impl Corral {
-    /// The console on screen is QEMU's own display, and there is a second monitor.
+    /// The console on screen is QEMU's own display or Corral's, and the machine
+    /// has a second monitor.
     pub fn offers_second_monitor(&self) -> bool {
         self.console.as_ref().is_some_and(|c| {
-            self.is_here()
-                && c.vm.peer.is_empty()
-                && c.status == Status::Open
-                && self.is_linked(c)
-                && self.has_second(&c.vm.name)
+            let has = if self.is_here() {
+                self.is_linked(c) && self.has_second(&c.vm.name)
+            } else {
+                c.kind.integrated(&c.vm) && c.vm.display_monitor
+            };
+            has && c.vm.peer.is_empty() && c.status == Status::Open
         })
     }
 
@@ -60,16 +66,26 @@ impl Corral {
         let Some(vm) = self.console.as_ref().map(|c| c.vm.clone()) else {
             return;
         };
-        let Some((link, handle)) = self.link(&vm.name).cloned().zip(self.handle.clone()) else {
-            return;
-        };
         self.ids += 1;
         let id = self.ids;
-        let title = format!("{} – Second Monitor", vm.name);
+        let (title, vm_name) = (format!("{} – Second Monitor", vm.name), vm.name.clone());
         let mut second = Second::new(id, vm);
-        second.console.out = Some(link.show(1, second.console.feed.clone(), move |seen| {
-            handle.update(move |s, _| s.app.seen(id, seen));
-        }));
+        if self.is_here() {
+            let Some((link, handle)) = self.link(&vm_name).cloned().zip(self.handle.clone()) else {
+                return;
+            };
+            second.console.out = Some(link.show(1, second.console.feed.clone(), move |seen| {
+                handle.update(move |s, _| s.app.seen(id, seen));
+            }));
+        } else {
+            // Sound comes with the first session.
+            second.console.login = Some(rdp::Login::default());
+            second.console.status = Status::Connecting;
+            let target = self.rdp_target(&second.console);
+            if let Some((target, handle)) = target.zip(self.handle.clone()) {
+                connect_rdp(&mut second.console, target, handle);
+            }
+        }
         let mut spec =
             SharedWindowSpec::new(SECOND_WINDOW, title, (1024.0, 768.0), view).min_size((360.0, 294.0));
         spec.on_key_capture = Some(display::capture);
@@ -212,6 +228,33 @@ mod tests {
         let mut a = linked(true);
         a.console.as_mut().unwrap().id += 1;
         assert!(!a.offers_second_monitor(), "that console uses VNC");
+    }
+
+    /// An open console of the display of a server's VM.
+    fn served(monitor: bool) -> Corral {
+        let mut a = Corral::new(None, Config::default());
+        fill(&mut a);
+        let lab = &mut a.servers[1];
+        (lab.vms[0].integrated_display, lab.vms[0].display_monitor) = (true, monitor);
+        let at = (lab.id.clone(), lab.vms[0].key());
+        a.select(Some(at));
+        a.console.as_mut().unwrap().status = Status::Open;
+        a
+    }
+
+    #[test]
+    fn a_server_vm_offers_the_second_monitor_that_it_has() {
+        assert!(served(true).offers_second_monitor());
+        assert!(!served(false).offers_second_monitor());
+        let mut a = served(true);
+        a.console.as_mut().unwrap().vm.peer = "other".into();
+        assert!(!a.offers_second_monitor(), "another Corral relays it");
+        let mut a = served(true);
+        a.console.as_mut().unwrap().status = Status::Connecting;
+        assert!(!a.offers_second_monitor(), "no session yet");
+        let mut a = served(true);
+        a.console.as_mut().unwrap().kind = Kind::Remote;
+        assert!(!a.offers_second_monitor(), "the guest's own server");
     }
 
     #[test]

@@ -322,7 +322,7 @@ func (k Kube) DialSecondMonitor(namespace, name string) (net.Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return RealConsoleDialer{Context: k.context}.dialSocket(namespace, display, secondSocket)
+	return RealConsoleDialer{Context: k.context}.dialScreen(namespace, display, secondSocket)
 }
 
 // CheckSecondMonitor says why a VM has no second monitor to connect to, or nil.
@@ -344,7 +344,13 @@ func (k Kube) secondMonitor(namespace, name string) (Display, error) {
 
 // dialDisplay joins the RDP socket in the display's container.
 func (d RealConsoleDialer) dialDisplay(namespace string, display Display) (net.Conn, error) {
-	conn, err := d.dialSocket(namespace, display, displaySocket)
+	return d.dialScreen(namespace, display, displaySocket)
+}
+
+// dialScreen joins the RDP socket of one monitor. Both count for the one time
+// of the last input that the display says.
+func (d RealConsoleDialer) dialScreen(namespace string, display Display, socket string) (net.Conn, error) {
+	conn, err := d.dialSocket(namespace, display, socket)
 	if err != nil {
 		return nil, err
 	}

@@ -57,6 +57,8 @@ pub struct Vm {
     pub display_files: bool,
     /// Who opens the console can share a folder with the guest.
     pub display_folder: bool,
+    /// That screen has a second monitor too.
+    pub display_monitor: bool,
     pub is_template: bool,
     pub bootc: bool,
     #[serde(deserialize_with = "nullable")]

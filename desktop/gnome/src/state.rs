@@ -3,7 +3,7 @@
 use crate::api::{self, Client, console_path, vm_path};
 use crate::config::{self, Address, Config, Remote};
 use crate::console::{Console, Kind, Status};
-use crate::direct::{Direct, Pointer, Second};
+use crate::direct::{Direct, Pointer, SECOND_WINDOW, Second};
 use crate::engine::Engine;
 use crate::hardware::{FolderShare, Hardware, Logs, Stats, Usb, UsbPorts, UsbShare, tag};
 use crate::model::{Contexts, Image, Power, Sample, Snapshot, Vm};
@@ -1652,18 +1652,26 @@ impl Corral {
 
     /// Signs in with the name and the password that the console holds.
     fn start_remote(&mut self) {
-        let trusted = Some(self.remote().certificate).filter(|c| !c.is_empty());
-        let client = self
-            .selected
-            .as_ref()
-            .and_then(|(s, _)| self.server(s)?.client.clone());
-        let (Some(c), Some(client), Some(handle)) = (&mut self.console, client, self.handle.clone()) else {
+        let target = self.console.as_ref().and_then(|c| self.rdp_target(c));
+        let (Some(c), Some(target), Some(handle)) = (&mut self.console, target, self.handle.clone()) else {
             return;
         };
-        let Some(login) = c.login.clone() else { return };
+        connect_rdp(c, target, handle);
+    }
+
+    /// Where the session of a console goes. None without a server or a login.
+    pub fn rdp_target(&self, c: &Console) -> Option<rdp::Target> {
+        let trusted = Some(self.remote().certificate).filter(|c| !c.is_empty());
+        let client = self.server(&self.selected.as_ref()?.0)?.client.clone()?;
+        let login = c.login.clone()?;
+        let mut url = client.ws_url(&console_path(Kind::Remote.path(), &c.vm));
+        if c.window == SECOND_WINDOW {
+            url.push(if url.contains('?') { '&' } else { '?' });
+            url.push_str("monitor=2");
+        }
         let size = |v: f32, or: f32, max: f32| if v > 0.0 { v.clamp(200.0, max) } else { or };
-        let target = rdp::Target {
-            url: client.ws_url(&console_path(Kind::Remote.path(), &c.vm)),
+        Some(rdp::Target {
+            url,
             token: client.token().map(str::to_string),
             guest: c.vm.name.clone(),
             login,
@@ -1674,29 +1682,7 @@ impl Corral {
                 size(c.area.0, 1280.0, 7680.0) as u16 & !1,
                 size(c.area.1, 800.0, 4320.0) as u16,
             ),
-        };
-        let (id, feed) = (c.id, c.feed.clone());
-        c.status = Status::Connecting;
-        c.out = Some(rdp::connect(target, move |event| {
-            match event {
-                rdp::Event::Open => {
-                    feed.rfb().open_as_picture();
-                    handle.update(move |s, _| s.app.remote_open(id));
-                }
-                rdp::Event::CanResize => feed.rfb().can_resize = true,
-                rdp::Event::CanPaste => feed.rfb().can_paste = true,
-                rdp::Event::Copied(c) => feed.rfb().copied = Some(c),
-                rdp::Event::Picture(image, rects) => rdp::copy(&mut feed.rfb().screen, image, rects)?,
-                rdp::Event::Ended(end) => {
-                    handle.update(move |s, _| s.app.remote_ended(id, end));
-                    return Ok(());
-                }
-            }
-            if !feed.queued.swap(true, Ordering::AcqRel) {
-                handle.update(move |s, _| s.app.on_console(id, take_frame));
-            }
-            Ok(())
-        }));
+        })
     }
 
     /// The guest let the person in, so the password is not needed any more.
@@ -1715,6 +1701,18 @@ impl Corral {
     }
 
     pub fn remote_ended(&mut self, id: u64, end: rdp::End) {
+        // The second monitor's window goes, and says why.
+        if self.second.as_ref().is_some_and(|s| s.console.id == id) {
+            self.close_second_monitor();
+            if let rdp::End::Closed(why) | rdp::End::Refused(why) = end {
+                self.say(why);
+            }
+            return;
+        }
+        // It does not stay without the first.
+        if self.console.as_ref().is_some_and(|c| c.id == id) {
+            self.close_second_monitor();
+        }
         let changed = !self.remote().certificate.is_empty();
         let mut closed = false;
         self.on_console(id, |c| {
@@ -2017,6 +2015,33 @@ pub fn paste(ev: &mut Event<'_>, id: u64) {
             _ => c.keys(|_, mut send| crate::input::type_text(&text, &mut send)),
         });
     });
+}
+
+/// Opens the session of a console. What happens on it comes back by the
+/// console's number.
+pub fn connect_rdp(c: &mut Console, target: rdp::Target, handle: AppHandle<Shell<Corral>>) {
+    let (id, feed) = (c.id, c.feed.clone());
+    c.status = Status::Connecting;
+    c.out = Some(rdp::connect(target, move |event| {
+        match event {
+            rdp::Event::Open => {
+                feed.rfb().open_as_picture();
+                handle.update(move |s, _| s.app.remote_open(id));
+            }
+            rdp::Event::CanResize => feed.rfb().can_resize = true,
+            rdp::Event::CanPaste => feed.rfb().can_paste = true,
+            rdp::Event::Copied(c) => feed.rfb().copied = Some(c),
+            rdp::Event::Picture(image, rects) => rdp::copy(&mut feed.rfb().screen, image, rects)?,
+            rdp::Event::Ended(end) => {
+                handle.update(move |s, _| s.app.remote_ended(id, end));
+                return Ok(());
+            }
+        }
+        if !feed.queued.swap(true, Ordering::AcqRel) {
+            handle.update(move |s, _| s.app.on_console(id, take_frame));
+        }
+        Ok(())
+    }));
 }
 
 /// What a machine does, in a word or two.

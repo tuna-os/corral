@@ -69,11 +69,19 @@ func rdpBridge(ws *websocket.Conn) {
 }
 
 // dialRDP opens the RDP port of the VM that the request names: on a peer
-// Corral, in the cluster of ?context=, or in the default cluster.
+// Corral, in the cluster of ?context=, or in the default cluster. ?monitor=2
+// asks for the second monitor of Corral's display instead.
 func dialRDP(ws *websocket.Conn) (net.Conn, error) {
 	ns, name := ws.Request().PathValue("ns"), ws.Request().PathValue("name")
 	if ns == "" || name == "" {
 		return nil, errors.New("no VM named")
+	}
+	if ws.Request().URL.Query().Get("monitor") == "2" {
+		// A relay to a peer would open its first screen.
+		if _, _, isPeer := parsePeerNamespace(ns); isPeer {
+			return nil, errors.New("open the second monitor on the VM's own Corral")
+		}
+		return secondMonitorDial(rURLContext(ws.Request()), ns, name)
 	}
 	if conn, isPeer := dialPeerConsole(ws, "rdp"); isPeer {
 		if conn == nil {
@@ -88,4 +96,10 @@ func dialRDP(ws *websocket.Conn) (net.Conn, error) {
 		return kubevirt.RealConsoleDialer{Context: context}.Dial(ns, name, kubevirt.RDP)
 	}
 	return consoleDialer.Dial(ns, name, kubevirt.RDP)
+}
+
+// secondMonitorDial connects to the second monitor of Corral's display. Tests
+// change it.
+var secondMonitorDial = func(context, ns, name string) (net.Conn, error) {
+	return kubevirt.InContext(context).DialSecondMonitor(ns, name)
 }

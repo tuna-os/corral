@@ -392,6 +392,7 @@ func parseVMList(out []byte, vmis map[string]vmiStatus, vendors map[string]strin
 			v.AgentConnected = vmi.AgentConnected
 			v.IntegratedDisplay = vmi.Integrated
 			v.DisplayFiles, v.DisplayFolder = vmi.DisplayFiles, vmi.DisplayFolder
+			v.DisplayMonitor = vmi.DisplayMonitor
 		}
 		vms = append(vms, v)
 	}
@@ -439,6 +440,7 @@ type vmiStatus struct {
 	Integrated     bool
 	DisplayFiles   bool
 	DisplayFolder  bool
+	DisplayMonitor bool
 }
 
 // vmiStatusIndexWithRunner returns live per-VMI facts keyed by "namespace/name".
@@ -516,6 +518,7 @@ func vmiStatusIndexWithRunner(r shell.Runner) map[string]vmiStatus {
 		s := vmiStatus{Node: it.Status.NodeName, Integrated: it.Metadata.Annotations[displayAnnotation] != ""}
 		s.DisplayFiles = s.Integrated && allows(it.Metadata.Annotations[displayAllowsAnnotation], AllowFiles)
 		s.DisplayFolder = s.Integrated && allows(it.Metadata.Annotations[displayAllowsAnnotation], AllowFolder)
+		s.DisplayMonitor = s.Integrated && allows(it.Metadata.Annotations[displayAllowsAnnotation], AllowMonitor)
 		if len(it.Status.Interfaces) > 0 {
 			s.IP = it.Status.Interfaces[0].IPAddress
 		}
