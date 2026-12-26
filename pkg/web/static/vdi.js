@@ -73,7 +73,7 @@ export function scaleText(p) {
   const s = p.scale;
   if (!s) return '';
   const updating = p.reserved && p.reserved > s.making ? `${p.reserved - s.making} updating · ` : '';
-  return `${s.inUse} in use · ${s.free} ready · ${s.making} being made · ${updating}at most ${s.max}`;
+  return `${s.inUse} in use · ${s.free} ready · ${s.making} being made · ${updating}${s.busy ? `at least ${s.min} now, ` : ''}at most ${s.max}`;
 }
 
 // scaleProblem says why such a pool does not have the size that it should have.

@@ -123,6 +123,7 @@ describe('a pool that changes its size by itself', () => {
     assert.equal(scaleText({ scale }), '3 in use · 2 ready · 1 being made · at most 40');
     assert.equal(scaleText({ scale, reserved: 1 }), '3 in use · 2 ready · 1 being made · at most 40');
     assert.equal(scaleText({ scale, reserved: 3 }), '3 in use · 2 ready · 1 being made · 2 updating · at most 40');
+    assert.equal(scaleText({ scale: { ...scale, busy: true, min: 9 } }), '3 in use · 2 ready · 1 being made · at least 9 now, at most 40');
     assert.equal(scaleText({ free: 1, members: 2 }), '');
   });
 

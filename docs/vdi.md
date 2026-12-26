@@ -758,6 +758,25 @@ desktop and the pool has 13.
   from giving back a desktop. A clone waits for its turn like a release, so many
   releases do not stop it either.
 
+**Busy hours.** A pool can have its desktops ready before the people come:
+
+```bash
+corral vdi pool scale devpool --busy "mon-fri 07:00-10:00 Europe/Berlin" --busy-min 30
+corral vdi pool scale devpool --busy none          # ends that
+```
+
+- In these hours the pool has at least 30 desktops. After them it shrinks as always.
+- `--ready` stays as it is. So the pool does not make another desktop for each person
+  who comes, as long as the 30 last.
+- **Start them early enough.** The broker makes two desktops at a time, and storage
+  that copies whole disks needs minutes for each.
+- The desktops are made, but off: a claim starts one.
+- Days are `mon` to `sun`, as a list or a range, or `daily`. Hours such as
+  `22:00-06:00` go into the next day. The time zone has to be there, and the hours
+  follow its clock, also when that changes for the summer.
+- An older Corral does not know this setting. It stops at the pool and says so, so
+  update all of them first.
+
 **A persistent pool shrinks little.** A free desktop that somebody had can have their
 files. It is ready for the next person, but the broker never deletes it. And a person
 who does not come back keeps the desktop: it counts as in use, and the pool makes

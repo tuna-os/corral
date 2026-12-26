@@ -35,13 +35,20 @@ type ScaleRule struct {
 	Min   int `json:"min"`
 	Max   int `json:"max"`
 	Ready int `json:"ready"`
+	// Busy has a higher minimum for some hours: see busyhours.go. In a rule of now,
+	// it is empty outside of them.
+	Busy BusyHours `json:"busy,omitzero"`
 }
 
 // Wanted is the number of desktops for this many that people have or wait for.
 func (r ScaleRule) Wanted(claimed int) int { return min(r.Max, max(r.Min, claimed+r.Ready)) }
 
 func (r ScaleRule) String() string {
-	return fmt.Sprintf("%d to %d, with %d ready", r.Min, r.Max, r.Ready)
+	s := fmt.Sprintf("%d to %d, with %d ready", r.Min, r.Max, r.Ready)
+	if r.Busy != (BusyHours{}) {
+		s += "; " + r.Busy.String()
+	}
+	return s
 }
 
 // Validate checks what a person can write wrong. A pool keeps one desktop,
@@ -54,8 +61,15 @@ func (r ScaleRule) Validate() error {
 		return fmt.Errorf("the minimum is %d: want 1 to the maximum, %d", r.Min, r.Max)
 	case r.Ready < 0 || r.Ready > r.Max:
 		return fmt.Errorf("%d desktops ready: want 0 to the maximum, %d", r.Ready, r.Max)
+	case r.Busy == (BusyHours{}):
+		return nil
+	case r.Busy.When == "":
+		return fmt.Errorf("a minimum for busy hours needs the hours, with --busy: %w", errBusyHours)
+	case r.Busy.Min <= r.Min || r.Busy.Min > r.Max:
+		return fmt.Errorf("the minimum for busy hours is %d: want more than the other minimum, %d, and at most %d (--busy-min)", r.Busy.Min, r.Min, r.Max)
 	}
-	return nil
+	_, err := parseBusyHours(r.Busy.When)
+	return err
 }
 
 // retryAfter is how long to wait after this many failures in a row.
@@ -89,7 +103,9 @@ func (r ScaleReport) equal(o ScaleReport) bool {
 
 // ScaleChange is what an admin wants to change of the rule. Nil: leave it.
 type ScaleChange struct {
-	Min, Max, Ready *int
+	Min, Max, Ready, BusyMin *int
+	// Busy is the When of the busy hours. Empty ends them.
+	Busy *string
 	// From is the VM to clone, for a persistent pool that does not know it.
 	From string
 }
@@ -112,9 +128,15 @@ func SetScaling(namespace, pool string, change ScaleChange) (ScaleRule, error) {
 		if s.Scale != nil {
 			rule = *s.Scale
 		}
-		for _, c := range []struct{ to, want *int }{{&rule.Min, change.Min}, {&rule.Max, change.Max}, {&rule.Ready, change.Ready}} {
+		for _, c := range []struct{ to, want *int }{{&rule.Min, change.Min}, {&rule.Max, change.Max}, {&rule.Ready, change.Ready}, {&rule.Busy.Min, change.BusyMin}} {
 			if c.want != nil {
 				*c.to = *c.want
+			}
+		}
+		if change.Busy != nil {
+			rule.Busy.When = *change.Busy
+			if rule.Busy.When == "" {
+				rule.Busy = BusyHours{}
 			}
 		}
 		source, err := sourceOf(items, s.Source)

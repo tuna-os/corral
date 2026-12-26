@@ -881,28 +881,28 @@ func TestScaling_JobsLookAgain(t *testing.T) {
 		before  func(t *testing.T, s *simKube) (member string)
 		want    error
 	}{
-		{"shrink", false, ScaleRule{1, 3, 0}, 0, func(*testing.T, *simKube) string { return "desk-3" }, nil},
-		{"shrink: claimed", false, ScaleRule{1, 3, 0}, 0, func(t *testing.T, _ *simKube) string { return claim(t, "alice") }, errNameTaken},
-		{"shrink: has files", false, ScaleRule{1, 3, 0}, 0, func(t *testing.T, _ *simKube) string {
+		{"shrink", false, ScaleRule{Min: 1, Max: 3, Ready: 0}, 0, func(*testing.T, *simKube) string { return "desk-3" }, nil},
+		{"shrink: claimed", false, ScaleRule{Min: 1, Max: 3, Ready: 0}, 0, func(t *testing.T, _ *simKube) string { return claim(t, "alice") }, errNameTaken},
+		{"shrink: has files", false, ScaleRule{Min: 1, Max: 3, Ready: 0}, 0, func(t *testing.T, _ *simKube) string {
 			m := claim(t, "alice")
 			if err := Release(simNS, m, "alice"); err != nil {
 				t.Fatal(err)
 			}
 			return m
 		}, errNotNeeded},
-		{"shrink: at the minimum", false, ScaleRule{3, 3, 0}, 0, func(*testing.T, *simKube) string { return "desk-3" }, errNotNeeded},
-		{"shrink: people wait", false, ScaleRule{1, 3, 0}, 3, func(*testing.T, *simKube) string { return "desk-3" }, errNotNeeded},
-		{"grow", true, ScaleRule{4, 4, 0}, 0, func(*testing.T, *simKube) string { return "desk-4" }, nil},
-		{"grow: enough", true, ScaleRule{3, 4, 0}, 0, func(*testing.T, *simKube) string { return "desk-4" }, errNotNeeded},
-		{"grow: a number past the maximum", true, ScaleRule{4, 4, 0}, 0, func(*testing.T, *simKube) string { return "desk-5" }, errNotNeeded},
-		{"grow: at the maximum with an update", true, ScaleRule{3, 3, 0}, 0, func(t *testing.T, s *simKube) string {
+		{"shrink: at the minimum", false, ScaleRule{Min: 3, Max: 3, Ready: 0}, 0, func(*testing.T, *simKube) string { return "desk-3" }, errNotNeeded},
+		{"shrink: people wait", false, ScaleRule{Min: 1, Max: 3, Ready: 0}, 3, func(*testing.T, *simKube) string { return "desk-3" }, errNotNeeded},
+		{"grow", true, ScaleRule{Min: 4, Max: 4, Ready: 0}, 0, func(*testing.T, *simKube) string { return "desk-4" }, nil},
+		{"grow: enough", true, ScaleRule{Min: 3, Max: 4, Ready: 0}, 0, func(*testing.T, *simKube) string { return "desk-4" }, errNotNeeded},
+		{"grow: a number past the maximum", true, ScaleRule{Min: 4, Max: 4, Ready: 0}, 0, func(*testing.T, *simKube) string { return "desk-5" }, errNotNeeded},
+		{"grow: at the maximum with an update", true, ScaleRule{Min: 3, Max: 3, Ready: 0}, 0, func(t *testing.T, s *simKube) string {
 			// A pool with other numbers, from before it had this maximum.
 			s.addVM("desk-7", map[string]string{labelPool: "desk"}, nil)
 			delete(s.objects, "vm/desk-2")
 			reserve(t, "desk-7")
 			return "desk-2"
 		}, errNotNeeded},
-		{"grow: the VM of somebody else", true, ScaleRule{4, 4, 0}, 0, func(_ *testing.T, s *simKube) string {
+		{"grow: the VM of somebody else", true, ScaleRule{Min: 4, Max: 4, Ready: 0}, 0, func(_ *testing.T, s *simKube) string {
 			s.addVM("desk-4", map[string]string{"app": "database"}, nil)
 			return "desk-4"
 		}, errNameTaken},
