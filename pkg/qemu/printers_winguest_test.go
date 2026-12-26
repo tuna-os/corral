@@ -118,15 +118,78 @@ const windowsAnswerFile = `<?xml version="1.0" encoding="utf-8"?>
 //
 // Before that it says whether the port answers, and whether the printer answers
 // a Get-Printer-Attributes of PowerShell, which tells a fault of the way there
-// from one of what Windows asks or reads. If Add-Printer fails, it tries once
-// more with the services of network discovery, which Windows Server leaves off
-// and the error of Add-Printer names. That is a finding only: GUEST-ADD stays 1.
+// from one of what Windows asks or reads.
+//
+// Add-Printer can report an error such as "The specified printer already
+// exists" with no printer to be seen. So the script looks for the new printer
+// for a minute, whether or not there was an error, and prints on it if it comes.
+// If none comes, it says which printers, ports, drivers and printer devices are
+// there, before and after, and what the event logs say. Then it tries to add the
+// queue SECOND_NAME, if there is one: a queue made with "-m everywhere", which
+// tells a fault of the queue from one of the way there. That is a finding only.
+//
+// Lines that start with GUEST-STATE and GUEST-EVENT are for the annotations of
+// windows-printer.yml. The port writes them whole, so none is wrapped.
 const windowsScript = `$ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $port = New-Object System.IO.Ports.SerialPort 'COM1', 115200
 $port.Open()
 function Say($text) { $port.WriteLine(($text | Out-String -Width 200).TrimEnd()) }
 $url = 'http://10.0.2.100:631/printers/QUEUE'
+$driverless = 'SECOND_NAME'
+
+# One line, cut, for an annotation.
+function Line($text) {
+    $text = "$text" -replace '\s+', ' '
+    $port.WriteLine($text.Substring(0, [Math]::Min(300, $text.Length)))
+}
+
+# Each query has its own try, so that one that fails does not hide the others.
+function Say-State($when) {
+    foreach ($q in @(
+        @('printers', { Get-Printer | ForEach-Object { "$($_.Name) [$($_.PortName); $($_.DriverName)]" } }),
+        @('ports', { Get-PrinterPort | ForEach-Object Name }),
+        @('drivers', { Get-PrinterDriver | ForEach-Object Name }),
+        @('devices', { Get-PnpDevice | Where-Object { $_.Class -in 'Printer', 'PrintQueue' -or $_.InstanceId -match 'PRINT|IPP|DAF' } |
+                ForEach-Object { "$($_.FriendlyName) [$($_.Class); $($_.Status); $($_.InstanceId)]" } }))) {
+        $kind = $q[0]
+        try {
+            $items = @(& $q[1])
+            if (-not $items) { Line "GUEST-STATE $when ${kind}: none" }
+            foreach ($item in $items) { Line "GUEST-STATE $when ${kind}: $item" }
+        } catch { Line "GUEST-STATE $when ${kind} failed: $_" }
+    }
+}
+
+function Say-Events {
+    # The device installation marks its errors with "!!!".
+    try {
+        Select-String -Path "$env:windir\INF\setupapi.dev.log" -Pattern '^!!!' -ErrorAction Stop |
+            Select-Object -Last 12 | ForEach-Object { Line "GUEST-EVENT setup setupapi $($_.Line)" }
+    } catch { Line "GUEST-EVENT setup setupapi failed: $_" }
+    foreach ($log in @(
+        @('print', 'Microsoft-Windows-PrintService/Operational'),
+        @('print', 'Microsoft-Windows-PrintService/Admin'),
+        @('setup', 'Microsoft-Windows-DeviceSetupManager/Admin'),
+        @('setup', 'Microsoft-Windows-Kernel-PnP/Configuration'))) {
+        $kind, $name = $log
+        $short = $name -replace '^Microsoft-Windows-', ''
+        try {
+            foreach ($e in Get-WinEvent -LogName $name -MaxEvents 8 -ErrorAction Stop) {
+                Line ('GUEST-EVENT {0} {1} {2:HH:mm:ss} {3}: {4}' -f $kind, $short, $e.TimeCreated, $e.Id, $e.Message)
+            }
+        } catch { Line "GUEST-EVENT $kind $short failed: $_" }
+    }
+}
+
+# The printer that is not one of $before, or nothing after a minute.
+function Wait-Printer($before) {
+    foreach ($try in 1..30) {
+        $new = Get-Printer | Where-Object { $before -notcontains $_.Name } | Select-Object -First 1
+        if ($new) { return $new }
+        Start-Sleep 2
+    }
+}
 
 # The smallest Get-Printer-Attributes of RFC 8010.
 function Ask-Printer {
@@ -148,6 +211,12 @@ function Ask-Printer {
 try {
     Say 'GUEST-LOGON'
     $added = 1; $printed = 1; $sent = 1
+    $reported = $false
+    # The log of each step of the print service is off unless asked for.
+    try {
+        wevtutil.exe sl Microsoft-Windows-PrintService/Operational /e:true
+        if ($LASTEXITCODE) { throw "wevtutil exit $LASTEXITCODE" }
+    } catch { Line "GUEST-EVENT print enabling PrintService/Operational failed: $_" }
     $open = $false
     foreach ($try in 1..60) {
         $open = Test-NetConnection 10.0.2.100 -Port 631 -InformationLevel Quiet -WarningAction SilentlyContinue
@@ -158,23 +227,38 @@ try {
     if (-not $open) { throw 'port 631 of 10.0.2.100 never answered' }
     # A failure here does not keep Add-Printer from its own try.
     try { Ask-Printer } catch { Say "GUEST-ASK failed: $_" }
+    Say-State 'before'
     $before = @(Get-Printer | ForEach-Object Name)
+    $failed = $null
     try {
         Add-Printer -IppURL $url
     } catch {
-        $first = $_
-        try {
-            Get-Service fdPHost, FDResPub, DeviceAssociationService | ForEach-Object { Say "GUEST-SERVICE $($_.Name) $($_.Status) $($_.StartType)" }
-            foreach ($name in 'fdPHost', 'FDResPub') { Set-Service $name -StartupType Manual; Start-Service $name }
-            Add-Printer -IppURL $url
-            Say 'GUEST-DISCOVERY Add-Printer works with network discovery'
-        } catch {
-            Say "GUEST-DISCOVERY Add-Printer fails with network discovery too: $_"
-        }
-        throw $first
+        $failed = $_
+        Line "GUEST-FIRST Add-Printer failed: $_"
     }
-    $printer = Get-Printer | Where-Object { $before -notcontains $_.Name } | Select-Object -First 1
-    if (-not $printer) { throw 'Add-Printer added no printer' }
+    # An error of Add-Printer does not fail the test if the printer comes all
+    # the same: the person in the guest has the printer then.
+    $printer = Wait-Printer $before
+    if (-not $printer) {
+        Say-State 'after'
+        Say-Events
+        $reported = $true
+        if ($driverless) {
+            try {
+                Add-Printer -IppURL ($url -replace '[^/]+$', $driverless)
+                if (Wait-Printer $before) {
+                    Say 'GUEST-DRIVERLESS Add-Printer works'
+                } else {
+                    Say 'GUEST-DRIVERLESS Add-Printer reports no error and adds no printer'
+                }
+            } catch {
+                Line "GUEST-DRIVERLESS Add-Printer fails: $_"
+            }
+            Say-State 'driverless'
+        }
+        if ($failed) { throw $failed }
+        throw 'Add-Printer added no printer'
+    }
     $added = 0
     Say ($printer | Format-List Name, DriverName, PortName, PrinterStatus)
 
@@ -195,9 +279,11 @@ try {
     Say "GUEST-SENT $sent"
     if ($added + $printed + $sent) {
         $ErrorActionPreference = 'Continue'
-        Say (ipconfig)
-        Say (Get-Printer | Format-List Name, DriverName, PortName, PrinterStatus)
-        Say (Get-WinEvent -LogName 'Microsoft-Windows-PrintService/Admin' -MaxEvents 20 | Format-List TimeCreated, Id, Message)
+        try { Say (ipconfig) } catch { Say "ipconfig failed: $_" }
+        if (-not $reported) {
+            Say-State 'at the end'
+            Say-Events
+        }
     }
     # The last request of the job may still be on its way.
     Start-Sleep 30
@@ -212,7 +298,8 @@ try {
 // time. It needs QEMU with KVM, genisoimage, CUPS on this computer and an
 // evaluation ISO of Windows Server 2025, so it is skipped unless the
 // environment names them, as windows-printer.yml does. CORRAL_PRINT_TRAFFIC is
-// a file for what Windows and the printer said to each other.
+// a file for what Windows and the printer said to each other, and
+// CORRAL_PRINT_DRIVERLESS the name of a second queue, made with "-m everywhere".
 func TestLocalWindowsPrints(t *testing.T) {
 	env := map[string]string{}
 	for _, name := range []string{"WINDOWS_ISO", "CORRAL", "QUEUE"} {
@@ -236,7 +323,8 @@ func TestLocalWindowsPrints(t *testing.T) {
 	answers, script := filepath.Join(dir, "autounattend.xml"), filepath.Join(dir, "print.ps1")
 	for file, content := range map[string]string{
 		answers: windowsAnswerFile,
-		script:  strings.ReplaceAll(windowsScript, "QUEUE", env["QUEUE"]),
+		script: strings.NewReplacer("QUEUE", env["QUEUE"],
+			"SECOND_NAME", os.Getenv("CORRAL_PRINT_DRIVERLESS")).Replace(windowsScript),
 	} {
 		if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
 			t.Fatal(err)

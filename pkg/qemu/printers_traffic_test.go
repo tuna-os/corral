@@ -14,7 +14,9 @@ import (
 
 // printTraffic says what a guest and the printers said to each other, from a
 // capture of QEMU's filter-dump: the HTTP lines and headers, and the operation
-// or status and the names of the attributes of each IPP message. ipp-forward
+// or status and the names of the attributes of each IPP message, with the values
+// that identify the printer. A message that comes again, as most answers do, is
+// there once with the number of times. ipp-forward
 // keeps no log, so nothing else shows this.
 func printTraffic(capture []byte) string {
 	if len(capture) < 24 {
@@ -84,31 +86,53 @@ func printTraffic(capture []byte) string {
 		}
 	}
 
-	var out strings.Builder
+	// Each message once: its first line, then the rest of it.
+	type said struct {
+		first, rest string
+		times       int
+	}
+	var all []*said
+	seen := map[string]*said{}
+	var fresh []*said // of this connection
+	messages := 0
+	add := func(first, rest string) {
+		messages++
+		if m := seen[first+rest]; m != nil {
+			m.times++
+			return
+		}
+		m := &said{first, rest, 1}
+		seen[first+rest] = m
+		fresh = append(fresh, m)
+	}
 	message := func(first string, header http.Header, body io.Reader) {
-		fmt.Fprintln(&out, first)
+		var rest strings.Builder
 		var fields []string
 		for name, values := range header {
-			fields = append(fields, name+": "+strings.Join(values, ", "))
+			// The time differs in messages that are otherwise the same.
+			if name != "Date" {
+				fields = append(fields, name+": "+strings.Join(values, ", "))
+			}
 		}
 		slices.Sort(fields)
-		fmt.Fprintf(&out, "  %s\n", strings.Join(fields, "; "))
+		fmt.Fprintf(&rest, "  %s\n", strings.Join(fields, "; "))
 		b, err := io.ReadAll(body)
 		if len(b) > 0 {
-			fmt.Fprintf(&out, "  %s\n", ippSummary(b))
+			rest.WriteString("  " + ippSummary(b))
 		}
 		if err != nil {
-			fmt.Fprintf(&out, "  the body breaks off: %v\n", err)
+			fmt.Fprintf(&rest, "  the body breaks off: %v\n", err)
 		}
+		add(first, rest.String())
 	}
 	for _, port := range ports {
-		fmt.Fprintf(&out, "== connection from port %d\n", port)
+		fresh, messages = nil, 0
 		if s := asked[port]; s != nil {
 			for in := bufio.NewReader(bytes.NewReader(s.data)); ; {
 				r, err := http.ReadRequest(in)
 				if err != nil {
 					if err != io.EOF {
-						fmt.Fprintf(&out, "not a request: %v\n", err)
+						add(fmt.Sprintf("not a request: %v", err), "")
 					}
 					break
 				}
@@ -125,27 +149,49 @@ func printTraffic(capture []byte) string {
 				r, err := http.ReadResponse(in, nil)
 				if err != nil {
 					if err != io.ErrUnexpectedEOF {
-						fmt.Fprintf(&out, "not an answer: %v\n", err)
+						add(fmt.Sprintf("not an answer: %v", err), "")
 					}
 					break
 				}
 				message("< "+r.Proto+" "+r.Status, r.Header, r.Body)
 			}
 		}
+		// A connection with nothing new is not named. One with nothing at all,
+		// such as a test of the port, is.
+		if len(fresh) > 0 || messages == 0 {
+			all = append(all, &said{first: fmt.Sprintf("== connection from port %d", port), times: 1})
+			all = append(all, fresh...)
+		}
 	}
 	if len(ports) == 0 {
 		return "the guest opened no connection to the printers\n"
 	}
+	var out strings.Builder
+	for _, m := range all {
+		out.WriteString(m.first)
+		if m.times > 1 {
+			fmt.Fprintf(&out, " (%d times)", m.times)
+		}
+		out.WriteString("\n" + m.rest)
+	}
 	return out.String()
 }
 
-// ippSummary is one line about an IPP message: its version, its operation or
-// status, and the names of its attributes, with the values that a client asks for.
+// identifying are the attributes that identify a printer or select its driver.
+// Their values are of the queue of the test, so they hold nothing private.
+var identifying = []string{
+	"printer-uri", "printer-uri-supported", "printer-name", "printer-info", "printer-uuid", "printer-device-id",
+	"printer-make-and-model", "document-format-supported", "ipp-versions-supported", "mopria-certified",
+}
+
+// ippSummary describes an IPP message. The first line has its version, its
+// operation or status, and the names of its attributes, with the values that a
+// client asks for. A line follows for each attribute of identifying.
 func ippSummary(b []byte) string {
 	if len(b) < 8 {
 		return fmt.Sprintf("%d bytes, not IPP", len(b))
 	}
-	var names []string
+	var names, values []string
 	name := ""
 	field := func(at int) ([]byte, int) {
 		if at+2 > len(b) {
@@ -170,12 +216,18 @@ func ippSummary(b []byte) string {
 		if len(n) > 0 {
 			name = string(n)
 			names = append(names, name)
+			if slices.Contains(identifying, name) {
+				values = append(values, fmt.Sprintf("  = %s: %q", name, v))
+			}
+		} else if slices.Contains(identifying, name) && len(values) > 0 {
+			values[len(values)-1] += fmt.Sprintf(", %q", v)
 		}
 		if name == "requested-attributes" {
 			names = append(names, "="+string(v))
 		}
 	}
-	return fmt.Sprintf("IPP %d.%d code 0x%04x: %s", b[0], b[1], binary.BigEndian.Uint16(b[2:]), strings.Join(names, " "))
+	first := fmt.Sprintf("IPP %d.%d code 0x%04x: %s", b[0], b[1], binary.BigEndian.Uint16(b[2:]), strings.Join(names, " "))
+	return strings.Join(append([]string{first}, values...), "\n") + "\n"
 }
 
 // captured is a capture with one TCP segment for each call of segment.
@@ -235,6 +287,52 @@ func TestPrintTraffic(t *testing.T) {
 		}
 	}
 	if strings.Count(got, "> POST") != 1 || strings.Contains(got, "not a") {
+		t.Errorf("got:\n%s", got)
+	}
+}
+
+// The values that identify a printer or select its driver are shown, and a
+// message that comes again is counted and not shown again.
+func TestPrintTrafficValues(t *testing.T) {
+	attribute := func(tag byte, name, value string) string {
+		b := binary.BigEndian.AppendUint16([]byte{tag}, uint16(len(name)))
+		b = binary.BigEndian.AppendUint16(append(b, name...), uint16(len(value)))
+		return string(append(b, value...))
+	}
+	ipp := "\x02\x00\x00\x00\x00\x00\x00\x01\x04"
+	for _, name := range []string{
+		"printer-uri-supported", "printer-name", "printer-info", "printer-uuid", "printer-device-id",
+		"printer-make-and-model", "ipp-versions-supported", "mopria-certified",
+	} {
+		ipp += attribute(0x41, name, "of "+name)
+	}
+	ipp += attribute(0x49, "document-format-supported", "application/pdf") +
+		attribute(0x49, "", "image/urf") + attribute(0x41, "printer-location", "a room") + "\x03"
+	answer := func(second int) string {
+		return fmt.Sprintf("HTTP/1.1 200 OK\r\nDate: Sat, 26 Dec 2026 10:00:%02d GMT\r\nContent-Length: %d\r\n\r\n%s", second, len(ipp), ipp)
+	}
+	var c captured
+	c.segment(false, 49000, 1, 0x18, answer(1)+answer(2))
+	c.segment(false, 49001, 1, 0x18, answer(3))
+	got := printTraffic(c.Bytes())
+	for _, want := range []string{
+		"< HTTP/1.1 200 OK (3 times)\n",
+		`  = printer-uri-supported: "of printer-uri-supported"` + "\n",
+		`  = printer-name: "of printer-name"` + "\n",
+		`  = printer-info: "of printer-info"` + "\n",
+		`  = printer-uuid: "of printer-uuid"` + "\n",
+		`  = printer-device-id: "of printer-device-id"` + "\n",
+		`  = printer-make-and-model: "of printer-make-and-model"` + "\n",
+		`  = ipp-versions-supported: "of ipp-versions-supported"` + "\n",
+		`  = mopria-certified: "of mopria-certified"` + "\n",
+		`  = document-format-supported: "application/pdf", "image/urf"` + "\n",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("%q is not in:\n%s", want, got)
+		}
+	}
+	// The second connection has nothing new, so it is not named.
+	if strings.Count(got, "< HTTP") != 1 || strings.Contains(got, "49001") || strings.Contains(got, "a room") {
 		t.Errorf("got:\n%s", got)
 	}
 }

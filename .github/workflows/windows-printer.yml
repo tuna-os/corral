@@ -46,7 +46,8 @@ jobs:
       - name: Install QEMU and CUPS
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils genisoimage cups cups-client
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils genisoimage cups cups-client \
+            cups-ipp-utils avahi-daemon
           sudo systemctl start cups
       - name: Open /dev/kvm
         run: |
@@ -69,6 +70,22 @@ jobs:
           sudo cupsdisable hall
           echo "a secret of Carol" >"$RUNNER_TEMP/carol.txt"
           lp -U carol -d hall -t carol-secret "$RUNNER_TEMP/carol.txt" | grep -q "hall-1 "
+      # A second queue of a printer that needs no driver, made as one would for
+      # a real one. Windows tries it only if it does not add hall, to tell a fault
+      # of hall from one of Corral. Without it the test still runs.
+      - name: Make a driverless queue
+        run: |
+          sudo systemctl start avahi-daemon || true
+          nohup ippeveprinter -r off -p 8631 stand-in >"$RUNNER_TEMP/ippeveprinter.log" 2>&1 &
+          for _ in $(seq 30); do
+            if sudo lpadmin -p eve -E -v ipp://localhost:8631/ipp/print -m everywhere; then
+              echo "CORRAL_PRINT_DRIVERLESS=eve" >>"$GITHUB_ENV"
+              exit 0
+            fi
+            sleep 2
+          done
+          cat "$RUNNER_TEMP/ippeveprinter.log"
+          echo "::warning title=Make a driverless queue::no driverless queue, so Windows cannot try one"
       # A failure says what the guest and Windows said in annotations, which can
       # be read without the log. Each holds about 4 kB.
       - name: Print from Windows
@@ -92,11 +109,17 @@ jobs:
             traffic="$RUNNER_TEMP/evidence/windows-printer-traffic.txt"
             annotate "Print from Windows" "$({
               grep -E 'printers_winguest_test|^panic|^FAIL' "$RUNNER_TEMP/test.txt" | head -n 20
-              grep -E '^GUEST-' "$console" | head -c 2500
+              grep -E '^GUEST-' "$console" | grep -vE '^GUEST-(STATE|EVENT)' | head -c 2500
               sudo lpstat -W all -o hall
             } 2>&1)"
+            annotate "Windows before Add-Printer" "$(grep '^GUEST-STATE before' "$console" | cut -c13-212 | head -c 3800)"
+            annotate "Windows after Add-Printer" "$(grep -E '^GUEST-STATE (after|driverless|at the end)' "$console" | cut -c13-212 | head -c 3800)"
+            annotate "Events of the print service" "$(grep '^GUEST-EVENT print' "$console" | cut -c19-268 | head -c 3800)"
+            annotate "Events of device setup" "$(grep '^GUEST-EVENT setup' "$console" | cut -c19-268 | head -c 3800)"
             annotate "Requests of the guest" "$(grep -A2 -E '^(==|>|not )' "$traffic" | grep -v '^--' | cut -c1-500 | head -c 3800)"
             annotate "Answers to the guest" "$(grep -A2 -E '^<' "$traffic" | grep -v '^--' | cut -c1-500 | head -c 3800)"
+            # Answers to different requests repeat values: each line once.
+            annotate "Values in the messages" "$(grep '^  = ' "$traffic" | awk '!seen[$0]++' | cut -c1-600 | head -c 3800)"
             annotate "End of the console" "$(tail -c 3000 "$console")"
             exit 1
           fi
