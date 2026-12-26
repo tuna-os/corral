@@ -18,6 +18,8 @@ pub struct Status {
     pub closed: bool,
     pub grace: f64,
     pub released: bool,
+    /// From then on it restarts for an update, also if somebody uses it.
+    pub update_in: Option<f64>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -53,6 +55,8 @@ pub enum Notice {
     Soon { title: String, text: String },
     /// Somebody was here just now.
     Here,
+    /// It restarts for an update, whatever the person does.
+    Update { title: String, text: String },
 }
 
 /// What one console knows about it.
@@ -67,11 +71,17 @@ pub struct Idle {
     unsaid: bool,
     /// Where the pointer was when the notice came.
     pointer: Option<(f32, f32)>,
+    /// The last of `STAGES` that the person was told of, and since when.
+    update: Option<(f64, Instant)>,
     /// A clock moves the countdown.
     pub counting: bool,
 }
 
 const HERE: Duration = Duration::from_secs(2);
+
+/// The person hears of a restart for an update this many seconds before.
+const STAGES: [f64; 3] = [60.0, 600.0, 3600.0];
+const UPDATE_NOTICE: Duration = Duration::from_secs(60);
 
 impl Idle {
     /// The notice of a desktop, for the pictures and tests.
@@ -123,6 +133,7 @@ impl Idle {
                 }
                 self.closes_at = closes;
                 self.last = status;
+                self.tell_of_update(now);
                 next_question(&self.last)
             }
             // A server from before there was a notice.
@@ -138,6 +149,18 @@ impl Idle {
                 let soon = method == Method::Post || self.closes_at.is_some();
                 Some(Duration::from_secs(if soon { 2 } else { 60 }))
             }
+        }
+    }
+
+    fn tell_of_update(&mut self, now: Instant) {
+        let left = self.last.update_in;
+        let stage = left.and_then(|left| STAGES.into_iter().find(|s| left <= *s));
+        match (stage, self.update) {
+            (None, _) => self.update = None,
+            // The other notice is there. This one comes after it.
+            _ if self.closes_at.is_some() => {}
+            (Some(stage), Some((told, _))) if stage >= told => {}
+            (Some(stage), _) => self.update = Some((stage, now)),
         }
     }
 
@@ -165,7 +188,18 @@ impl Idle {
             });
         }
         let here = self.here_at.is_some_and(|at| now.duration_since(at) < HERE);
-        here.then_some(Notice::Here)
+        if here {
+            return Some(Notice::Here);
+        }
+        let (_, since) = self.update?;
+        let left = self.last.update_in?;
+        (now.duration_since(since) < UPDATE_NOTICE).then(|| Notice::Update {
+            title: match left > 0.0 {
+                true => format!("This desktop restarts for an update in {}", minutes(left)),
+                false => "This desktop restarts for an update soon".into(),
+            },
+            text: "Save your work before that.".into(),
+        })
     }
 
     /// Somebody used a key, a button or a finger. True if that has to go to the
@@ -189,6 +223,7 @@ impl Idle {
     pub fn ended(&mut self) -> bool {
         self.turn();
         (self.closes_at, self.here_at, self.unsaid) = (None, None, false);
+        self.update = None;
         self.last.desktop
     }
 }
@@ -212,11 +247,16 @@ fn next_question(s: &Status) -> Option<Duration> {
     if !s.desktop {
         return None;
     }
-    Some(match s.notice_in {
-        _ if s.closes_in.is_some() || s.closed => Duration::from_secs(5),
-        None => Duration::from_secs(60),
-        Some(n) => seconds(n.ceil().clamp(5.0, 60.0)),
-    })
+    if s.closes_in.is_some() || s.closed {
+        return Some(Duration::from_secs(5));
+    }
+    // The notice of an update comes at STAGES, if one of them is next.
+    let update = s.update_in.and_then(|left| {
+        let next = STAGES.into_iter().rev().find(|s| *s < left)?;
+        Some(left - next)
+    });
+    let next = s.notice_in.unwrap_or(60.0).min(update.unwrap_or(60.0));
+    Some(seconds(next.ceil().clamp(5.0, 60.0)))
 }
 
 /// A number of the server, whatever it is.
@@ -274,6 +314,9 @@ mod tests {
             (r#"{"desktop":true,"noticeIn":30.2}"#, Some(31)),
             (r#"{"desktop":true,"noticeIn":0}"#, Some(5)),
             (r#"{"desktop":true,"closesIn":90}"#, Some(5)),
+            (r#"{"desktop":true,"updateIn":3620.5}"#, Some(21)),
+            (r#"{"desktop":true,"updateIn":90,"noticeIn":50}"#, Some(30)),
+            (r#"{"desktop":true,"updateIn":30}"#, Some(60)),
             (r#"{"desktop":true,"closesIn":-1e300}"#, Some(5)),
         ] {
             let mut idle = Idle::default();
@@ -339,6 +382,28 @@ mod tests {
         idle.answer(post, Method::Post, Ok(status), now);
         assert_eq!(idle.method(), Method::Get);
         assert_eq!(idle.notice(now + HERE), None);
+    }
+
+    #[test]
+    fn a_restart_for_an_update_is_told_three_times() {
+        let (mut idle, start) = (Idle::default(), Instant::now());
+        let mut seen: Vec<String> = Vec::new();
+        for minute in 0..70 {
+            let now = start + Duration::from_secs(minute * 60);
+            let status = Status {
+                desktop: true,
+                update_in: Some((3720.0 - minute as f64 * 60.0).max(0.0)),
+                ..Status::default()
+            };
+            let turn = idle.turn();
+            idle.answer(turn, Method::Get, Ok(status), now);
+            if let Some(Notice::Update { title, .. }) = idle.notice(now) {
+                seen.push(title.replace("This desktop restarts for an update ", ""));
+            }
+            assert_eq!(idle.notice(now + UPDATE_NOTICE), None, "it does not stay");
+            assert!(!idle.here(now), "a key is no yes to the update");
+        }
+        assert_eq!(seen, ["in 60 minutes", "in 10 minutes", "in 60 seconds"]);
     }
 
     #[test]

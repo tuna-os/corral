@@ -90,11 +90,12 @@ pub fn surface(app: &Corral, c: &Console, style: &Style) -> El {
 fn idle_notice(c: &Console, style: &Style) -> Option<El> {
     let id = c.id;
     let words = |t: String, font| text(t).font(font).color(Color::WHITE).wrap().max_w(460.0);
-    let (title, more) = match c.idle.notice(Instant::now())? {
-        Notice::Soon { title, text } => (title, Some(text)),
-        Notice::Here => ("You stay connected".into(), None),
+    let (title, more, soon) = match c.idle.notice(Instant::now())? {
+        Notice::Soon { title, text } => (title, Some(text), true),
+        Notice::Here => ("You stay connected".into(), None, false),
+        // The person goes on with their work under it.
+        Notice::Update { title, text } => (title, Some(text), false),
     };
-    let soon = more.is_some();
     let stay = soon.then(|| {
         text("Stay connected")
             .font(style.heading())

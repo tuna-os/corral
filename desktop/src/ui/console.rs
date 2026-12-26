@@ -679,11 +679,12 @@ fn surface(s: &State, c: &Console, k: &Kit) -> El {
 /// is there: a click on the way to it must not land on what is under it.
 fn idle_notice(c: &Console, k: &Kit) -> Option<El> {
     let id = c.id;
-    let (title, more) = match c.idle.notice(Instant::now())? {
-        Notice::Soon { title, text } => (title, Some(text)),
-        Notice::Here => ("You stay connected".into(), None),
+    let (title, more, soon) = match c.idle.notice(Instant::now())? {
+        Notice::Soon { title, text } => (title, Some(text), true),
+        Notice::Here => ("You stay connected".into(), None, false),
+        // The person goes on with their work under it.
+        Notice::Update { title, text } => (title, Some(text), false),
     };
-    let soon = more.is_some();
     let stay = soon.then(|| {
         Button::new("Stay connected")
             .variant(ButtonVariant::Submit)

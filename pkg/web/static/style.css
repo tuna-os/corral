@@ -893,6 +893,8 @@ body.console-popout main { width: 100%; height: 100vh; padding: 10px; }
 }
 /* The reason has no button, and the Reconnect button is near it. */
 .idle-notice[data-kind="closed"] { top: auto; bottom: 24px; pointer-events: none; }
+/* The person goes on with their work under it. */
+.idle-notice[data-kind="update"] { pointer-events: none; }
 .idle-notice strong { font-variant-numeric: tabular-nums; }
 .mv-tile { position: relative; }
 

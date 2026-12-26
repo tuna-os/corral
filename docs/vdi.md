@@ -476,6 +476,11 @@ to `corral plugin install`. All of it is on the Lease `corral-vdi-<member>`:
   Corral then shows **Update** beside the desktop. When the holder agrees,
   Corral sets `corral.dev/vdi-update-now` to the same value, and the program may
   restart the desktop. A yes to an older version does not count.
+- **A last day.** The program can also set `corral.dev/vdi-update-by` to a time in
+  RFC 3339. From then on, it may restart the desktop without a yes. Corral shows the
+  time beside the desktop. An open console in the browser and in both apps says it
+  an hour, ten minutes and a minute before. A program must not bring a time
+  forward that a person may have seen. Corral 0.10 and older do not show it.
 
 - **A desktop whose person is away.** After Corral [stopped it](#sessions-and-reclaim),
   the holder's Lease has `corral.dev/vdi-stopped-at`. The program can then borrow the

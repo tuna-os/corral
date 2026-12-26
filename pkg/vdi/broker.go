@@ -119,13 +119,25 @@ type MemberClaim struct {
 // UpdateMarks connect a desktop to the program that updates it, such as the
 // bootc-vdi plugin (docs/vdi.md). That program sets Ready to the version that
 // waits for the holder. When the holder says yes, Now gets the same value, and
-// the program may restart the desktop. Both end with the claim.
+// the program may restart the desktop. If the program set By, it may also do that
+// from then on without a yes. All end with the claim.
 type UpdateMarks struct {
 	Ready, Now string
+	By         time.Time
 }
 
 // Accepted reports a yes to the version that waits, not to an older one.
 func (u UpdateMarks) Accepted() bool { return u.Ready != "" && u.Now == u.Ready }
+
+// limit is the time after which the update that waits needs no yes, and how many
+// seconds are left. Both are nil without a limit, and after a yes.
+func (u UpdateMarks) limit(now time.Time) (*time.Time, *float64) {
+	if u.Ready == "" || u.Accepted() || u.By.IsZero() {
+		return nil, nil
+	}
+	left := max(0, u.By.Sub(now).Seconds())
+	return &u.By, &left
+}
 
 // SessionMarks is the console presence of a claim, as the broker records
 // it on the claim's Lease. It is presence, not activity: an open console
@@ -330,6 +342,10 @@ type Desktop struct {
 	// waits for the owner. UpdateAccepted is the owner's yes to it.
 	UpdateReady    string `json:"updateReady,omitempty"`
 	UpdateAccepted bool   `json:"updateAccepted,omitempty"`
+	// UpdateBy is there if the update does not wait forever: from then on the
+	// desktop restarts without a yes. UpdateIn is the same in seconds from now.
+	UpdateBy *time.Time `json:"updateBy,omitempty"`
+	UpdateIn *float64   `json:"updateIn,omitempty"`
 	// Updating reports that the update runs now, while the owner is away. Until it
 	// ends, they cannot start or open the desktop.
 	Updating bool `json:"updating,omitempty"`
@@ -716,6 +732,7 @@ func (b *Broker) desktopWithState(c MemberClaim, state MemberState) Desktop {
 	d.Waiting, d.waitReason = state.Unschedulable != "", state.Unschedulable
 	d.Home, d.OldRules = c.Home != "", state.OldRules
 	d.UpdateReady, d.UpdateAccepted = c.Update.Ready, c.Update.Accepted()
+	d.UpdateBy, d.UpdateIn = c.Update.limit(b.now())
 	d.Updating = b.updating(c)
 	return d
 }
