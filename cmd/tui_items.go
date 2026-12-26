@@ -112,6 +112,7 @@ var actionsListItems = []actionItem{
 	{id: "export", label: "Export (backup disk)"},
 	{id: "ssh", label: "SSH"},
 	{id: "viewer", label: "Viewer (VNC)"},
+	{id: "gamestream", label: "Game stream (Moonlight, experimental)"},
 	{id: "ports", label: "Edit ports"},
 	{id: "delete", label: "Delete"},
 }
@@ -152,6 +153,9 @@ func actionApplies(id string, vm types.VM) bool {
 			return vm.Capabilities.SSH && vm.Running && !paused
 		}
 		return vm.Capabilities.VNC && vm.Running && !paused
+	case "gamestream":
+		_, ok := gameStreamArgs(vm)
+		return ok
 	case "move", "pool":
 		// Always offered. Pooling touches nothing, and for a move the preflight
 		// is the authority on whether it can run — it explains every refusal in

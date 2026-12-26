@@ -107,6 +107,9 @@ func (a kubevirtAdapter) WaitRemoved(removed []string, timeout time.Duration) er
 	return a.client.WaitRemoved(removed, timeout)
 }
 
+// GameStream makes the adapter a GameStreamer; the sunshine plugin does the work.
+func (a kubevirtAdapter) GameStream() {}
+
 func (a kubevirtAdapter) Restart(name string) error { return a.client.RestartVM(name) }
 
 func (a kubevirtAdapter) Pause(name string) error  { return a.client.PauseVM(name) }
