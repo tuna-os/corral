@@ -7,7 +7,7 @@ use std::{
 };
 
 use anyhow::Result;
-use ironrdp_server::{DisplayContext, ServerError, ServerErrorExt, ServerResult};
+use ironrdp_server::{DisplayContext, GfxServerHandle, ServerError, ServerErrorExt, ServerResult};
 use qemu_display::{
     Console, ConsoleListenerHandler, ConsoleListenerMapHandler, Cursor, Display, MouseSet, Scanout,
     ScanoutMap, ScanoutMmap, Update, UpdateMap,
@@ -69,10 +69,15 @@ pub struct DisplayHandler {
     keys: Keys,
     /// The sizes that clients ask for, on their way to QEMU.
     layouts: Layouts,
+    /// The size of the screen that the client of this session was last told.
+    told: Told,
 }
+
+type Told = Arc<Mutex<DesktopSize>>;
 
 struct DisplayUpdates {
     receiver: queue::Receiver,
+    told: Told,
     pipeline: Option<Pipeline>,
     /// QEMU sends the picture until this ends.
     _qemu: zbus::Connection,
@@ -92,16 +97,32 @@ impl DisplayHandler {
             graphics,
             keys,
             layouts,
+            told: Arc::new(Mutex::new(DesktopSize {
+                width: 0,
+                height: 0,
+            })),
         })
     }
 
-    async fn listen(&self, ctx: &DisplayContext) -> Result<DisplayUpdates> {
+    async fn console_size(&self) -> DesktopSize {
+        DesktopSize {
+            width: self.console.proxy.width().await.unwrap() as u16,
+            height: self.console.proxy.height().await.unwrap() as u16,
+        }
+    }
+
+    async fn listen(&self, gfx: Option<GfxServerHandle>) -> Result<DisplayUpdates> {
         let (sender, receiver) = DisplayQueue::channel();
         let (width, height) = (
             self.console.width().await? as _,
             self.console.height().await? as _,
         );
         let desktop_size = DesktopSize { width, height };
+        // The guest may not have taken the size that the client was told. Then
+        // the client hears the real one before the first picture.
+        if *self.told.lock().unwrap() != desktop_size {
+            let _ = sender.send(DisplayUpdate::Resize(desktop_size)).await;
+        }
         let listener = Listener::new(sender, desktop_size);
         let (ours, theirs) = UnixStream::pair()?;
         self.console
@@ -116,12 +137,11 @@ impl DisplayHandler {
             .build()
             .await?;
 
-        let pipeline = ctx
-            .gfx_handle
-            .clone()
-            .map(|handle| Pipeline::start(handle, self.graphics.clone(), width, height));
+        let pipeline =
+            gfx.map(|handle| Pipeline::start(handle, self.graphics.clone(), width, height));
         Ok(DisplayUpdates {
             receiver,
+            told: self.told.clone(),
             pipeline,
             _qemu: qemu,
         })
@@ -131,18 +151,27 @@ impl DisplayHandler {
 #[async_trait::async_trait]
 impl RdpServerDisplayUpdates for DisplayUpdates {
     async fn next_update(&mut self) -> ServerResult<Option<DisplayUpdate>> {
+        let update = self.next().await;
+        if let Some(DisplayUpdate::Resize(size) | DisplayUpdate::GraphicsResize(size)) = &update {
+            *self.told.lock().unwrap() = *size;
+        }
+        Ok(update)
+    }
+}
+
+impl DisplayUpdates {
+    /// Can end at each await without losing an update.
+    async fn next(&mut self) -> Option<DisplayUpdate> {
         let Some(pipeline) = &self.pipeline else {
-            return Ok(self.receiver.recv().await);
+            return self.receiver.recv().await;
         };
         loop {
             // The place first: this future can end at each await, and an
             // update that was taken must not be lost.
             let place = pipeline.place().await;
-            let Some(update) = self.receiver.recv().await else {
-                return Ok(None);
-            };
+            let update = self.receiver.recv().await?;
             if let Some(update) = pipeline.take(place, update) {
-                return Ok(Some(update));
+                return Some(update);
             }
         }
     }
@@ -150,18 +179,21 @@ impl RdpServerDisplayUpdates for DisplayUpdates {
 
 #[async_trait::async_trait]
 impl RdpServerDisplay for DisplayHandler {
+    /// The server asks this for what it offers a new client.
     async fn size(&mut self) -> DesktopSize {
-        let width = self.console.proxy.width().await.unwrap() as u16;
-        let height = self.console.proxy.height().await.unwrap() as u16;
-        DesktopSize { height, width }
+        let size = self.console_size().await;
+        *self.told.lock().unwrap() = size;
+        size
     }
 
     /// The second monitor is off until a viewer comes, so the guest hears the
     /// viewer's size at once. The first one keeps the size that it has.
     async fn request_initial_size(&mut self, client_size: DesktopSize) -> DesktopSize {
         if self.monitor == 0 {
-            return self.size().await;
+            return self.console_size().await;
         }
+        // The session starts at this size, whatever the guest does.
+        *self.told.lock().unwrap() = client_size;
         let asked = UiInfo {
             size: (client_size.width.into(), client_size.height.into()),
             ..UiInfo::default()
@@ -169,7 +201,7 @@ impl RdpServerDisplay for DisplayHandler {
         let _ = self.layouts.send(asked);
         let end = tokio::time::Instant::now() + PATIENCE;
         loop {
-            let size = self.size().await;
+            let size = self.console_size().await;
             if size == client_size || tokio::time::Instant::now() >= end {
                 return size;
             }
@@ -182,7 +214,7 @@ impl RdpServerDisplay for DisplayHandler {
         ctx: DisplayContext,
     ) -> ServerResult<Box<dyn RdpServerDisplayUpdates>> {
         let updates = self
-            .listen(&ctx)
+            .listen(ctx.gfx_handle)
             .await
             .map_err(|e| ServerError::reason("qemu console listener", format!("{e:#}")))?;
 
@@ -433,6 +465,60 @@ impl ConsoleListenerHandler for Listener {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::fake::Qemu;
+
+    fn size(width: u16, height: u16) -> DesktopSize {
+        DesktopSize { width, height }
+    }
+
+    /// What the client hears first about the size, if anything.
+    async fn first_size(display: &DisplayHandler) -> Option<DesktopSize> {
+        let mut updates = display.listen(None).await.unwrap();
+        let next = tokio::time::timeout(Duration::from_millis(500), updates.next_update());
+        match next.await {
+            Ok(Ok(Some(DisplayUpdate::Resize(size)))) => Some(size),
+            Ok(other) => panic!("{other:?}"),
+            Err(_) => None,
+        }
+    }
+
+    async fn display(qemu: &Qemu, monitor: u8) -> DisplayHandler {
+        let (layouts, _) = mpsc::channel();
+        DisplayHandler {
+            console: qemu.console().await,
+            monitor,
+            graphics: Graphics::default(),
+            keys: None,
+            layouts,
+            told: Arc::new(Mutex::new(size(0, 0))),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_guest_that_keeps_another_size_is_told_to_the_client() {
+        // It stays at this, whatever the viewer of the second monitor asks.
+        let qemu = Qemu::start((640, 480), false).await;
+        let mut second = display(&qemu, 1).await;
+        second.size().await;
+        let got = second.request_initial_size(size(900, 600)).await;
+        assert_eq!(got, size(640, 480));
+        assert_eq!(first_size(&second).await, Some(size(640, 480)));
+        // The session starts again after a resize, and the client knows now.
+        assert_eq!(first_size(&second).await, None);
+    }
+
+    #[tokio::test]
+    async fn a_screen_that_changed_since_the_offer_is_told_to_the_client() {
+        let qemu = Qemu::start((1024, 768), false).await;
+        let mut first = display(&qemu, 0).await;
+        let offered = first.size().await;
+        assert_eq!(first_size(&first).await, None);
+        qemu.resize((800, 600));
+        // The console's properties are cached, until QEMU says they changed.
+        first.console = qemu.console().await;
+        assert_eq!(first.request_initial_size(offered).await, size(800, 600));
+        assert_eq!(first_size(&first).await, Some(size(800, 600)));
+    }
 
     #[test]
     fn size_requests_are_applied_in_order_so_the_last_one_wins() {

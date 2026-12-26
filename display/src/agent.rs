@@ -77,9 +77,9 @@ pub struct Wanted {
 }
 
 #[derive(Debug, PartialEq)]
-struct Message {
+pub(crate) struct Message {
     kind: u32,
-    body: Vec<u8>,
+    pub(crate) body: Vec<u8>,
 }
 
 /// The way to the guest agent. It exists before the agent does.
@@ -450,9 +450,14 @@ impl Agent {
 
     // ── The mouse ───────────────────────────────────────────────
 
+    /// Whether the guest's agent can move the pointer.
+    pub fn has_mouse(&self) -> bool {
+        self.has(CAP_MOUSE)
+    }
+
     /// Moves the guest's pointer. For a VM whose own mouse has no positions.
     pub fn mouse(&self, monitor: u8, x: u32, y: u32, buttons: u32) {
-        if self.has(CAP_MOUSE) {
+        if self.has_mouse() {
             let mut body = le32([x, y, buttons]);
             body.push(monitor);
             self.send(MOUSE, body);
@@ -647,12 +652,12 @@ async fn answer(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
 
     /// The other end of a port, or of the socket for files.
-    struct End(Reader<OwnedReadHalf>, OwnedWriteHalf);
+    pub(crate) struct End(Reader<OwnedReadHalf>, OwnedWriteHalf);
 
     impl End {
         fn new(s: UnixStream) -> Self {
@@ -660,7 +665,7 @@ mod tests {
             Self(Reader::new(r, MAX_CLIPBOARD), w)
         }
 
-        async fn next(&mut self) -> Message {
+        pub(crate) async fn next(&mut self) -> Message {
             let next = tokio::time::timeout(Duration::from_secs(5), self.0.next());
             next.await.expect("no message").unwrap()
         }
@@ -673,9 +678,9 @@ mod tests {
         }
     }
 
-    struct Setup {
-        agent: Agent,
-        guest: End,
+    pub(crate) struct Setup {
+        pub(crate) agent: Agent,
+        pub(crate) guest: End,
         files: PathBuf,
         dir: PathBuf,
     }
@@ -687,7 +692,7 @@ mod tests {
     }
 
     /// A guest whose agent can do what `caps` says.
-    async fn setup(name: &str, clipboard: bool, caps: u32) -> Setup {
+    pub(crate) async fn setup(name: &str, clipboard: bool, caps: u32) -> Setup {
         let dir = std::env::temp_dir().join(format!("corral-{name}-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let (port, files) = (dir.join("port"), dir.join("files"));

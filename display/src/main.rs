@@ -12,6 +12,8 @@ mod agent;
 mod clipboard;
 mod display;
 mod domain;
+#[cfg(test)]
+mod fake;
 mod graphics;
 mod idle;
 mod input;

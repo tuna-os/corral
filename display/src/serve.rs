@@ -5,7 +5,7 @@ use crate::clipboard::Clipboard;
 use crate::display::{self, DisplayHandler, Layouts, UiInfo};
 use crate::graphics::Graphics;
 use crate::idle::{self, LastInput};
-use crate::input::InputHandler;
+use crate::input::{InputHandler, Two};
 use crate::peer::Keys;
 use crate::sound::SoundHandler;
 use anyhow::{Context, Result, bail};
@@ -14,6 +14,7 @@ use ironrdp_server::{DesktopSize, RdpServer};
 use qemu_display::Display;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 use std::time::Duration;
 use tokio::io::AsyncWriteExt;
 use tokio::net::{UnixListener, UnixStream};
@@ -125,6 +126,7 @@ pub async fn run(bus: &str, at: Files, allow: Allow) -> Result<()> {
         sound: sound.as_ref(),
         input: &input,
         allow,
+        two: &Two::default(),
     };
 
     let mut gone = vm.inner_proxy().receive_owner_changed().await?;
@@ -165,6 +167,7 @@ struct Guest<'a> {
     sound: Option<&'a SoundHandler>,
     input: &'a LastInput,
     allow: Allow,
+    two: &'a Two,
 }
 
 /// One viewer of a monitor at a time. A new one takes the place of the one
@@ -178,11 +181,16 @@ async fn accept(
     let tls = acceptor()?;
     let mut next = listener.accept().await?.0;
     loop {
+        // The guest has two monitors for as long as the second has a viewer.
+        if monitor > 0 {
+            guest.two.store(true, Ordering::Relaxed);
+        }
         tokio::select! {
             r = session(guest, monitor, &layouts, tls.clone(), next) => {
                 if let Err(e) = r { warn!("a session ended: {e:#}"); }
                 // The guest has the second monitor only while somebody sees it.
                 if monitor > 0 {
+                    guest.two.store(false, Ordering::Relaxed);
                     let _ = layouts.send(UiInfo::OFF);
                 }
                 next = listener.accept().await?.0;
@@ -207,6 +215,7 @@ async fn session(
         sound,
         input,
         allow,
+        two,
     } = guest;
     let first = monitor == 0;
     let clipboard = agent
@@ -223,7 +232,7 @@ async fn session(
         // TLS only because RDP clients insist. The socket is the protection.
         .with_tls(tls)
         .with_input_handler(
-            InputHandler::connect(vm, monitor, agent.cloned(), input.clone()).await?,
+            InputHandler::connect(vm, monitor, two.clone(), agent.cloned(), input.clone()).await?,
         )
         .with_display_handler(display)
         // FreeRDP takes the server's size at the start, unless this is on.

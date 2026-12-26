@@ -6,10 +6,15 @@ use ironrdp_server::{
     KeyboardEvent, MouseButton as RdpMouseButton, MouseEvent, RdpServerInputHandler,
 };
 use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use tokio::{
     sync::mpsc::{UnboundedReceiver, UnboundedSender},
     task,
 };
+
+/// Whether the guest has two monitors now. All sessions share it.
+pub type Two = Arc<AtomicBool>;
 
 pub struct InputHandler {
     /// Without a limit: a lost event would leave a key down in the guest.
@@ -84,7 +89,9 @@ async fn input_receive_task(
     console: Console,
     agent: Option<Agent>,
     monitor: u8,
+    two: Two,
 ) {
+    let mut through_agent = false;
     let mut at = (0, 0);
     let mut waiting = None;
     let mut keys = BTreeSet::new();
@@ -120,58 +127,26 @@ async fn input_receive_task(
                     Ok(())
                 }
             },
-            // Without a tablet the VM's own mouse knows no positions.
-            Some(InputEvent::Mouse(ev))
-                if agent.is_some() && !console.mouse.is_absolute().await.unwrap_or(true) =>
-            {
-                if let Some(agent) = &agent {
-                    by_agent(agent, monitor, &ev, &mut at, &mut buttons);
+            Some(InputEvent::Mouse(ev)) => {
+                // A button goes up the way that it went down.
+                if buttons.is_empty() {
+                    let tablet = console.mouse.is_absolute().await.unwrap_or(true);
+                    let two = two.load(Ordering::Relaxed);
+                    through_agent = agent
+                        .as_ref()
+                        .is_some_and(|a| by_the_agent(tablet, two, a.has_mouse()));
                 }
-                Ok(())
+                match (&agent, ev) {
+                    // The agent knows no wheel to the side.
+                    (Some(agent), ev)
+                        if through_agent && !matches!(ev, MouseEvent::HorizontalScroll { .. }) =>
+                    {
+                        by_agent(agent, monitor, &ev, &mut at, &mut buttons);
+                        Ok(())
+                    }
+                    (_, ev) => by_qemu(&console, ev, &mut buttons).await,
+                }
             }
-            Some(InputEvent::Mouse(ev)) => match ev {
-                MouseEvent::Move { x, y } => {
-                    tracing::trace!(?x, ?y);
-                    console.mouse.set_abs_position(x.into(), y.into()).await
-                }
-                MouseEvent::Button {
-                    button, pressed, ..
-                } => match known(button) {
-                    Some(button) if pressed => {
-                        buttons.push(button);
-                        console.mouse.press(button).await
-                    }
-                    Some(button) => {
-                        buttons.retain(|b| *b != button);
-                        console.mouse.release(button).await
-                    }
-                    None => Ok(()),
-                },
-                MouseEvent::VerticalScroll { value: 0 } => Ok(()),
-                MouseEvent::VerticalScroll { value } => {
-                    let button = if value > 0 {
-                        MouseButton::WheelUp
-                    } else {
-                        MouseButton::WheelDown
-                    };
-
-                    wheel(&console, button).await
-                }
-                MouseEvent::HorizontalScroll { value: 0 } => Ok(()),
-                MouseEvent::HorizontalScroll { value } => {
-                    let button = if value > 0 {
-                        MouseButton::WheelRight
-                    } else {
-                        MouseButton::WheelLeft
-                    };
-
-                    wheel(&console, button).await
-                }
-                other => {
-                    eprintln!("unhandled input event: {other:?}");
-                    Ok(())
-                }
-            },
             None => break,
         };
 
@@ -195,13 +170,14 @@ impl InputHandler {
     pub async fn connect(
         display: &Display<'_>,
         monitor: u8,
+        two: Two,
         agent: Option<Agent>,
         last: LastInput,
     ) -> anyhow::Result<InputHandler> {
         let console = display.console(monitor.into()).await?;
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         let _task =
-            task::spawn(async move { input_receive_task(rx, console, agent, monitor).await });
+            task::spawn(async move { input_receive_task(rx, console, agent, monitor, two).await });
 
         Ok(Self {
             tx,
@@ -224,6 +200,64 @@ fn known(button: RdpMouseButton) -> Option<MouseButton> {
             None
         }
     }
+}
+
+/// The same over QEMU's own mouse or tablet.
+async fn by_qemu(
+    console: &Console,
+    ev: MouseEvent,
+    buttons: &mut Vec<MouseButton>,
+) -> qemu_display::zbus::Result<()> {
+    match ev {
+        MouseEvent::Move { x, y } => {
+            tracing::trace!(?x, ?y);
+            console.mouse.set_abs_position(x.into(), y.into()).await
+        }
+        MouseEvent::Button {
+            button, pressed, ..
+        } => match known(button) {
+            Some(button) if pressed => {
+                buttons.push(button);
+                console.mouse.press(button).await
+            }
+            Some(button) => {
+                buttons.retain(|b| *b != button);
+                console.mouse.release(button).await
+            }
+            None => Ok(()),
+        },
+        MouseEvent::VerticalScroll { value: 0 } => Ok(()),
+        MouseEvent::VerticalScroll { value } => {
+            let button = if value > 0 {
+                MouseButton::WheelUp
+            } else {
+                MouseButton::WheelDown
+            };
+
+            wheel(console, button).await
+        }
+        MouseEvent::HorizontalScroll { value: 0 } => Ok(()),
+        MouseEvent::HorizontalScroll { value } => {
+            let button = if value > 0 {
+                MouseButton::WheelRight
+            } else {
+                MouseButton::WheelLeft
+            };
+
+            wheel(console, button).await
+        }
+        other => {
+            eprintln!("unhandled input event: {other:?}");
+            Ok(())
+        }
+    }
+}
+
+/// Whether the guest agent places the pointer. Without a tablet the VM's own
+/// mouse knows no positions. A tablet knows no monitors, so with two of them a
+/// desktop spreads it over both. It stays for a guest whose agent cannot do it.
+fn by_the_agent(tablet: bool, two: bool, agent_can: bool) -> bool {
+    !tablet || (two && agent_can)
 }
 
 /// The same over the guest agent, which takes the whole state each time.
@@ -290,6 +324,47 @@ async fn wheel(console: &Console, button: MouseButton) -> qemu_display::zbus::Re
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::agent::tests::setup;
+    use crate::fake::Qemu;
+
+    #[test]
+    fn a_tablet_places_the_pointer_of_one_monitor_only() {
+        // (tablet, two monitors, the agent can) and whether the agent does it.
+        for (tablet, two, can, agent) in [
+            (true, false, true, false),
+            (true, true, true, true),
+            (true, true, false, false),
+            (false, false, true, true),
+            (false, true, false, true),
+        ] {
+            assert_eq!(
+                by_the_agent(tablet, two, can),
+                agent,
+                "{tablet} {two} {can}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn with_two_monitors_the_agent_places_the_pointer_on_each() {
+        let qemu = Qemu::start((1024, 768), true).await;
+        let mut s = setup("two", false, 1).await;
+        let two = Two::default();
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let console = qemu.console().await;
+        let agent = Some(s.agent.clone());
+        tokio::spawn(input_receive_task(rx, console, agent, 1, two.clone()));
+        let to = |x| InputEvent::Mouse(MouseEvent::Move { x, y: 20 });
+
+        tx.send(to(10)).unwrap();
+        qemu.until(|seen| seen == ["position 10 20"]).await;
+        two.store(true, Ordering::Relaxed);
+        tx.send(to(30)).unwrap();
+        // x, y, no button, the second monitor.
+        let want = [30, 0, 0, 0, 20, 0, 0, 0, 0, 0, 0, 0, 1];
+        assert_eq!(s.guest.next().await.body, want);
+        assert_eq!(qemu.seen(), ["position 10 20"]);
+    }
 
     #[test]
     fn the_wheel_of_freerdp_turns_too() {
