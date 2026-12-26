@@ -97,10 +97,10 @@ function treeViewToggle() {
   const div = document.createElement('div');
   div.className = 'tree-view-toggle';
   div.innerHTML = `
-    <button type="button" class="btn sm${treeView === 'server' ? ' active' : ''}" data-view="server">Server View</button>
-    <button type="button" class="btn sm${treeView === 'namespace' ? ' active' : ''}" data-view="namespace" title="Group by Kubernetes namespace">Namespace View</button>
-    <button type="button" class="btn sm${treeView === 'pool' ? ' active' : ''}" data-view="pool" title="User-defined pools; drag to regroup or to move between backends">Pool View</button>
-    <button type="button" class="btn sm${treeView === 'storage' ? ' active' : ''}" data-view="storage" title="Image sources and imported disks, grouped by where they come from">Storage View</button>`;
+    <button type="button" class="btn sm${treeView === 'server' ? ' active' : ''}" data-view="server">${icon('server')} Server View</button>
+    <button type="button" class="btn sm${treeView === 'namespace' ? ' active' : ''}" data-view="namespace" title="Group by Kubernetes namespace">${icon('folder')} Namespace View</button>
+    <button type="button" class="btn sm${treeView === 'pool' ? ' active' : ''}" data-view="pool" title="User-defined pools; drag to regroup or to move between backends">${icon('container')} Pool View</button>
+    <button type="button" class="btn sm${treeView === 'storage' ? ' active' : ''}" data-view="storage" title="Image sources and imported disks, grouped by where they come from">${icon('disk')} Storage View</button>`;
   div.querySelectorAll('[data-view]').forEach((b) => {
     b.onclick = () => setTreeView(b.dataset.view);
   });
