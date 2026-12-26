@@ -123,6 +123,13 @@ class Tests(unittest.TestCase):
             # kubectl would read a URL or $from by itself, with no check.
             self.assertNotRegex(line, r"kubectl (create|apply) .*-f [\"']?(\$|https?:)")
 
+    def test_the_flatpak_workflow_tests_a_change_to_the_portal_test(self):
+        text = Path(__file__).parents[1].joinpath(".github/workflows/flatpak.yml").read_text()
+        for name in ("e2e-usb.py", "e2e-usb-portal.py", "test_e2e_usb.py"):
+            self.assertIn(f"      - scripts/{name}\n", text)
+        job = text.split("\n  usb-portal:\n")[1].split("\n  attach:\n")[0]
+        self.assertIn("run: python3 -m unittest discover -s scripts -p test_e2e_usb.py\n", job)
+
     def test_the_cloud_image_needs_its_published_sum(self):
         sums = f"{'a' * 64} *{portal.IMAGE}.manifest\n{'b' * 64} *{portal.IMAGE}\n"
         self.assertEqual(portal.published_sum(sums, portal.IMAGE), "b" * 64)

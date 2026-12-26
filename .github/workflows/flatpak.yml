@@ -10,12 +10,16 @@ on:
       - .github/workflows/flatpak.yml
       - desktop/gnome/data/**
       - desktop/gnome/flatpak/**
+      - pkg/kubevirt/usb*.go
       - pkg/qemu/usb*.go
-      - pkg/usbattach/**
+      - pkg/relay/**
       - pkg/usbredir/**
+      - pkg/web/folder.go
       - pkg/web/local_usb.go
+      - pkg/web/usb.go
       - scripts/e2e-usb.py
       - scripts/e2e-usb-portal.py
+      - scripts/test_e2e_usb.py
   workflow_dispatch:
   workflow_call:
     inputs:
@@ -112,6 +116,8 @@ jobs:
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
           sudo udevadm settle
+      - name: The parts of the test that need no VM
+        run: python3 -m unittest discover -s scripts -p test_e2e_usb.py
       - name: Build Corral
         run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/corral" .
       - uses: actions/download-artifact@v8.0.2

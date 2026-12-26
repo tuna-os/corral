@@ -104,20 +104,22 @@ VM. It passes only if "no" gives the VM nothing, and after "yes" the VM reads
 the stick with the right checksum and writes to it. Then the app takes the stick
 back, and the stick has that data.
 
-The rows below are from a second QEMU that played the KubeVirt VM, and a small
-program that played `virtctl`. `scripts/e2e-usb.py` repeats the tests of the
-stick, the keyboard and unplugging.
+Each row says where it was tested. "Second QEMU" means that a second QEMU played
+the KubeVirt VM, and a small program played `virtctl`. `scripts/e2e-usb.py`
+repeats the tests of the stick, the keyboard and unplugging there.
 
-| Device | What worked |
-|---|---|
-| Memory stick (USB 3) | Reading 64 MiB with the right checksum, writing, giving it back |
-| Keyboard | Keys arrive in the guest |
-| Serial adapter (FTDI) | Data both ways |
-| Speaker | A tone, with one short gap in 3 seconds |
-| Unplugging | The guest loses the device and Corral says why |
+| Device, made by QEMU | Where | What worked |
+|---|---|---|
+| Memory stick | `corral usb`, real KubeVirt cluster (kind, software emulation) | Reading with the right checksum, writing, giving it back |
+| Memory stick | The Flatpak through the USB portal, second QEMU | "No" gives the VM nothing. After "yes": reading with the right checksum, writing, giving it back |
+| Memory stick (USB 3) | Second QEMU | Reading 64 MiB with the right checksum, writing, giving it back |
+| Keyboard | Second QEMU | Keys arrive in the guest |
+| Serial adapter (FTDI) | Second QEMU | Data both ways |
+| Speaker | Second QEMU | A tone, with one short gap in 3 seconds |
+| Unplugging | Second QEMU | The guest loses the device and Corral says why |
 
 Not tested: real devices, a cluster with hardware virtualisation, the permission
 dialog of GNOME itself, the switch in the app's window, a microphone or a camera,
-and devices that need USB 3 bulk streams. Corral does not offer streams, and a device then normally works without
-them. A device that restarts with a new identity, as in a firmware update, leaves
-the VM.
+and devices that need USB 3 bulk streams. Corral does not offer streams, and a
+device then normally works without them. A device that restarts with a new
+identity, as in a firmware update, leaves the VM.
