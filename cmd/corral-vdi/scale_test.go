@@ -85,8 +85,17 @@ func TestPoolScale_ByItself(t *testing.T) {
 			t.Errorf("scale %s = %v, want %q", c.args, err, c.want)
 		}
 	}
+	for _, args := range [][]string{{"--busy", "mon-fri 07:00-10:00 UTC"}, {"--busy", "mornings", "--busy-min", "5"}, {"--busy", "none", "--size", "3"}} {
+		if _, err := runVDI("", append([]string{"pool", "scale", "desk"}, args...)...); err == nil {
+			t.Errorf("scale %q is accepted", args)
+		}
+	}
 	if called(fake, "kubectl patch") || called(fake, "kubectl delete") {
 		t.Fatal("a refused scale changed something")
+	}
+	out, err := runVDI("", "pool", "scale", "desk", "--busy", "mon-fri 07:00-10:00 UTC", "--busy-min", "5")
+	if err != nil || !strings.Contains(out, "at least 5 mon-fri 07:00-10:00 UTC") {
+		t.Errorf("busy hours = %q, %v", out, err)
 	}
 	for _, c := range []struct{ args, out, spec string }{
 		{"--max 40 --ready 3", "changes its size by itself", `"scale":{"min":2,"max":40,"ready":3}`},

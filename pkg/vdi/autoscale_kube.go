@@ -86,8 +86,12 @@ func readScaling(namespace, pool string) (*scaler, PoolView, error) {
 	if err != nil {
 		return nil, PoolView{}, err
 	}
-	sc := &scaler{namespace: namespace, pool: pool, source: source, rule: config.Settings.Scale, slots: slots, hasSettings: true, rules: rulesFor(config, items)}
-	v := PoolView{Rule: *config.Settings.Scale, Mode: source.Mode}
+	rule, err := config.Settings.Scale.at(time.Now())
+	if err != nil {
+		return nil, PoolView{}, err
+	}
+	sc := &scaler{namespace: namespace, pool: pool, source: source, rule: &rule, slots: slots, hasSettings: true, rules: rulesFor(config, items)}
+	v := PoolView{Rule: rule, Mode: source.Mode}
 	if config.Status != nil && config.Status.Scaling != nil {
 		v.Report = *config.Status.Scaling
 	}
