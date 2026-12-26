@@ -2,6 +2,7 @@
 # on the CD as guest.ps1. It says on COM1 what it finds, one line each:
 #
 #   CORRAL-WIN PASS|FAIL <check>: <detail>
+#   CORRAL-WIN step <call>: <what became of it>
 #   CORRAL-WIN EVENT <event>  of the print service or device setup, on failure
 #   CORRAL-WIN AT close       the computer's side now closes the share
 #   CORRAL-WIN DONE
@@ -26,10 +27,60 @@ function Check([string]$name, [bool]$ok, [string]$detail) {
     Line "$word ${name}: $detail"
 }
 
+# Runs code in another PowerShell, which is killed at the limit: a call that
+# waits for the print spooler may never return, and stopping a job of Start-Job
+# would wait for it too. It gives what the code gives, or throws.
+function Bounded([int]$seconds, [string]$what, [string]$code, [object[]]$with = @()) {
+    $in = Join-Path $PSScriptRoot 'step-in.xml'
+    $out = Join-Path $PSScriptRoot 'step-out.xml'
+    Remove-Item $in, $out -ErrorAction SilentlyContinue
+    Export-Clixml -InputObject $with -Path $in
+    $child = @"
+`$ErrorActionPreference = 'Stop'
+`$ProgressPreference = 'SilentlyContinue'
+try {
+    `$with = @(Import-Clixml '$in')
+    `$result = @{ Out = @(& { $code } @with); Failed = '' }
+} catch { `$result = @{ Out = @(); Failed = "`$_" } }
+Export-Clixml -InputObject `$result -Path '$out'
+"@
+    $encoded = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($child))
+    $p = Start-Process (Get-Process -Id $PID).Path -PassThru -NoNewWindow -ArgumentList '-NoProfile', '-NonInteractive', '-EncodedCommand', $encoded
+    if (-not $p.WaitForExit($seconds * 1000)) {
+        $p.Kill()
+        throw "${what}: no answer in $seconds seconds"
+    }
+    if (-not (Test-Path $out)) { throw "${what}: ended with no result" }
+    $result = Import-Clixml $out
+    if ($result.Failed) { throw "${what}: $($result.Failed)" }
+    $result.Out
+}
+
+# A bounded call that is said before and after, so that the console shows which
+# one did not return.
+function Step([int]$seconds, [string]$what, [string]$code, [object[]]$with = @()) {
+    Line "step ${what}: started"
+    try {
+        Bounded $seconds $what $code $with
+    } catch {
+        Line "step $_"
+        throw
+    }
+    Line "step ${what}: returned"
+}
+
+# Runs the block until it gives true, or for so long. A failure of the block, as
+# a query with no answer, is said once and kept in $why.
 function Until([int]$seconds, [scriptblock]$done) {
+    $script:why = ''
     $end = (Get-Date).AddSeconds($seconds)
     do {
-        if (& $done) { return $true }
+        try {
+            if (& $done) { return $true }
+        } catch {
+            if ($script:why -ne "$_") { Line "step $_" }
+            $script:why = "$_"
+        }
         Start-Sleep -Seconds 2
     } while ((Get-Date) -lt $end)
     return $false
@@ -64,7 +115,10 @@ function Ask-Printer {
     }
 }
 
-function Say-Events($since) {
+# The events since the last time, so that none is said twice.
+function Say-Events {
+    $since = $script:since
+    $script:since = Get-Date
     foreach ($name in @(
         'Microsoft-Windows-PrintService/Operational',
         'Microsoft-Windows-PrintService/Admin',
@@ -72,14 +126,16 @@ function Say-Events($since) {
         $short = $name -replace '^Microsoft-Windows-', ''
         # Event 603, a connection that cannot be reopened, would push out all others.
         try {
-            Get-WinEvent -FilterHashtable @{LogName = $name; StartTime = $since} -ErrorAction Stop |
-                Where-Object Id -ne 603 | Sort-Object TimeCreated | Select-Object -First 8 |
-                ForEach-Object { Line ('EVENT {0} {1:HH:mm:ss} {2}: {3}' -f $short, $_.TimeCreated, $_.Id, $_.Message) }
+            Bounded 60 'events' 'param($name, $short, $since)
+                Get-WinEvent -FilterHashtable @{LogName = $name; StartTime = $since} |
+                    Where-Object Id -ne 603 | Sort-Object TimeCreated | Select-Object -First 8 |
+                    ForEach-Object { "EVENT {0} {1:HH:mm:ss} {2}: {3}" -f $short, $_.TimeCreated, $_.Id, $_.Message }
+            ' @($name, $short, $since) | ForEach-Object { Line $_ }
         } catch { Line "EVENT $short failed: $_" }
     }
 }
 
-$start = Get-Date
+$script:since = Get-Date
 try {
     if ($Stage -eq 1) {
         Say 'stage 1: the driver and spice-webdavd'
@@ -104,50 +160,81 @@ try {
     try {
         Run wevtutil.exe @('sl', 'Microsoft-Windows-PrintService/Operational', '/e:true') @(0)
     } catch { Line "EVENT enabling PrintService/Operational failed: $_" }
-    Start-Service Spooler
-    Start-Service spice-webdavd
+    Step 180 'Start-Service' 'Start-Service Spooler, spice-webdavd'
     Check 'services' $true ((Get-Service Spooler, spice-webdavd | ForEach-Object { "$($_.Name)=$($_.Status)" }) -join ' ')
 
     $answers = Until 180 { $script:answer = Ask-Printer; $script:answer.Ok }
     Check 'printer-answers' $answers $answer.Text
     if (-not $answers) { throw 'the printer does not answer' }
 
-    $before = @(Get-Printer | ForEach-Object Name)
-    $start = Get-Date
+    $before = @(Step 60 'list' 'Get-Printer | ForEach-Object Name')
+    $script:since = Get-Date
     $failure = ''
-    try { Add-Printer -IppURL $url } catch { $failure = "$_"; Line "Add-Printer failed: $_" }
+    try {
+        Step 180 'add' 'param($url) Add-Printer -IppURL $url' @($url)
+    } catch {
+        $failure = "$_"
+        Say-Events
+    }
     # An error of Add-Printer does not count if the printer comes all the same.
     $added = Until 60 {
-        $script:printer = Get-Printer | Where-Object { $before -notcontains $_.Name } | Select-Object -First 1
+        $script:printer = Bounded 60 'list' 'Get-Printer | Select-Object Name, PortName, DriverName' |
+            Where-Object { $before -notcontains $_.Name } | Select-Object -First 1
         [bool]$script:printer
     }
-    if (-not $added) { throw "Add-Printer added no printer. $failure" }
+    if (-not $added) { throw "no new printer came. $failure $why" }
     Check 'add' $true "$($printer.Name) [$($printer.PortName); $($printer.DriverName)]"
+    $name = $printer.Name
 
-    'a letter from the guest' | Out-Printer -Name $printer.Name
-    Check 'print' $true 'Windows took the page'
-    $sent = Until 300 { @(Get-PrintJob -PrinterName $printer.Name).Count -eq 0 }
-    $left = @(Get-PrintJob -PrinterName $printer.Name | ForEach-Object { "job $($_.Id): $($_.JobStatus)" }) -join '; '
-    Check 'sent' $sent "jobs left: $left"
-    if (-not $sent) { Say-Events $start }
-    # The last request of the job may still be on its way.
-    Start-Sleep -Seconds 30
+    $took = $false
+    try {
+        Step 180 'print' 'param($name) "a letter from the guest" | Out-Printer -Name $name' @($name)
+        $took = $true
+        Check 'print' $true 'Windows took the page'
+    } catch {
+        Check 'print' $false "$_"
+        Say-Events
+    }
+    if ($took) {
+        $script:left = @()
+        $sent = Until 300 {
+            $script:left = @(Bounded 60 'jobs' 'param($name)
+                Get-PrintJob -PrinterName $name | ForEach-Object { "job $($_.Id): $($_.JobStatus)" }' @($name))
+            $script:left.Count -eq 0
+        }
+        Check 'sent' $sent "jobs left: $($left -join '; ') $why"
+        if (-not $sent) { Say-Events }
+        # The last request of the job may still be on its way.
+        Start-Sleep -Seconds 30
+    }
 
     # The computer closes the share. The guest then drops the printer.
     Say 'AT close'
-    $gone = Until 180 { -not (Ask-Printer).Ok }
-    Check 'gone' $gone (Ask-Printer).Text
-    Remove-Printer -Name $printer.Name
-    $removed = Until 60 { @(Get-Printer | Where-Object Name -eq $printer.Name).Count -eq 0 }
-    Check 'removed' $removed $printer.Name
+    $gone = Until 180 { $script:answer = Ask-Printer; -not $script:answer.Ok }
+    Check 'gone' $gone $answer.Text
+    if (-not $gone) { Say-Events }
+    $failure = ''
+    try {
+        Step 120 'remove' 'param($name) Remove-Printer -Name $name' @($name)
+    } catch {
+        $failure = "$_"
+        Say-Events
+    }
+    $removed = Until 60 {
+        @(Bounded 60 'list' 'param($name) Get-Printer | Where-Object Name -eq $name | ForEach-Object Name' @($name)).Count -eq 0
+    }
+    Check 'removed' $removed "$name $failure $why"
+    if (-not $removed) { Say-Events }
 } catch {
     if (-not $port.IsOpen) { $port.Open() }
     Check 'script' $false "stage ${Stage}: $_ at $($_.InvocationInfo.PositionMessage)"
     Get-Service Spooler, spice-webdavd -ErrorAction SilentlyContinue |
         ForEach-Object { Say "service $($_.Name) $($_.Status)" }
-    Get-PnpDevice -ErrorAction SilentlyContinue | Where-Object { $_.FriendlyName -match 'VirtIO' } |
-        ForEach-Object { Say "device $($_.FriendlyName) $($_.Status)" }
-    if ($Stage -eq 2) { Say-Events $start }
+    try {
+        Bounded 60 'devices' 'Get-PnpDevice | Where-Object { $_.FriendlyName -match "VirtIO" } |
+            ForEach-Object { "device $($_.FriendlyName) $($_.Status)" }' | ForEach-Object { Line $_ }
+    } catch { Line "step $_" }
+    if ($Stage -eq 2) { Say-Events }
 }
 Say 'DONE'
 $port.Close()
