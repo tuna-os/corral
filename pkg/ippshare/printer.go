@@ -379,6 +379,8 @@ func cleanAttributes(attrs []attribute, guestURI string) []attribute {
 		switch {
 		case slices.Contains(hidden, a.name):
 			continue
+		case a.name == "printer-device-id" && !namesModel(a):
+			continue
 		case a.name == "printer-uri-supported", a.name == "job-printer-uri":
 			a = text(tagURI, a.name, guestURI)
 		case a.name == "job-uri" && len(a.values) == 1:
@@ -406,6 +408,28 @@ func cleanAttributes(attrs []attribute, guestURI string) []attribute {
 		}
 	}
 	return out
+}
+
+// namesModel reports whether an IEEE 1284 device ID has both a manufacturer and
+// a model, by which a guest picks a driver.
+func namesModel(a attribute) bool {
+	if len(a.values) != 1 {
+		return false
+	}
+	var maker, model bool
+	for _, field := range strings.Split(string(a.values[0].data), ";") {
+		key, val, _ := strings.Cut(field, ":")
+		if strings.TrimSpace(val) == "" {
+			continue
+		}
+		switch strings.ToUpper(strings.TrimSpace(key)) {
+		case "MFG", "MANUFACTURER":
+			maker = true
+		case "MDL", "MODEL":
+			model = true
+		}
+	}
+	return maker && model
 }
 
 func isUUID(a attribute) bool {

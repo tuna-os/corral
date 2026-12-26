@@ -463,3 +463,26 @@ func TestTypeWithAParameter(t *testing.T) {
 		}
 	}
 }
+
+// A device ID picks a driver by its manufacturer and model. One without both is
+// left out: CUPS gives a queue with a generic driver only "CMD:PS;".
+func TestDropsAnIncompleteDeviceID(t *testing.T) {
+	for id, passes := range map[string]bool{
+		"MFG:Office;MDL:Laser 1;CMD:PS;":     true,
+		"MANUFACTURER:Office;MODEL:Laser 1;": true,
+		"mfg: Office; mdl: Laser 1":          true,
+		"CMD:PS;":                            false,
+		"MFG:Office;CMD:PS;":                 false,
+		"MDL:Laser 1;CMD:PS;":                false,
+		"MFG:;MDL:Laser 1;":                  false,
+		"DES:MFG:Office MDL:Laser 1;CMD:PS;": false,
+	} {
+		g := newGuest(t, &queue{answer: func(*message) *message {
+			return ok(group{groupPrinter, []attribute{text(0x41, "printer-device-id", id), text(tagName, "printer-info", "Hall")}})
+		}})
+		got := g.ask(operation(opGetPrinterAttribs), "").groups[0]
+		if a := got.find("printer-device-id"); (a != nil) != passes || a != nil && string(a.values[0].data) != id {
+			t.Errorf("%q: the guest gets %+v", id, got)
+		}
+	}
+}
