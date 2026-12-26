@@ -9,14 +9,26 @@ const path = encodeURIComponent;
 export const idleURL = (kind, guest) => `/api/vdi/desktops/${kind}/${path(guest.namespace)}/${path(guest.name)}/idle`
   + (guest.context ? `?context=${path(guest.context)}` : '');
 
+// The person hears of a restart for an update this many seconds before.
+const updateStages = [60, 600, 3600];
+
 // How many seconds until the next question. 0: never, because the guest is no
 // desktop of the broker. The notice lasts two minutes, so it is never missed.
 export function nextQuestion(status) {
   if (!status.desktop) return 0;
   if (status.closesIn !== undefined || status.closed) return 5;
-  if (status.noticeIn === undefined) return 60;
-  return Math.min(60, Math.max(5, Math.ceil(status.noticeIn)));
+  // The notice of an update comes at updateStages, if one of them is next.
+  const stage = Math.max(...updateStages.filter((s) => s < status.updateIn));
+  const next = Math.min(status.noticeIn ?? 60, Number.isFinite(stage) ? status.updateIn - stage : 60);
+  return Math.min(60, Math.max(5, Math.ceil(next)));
 }
+
+// updateStage is the last of updateStages that has come, or 0.
+export function updateStage(status) {
+  if (status.updateIn === undefined) return 0;
+  return updateStages.find((s) => status.updateIn <= s) || 0;
+}
+const updateNoticeLasts = 60_000;
 
 const minutes = (seconds) => (seconds < 90 ? `${Math.round(seconds)} seconds` : `${Math.round(seconds / 60)} minutes`);
 
@@ -31,6 +43,8 @@ export const noticeText = (status) => 'Press a key or move the mouse to stay con
 export const closedText = (status) => 'Corral closed this console because nobody used the desktop.'
   + (status.grace ? ` It ${status.released ? 'is released' : 'stops'} in ${minutes(status.grace)} unless you connect again. ${lost(status)}` : '');
 
+export const updateTitle = (status) => (status.updateIn > 0 ? `This desktop restarts for an update in ${minutes(status.updateIn)}` : 'This desktop restarts for an update soon');
+
 // watchIdle shows the notice in `stage`, which is positioned. Input anywhere in
 // `within` counts while the notice is there; input in the guest always counts,
 // and the broker sees that itself. ask(method) is a request to idleURL.
@@ -44,6 +58,7 @@ export function watchIdle({ stage, within = document, ask, doc = document, sched
   let tick = null;
   let at = '';
   let asked = 0;
+  let told = Infinity; // the last updateStage that the person was told of
 
   const hide = () => {
     cancel(tick);
@@ -75,7 +90,17 @@ export function watchIdle({ stage, within = document, ask, doc = document, sched
 
   function draw(status) {
     if (stopped) return;
-    if (status.closesIn === undefined) { if (box?.dataset.kind === 'soon') hide(); return; }
+    if (status.closesIn === undefined) {
+      if (box?.dataset.kind === 'soon') hide();
+      const stage = updateStage(status);
+      if (!stage) told = Infinity;
+      if (stage && stage < told && !box) {
+        told = stage;
+        show('update', updateTitle(status), 'Save your work before that.');
+        tick = schedule(hide, updateNoticeLasts);
+      }
+      return;
+    }
     if (box?.dataset.kind === 'soon') return; // it counts by itself
     let left = Math.ceil(status.closesIn);
     const title = () => (left > 0 ? `Nobody uses this desktop. The console closes in ${clock(left)}` : 'Nobody uses this desktop. The console closes now');

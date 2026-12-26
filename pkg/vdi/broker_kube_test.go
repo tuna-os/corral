@@ -501,13 +501,13 @@ func TestKubeCluster_ClaimRoundTripKeepsTheEphemeralMark(t *testing.T) {
 func TestKubeCluster_ClaimRoundTripKeepsTheUpdateMarks(t *testing.T) {
 	var l lease
 	l.Metadata.Labels = map[string]string{labelPool: "devpool", labelVDIMember: "devpool-1"}
-	l.Metadata.Annotations = map[string]string{annoUpdateReady: "v2", annoUpdateNow: "v1"}
+	l.Metadata.Annotations = map[string]string{annoUpdateReady: "v2", annoUpdateNow: "v1", annoUpdateBy: "2030-01-02T18:00:00Z"}
 	c := claimOf("corral-vms", l)
 	if c.Update.Accepted() {
 		t.Error("a yes to v1 counts for v2")
 	}
 	got := claimLease(c).Metadata.Annotations
-	if got[annoUpdateReady] != "v2" || got[annoUpdateNow] != "v1" {
+	if got[annoUpdateReady] != "v2" || got[annoUpdateNow] != "v1" || got[annoUpdateBy] != "2030-01-02T18:00:00Z" {
 		t.Fatalf("after round trip: %v", got)
 	}
 }

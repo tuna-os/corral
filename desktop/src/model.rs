@@ -566,6 +566,8 @@ pub struct VdiDesktop {
     /// The version of an update that waits for the owner, or empty.
     pub update_ready: String,
     pub update_accepted: bool,
+    /// The seconds until it restarts without a yes, if there is such a limit.
+    pub update_in: Option<f64>,
     /// An update runs now, while nobody uses the desktop.
     pub updating: bool,
     /// It was started, and no machine of the cluster has room for it yet.
@@ -606,6 +608,27 @@ impl VdiDesktop {
         self.usable() && !self.update_ready.is_empty() && !self.update_accepted
     }
 
+    /// When the update stops to wait for a yes, if it does.
+    pub fn update_limit(&self) -> Option<String> {
+        let left = self.update_in.filter(|_| self.asks_to_update())?;
+        let (n, unit) = match left / 60.0 {
+            ..1.0 => return Some("restarts soon for an update".into()),
+            m @ ..120.0 => (m, "minutes"),
+            m @ ..2880.0 => (m / 60.0, "hours"),
+            m => (m / 1440.0, "days"),
+        };
+        Some(format!("restarts for an update in {} {unit}", n.floor()))
+    }
+
+    /// What the person agrees to with a yes to the update.
+    pub fn update_text(&self) -> String {
+        let otherwise = self.update_limit();
+        format!(
+            "The desktop restarts. Save your work first. If you do nothing, it {}.",
+            otherwise.as_deref().unwrap_or("updates after you give it back")
+        )
+    }
+
     /// Its state, and why the person cannot open it if that is so.
     pub fn about(&self) -> String {
         let phase = if self.waiting {
@@ -619,6 +642,9 @@ impl VdiDesktop {
             _ => "",
         };
         let mut text = format!("{phase} from {}{update}", self.pool);
+        if let Some(limit) = self.update_limit() {
+            text = format!("{text}, {limit}");
+        }
         for why in [&self.access_error, &self.start_error] {
             if !why.is_empty() {
                 text = format!("{text}. {why}");
@@ -703,6 +729,33 @@ mod tests {
             );
             assert!(d.about().contains(says), "{json}: {}", d.about());
         }
+    }
+
+    #[test]
+    fn a_desktop_says_when_it_restarts_without_a_yes() {
+        for (seconds, says) in [
+            (0.0, "Off from office, restarts soon for an update"),
+            (90.0 * 60.0, "restarts for an update in 90 minutes"),
+            (47.5 * 3600.0, "restarts for an update in 47 hours"),
+            (7.0 * 86400.0 - 1.0, "restarts for an update in 6 days"),
+        ] {
+            let mut d = VdiDesktop {
+                phase: "Off".into(),
+                pool: "office".into(),
+                update_ready: "v2".into(),
+                update_in: Some(seconds),
+                ..VdiDesktop::default()
+            };
+            assert!(d.about().ends_with(says), "{}", d.about());
+            assert!(d.update_text().contains("If you do nothing, it restarts"));
+            d.update_accepted = true;
+            assert_eq!(d.update_limit(), None);
+        }
+        assert!(
+            VdiDesktop::default()
+                .update_text()
+                .ends_with("after you give it back.")
+        );
     }
 
     #[test]

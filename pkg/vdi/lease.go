@@ -22,6 +22,7 @@ const (
 	labelReserved   = "corral.dev/vdi-reserved"
 	annoUpdateReady = "corral.dev/vdi-update-ready"
 	annoUpdateNow   = "corral.dev/vdi-update-now"
+	annoUpdateBy    = "corral.dev/vdi-update-by"
 )
 
 type lease struct {

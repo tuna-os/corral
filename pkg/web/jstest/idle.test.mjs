@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict';
 import { beforeEach, describe, test } from 'node:test';
 
-import { clock, closedText, idleURL, nextQuestion, noticeText, watchIdle } from '../static/console/idle.js';
+import { clock, closedText, idleURL, nextQuestion, noticeText, updateStage, updateTitle, watchIdle } from '../static/console/idle.js';
 
 test('idleURL escapes the guest and keeps its context', () => {
   assert.equal(idleURL('vm', { namespace: 'vdi', name: 'desk-1' }), '/api/vdi/desktops/vm/vdi/desk-1/idle');
@@ -28,6 +28,13 @@ test('the texts say what is lost', () => {
   assert.doesNotMatch(noticeText({ grace: 0 }), /stops/);
   assert.match(closedText({ grace: 900 }), /nobody used the desktop. It stops in 15 minutes unless you connect again/);
   assert.doesNotMatch(closedText({ grace: 0 }), /stops/);
+});
+
+test('a restart without a date, or far away, is not announced', () => {
+  assert.equal(updateStage({ desktop: true }), 0);
+  assert.equal(updateStage({ updateIn: 3601 }), 0);
+  assert.equal(updateStage({ updateIn: 0 }), 60);
+  assert.match(updateTitle({ updateIn: 0 }), /update soon$/);
 });
 
 describe('watchIdle', () => {
@@ -107,6 +114,27 @@ describe('watchIdle', () => {
     await elapse(2000);
     assert.equal(stage.children.length, 0);
     assert.deepEqual(asked, ['GET', 'POST']);
+  });
+
+  test('tells of a restart for an update three times, and does not stay', async () => {
+    let left = 3700;
+    status = () => ({ desktop: true, after: 0, updateIn: Math.max(0, left) });
+    await start();
+    const seen = [];
+    for (; left > -300; left -= 5) {
+      await elapse(5000);
+      if (title() && title() !== seen.at(-1)) seen.push(title());
+    }
+    assert.deepEqual(seen.map((t) => t.replace('This desktop restarts for an update ', '')), ['in 60 minutes', 'in 10 minutes', 'in 60 seconds']);
+    assert.equal(stage.children.length, 0);
+    within.on.keydown({});
+    assert.ok(!asked.includes('POST'), 'a key is no yes to the update');
+  });
+
+  test('the notice of an unused desktop goes before the one of an update', async () => {
+    status = { desktop: true, closesIn: 60, grace: 0, updateIn: 500 };
+    await start();
+    assert.match(title(), /Nobody uses this desktop/);
   });
 
   test('the button cancels it', async () => {
