@@ -82,9 +82,11 @@ printer at a time. Somebody has to allow it first: corral display on --printer.
 A queue of CUPS on this computer is ipp://localhost/printers/NAME; lpstat -p lists
 the names.
 
-A Linux desktop that corral bootc create --session-disk builds adds the printer
-by itself and removes it afterwards, if its image has python3 and CUPS. This has
-not been tried in a real desktop VM.
+A Corral bootc desktop of a local VM adds this computer's default printer by
+itself and removes it when it goes away, if its image has python3 and CUPS.
+Other local VM guests and Windows guests add the printer by hand. On KubeVirt,
+a Linux desktop built with corral bootc create --session-disk adds the printer
+through spice-webdavd by itself.
 
 Another guest needs spice-webdavd. A Windows guest then adds the printer by
 itself and removes it afterwards, once you have run this in it, as
@@ -96,12 +98,15 @@ Corral's source (-Uninstall removes it):
 Windows names that printer after the shared one, not corral. A test in CI does
 this with Windows Server 2022 in plain QEMU.
 
-Or add the printer there once by hand:
+On a local VM, other Linux guests and Windows add the default printer by hand:
 
-  Linux    lpadmin -p corral -E -v ipp://localhost:9843/ipp/print -m everywhere
-  Windows  Add-Printer -Name corral -IppURL http://localhost:9843/ipp/print   (PowerShell)
+  Linux    lpadmin -p corral -E -v ipp://10.0.2.100:631/ipp/print -m everywhere
+  Windows  Add-Printer -Name corral -IppURL http://10.0.2.100:631/ipp/print   (PowerShell)
 
-Windows wants the -Name, but may give the printer the name of the shared one.`,
+On KubeVirt, another Linux guest adds the printer by hand at
+ipp://localhost:9843/ipp/print. Windows wants -Name for a manual setup, but may
+give the printer the name of the shared one. The Windows script above can add
+and remove it automatically.`,
 	Example: `  corral display printer desk ipp://localhost/printers/office
   corral display printer lab/desk ipp://192.168.1.9/ipp/print   # a VM of the peer "lab"`,
 	Args: cobra.ExactArgs(2),

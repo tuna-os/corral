@@ -22,6 +22,28 @@ func TestListenLoopback_RefusesTheNetwork(t *testing.T) {
 	}
 }
 
+func TestDisplayPrinterHelpUsesBackendAddresses(t *testing.T) {
+	localParts := strings.SplitN(displayPrintCmd.Long, "On a local VM,", 2)
+	if len(localParts) != 2 {
+		t.Fatal("help has no local-VM instructions")
+	}
+	if !strings.Contains(localParts[0], "Corral bootc desktop of a local VM adds this computer's default printer") ||
+		!strings.Contains(localParts[0], "Other local VM guests and Windows guests add the printer by hand") {
+		t.Error("help does not distinguish automatic bootc setup from other local guests")
+	}
+	kubevirtParts := strings.SplitN(localParts[1], "On KubeVirt,", 2)
+	if len(kubevirtParts) != 2 {
+		t.Fatal("help has no KubeVirt instructions")
+	}
+	if !strings.Contains(kubevirtParts[0], "ipp://10.0.2.100:631/ipp/print") ||
+		strings.Contains(kubevirtParts[0], "localhost:9843") {
+		t.Errorf("local instructions use the wrong printer address: %s", kubevirtParts[0])
+	}
+	if !strings.Contains(kubevirtParts[1], "ipp://localhost:9843/ipp/print") {
+		t.Errorf("KubeVirt instructions have no spice-webdavd address: %s", kubevirtParts[1])
+	}
+}
+
 func TestForward(t *testing.T) {
 	l, err := listenLoopback("127.0.0.1:0")
 	if err != nil {

@@ -18,6 +18,8 @@ import time
 
 PORT = "/dev/virtio-ports/org.spice-space.webdav.0"
 QUEUE = "corral"
+LOCAL_ADDRESS = "10.0.2.100:631"
+LOCAL_URI = "ipp://10.0.2.100:631/ipp/print"
 MISSES = 3  # Failed checks in a row before the printer is gone.
 LATER = 12  # Intervals before a failed lpadmin is tried again.
 # The attributes that tell one printer from another.
@@ -138,9 +140,9 @@ def remove(uri):
     return whose is not None
 
 
-def main(port=PORT, address="127.0.0.1:9843", interval="5", timeout="3", hold="3600"):
+def main(port=PORT, address="127.0.0.1:9843", interval="5", timeout="3", hold="3600", uri=None):
     host, tcp = address.rsplit(":", 1)
-    uri = "ipp://localhost:%s/ipp/print" % tcp
+    uri = uri or "ipp://localhost:%s/ipp/print" % tcp
     interval, timeout, hold = float(interval), float(timeout), float(hold)
     stop = []
     signal.signal(signal.SIGTERM, lambda *_: stop.append(True))
@@ -149,7 +151,7 @@ def main(port=PORT, address="127.0.0.1:9843", interval="5", timeout="3", hold="3
     misses, later = 0, 0.0
     made = None  # the identity of the printer for which the queue was added
     seen = time.monotonic()  # when a printer last answered
-    while not stop and os.path.exists(port):
+    while not stop and (port is None or os.path.exists(port)):
         there = answers(host, int(tcp), uri, timeout)
         if there is None:
             misses += 1
@@ -181,4 +183,13 @@ def main(port=PORT, address="127.0.0.1:9843", interval="5", timeout="3", hold="3
         remove(uri)
 
 
-main(*sys.argv[1:])
+if sys.argv[1:2] == ["--local"]:
+    local_args = sys.argv[2:]
+    if len(local_args) >= 2:
+        address, uri, *timing = local_args
+    else:
+        address, uri, timing = LOCAL_ADDRESS, LOCAL_URI, local_args
+    timing += ["5", "3", "3600"][len(timing):]
+    main(None, address, *timing, uri=uri)
+else:
+    main(*sys.argv[1:])

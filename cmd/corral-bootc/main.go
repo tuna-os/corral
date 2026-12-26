@@ -200,7 +200,7 @@ type loginOptions struct {
 
 // provisionScript is everything that the installed root gets: the account, or
 // the part that makes one for each person, and the home disk.
-func (o loginOptions) provisionScript(in io.Reader, out io.Writer) (string, error) {
+func (o loginOptions) provisionScript(in io.Reader, out io.Writer, local bool) (string, error) {
 	if o.sessionDisk && (o.user != "" || o.passwordPrompt || o.passwordStdin || o.passwordHash != "") {
 		return "", fmt.Errorf("--session-disk makes an account for each person, so the image must have none: leave out --user and the password flags")
 	}
@@ -217,6 +217,9 @@ func (o loginOptions) provisionScript(in io.Reader, out io.Writer) (string, erro
 	}
 	if o.sessionDisk {
 		parts = append(parts, bootc.SessionDiskProvisionScript())
+	}
+	if local {
+		parts = append(parts, bootc.LocalPrinterProvisionScript())
 	}
 	return strings.Join(parts, "\n"), nil
 }
@@ -401,7 +404,7 @@ func newRootCmd() *cobra.Command {
 					return fmt.Errorf("--dedicated-cpus, --isolate-emulator-thread, and --tag are supported on the KubeVirt backend only, not on backend %s", target.Backend)
 				}
 				image, _ := cmd.Flags().GetString("image")
-				provisionScript, err := login.provisionScript(cmd.InOrStdin(), cmd.ErrOrStderr())
+				provisionScript, err := login.provisionScript(cmd.InOrStdin(), cmd.ErrOrStderr(), true)
 				if err != nil {
 					return err
 				}
@@ -465,7 +468,7 @@ func newRootCmd() *cobra.Command {
 			if size == "" {
 				size = "80Gi"
 			}
-			provisionScript, err := login.provisionScript(cmd.InOrStdin(), cmd.ErrOrStderr())
+			provisionScript, err := login.provisionScript(cmd.InOrStdin(), cmd.ErrOrStderr(), false)
 			if err != nil {
 				return err
 			}
@@ -540,7 +543,7 @@ preserved. Use this to apply image updates.`,
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			img, _ := cmd.Flags().GetString("image")
-			provisionScript, err := login.provisionScript(cmd.InOrStdin(), cmd.ErrOrStderr())
+			provisionScript, err := login.provisionScript(cmd.InOrStdin(), cmd.ErrOrStderr(), false)
 			if err != nil {
 				return err
 			}
@@ -557,7 +560,7 @@ preserved. Use this to apply image updates.`,
 		Short: "Rebuild a bootc VM from the latest of its current image (alias for rebuild)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			provisionScript, err := login.provisionScript(cmd.InOrStdin(), cmd.ErrOrStderr())
+			provisionScript, err := login.provisionScript(cmd.InOrStdin(), cmd.ErrOrStderr(), false)
 			if err != nil {
 				return err
 			}
@@ -576,7 +579,7 @@ preserved. Use this to apply image updates.`,
 			if img == "" {
 				return fmt.Errorf("--image is required (catalog name or OCI ref)")
 			}
-			provisionScript, err := login.provisionScript(cmd.InOrStdin(), cmd.ErrOrStderr())
+			provisionScript, err := login.provisionScript(cmd.InOrStdin(), cmd.ErrOrStderr(), false)
 			if err != nil {
 				return err
 			}

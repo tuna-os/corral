@@ -38,6 +38,7 @@ import (
 const Path = "/ipp/print"
 
 const (
+	opGetDefault        = 0x4001
 	opPrintJob          = 0x0002
 	opValidateJob       = 0x0004
 	opCreateJob         = 0x0005
@@ -159,10 +160,16 @@ func (p *Printer) learn(job uint32) {
 
 // at reports whether a request names the address of the printer in the guest.
 func (p *Printer) at(host string) bool {
+	if host == "" {
+		return false
+	}
 	if p.host == "" {
 		return loopback(host)
 	}
-	name, _, _ := net.SplitHostPort(p.host)
+	name := p.host
+	if parsed, _, err := net.SplitHostPort(p.host); err == nil {
+		name = parsed
+	}
 	return host == p.host || host == name
 }
 

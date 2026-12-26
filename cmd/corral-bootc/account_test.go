@@ -163,7 +163,7 @@ func TestProvisionScript_HomeDisk(t *testing.T) {
 		"session": {opts: loginOptions{sessionDisk: true}, account: true, session: true},
 		"person":  {opts: loginOptions{sessionDisk: true, homeDisk: true}, account: true, home: true, session: true},
 	} {
-		script, err := tc.opts.provisionScript(nil, &bytes.Buffer{})
+		script, err := tc.opts.provisionScript(nil, &bytes.Buffer{}, false)
 		if err != nil {
 			t.Fatal(name, err)
 		}
@@ -181,8 +181,34 @@ func TestProvisionScript_HomeDisk(t *testing.T) {
 		"user": {sessionDisk: true, user: "tuna"}, "hash": {sessionDisk: true, passwordHash: hash},
 		"prompt": {sessionDisk: true, passwordPrompt: true}, "stdin": {sessionDisk: true, passwordStdin: true},
 	} {
-		if _, err := opts.provisionScript(strings.NewReader("x\n"), &bytes.Buffer{}); err == nil || !strings.Contains(err.Error(), "--session-disk") {
+		if _, err := opts.provisionScript(strings.NewReader("x\n"), &bytes.Buffer{}, false); err == nil || !strings.Contains(err.Error(), "--session-disk") {
 			t.Errorf("%s with --session-disk: %v", name, err)
 		}
+	}
+}
+
+func TestProvisionScript_LocalPrinterOnlyForLocalBuilds(t *testing.T) {
+	local, err := (loginOptions{}).provisionScript(nil, &bytes.Buffer{}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(local, "corral-printer-local.service") || !strings.Contains(local, "WantedBy=multi-user.target") {
+		t.Errorf("local provisioning does not enable the local printer service:\n%s", local)
+	}
+
+	kubevirt, err := (loginOptions{sessionDisk: true}).provisionScript(nil, &bytes.Buffer{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(kubevirt, "corral-printer.service") || strings.Contains(kubevirt, "corral-printer-local.service") {
+		t.Errorf("KubeVirt session-disk provisioning has the wrong printer service:\n%s", kubevirt)
+	}
+
+	kubevirtUser, err := (loginOptions{user: "tuna"}).provisionScript(nil, &bytes.Buffer{}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(kubevirtUser, "corral-printer") {
+		t.Errorf("ordinary KubeVirt provisioning installs a local printer service:\n%s", kubevirtUser)
 	}
 }

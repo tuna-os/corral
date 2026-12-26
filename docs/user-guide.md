@@ -1010,8 +1010,13 @@ default. Turn on **Printers** on the Hardware page of the GNOME app, or set
 `printers` in the [hardware API](api.md#hardware-of-local-vms), and start the VM
 again.
 
-`lpstat -p` on this computer lists the names of the printers. In a Linux guest
-with CUPS, add one once:
+`lpstat -p` on this computer lists the names of the printers. A Corral bootc
+desktop built for a local VM with CUPS adds this computer's default printer by
+itself, using the queue name `corral`, and removes it when the printer goes
+away. The guest needs python3 and CUPS. Other local VM guests, including
+Windows, still add the printer by hand.
+
+To add a named queue by hand, in a Linux guest with CUPS:
 
 ```sh
 sudo lpadmin -p office -E -v ipp://10.0.2.100:631/printers/office -m everywhere
@@ -1034,9 +1039,9 @@ and prints a short text file with `lp`. In both tests the queue of this computer
 is stopped, so no page comes out of a printer.
 
 A CI test covers a Windows Server 2025 guest that prints on a driverless (IPP
-Everywhere) queue through a stand-in printer. A physical printer, other Linux
-distributions and the print dialog of a desktop are **not yet tested**. The
-guest does not add the printers by itself.
+Everywhere) queue through a stand-in printer. Windows auto-add on local VMs, a
+Windows guest in a cluster, a physical printer, other Linux distributions and
+the print dialog of a desktop are **not yet tested**.
 
 ### 3. Bootable Container Images (`bootc`)
 
