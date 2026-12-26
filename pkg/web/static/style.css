@@ -372,6 +372,8 @@ body.read-only .mutate { display: none !important; }
 /* A button with an icon and one without have different baselines, so in one
    row of a table they line up by their middles. */
 :is(#vdi-mine, #vdi-others, #vdi-pools) td .btn { vertical-align: middle; }
+/* The icon that opens a row sits beside its name. */
+:is(#vdi-mine, #vdi-others, #vdi-pools) td:first-child > .icon { vertical-align: text-bottom; margin-right: 2px; }
 .btn:hover { border-color: var(--muted); }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: #14100b; font-weight: 600; }
 .btn.primary:hover { background: var(--accent-2); }

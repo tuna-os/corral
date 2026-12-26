@@ -81,7 +81,7 @@ const noDesktop = '<p class="muted">You have no desktop. Get one from a pool bel
 function desktopRows(list) {
   return `<table><thead><tr><th>Desktop</th><th>Pool</th><th>State</th><th>Session</th><th></th></tr></thead><tbody>
     ${list.map((d) => `<tr>
-      <td><strong>${esc(d.member)}</strong>${state.me.login && d.owner !== state.me.login ? ` <span class="muted">${esc(d.owner)}</span>` : ''}</td>
+      <td>${icon('desktop')} <strong>${esc(d.member)}</strong>${state.me.login && d.owner !== state.me.login ? ` <span class="muted">${esc(d.owner)}</span>` : ''}</td>
       <td>${esc(d.pool)} <span class="muted">${esc(d.kind)}</span></td>
       <td>${esc(desktopState(d))}${d.waitReason ? `<div class="muted">${esc(d.waitReason)}</div>` : ''}${d.startError ? ` <span class="doc-broken" title="${esc(d.startError)}">start failed</span>` : ''}${updateState(d) === 'accepted' ? ' <span class="muted">updating, it restarts by itself</span>' : ''}${updateState(d) === 'running' ? '<div class="muted">updating while nobody uses it, for some minutes</div>' : ''}${updateLimit(d) ? `<div class="muted">${esc(updateLimit(d))}</div>` : ''}${oldRules(d) ? `<div class="muted">${esc(oldRules(d))}</div>` : ''}</td>
       <td class="muted">${esc(sessionText(d))}</td>
@@ -99,7 +99,7 @@ function poolRows(pools) {
   if (!pools.length) return '<p class="muted">There is no pool that you may use.</p>';
   return `<table><thead><tr><th>Pool</th><th>Kind</th><th>Mode</th><th>For</th><th>Free</th><th></th></tr></thead><tbody>
     ${pools.map((p) => `<tr>
-      <td><strong>${esc(p.name)}</strong> <span class="muted">${esc(p.namespace)}</span></td>
+      <td>${icon('container')} <strong>${esc(p.name)}</strong> <span class="muted">${esc(p.namespace)}</span></td>
       <td>${esc(p.kind)}</td>
       <td>${esc(p.mode)}${poolGives(p) ? `<div class="muted">${esc(poolGives(p))}</div>` : ''}${poolRules(p) ? `<div class="muted">${esc(poolRules(p))}</div>` : ''}</td>
       <td class="muted">${esc(poolFor(p))}</td>
