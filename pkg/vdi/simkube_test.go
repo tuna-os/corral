@@ -85,6 +85,7 @@ type simClone struct {
 	from, to string
 	delay    int
 	failed   bool
+	created  time.Time
 }
 
 const simNS = "vdi"
@@ -536,6 +537,19 @@ func (s *simKube) get(names []string, flags map[string]string) ([]byte, error) {
 		}
 		return []byte(strings.Join(left, "\n")), nil
 	}
+	if kind == "vmclone" && flags["-o"] == "json" {
+		items := []any{}
+		for _, c := range s.clones {
+			if flags["-l"] == kubevirt.VMLabel+"="+c.to {
+				items = append(items, simObject{
+					"metadata": simObject{"creationTimestamp": c.created},
+					"spec":     simObject{"source": simObject{"name": c.from}},
+					"status":   simObject{"phase": map[bool]string{true: "Failed", false: "SnapshotInProgress"}[c.failed]},
+				})
+			}
+		}
+		return json.Marshal(simObject{"items": items})
+	}
 	if kind == "vmclone" {
 		out := ""
 		for _, c := range s.clones {
@@ -648,7 +662,7 @@ func (s *simKube) write(verb, stdin string) error {
 	kind := map[any]string{"Lease": "lease", "PersistentVolumeClaim": "pvc", "VirtualMachineClone": "clone", "Secret": "secret", "ConfigMap": "configmap"}[o["kind"]]
 	if kind == "clone" {
 		spec := o["spec"].(simObject)
-		s.clones = append(s.clones, &simClone{from: spec["source"].(simObject)["name"].(string), to: spec["target"].(simObject)["name"].(string), delay: 1 + s.rng.Intn(4)})
+		s.clones = append(s.clones, &simClone{from: spec["source"].(simObject)["name"].(string), to: spec["target"].(simObject)["name"].(string), delay: 1 + s.rng.Intn(4), created: time.Now()})
 		return nil
 	}
 	key := kind + "/" + meta(o)["name"].(string)

@@ -3,6 +3,7 @@ package vdi
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -391,7 +392,48 @@ func TestRelease_EphemeralRecreateFailureKeepsTheClaim(t *testing.T) {
 }
 
 func TestRelease_RetryRecreatesAMemberAFailedRecycleDeleted(t *testing.T) {
+	cloned, deleted := retryRelease(t, `{"items":[]}`)
+	if !cloned {
+		t.Fatal("the deleted member was not recreated from the golden VM of its siblings")
+	}
+	if !deleted {
+		t.Error("clones that began in the meantime stay")
+	}
+}
+
+// Storage that copies the disk can need longer than one try waits.
+func TestRelease_RetryGoesOnWithTheCloneThatRuns(t *testing.T) {
+	clone := func(from, phase string, age time.Duration) string {
+		return fmt.Sprintf(`{"metadata":{"creationTimestamp":%q},"spec":{"source":{"name":%q}},"status":{"phase":%q}}`,
+			time.Now().Add(-age).UTC().Format(time.RFC3339), from, phase)
+	}
+	runs := clone("golden", "SnapshotInProgress", 2*time.Minute)
+	for name, c := range map[string]struct {
+		clones string
+		goesOn bool
+	}{
+		"runs":           {runs, true},
+		"no phase yet":   {clone("golden", "", 0), true},
+		"old template":   {clone("golden-0", "SnapshotInProgress", time.Minute), false},
+		"failed":         {clone("golden", "Failed", time.Minute), false},
+		"done, but gone": {clone("golden", "Succeeded", time.Minute), false},
+		"stuck":          {clone("golden", "SnapshotInProgress", 31*time.Minute), false},
+		"two":            {runs + "," + runs, false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cloned, deleted := retryRelease(t, `{"items":[`+c.clones+`]}`)
+			if cloned == c.goesOn || deleted == c.goesOn {
+				t.Errorf("a new clone: %v, old ones deleted: %v", cloned, deleted)
+			}
+		})
+	}
+}
+
+// retryRelease releases a member whose VM is deleted already.
+func retryRelease(t *testing.T, clones string) (cloned, deleted bool) {
+	t.Helper()
 	fake := withFake(t)
+	fake.AddPrefixResponse("kubectl get vmclone -n corral-vms -l corral.dev/vm=devpool-1 -o json", clones, nil)
 	fake.AddResponse("kubectl "+leaseGetArgs, `{"metadata":{"name":"corral-vdi-devpool-1","resourceVersion":"7","labels":{"corral.dev/vdi-pool":"devpool"}},`+
 		`"spec":{"holderIdentity":"alice","renewTime":"2099-01-01T00:00:00Z","leaseDurationSeconds":3600}}`, nil)
 	fake.AddResponseKV("kubectl", []string{"get", "vm", "devpool-1", "-n", "corral-vms", "--ignore-not-found", "-o", "json"}, "", nil)
@@ -402,16 +444,14 @@ func TestRelease_RetryRecreatesAMemberAFailedRecycleDeleted(t *testing.T) {
 	if err := Release("corral-vms", "devpool-1", "alice"); err != nil {
 		t.Fatal(err)
 	}
-	var cloned bool
 	for _, c := range fake.Calls() {
 		cloned = cloned || (c.Args[0] == "apply" && strings.Contains(c.Stdin, `"name":"golden"`))
+		deleted = deleted || (c.Args[0] == "delete" && strings.HasPrefix(c.Args[1], "virtualmachineclones"))
 		if strings.HasPrefix(strings.Join(c.Args, " "), "delete vm") {
 			t.Fatal("deleted a member that does not exist")
 		}
 	}
-	if !cloned {
-		t.Fatal("the deleted member was not recreated from the golden VM of its siblings")
-	}
+	return cloned, deleted
 }
 
 // A recycle that fails after the clone leaves a VM with only the golden

@@ -1133,21 +1133,66 @@ func markLease(namespace string, l lease, marks map[string]string) (lease, error
 
 // recycleVM deletes an ephemeral member and clones it again from its golden
 // VM, as an unclaimed member of its pool. Each of its waits ends after timeout.
+// The next try goes on with a clone that is not ready: where the storage copies
+// the disk, a new one each time would never be ready.
 func recycleVM(namespace, member string, spec memberSpec, exists bool, timeout time.Duration) error {
 	if spec.golden == "" {
 		return fmt.Errorf("member %s has no %s annotation", member, annoGolden)
 	}
-	if err := removeVM(namespace, member, exists, timeout); err != nil {
-		return err
+	begun := false
+	if !exists { // an old one that exists must go first, and its clones with it
+		var err error
+		if begun, err = cloneRuns(namespace, spec.golden, member); err != nil {
+			return err
+		}
 	}
-	if err := kubevirt.NewClient(namespace).Clone(spec.golden, member); err != nil {
-		return err
+	if !begun {
+		if err := removeVM(namespace, member, exists, timeout); err != nil {
+			return err
+		}
+		if err := kubevirt.NewClient(namespace).Clone(spec.golden, member); err != nil {
+			return err
+		}
 	}
 	if err := waitForVM(namespace, member, timeout); err != nil {
 		return err
 	}
 	spec.ephemeral = true
 	return stampMember(namespace, member, spec, true)
+}
+
+// cloneRuns reports whether one clone from golden is about to make member. One that
+// is older than poolCloneTimeout is stuck and does not count. Two would disturb each
+// other, so then none counts.
+func cloneRuns(namespace, golden, member string) (bool, error) {
+	out, err := run("kubectl", "get", "vmclone", "-n", namespace, "-l", kubevirt.VMLabel+"="+member, "-o", "json")
+	if err != nil {
+		return false, fmt.Errorf("list the clones of %s: %w", member, err)
+	}
+	var list struct {
+		Items []struct {
+			Metadata struct {
+				Created time.Time `json:"creationTimestamp"`
+			} `json:"metadata"`
+			Spec struct {
+				Source struct {
+					Name string `json:"name"`
+				} `json:"source"`
+			} `json:"spec"`
+			Status struct {
+				Phase string `json:"phase"`
+			} `json:"status"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(out, &list); err != nil {
+		return false, fmt.Errorf("decode the clones of %s: %w", member, err)
+	}
+	if len(list.Items) != 1 {
+		return false, nil
+	}
+	c := list.Items[0]
+	return c.Spec.Source.Name == golden && c.Status.Phase != "Failed" && c.Status.Phase != "Succeeded" &&
+		time.Since(c.Metadata.Created) < poolCloneTimeout, nil
 }
 
 // removeVM deletes a member with its own disks, and waits until it is gone: a
