@@ -1,28 +1,29 @@
 # Adds the printer that the person's computer shares to Windows, and removes it
-# when it is gone: what pkg/bootc/printer.py does in a Linux desktop. The guest
-# needs spice-webdavd. Run it once, as administrator:
+# when it is gone: what pkg/bootc/printer.py does in a Linux desktop. Use
+# spice-webdavd, or -Local for a local QEMU VM. Run once, as administrator:
 #
-#   powershell -ExecutionPolicy Bypass -File corral-printer.ps1
+#   powershell -ExecutionPolicy Bypass -File corral-printer.ps1 [-Local]
 #
 # It copies itself to Program Files\Corral and starts a task that runs as SYSTEM,
 # now and at each start of Windows. -Uninstall removes the task, the printer that
 # it added and the copy.
 #
-# The printer is at port 9843 of the guest. A shared folder can be there instead,
-# so only an IPP answer counts. It adds the printer as corral, but Windows gives
-# it the name of the shared printer instead (Windows Server 2022 did). So it
-# knows its printer as the new one that the add brought and that has a name of
-# the shared printer, and records its port, which stays when a person renames it.
-# It changes and removes only that printer. It does not make it the default.
+# The printer is at port 9843 of a guest with spice-webdavd, or 631 of a local
+# QEMU guest. A shared folder can be there instead, so only an IPP answer counts.
+# It adds the printer as corral, but Windows gives it the name of the shared
+# printer instead. It records the port, which stays when a person renames it,
+# and changes and removes only that printer. It does not make it the default.
 # -Run is what the task runs. -Load only defines the functions, for tests.
-param([switch]$Uninstall, [switch]$Run, [switch]$Load)
+param([switch]$Uninstall, [switch]$Run, [switch]$Load, [switch]$Local)
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 
 $queue = 'corral'
 $task = 'corral-printer'
-$url = 'http://localhost:9843/ipp/print'
+$address = if ($Local) { '10.0.2.100:631' } else { 'localhost:9843' }
+$url = "http://$address/ipp/print"
+$printerURI = "ipp://$address/ipp/print"
 $misses = 3     # Failed checks in a row before the printer is gone.
 $interval = 5   # Seconds between checks.
 $later = 60     # Seconds before a failed add or removal is tried again.
@@ -101,7 +102,7 @@ function Ask-Printer {
     foreach ($a in @(
         @(0x47, 'attributes-charset', 'utf-8'),
         @(0x48, 'attributes-natural-language', 'en'),
-        @(0x45, 'printer-uri', 'ipp://localhost:9843/ipp/print'),
+        @(0x45, 'printer-uri', $printerURI),
         @(0x44, 'requested-attributes', 'printer-uuid'),
         @(0x44, '', 'printer-make-and-model'),
         @(0x44, '', 'printer-name'),
@@ -328,10 +329,16 @@ if ($Uninstall) {
 
 New-Item -ItemType Directory -Force $folder | Out-Null
 if ($PSCommandPath -ne $installed) { Copy-Item $PSCommandPath $installed -Force }
-Bounded 120 'services' 'Set-Service spice-webdavd -StartupType Automatic
+$services = if ($Local) {
+    'Start-Service Spooler'
+} else {
+    'Set-Service spice-webdavd -StartupType Automatic
     Start-Service Spooler, spice-webdavd'
+}
+Bounded 120 'services' $services
+$mode = if ($Local) { ' -Local' } else { '' }
 $action = New-ScheduledTaskAction -Execute 'powershell.exe' `
-    -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$installed`" -Run"
+    -Argument "-NoProfile -NonInteractive -ExecutionPolicy Bypass -File `"$installed`" -Run$mode"
 # With no limit of time: the default ends a task after three days.
 $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries `
     -DontStopIfGoingOnBatteries -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
