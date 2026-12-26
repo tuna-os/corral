@@ -15,7 +15,9 @@ import (
 // with a desktop) with no questions, on a BIOS machine with one disk, and runs
 // print.ps1 at the first logon. It is not pkg/windows.AutounattendXML, which is
 // for UEFI and KubeVirt: a BIOS boots an empty disk's CD without a key press.
-// The echo commands say on the serial port how far Setup came.
+// The echo command says on the serial port that Setup installed the system. A
+// command that fails ends Setup, so it must not, and Windows PE, which installs,
+// has no COM1.
 const windowsAnswerFile = `<?xml version="1.0" encoding="utf-8"?>
 <unattend xmlns="urn:schemas-microsoft-com:unattend" xmlns:wcm="http://schemas.microsoft.com/WMIConfig/2002/State">
   <settings pass="windowsPE">
@@ -27,12 +29,6 @@ const windowsAnswerFile = `<?xml version="1.0" encoding="utf-8"?>
       <UserLocale>en-US</UserLocale>
     </component>
     <component name="Microsoft-Windows-Setup" processorArchitecture="amd64" publicKeyToken="31bf3856ad364e35" language="neutral" versionScope="nonSxS">
-      <RunSynchronous>
-        <RunSynchronousCommand wcm:action="add">
-          <Order>1</Order>
-          <Path>cmd /c echo GUEST-SETUP &gt; COM1</Path>
-        </RunSynchronousCommand>
-      </RunSynchronous>
       <DiskConfiguration>
         <Disk wcm:action="add">
           <DiskID>0</DiskID>
@@ -79,7 +75,7 @@ const windowsAnswerFile = `<?xml version="1.0" encoding="utf-8"?>
       <RunSynchronous>
         <RunSynchronousCommand wcm:action="add">
           <Order>1</Order>
-          <Path>cmd /c echo GUEST-SPECIALIZE &gt; COM1</Path>
+          <Path>cmd /c echo GUEST-SPECIALIZE &gt; COM1 &amp; exit /b 0</Path>
         </RunSynchronousCommand>
       </RunSynchronous>
     </component>
@@ -206,15 +202,16 @@ func TestLocalWindowsPrints(t *testing.T) {
 	run("genisoimage", "-output", seed, "-joliet", "-rock", answers, script)
 	run("qemu-img", "create", "-f", "qcow2", disk, "40G")
 
-	// Only devices that Windows has drivers for. The network reaches nothing but
-	// the printers (restrict=on), so Windows fetches no driver. Windows restarts
-	// while it installs, so there is no -no-reboot.
+	// Only devices that Windows has drivers for. Each AHCI port of q35 holds one
+	// device, so each drive names its port. The network reaches nothing but the
+	// printers (restrict=on), so Windows fetches no driver. Windows restarts while
+	// it installs, so there is no -no-reboot.
 	out, err := exec.CommandContext(ctx, "qemu-system-x86_64",
 		"-machine", "q35", "-accel", "kvm", "-cpu", "host", "-m", "4G", "-smp", "4",
 		"-display", "none", "-monitor", "none", "-serial", "stdio",
-		"-drive", "if=none,id=disk,format=qcow2,file="+disk, "-device", "ide-hd,drive=disk,bootindex=0",
-		"-drive", "if=none,id=setup,media=cdrom,readonly=on,file="+env["WINDOWS_ISO"], "-device", "ide-cd,drive=setup,bootindex=1",
-		"-drive", "if=none,id=seed,media=cdrom,readonly=on,file="+seed, "-device", "ide-cd,drive=seed",
+		"-drive", "if=none,id=disk,format=qcow2,file="+disk, "-device", "ide-hd,drive=disk,bus=ide.0,bootindex=0",
+		"-drive", "if=none,id=setup,media=cdrom,readonly=on,file="+env["WINDOWS_ISO"], "-device", "ide-cd,drive=setup,bus=ide.1,bootindex=1",
+		"-drive", "if=none,id=seed,media=cdrom,readonly=on,file="+seed, "-device", "ide-cd,drive=seed,bus=ide.2",
 		"-netdev", "user,id=net0,restrict=on"+printForward(dir), "-device", "e1000,netdev=net0,romfile=",
 	).CombinedOutput()
 	console := strings.ReplaceAll(string(out), "\r", "")
