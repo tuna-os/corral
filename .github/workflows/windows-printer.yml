@@ -1,0 +1,113 @@
+name: Windows printer
+
+# The printers of a local VM (docs/user-guide.md) with a Windows guest: plain
+# QEMU installs the evaluation of Windows Server 2025, which adds the printer by
+# its address and prints. The installation takes long, so this is not a job of
+# kubevirt-display.yml. The ISO and the disk are never cached or uploaded.
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/windows-printer.yml
+      - cmd/ipp_forward.go
+      - pkg/ippshare/**
+      - pkg/qemu/printers.go
+      - pkg/qemu/printers_winguest_test.go
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-printer-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  windows-printer:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    env:
+      # The public evaluation ISO of Microsoft, en-us.
+      ISO_URL: https://software-static.download.prss.microsoft.com/dbazure/888969d5-f34g-4e03-ac9d-1f9786c66749/26100.1742.240906-0331.ge_release_svc_refresh_SERVER_EVAL_x64FRE_en-us.iso
+      ISO_SHA256: d0ef4502e350e3c6c53c15b1b3020d38a5ded011bf04998e950720ac8579b23d
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+          df -h "$RUNNER_TEMP"
+      - name: Install QEMU and CUPS
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils genisoimage cups cups-client
+          sudo systemctl start cups
+      - name: Open /dev/kvm
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo udevadm settle
+      - name: Build Corral
+        run: CGO_ENABLED=0 go build -o "$RUNNER_TEMP/corral" .
+      - name: Download the Windows Server 2025 evaluation
+        run: |
+          curl -fsSL --retry 3 -o "$RUNNER_TEMP/windows.iso" "$ISO_URL"
+          echo "$ISO_SHA256  $RUNNER_TEMP/windows.iso" | sha256sum --check --strict
+      # A queue of text for a printer that is not there, with a job of somebody
+      # else. It is stopped, so the page of the guest stays in it.
+      - name: Make a queue
+        run: |
+          sudo lpadmin -p hall -E -v socket://127.0.0.1:9 -m drv:///sample.drv/generic.ppd
+          sudo cupsdisable hall
+          echo "a secret of Carol" >"$RUNNER_TEMP/carol.txt"
+          lp -U carol -d hall -t carol-secret "$RUNNER_TEMP/carol.txt" | grep -q "hall-1 "
+      # A failure says what the guest said in an annotation, which can be read
+      # without the log.
+      - name: Print from Windows
+        env:
+          CORRAL_PRINT_WINDOWS_ISO: ${{ runner.temp }}/windows.iso
+          CORRAL_PRINT_CORRAL: ${{ runner.temp }}/corral
+          CORRAL_PRINT_QUEUE: hall
+          CORRAL_PRINT_CONSOLE: ${{ runner.temp }}/evidence/windows-printer-console.txt
+        run: |
+          mkdir -p "$RUNNER_TEMP/evidence" "$RUNNER_TEMP/vm"
+          # The disk of the guest does not fit in a /tmp in memory.
+          if ! TMPDIR="$RUNNER_TEMP/vm" go test ./pkg/qemu -run '^TestLocalWindowsPrints$' -count=1 -timeout 65m -v \
+            >"$RUNNER_TEMP/test.txt" 2>&1; then
+            cat "$RUNNER_TEMP/test.txt"
+            found=$({
+              grep -E 'printers_winguest_test|^panic|^FAIL' "$RUNNER_TEMP/test.txt" | head -n 20
+              echo "the guest said:"
+              tail -c 3000 "$RUNNER_TEMP/evidence/windows-printer-console.txt"
+              sudo lpstat -W all -o hall
+            } 2>&1)
+            found=${found//'%'/%25}
+            echo "::error title=Print from Windows::${found//$'\n'/%0A}"
+            exit 1
+          fi
+          cat "$RUNNER_TEMP/test.txt"
+      # The job must still wait in the queue, with its document.
+      # CUPS shows the owner of a job only to that person and to root.
+      - name: Find the page in the queue
+        run: |
+          sudo lpstat -o hall | tee "$RUNNER_TEMP/evidence/windows-printer-queue.txt"
+          if ! { grep -q "^hall-1 .*carol" "$RUNNER_TEMP/evidence/windows-printer-queue.txt" &&
+            grep -q "^hall-2 .*corral-guest" "$RUNNER_TEMP/evidence/windows-printer-queue.txt" &&
+            sudo test -s /var/spool/cups/d00002-001; }; then
+            found=$({ sudo lpstat -W all -o hall; sudo ls -l /var/spool/cups; } 2>&1)
+            found=${found//'%'/%25}
+            echo "::error title=Find the page in the queue::${found//$'\n'/%0A}"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: windows-printer
+          path: ${{ runner.temp }}/evidence

@@ -89,6 +89,10 @@ workflows:
         - 'actions/deploy-pages@v5.0.1'
         - 'actions/setup-go@v7.1.0'
         - 'actions/upload-pages-artifact@v5.0.1'
+    '.github/workflows/windows-printer.yml':
+        - 'actions/checkout@v7.0.1'
+        - 'actions/setup-go@v7.1.0'
+        - 'actions/upload-artifact@v7.0.2'
 dependencies:
     'actions/cache@v6.1.0':
         ref: 'v6.1.0'
