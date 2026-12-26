@@ -953,6 +953,11 @@ download. The build says when the image has neither. The program is tested again
 Corral's side of the port over a Unix socket. It has not been tried in a real
 AlmaLinux desktop.
 
+Such a desktop also [adds a shared printer](../display/README.md#a-printer) by
+itself and removes it afterwards, if the image has `python3` and CUPS (`lpadmin`,
+`lpstat`). Other guests add it once by hand. This has not been tried in a real
+desktop VM.
+
 **The image.** `--image` passes `--session-disk` to `corral bootc create`. A VM for
 `--from` must be built with that flag. The image must have GDM, and no account and
 no group with the ID 1000. The build refuses others, and `--user` with

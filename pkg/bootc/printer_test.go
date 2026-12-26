@@ -1,0 +1,369 @@
+package bootc
+
+import (
+	"encoding/binary"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync/atomic"
+	"syscall"
+	"testing"
+	"time"
+
+	"github.com/tuna-os/corral/pkg/ippshare"
+)
+
+// printerProgram runs the guest's program with a port that is there.
+func printerProgram(t *testing.T, address string, env ...string) (port string, stop, exits func()) {
+	t.Helper()
+	python, err := exec.LookPath("python3")
+	if err != nil {
+		t.Skip(err)
+	}
+	tmp := t.TempDir()
+	script := filepath.Join(tmp, "printer.py")
+	port = filepath.Join(tmp, "port")
+	for name, data := range map[string]string{script: printerScript, port: ""} {
+		if err := os.WriteFile(name, []byte(data), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// The interval and the timeout of a check, in seconds.
+	cmd := exec.Command(python, "-I", script, port, address, "0.05", "0.5")
+	cmd.Env = append(os.Environ(), env...)
+	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	var stopped bool
+	wait := func() {
+		if stopped {
+			return
+		}
+		stopped = true
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Errorf("the program: %v", err)
+			}
+		case <-time.After(30 * time.Second):
+			_ = cmd.Process.Kill()
+			t.Error("the program does not stop")
+		}
+	}
+	// stop ends the service, and exits waits for a program that ends by itself.
+	stop = func() {
+		if !stopped {
+			_ = cmd.Process.Signal(syscall.SIGTERM)
+		}
+		wait()
+	}
+	t.Cleanup(stop)
+	return port, stop, wait
+}
+
+func eventually(t *testing.T, what string, ok func() bool) {
+	t.Helper()
+	end := time.Now().Add(30 * time.Second)
+	for !ok() {
+		if time.Now().After(end) {
+			t.Fatalf("never: %s", what)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
+// What the computer's end of the port does.
+const (
+	noComputer int32 = iota
+	printer
+	folder
+	hangs
+	printerGone
+)
+
+// printerGuest has a fake printer on the port and a fake CUPS.
+type printerGuest struct {
+	t       *testing.T
+	address string
+	mode    atomic.Int32
+	checks  atomic.Int32
+	dir     string
+	env     []string
+}
+
+const fakeLpstat = `#!/bin/sh
+if [ -f "$FAKE_CUPS/queue" ]; then
+  echo "device for corral: $(cat "$FAKE_CUPS/queue")"
+else
+  echo 'lpstat: Invalid destination name in list "corral".' >&2
+  exit 1
+fi
+`
+
+const fakeLpadmin = `#!/bin/sh
+echo "$*" >>"$FAKE_CUPS/calls"
+[ ! -f "$FAKE_CUPS/broken" ] || exit 1
+case $1 in
+  -p) echo "$5" >"$FAKE_CUPS/queue" ;;
+  -x) rm "$FAKE_CUPS/queue" ;;
+esac
+`
+
+func newPrinterGuest(t *testing.T) *printerGuest {
+	t.Helper()
+	if runtime.GOOS != "linux" {
+		t.Skip("the program is for a Linux guest")
+	}
+	g := &printerGuest{t: t, dir: t.TempDir()}
+	for name, script := range map[string]string{"lpstat": fakeLpstat, "lpadmin": fakeLpadmin} {
+		if err := os.WriteFile(filepath.Join(g.dir, name), []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	g.env = []string{"PATH=" + g.dir + ":" + os.Getenv("PATH"), "FAKE_CUPS=" + g.dir}
+	release := make(chan struct{})
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.address = listener.Addr().String()
+	server := &http.Server{ReadHeaderTimeout: time.Minute, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		g.checks.Add(1)
+		body, _ := io.ReadAll(r.Body)
+		mode := g.mode.Load()
+		switch mode {
+		case noComputer:
+			panic(http.ErrAbortHandler)
+		case folder:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+			return
+		case hangs:
+			<-release
+			return
+		}
+		// Get-Printer-Attributes of IPP.
+		if r.URL.Path != "/ipp/print" || r.Header.Get("Content-Type") != "application/ipp" ||
+			len(body) < 9 || binary.BigEndian.Uint16(body[2:]) != 0x000b {
+			t.Errorf("the check is %s %q", r.URL.Path, body)
+		}
+		answer := []byte{2, 0, 0, 0, 0, 0, 0, 0, 3}
+		if mode == printerGone {
+			answer[2], answer[3] = 0x05, 0x02
+		}
+		copy(answer[4:8], body[4:8])
+		w.Header().Set("Content-Type", "application/ipp")
+		_, _ = w.Write(answer)
+	})}
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(func() { close(release); _ = server.Close() })
+	return g
+}
+
+func (g *printerGuest) file(name string) string {
+	data, err := os.ReadFile(filepath.Join(g.dir, name))
+	if err != nil && !os.IsNotExist(err) {
+		g.t.Fatal(err)
+	}
+	return strings.TrimSpace(string(data))
+}
+
+func (g *printerGuest) write(name, data string) {
+	if err := os.WriteFile(filepath.Join(g.dir, name), []byte(data), 0o600); err != nil {
+		g.t.Fatal(err)
+	}
+}
+
+func (g *printerGuest) uri() string {
+	_, port, _ := net.SplitHostPort(g.address)
+	return "ipp://localhost:" + port + "/ipp/print"
+}
+
+// more waits for this many further checks.
+func (g *printerGuest) more(n int32) {
+	want := g.checks.Load() + n
+	eventually(g.t, "more checks", func() bool { return g.checks.Load() >= want })
+}
+
+func (g *printerGuest) added() string { return "-p corral -E -v " + g.uri() + " -m everywhere" }
+func (g *printerGuest) has() bool     { return g.file("queue") == g.uri() }
+func (g *printerGuest) none() bool    { return g.file("queue") == "" }
+func (g *printerGuest) calls() []string {
+	return strings.FieldsFunc(g.file("calls"), func(r rune) bool { return r == '\n' })
+}
+
+func TestPrinterScript_AddsKeepsAndDropsThePrinter(t *testing.T) {
+	g := newPrinterGuest(t)
+	g.mode.Store(printer)
+	printerProgram(t, g.address, g.env...)
+	eventually(t, "the queue is added", g.has)
+	g.more(10)
+	if got := g.calls(); len(got) != 1 || got[0] != g.added() {
+		t.Fatalf("lpadmin ran as %q", got)
+	}
+	g.mode.Store(noComputer)
+	eventually(t, "the queue is removed", g.none)
+	g.more(10)
+	if got := g.calls(); len(got) != 2 || got[1] != "-x corral" {
+		t.Fatalf("lpadmin ran as %q", got)
+	}
+	g.mode.Store(printer)
+	eventually(t, "the queue is added again", g.has)
+}
+
+func TestPrinterScript_OnlyAPrinterCounts(t *testing.T) {
+	for name, mode := range map[string]int32{"a folder": folder, "a hang": hangs, "a refusal": printerGone, "no computer": noComputer} {
+		t.Run(name, func(t *testing.T) {
+			g := newPrinterGuest(t)
+			g.mode.Store(mode)
+			printerProgram(t, g.address, g.env...)
+			g.more(5)
+			if got := g.calls(); len(got) != 0 {
+				t.Errorf("lpadmin ran as %q", got)
+			}
+			// A queue from before a restart goes.
+			g = newPrinterGuest(t)
+			g.mode.Store(mode)
+			g.write("queue", g.uri())
+			printerProgram(t, g.address, g.env...)
+			eventually(t, "the old queue is removed", g.none)
+		})
+	}
+}
+
+func TestPrinterScript_LeavesTheQueueOfSomebodyElse(t *testing.T) {
+	g := newPrinterGuest(t)
+	g.write("queue", "socket://192.0.2.1")
+	g.mode.Store(printer)
+	_, stop, _ := printerProgram(t, g.address, g.env...)
+	g.more(8)
+	g.mode.Store(noComputer)
+	g.more(8)
+	stop()
+	if got := g.calls(); len(got) != 0 || g.file("queue") != "socket://192.0.2.1" {
+		t.Errorf("lpadmin ran as %q", got)
+	}
+}
+
+func TestPrinterScript_TriesAFailedLpadminLater(t *testing.T) {
+	g := newPrinterGuest(t)
+	g.write("broken", "")
+	g.mode.Store(printer)
+	printerProgram(t, g.address, g.env...)
+	eventually(t, "lpadmin runs", func() bool { return len(g.calls()) > 0 })
+	g.more(5)
+	if got := g.calls(); len(got) != 1 {
+		t.Fatalf("lpadmin ran as %q", got)
+	}
+	if err := os.Remove(filepath.Join(g.dir, "broken")); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the queue is added", g.has)
+}
+
+func TestPrinterScript_DropsTheQueueWhenItOrThePortGoes(t *testing.T) {
+	for _, what := range []string{"the service stops", "the port goes"} {
+		t.Run(what, func(t *testing.T) {
+			g := newPrinterGuest(t)
+			g.mode.Store(printer)
+			port, stop, exits := printerProgram(t, g.address, g.env...)
+			eventually(t, "the queue is added", g.has)
+			if what == "the port goes" {
+				if err := os.Remove(port); err != nil {
+					t.Fatal(err)
+				}
+				exits()
+			} else {
+				stop()
+			}
+			if !g.none() {
+				t.Error("the queue is still there")
+			}
+		})
+	}
+}
+
+// With a real CUPS: ippeveprinter stands in for the printer of the person, and
+// pkg/ippshare is what the guest reaches on the port. It needs root, for
+// lpadmin, and changes the queue "corral" of this computer.
+func TestPrinterScript_WithCUPS(t *testing.T) {
+	if os.Getenv("CORRAL_CUPS_PRINTER") == "" {
+		t.Skip("set CORRAL_CUPS_PRINTER=1 to print on the CUPS of this computer")
+	}
+	free, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, tcp, _ := net.SplitHostPort(free.Addr().String())
+	if err := free.Close(); err != nil {
+		t.Fatal(err)
+	}
+	spool := t.TempDir()
+	standIn := exec.Command("ippeveprinter", "-r", "off", "-n", "localhost", "-p", tcp, "-d", spool, "-k", "stand-in")
+	standIn.Stderr = os.Stderr
+	if err := standIn.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = standIn.Process.Kill(); _ = standIn.Wait() })
+	eventually(t, "the stand-in listens", func() bool {
+		conn, err := net.Dial("tcp", "localhost:"+tcp)
+		if err != nil {
+			return false
+		}
+		return conn.Close() == nil
+	})
+	shared, err := ippshare.Open("ipp://localhost:" + tcp + "/ipp/print")
+	if err != nil {
+		t.Fatal(err)
+	}
+	listener, err := net.Listen("tcp", "127.0.0.1:9843")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := &http.Server{Handler: shared, ReadHeaderTimeout: time.Minute}
+	go func() { _ = server.Serve(listener) }()
+	t.Cleanup(func() { _ = server.Close() })
+
+	queue := func() string {
+		out, _ := exec.Command("lpstat", "-v", "corral").CombinedOutput()
+		return string(out)
+	}
+	_, stop, _ := printerProgram(t, "127.0.0.1:9843")
+	t.Cleanup(stop)
+	eventually(t, "the queue appears", func() bool { return strings.Contains(queue(), "ipp://localhost:9843/ipp/print") })
+
+	page := filepath.Join(t.TempDir(), "letter.txt")
+	if err := os.WriteFile(page, []byte("a letter from the guest\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("lp", "-d", "corral", page).CombinedOutput(); err != nil {
+		t.Fatalf("lp: %v: %s", err, out)
+	}
+	eventually(t, "a page reaches the stand-in", func() bool {
+		files, err := os.ReadDir(spool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range files {
+			if info, err := f.Info(); err == nil && info.Size() > 0 {
+				return true
+			}
+		}
+		return false
+	})
+	eventually(t, "the job is done", func() bool {
+		out, err := exec.Command("lpstat", "-o", "corral").Output()
+		return err == nil && len(out) == 0
+	})
+	if err := server.Close(); err != nil {
+		t.Fatal(err)
+	}
+	eventually(t, "the queue goes away", func() bool { return !strings.Contains(queue(), "9843") })
+}
