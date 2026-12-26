@@ -219,10 +219,12 @@ impl Corral {
                 )
             }
             Ask::UpdateDesktop(server, id, member) => {
+                let vdi = self.server(server).and_then(|s| s.vdi.as_ref());
+                let desktop = vdi.and_then(|v| v.desktops.iter().find(|d| d.id == *id).cloned());
                 let (server, id, member) = (server.clone(), id.clone(), member.clone());
                 question(
                     format!("Update {member}?"),
-                    "The desktop restarts. Save your work first. If you do nothing, it updates after you give it back.",
+                    &desktop.unwrap_or_default().update_text(),
                     "Restart and Update",
                     Suggested,
                     move |a, _| a.update_desktop(&server, &id, &member),

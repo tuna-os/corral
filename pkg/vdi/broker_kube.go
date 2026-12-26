@@ -73,6 +73,7 @@ func claimOf(namespace string, l lease) MemberClaim {
 	c.Accounts, c.Settings, c.Rules = l.Metadata.Annotations[annoAccounts], l.Metadata.Annotations[annoSettings], l.Metadata.Annotations[annoRules]
 	c.Release = parseReleaseMark(l.Metadata.Annotations[annoRelease])
 	c.Update = UpdateMarks{Ready: l.Metadata.Annotations[annoUpdateReady], Now: l.Metadata.Annotations[annoUpdateNow]}
+	c.Update.By, _ = time.Parse(time.RFC3339Nano, l.Metadata.Annotations[annoUpdateBy])
 	return c
 }
 
@@ -89,7 +90,7 @@ func claimLease(c MemberClaim) lease {
 	l.Spec.RenewTime = leaseTime(c.RenewedAt)
 	l.Spec.LeaseDurationSeconds = int32(c.Duration / time.Second)
 	marks := map[string]string{}
-	for key, at := range map[string]time.Time{annoConnectedAt: c.Session.ConnectedAt, annoDisconnectedAt: c.Session.DisconnectedAt, annoStartedAt: c.Session.StartedAt, annoStoppedAt: c.Session.StoppedAt} {
+	for key, at := range map[string]time.Time{annoConnectedAt: c.Session.ConnectedAt, annoDisconnectedAt: c.Session.DisconnectedAt, annoStartedAt: c.Session.StartedAt, annoStoppedAt: c.Session.StoppedAt, annoUpdateBy: c.Update.By} {
 		if !at.IsZero() {
 			marks[key] = at.UTC().Format(time.RFC3339Nano)
 		}

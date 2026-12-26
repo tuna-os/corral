@@ -376,6 +376,45 @@ func TestBroker_UpdateNeedsAnOfferAndTheHolder(t *testing.T) {
 	}
 }
 
+// The holder sees the last day of an update that waits, in the list and beside an
+// open console, until they say yes.
+func TestBroker_ALastDayForAnUpdate(t *testing.T) {
+	b, c, _ := newBroker(t)
+	mustClaim(t, b, alice, vmPool)
+	set := func(ready string, by time.Time) (vdi.Desktop, vdi.IdleStatus) {
+		t.Helper()
+		cl, _ := c.Claim(desk1)
+		cl.Update = vdi.UpdateMarks{Ready: ready, By: by}
+		c.SetClaim(cl)
+		d, err := b.Desktop(alice, desk1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s, err := b.Idle(alice, desk1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d, s
+	}
+	soon := t0.Add(time.Hour)
+	d, s := set("v2", soon)
+	if d.UpdateBy == nil || !d.UpdateBy.Equal(soon) || d.UpdateIn == nil || s.UpdateIn == nil || *s.UpdateIn != 3600 {
+		t.Errorf("an hour before: %+v, %+v", d, s)
+	}
+	if _, s := set("v2", t0.Add(-time.Hour)); s.UpdateIn == nil || *s.UpdateIn != 0 {
+		t.Errorf("after it: %+v", s)
+	}
+	for ready, by := range map[string]time.Time{"v2": {}, "": soon} {
+		if d, s := set(ready, by); d.UpdateBy != nil || d.UpdateIn != nil || s.UpdateIn != nil {
+			t.Errorf("ready %q by %v: %+v, %+v", ready, by, d, s)
+		}
+	}
+	set("v2", soon)
+	if d, err := b.Update(alice, desk1); err != nil || !d.UpdateAccepted || d.UpdateBy != nil {
+		t.Errorf("after the yes: %+v, %v", d, err)
+	}
+}
+
 func TestBroker_UpdateFailureIsReported(t *testing.T) {
 	b, c, _ := newBroker(t)
 	mustClaim(t, b, alice, vmPool)

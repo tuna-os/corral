@@ -19,7 +19,7 @@ import { registerCapability } from '../ui/capabilities.js';
 import { $, esc, toast } from '../ui/dom.js';
 import { attachContextMenu } from '../ui/menu.js';
 import {
-  canClaim, claimDesktop, consoleSelection, desktopState, freeText, noAccess, oldRules, othersDesktops, poolFor, poolGives, poolRules, scaleProblem, scaleText, sessionText, updateState, vdiClaimURL, vdiDesktopURL, vdiDesktopsURL, vdiPoolsURL,
+  canClaim, claimDesktop, consoleSelection, desktopState, freeText, noAccess, oldRules, othersDesktops, poolFor, poolGives, poolRules, scaleProblem, scaleText, sessionText, updateLimit, updateState, vdiClaimURL, vdiDesktopURL, vdiDesktopsURL, vdiPoolsURL,
 } from '../vdi.js';
 
 // The caller's desktops, from the last poll. Null while the broker is off.
@@ -83,7 +83,7 @@ function desktopRows(list) {
     ${list.map((d) => `<tr>
       <td><strong>${esc(d.member)}</strong>${state.me.login && d.owner !== state.me.login ? ` <span class="muted">${esc(d.owner)}</span>` : ''}</td>
       <td>${esc(d.pool)} <span class="muted">${esc(d.kind)}</span></td>
-      <td>${esc(desktopState(d))}${d.waitReason ? `<div class="muted">${esc(d.waitReason)}</div>` : ''}${d.startError ? ` <span class="doc-broken" title="${esc(d.startError)}">start failed</span>` : ''}${updateState(d) === 'accepted' ? ' <span class="muted">updating, it restarts by itself</span>' : ''}${updateState(d) === 'running' ? '<div class="muted">updating while nobody uses it, for some minutes</div>' : ''}${oldRules(d) ? `<div class="muted">${esc(oldRules(d))}</div>` : ''}</td>
+      <td>${esc(desktopState(d))}${d.waitReason ? `<div class="muted">${esc(d.waitReason)}</div>` : ''}${d.startError ? ` <span class="doc-broken" title="${esc(d.startError)}">start failed</span>` : ''}${updateState(d) === 'accepted' ? ' <span class="muted">updating, it restarts by itself</span>' : ''}${updateState(d) === 'running' ? '<div class="muted">updating while nobody uses it, for some minutes</div>' : ''}${updateLimit(d) ? `<div class="muted">${esc(updateLimit(d))}</div>` : ''}${oldRules(d) ? `<div class="muted">${esc(oldRules(d))}</div>` : ''}</td>
       <td class="muted">${esc(sessionText(d))}</td>
       <td style="white-space:nowrap">
         ${noAccess(d) ? `<span class="doc-broken" title="${esc(noAccess(d))}">no access</span>` : updateState(d) === 'running' ? '' : d.running ? `<button class="btn sm primary" data-vdi-connect="${esc(d.id)}">${icon('desktop')} Connect</button>`
@@ -124,9 +124,10 @@ function bind(main, list = [], others = [], pools = []) {
     post(vdiDesktopURL(id, 'release'), () => toast(`Releasing ${id}`));
   };
   const updateDesktop = async (id) => {
+    const limit = updateLimit(desktops?.find((d) => d.id === id) || {});
     if (!await confirmAction({
       title: 'Restart and update?',
-      note: `${id} restarts with its update. Save your work first. If you do nothing, it updates after you release it.`,
+      note: `${id} restarts with its update. Save your work first. If you do nothing, it ${limit || 'updates after you release it'}.`,
       action: 'Restart and update',
     })) return;
     post(vdiDesktopURL(id, 'update'), (d) => toast(`${d.member} updates and restarts in a few minutes`));
@@ -218,7 +219,8 @@ registerCapability({
     }
   },
   clear() { desktops = null; },
-  fingerprint() { return desktops; },
+  // updateIn counts down, and the page has updateBy for the same.
+  fingerprint() { return desktops?.map(({ updateIn, ...d }) => d); },
 
   screens: { desktops: renderDesktops },
 
