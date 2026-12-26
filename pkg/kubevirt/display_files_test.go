@@ -84,6 +84,12 @@ func TestSecondMonitor(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Keys on the second monitor count against the idle time of a pool too.
+	if _, ok := conn.(interface {
+		SinceInput(context.Context) (time.Duration, error)
+	}); !ok {
+		t.Error("the display cannot be asked when it was last used")
+	}
 	_ = conn.Close()
 	if want := "kubectl exec -i -n vms pod-a -c hook-sidecar-0 -- corral-display connect --socket /var/run/kubevirt-hooks/display/rdp2.sock"; argv != want {
 		t.Errorf("argv = %q, want %q", argv, want)
@@ -155,5 +161,25 @@ func TestSendFile_Refuses(t *testing.T) {
 	script = "echo forbidden >&2; exit 1"
 	if err := aDisplay("files").SendFile(context.Background(), "vms", "desk", "a", 1, strings.NewReader("x")); err == nil || !strings.Contains(err.Error(), "forbidden") {
 		t.Errorf("without the right to use exec: %v", err)
+	}
+}
+
+// The apps offer a second monitor only where the running VM has one.
+func TestListedSecondMonitor(t *testing.T) {
+	fake := shell.NewFake()
+	vmi := func(name, annotations string) string {
+		return `{"metadata":{"name":"` + name + `","namespace":"vms","annotations":{` + annotations + `}}}`
+	}
+	const on = `"corral.dev/display":"hook-sidecar-0",`
+	fake.AddResponse("kubectl get vmis -A -o json", `{"items":[`+strings.Join([]string{
+		vmi("two", on+`"corral.dev/display-allows":"files,monitor"`),
+		vmi("one", on+`"corral.dev/display-allows":"files"`),
+		vmi("left", `"corral.dev/display-allows":"monitor"`), // no display
+	}, ",")+`]}`, nil)
+	idx := vmiStatusIndexWithRunner(fake)
+	for name, want := range map[string]bool{"two": true, "one": false, "left": false} {
+		if got := idx["vms/"+name].DisplayMonitor; got != want {
+			t.Errorf("%s: %v, want %v", name, got, want)
+		}
 	}
 }

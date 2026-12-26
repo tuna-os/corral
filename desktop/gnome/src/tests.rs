@@ -1571,6 +1571,51 @@ fn fake_server(answers: Vec<String>) -> (api::Client, std::sync::mpsc::Receiver<
     (api::Client::new(url, None), rx)
 }
 
+/// An open session of a server's display with a second monitor, and that
+/// monitor in its window.
+fn with_two_monitors() -> (Tester<Corral>, u64, u64) {
+    let (mut t, first, _requests) = displayed(&["pod", "pod"]);
+    t.act(|a, ev| {
+        a.console.as_mut().unwrap().vm.display_monitor = true;
+        a.open_second_monitor(ev.tx);
+    });
+    let second = t.app().second.as_ref().expect("a second window").console.id;
+    (t, first, second)
+}
+
+#[test]
+fn the_second_monitor_of_a_server_vm_opens_beside_the_first() {
+    let (mut t, first, second) = with_two_monitors();
+    assert_ne!(first, second);
+    // The first dropped its login when it opened. It is the same kind.
+    t.act(|a, _| a.console.as_mut().unwrap().login = Some(Default::default()));
+    let app = t.app();
+    let target = |c| app.rdp_target(c).expect("a way to the display");
+    let one = target(app.console.as_ref().unwrap());
+    let two = target(&app.second.as_ref().unwrap().console);
+    assert!(
+        two.url.starts_with("ws://") && two.url.contains("/api/rdp/"),
+        "{}",
+        two.url
+    );
+    assert!(two.url.ends_with("monitor=2"), "{}", two.url);
+    assert!(!one.url.contains("monitor="), "{}", one.url);
+    assert!(two.integrated && !two.login.sound, "sound comes with the first");
+    // Its session ends by itself: the window goes, and the first one stays.
+    t.act(move |a, _| a.remote_ended(second, rdp::End::Closed("No monitor.".into())));
+    let app = t.app();
+    assert!(app.second.is_none());
+    assert_eq!(app.console.as_ref().unwrap().status, Status::Open);
+    assert!(t.reads("No monitor."));
+}
+
+#[test]
+fn the_second_monitor_of_a_server_vm_ends_with_the_first_session() {
+    let (mut t, first, _) = with_two_monitors();
+    t.act(move |a, _| a.remote_ended(first, rdp::End::Closed("Gone.".into())));
+    assert!(t.app().second.is_none());
+}
+
 #[test]
 fn a_display_that_moved_to_another_pod_connects_again() {
     let (mut t, id, requests) = displayed(&["old", "old", "", "new"]);

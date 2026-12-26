@@ -1,0 +1,68 @@
+name: AlmaLinux shared folder
+
+# An AlmaLinux 10 guest of plain QEMU opens a shared folder with Corral's own
+# program, as a desktop without spice-webdavd gets it
+# (pkg/bootc/sharedfolder_guest_test.go).
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/alma-folder.yml
+      - pkg/bootc/sharedfolder*
+      - pkg/bootc/testdata/sharedfolder-guest.sh
+      - pkg/davshare/**
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: alma-folder-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  alma-guest:
+    runs-on: ubuntu-26.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Install QEMU
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends qemu-system-x86 qemu-utils xorriso
+      - name: Open /dev/kvm
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo udevadm settle
+      # The newest image, because the repository removes older ones. Its
+      # checksum is the one that AlmaLinux publishes beside it.
+      - name: Download AlmaLinux 10
+        timeout-minutes: 15
+        run: |
+          mkdir "$RUNNER_TEMP/downloads"
+          cd "$RUNNER_TEMP/downloads"
+          base=https://repo.almalinux.org/almalinux/10/cloud/x86_64/images
+          image=AlmaLinux-10-GenericCloud-latest.x86_64.qcow2
+          curl -fsSL --retry 3 -o CHECKSUM "$base/CHECKSUM"
+          curl -fsSL --retry 3 -o "$image" "$base/$image"
+          grep -F "  $image" CHECKSUM | sha256sum --check
+          mv "$image" alma.qcow2
+      - name: Open a shared folder in AlmaLinux
+        env:
+          CORRAL_ALMAFOLDER_IMAGE: ${{ runner.temp }}/downloads/alma.qcow2
+          CORRAL_ALMAFOLDER_CONSOLE: ${{ runner.temp }}/alma-console.txt
+        run: go test ./pkg/bootc -run '^TestSharedFolderInAlmaLinux$' -count=1 -timeout 30m -v
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: alma-folder-console
+          path: ${{ runner.temp }}/alma-console.txt

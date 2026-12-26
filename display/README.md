@@ -146,9 +146,18 @@ leaves.
 If the guest does not take the size of the viewer's window within 5 seconds,
 the viewer gets the size that the guest has.
 
-The dashboard and the apps have no button for the second monitor yet. The test
-in a cluster has a Linux text console as its guest: not a desktop, and not
-Windows.
+In the GNOME app, **Second Monitor** in the menu of a VM opens it in a window of
+its own, while the Display console of the VM is open. Only a running VM that was
+turned on with `--second-monitor` has the item. Not for a VM that another Corral
+relays. The window closes with the first console.
+
+Clients of Corral's server find such a VM by `displayMonitor` in `/api/vms`, and
+open the monitor on `/api/rdp/{ns}/{name}?monitor=2`, with the same access rules
+as the first.
+
+The dashboard and the desktop app have no button for the second monitor yet. The
+test in a cluster has a Linux text console as its guest: not a desktop, and not
+Windows. The GNOME app and the server route have unit tests only.
 
 ## When somebody last used the VM
 
@@ -203,8 +212,8 @@ It is WebDAV over a port of the VM (`org.spice-space.webdav.0`), the same as in
 A desktop that `corral bootc create --session-disk` builds from an image without
 `spice-webdavd` gets a small program of Corral's own in its place
 (`pkg/bootc/sharedfolder.py`, the service `corral-shared-folder`). It needs
-`python3` in the image, and no `avahi-daemon`. It has not been tried in a real
-AlmaLinux desktop.
+`python3` in the image, and no `avahi-daemon`. It is tested in an AlmaLinux 10
+server guest, not yet in a real AlmaLinux desktop (see [What works](#what-works)).
 
 ## A printer
 
@@ -264,11 +273,11 @@ in `Cargo.toml` and in that file. A tag that is published does not change.
 | In a cluster | Tested by `.github/workflows/kubevirt-display.yml` |
 | Text and picture clipboard, files | Tested with QEMU and `spice-vdagent` 0.22: FreeRDP, the dashboard, `corral display send`. Text also with our apps. Pictures in our apps have unit tests only, not yet a try with a guest. Not tested with a Windows guest |
 | Size of the window | Tested with QEMU, FreeRDP and a Linux text console. With this display, not yet with GNOME (the GNOME app tests `mutter` over QEMU's own display, see [its README](../desktop/gnome/README.md#a-second-monitor)), nor with a Windows guest |
-| A shared folder | `display/e2e/folder.sh`, with QEMU and `spice-webdavd` 3.0 on Linux: reading, writing with `--write`, a second one is refused, and it goes away with the command. Also the file client of GNOME (gvfs). The GNOME app has it on the Hardware page, and tests cover that it ends when you leave the machine. `display/e2e/folder.sh` also runs on a cluster in `.github/workflows/kubevirt-display.yml`. Corral's own program for a desktop without `spice-webdavd` is tested over a Unix socket only, not in a real AlmaLinux desktop. `.github/workflows/windows-folder.yml` tests it with a Windows Server 2022 evaluation guest of plain QEMU and `spice-webdavd` 2.4: reading, a write refused when read-only, writing when allowed, and the folder is gone when the computer's side closes it. Not tested with Windows 10 or 11, or with a Windows guest in a cluster. Not yet with the dashboard and the other app |
+| A shared folder | `display/e2e/folder.sh`, with QEMU and `spice-webdavd` 3.0 on Linux: reading, writing with `--write`, a second one is refused, and it goes away with the command. Also the file client of GNOME (gvfs). The GNOME app has it on the Hardware page, and tests cover that it ends when you leave the machine. `display/e2e/folder.sh` also runs on a cluster in `.github/workflows/kubevirt-display.yml`. `.github/workflows/alma-folder.yml` tests Corral's own program for a desktop without `spice-webdavd` in an AlmaLinux 10 GenericCloud guest of plain QEMU, with SELinux enforcing and the program, udev rule and service as a built desktop gets them: the udev rule starts the service, reading, a write refused when read-only, writing when allowed, and the folder is gone when the computer's side closes it. The requests are `curl`'s: not tested with the file client of GNOME or KDE, in a desktop image, or with such a guest in a cluster. `.github/workflows/windows-folder.yml` tests it with a Windows Server 2022 evaluation guest of plain QEMU and `spice-webdavd` 2.4: reading, a write refused when read-only, writing when allowed, and the folder is gone when the computer's side closes it. Not tested with Windows 10 or 11, or with a Windows guest in a cluster. Not yet with the dashboard and the other app |
 | A printer | `e2e/printer.sh`: a Linux guest prints through `spice-webdavd` on a queue of CUPS 2.4, sees only its own job, and cannot cancel the job of somebody else. It runs on a cluster in the same workflow. The program that adds the printer by itself in a desktop of `corral bootc` is tested with a real CUPS and a stand-in printer, not in a desktop VM. Not yet with a real printer, or with Windows |
 | Sound | Tested with QEMU 8.2 and 11.1: FreeRDP and the client of our apps. `e2e/agent.sh` checks in a cluster that the tone of a guest reaches FreeRDP, and that the client of our apps plays it through ALSA. The dashboard plays none |
 | Clipboard text, files, sound and size of the window in a cluster | `e2e/agent.sh` in the same workflow |
-| A second monitor | `e2e/monitors.sh` on a cluster, with two FreeRDP clients and a Linux text console: the second gets the size that it asks for, keys and a new size, and the first keeps its own. Where the pointer lands, and a guest that keeps another size, have unit tests only. Not yet with a desktop on KubeVirt, nor with Windows. No button in the dashboard or the apps |
+| A second monitor | `e2e/monitors.sh` on a cluster, with two FreeRDP clients and a Linux text console: the second gets the size that it asks for, keys and a new size, and the first keeps its own. Where the pointer lands, and a guest that keeps another size, have unit tests only. Not yet with a desktop on KubeVirt, nor with Windows. The GNOME app has a button: unit tests cover when it shows, the address that it opens and when its window closes, and the server's `?monitor=2`, not a session in a cluster. No button in the dashboard or the desktop app |
 | VNC of the same VM | Off: QEMU shows the VM in one place |
 | Live migration | The `migration` job of the same workflow moves a VM with the display on to the other worker of a kind cluster with two workers, in software emulation. It uses the published images and `corral display on` without `--image`. The dashboard console connects again by itself, and typing works. The desktop and GNOME apps connect again by themselves too. Only unit tests with a fake server cover the apps, not the cluster `migration` job. The GNOME app's second monitor stays closed |
 
