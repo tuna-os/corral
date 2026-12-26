@@ -16,14 +16,17 @@ function Reset {
     $script:printers = @()
     $script:record = $null
     $script:jobs = 0
+    $script:asked = 'eve'
     $script:fails = ''
     $script:late = $false
     $script:calls = @()
     $script:state = New-State
+    # What the shared printer calls itself.
+    $script:names = @('eve')
 }
 function Read-Record { $script:record }
-function Write-Record([string]$name, [string]$port, [string]$identity, [string[]]$before) {
-    $script:record = @{ Name = $name; Port = $port; Identity = $identity; Before = $before }
+function Write-Record([string]$name, [string]$port, [string]$identity, [string[]]$before, [string[]]$shared) {
+    $script:record = @{ Name = $name; Port = $port; Identity = $identity; Before = $before; Shared = $shared }
 }
 function Clear-Record { $script:record = $null }
 function Log([string]$text) {}
@@ -32,7 +35,7 @@ function Bounded([int]$seconds, [string]$what, [string]$code, [object[]]$with = 
     if ($what -eq $script:fails) { throw "${what}: no answer" }
     switch ($what) {
         'list' { $script:printers }
-        'jobs' { if ($script:jobs -and $with[0] -eq 'eve') { 1..$script:jobs } }
+        'jobs' { if ($script:jobs -and $with[0] -eq $script:asked) { 1..$script:jobs } }
         'add' {
             $script:calls += 'add'
             if ($script:late) { throw 'add: no answer' }
@@ -141,21 +144,48 @@ Expect 'another printer' 'remove eve, add' 'eve'
 $jobs = 1
 Checks 1 'three'
 Expect 'another printer while a job is left' '' 'eve'
+# A job does not keep the old printer for ever.
+Checks 29 'three' 120
+Expect 'another printer while a job is left, within the hour' '' 'eve'
+Checks 2 'three' 120
+Expect 'another printer while a job is left for an hour' 'remove eve, add' 'eve'
+# The hour is counted again after the old printer came back.
+Checks 1 'four'
+Checks 1 'three' 3000
+Checks 1 'four' 3000
+Expect 'the old printer came back in between' '' 'eve'
+# The hour is not counted from before a removal.
+Reset
+Checks 1 'one'
+$jobs = 1
+Checks 1 'two'
+$jobs = 0
+Checks 3 $null 30
+Checks 1 'three' 3600
+$jobs = 1
+Checks 1 'four'
+Expect 'a job is left, after a removal' 'add, remove eve, add' 'eve'
+# Nor does a spooler that does not say which jobs are left.
+$jobs = 0
+$fails = 'jobs'
+Checks 1 'five' 120
+Checks 31 'five' 120
+Expect 'another printer and no word about jobs' 'remove eve, add' 'eve'
 
 # The script ended after the add, before it knew which printer came.
 Reset
 $printers = @((Printer 'office' 'WSD-old'), (Printer 'eve' 'WSD-1'))
-$record = @{ Name = ''; Port = ''; Identity = 'one'; Before = @('office') }
+$record = @{ Name = ''; Port = ''; Identity = 'one'; Before = @('office'); Shared = @('eve') }
 Checks 3 $null
 Expect 'a printer from an add that did not end' 'remove eve' 'office'
 Reset
 $printers = @(Printer 'text' 'LPT1:' 'Generic / Text Only')
-$record = @{ Name = ''; Port = ''; Identity = 'one'; Before = @() }
+$record = @{ Name = ''; Port = ''; Identity = 'one'; Before = @(); Shared = @('eve', 'a', 'b') }
 Checks 3 $null
 Expect 'another driver after an add that did not end' '' 'text'
 Reset
 $printers = @((Printer 'a' 'WSD-a'), (Printer 'b' 'WSD-b'))
-$record = @{ Name = ''; Port = ''; Identity = 'one'; Before = @() }
+$record = @{ Name = ''; Port = ''; Identity = 'one'; Before = @(); Shared = @('eve', 'a', 'b') }
 Checks 3 'one'
 Checks 3 $null
 Expect 'two new printers, so none is known to be ours' '' 'a b'
@@ -189,3 +219,73 @@ Expect 'the spooler does not say which printers there are' '' ''
 $fails = ''
 Checks 1 'one' 120
 Expect 'the spooler answers again' 'add' 'eve'
+
+# A person adds a printer of their own after an add that brought none. It is new
+# and has the same driver, but not a name of the shared printer.
+foreach ($end in 'share', 'uninstall') {
+    Reset
+    $late = $true
+    Checks 1 'one'
+    $printers = @(Printer 'my office' 'WSD-mine')
+    Checks 1 'one' 120
+    if ($end -eq 'share') { Checks 3 $null 30 } else { Remove-Shared }
+    Expect "a person's printer after a failed add, then $end" 'add, add' 'my office'
+}
+# A printer from before the add that a person renames to that name is not new.
+Reset
+$printers = @(Printer 'text' 'WSD-old')
+$late = $true
+Checks 1 'one'
+$printers = @(Printer 'eve' 'WSD-old')
+Checks 3 $null 30
+Expect 'a printer from before, renamed' 'add' 'eve'
+
+# Windows gives the printer a name that the shared one does not report: it is
+# not claimed, and no further one is added.
+Reset
+function Arrive { $script:printers += Printer 'unheard of' 'WSD-1' }
+Checks 20 'one' 120
+Checks 3 $null
+Expect 'an added printer with an unknown name' 'add' 'unheard of'
+function Arrive { $script:printers += Printer 'eve' 'WSD-1' }
+
+# A person renames the printer. Its port still tells it.
+foreach ($end in 'share', 'uninstall', 'restart') {
+    Reset
+    Checks 1 'one'
+    $printers = @(Printer 'renamed' 'WSD-1')
+    if ($end -eq 'restart') { $state = New-State; Checks 1 'one' }
+    $jobs = 1
+    $script:asked = 'renamed'
+    if ($end -ne 'uninstall') {
+        Checks 5 $null
+        Expect "a renamed printer with a job, then $end" 'add' 'renamed'
+        $jobs = 0
+        Checks 1 $null
+    } else {
+        Remove-Shared
+    }
+    $want = if ($end -eq 'uninstall') { 'add, remove renamed' } else { 'remove renamed' }
+    Expect "a renamed printer, then $end" $want ''
+}
+
+# Ask-Printer takes the identity and the names from the answer.
+function Invoke-WebRequest {
+    $ascii = [Text.Encoding]::ASCII
+    [byte[]]$answer = 2, 0, 0, 0, 0, 0, 0, 1, 4
+    foreach ($a in @(
+        @('printer-info', 'Office printer'),
+        @('printer-make-and-model', 'Maker 9'),
+        @('printer-name', 'eve'),
+        @('printer-uuid', 'urn:uuid:1'))) {
+        $answer += [byte[]]@(0x42, 0, $a[0].Length) + $ascii.GetBytes($a[0])
+        $answer += [byte[]]@(0, $a[1].Length) + $ascii.GetBytes($a[1])
+    }
+    $answer += [byte]3
+    @{ StatusCode = 200; Headers = @{ 'Content-Type' = 'application/ipp' }
+        RawContentStream = [IO.MemoryStream]::new($answer) }
+}
+$names = @()
+$identity = Ask-Printer
+if ($identity -ne 'printer-make-and-model=Maker 9;printer-uuid=urn:uuid:1') { throw "identity '$identity'" }
+if (($names -join ', ') -ne 'Office printer, Maker 9, eve') { throw "names '$($names -join ', ')'" }

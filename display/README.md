@@ -251,10 +251,15 @@ powershell -ExecutionPolicy Bypass -File corral-printer.ps1
 
 It installs a task that runs as `SYSTEM` at each start of Windows. The task adds
 a printer while you share one and removes it afterwards. Windows names it after
-the shared printer, not `corral`. The rest is as on Linux: a job that is not done
-keeps it for up to an hour, another printer in its place makes it again, and it
-is not made the default. The task changes and removes only the printer that it
-added, and adds none while another printer is named `corral`. What it did is in
+the shared printer, not `corral`, and it is not made the default. A job that is
+not done keeps the printer for up to an hour, also when you share another printer
+in its place; then the task makes it again for that one.
+
+The task changes and removes only the printer that it added, and adds none while
+another printer is named `corral`. It takes a new printer as the one that it added
+only if its name is one that the shared printer reports: its name, description, or
+make and model. If Windows gives it another name, it stays, also after
+`-Uninstall`. You can rename the printer later. What the task did is in
 `C:\Program Files\Corral\corral-printer.log`. To remove the task and the printer,
 run the same command with `-Uninstall`. Corral does not put the script in a
 Windows guest itself. `.github/workflows/windows-folder.yml` tests it with Windows

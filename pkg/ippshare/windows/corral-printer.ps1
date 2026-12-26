@@ -11,9 +11,9 @@
 # The printer is at port 9843 of the guest. A shared folder can be there instead,
 # so only an IPP answer counts. It adds the printer as corral, but Windows gives
 # it the name of the shared printer instead (Windows Server 2022 did). So it
-# knows its printer as the one that the add created, and records that name and
-# port in the registry. It changes and removes only that printer. It does not
-# make it the default.
+# knows its printer as the new one that the add brought and that has a name of
+# the shared printer, and records its port, which stays when a person renames it.
+# It changes and removes only that printer. It does not make it the default.
 # -Run is what the task runs. -Load only defines the functions, for tests.
 param([switch]$Uninstall, [switch]$Run, [switch]$Load)
 
@@ -26,7 +26,8 @@ $url = 'http://localhost:9843/ipp/print'
 $misses = 3     # Failed checks in a row before the printer is gone.
 $interval = 5   # Seconds between checks.
 $later = 60     # Seconds before a failed add or removal is tried again.
-$hold = 3600    # Seconds for which a job keeps a printer that does not answer.
+$hold = 3600    # Seconds for which a job keeps a printer that is gone or replaced.
+$names = @()    # What the printer that last answered calls itself.
 $key = 'HKLM:\SOFTWARE\Corral\Printer'
 # Only administrators can write here, which matters for what SYSTEM runs.
 $folder = "$env:ProgramFiles\Corral"
@@ -75,11 +76,9 @@ Export-Clixml -InputObject `$result -Path '$out'
     }
 }
 
-# The values of printer-uuid and printer-make-and-model in an IPP answer, which
-# tell one printer from another.
-function Get-Identity([byte[]]$answer) {
+# The attributes of an IPP answer, each value as name=value.
+function Get-Values([byte[]]$answer) {
     $ascii = [Text.Encoding]::ASCII
-    $found = @()
     $name = ''
     $at = 8
     while ($at -lt $answer.Length -and $answer[$at] -ne 3) {
@@ -88,16 +87,14 @@ function Get-Identity([byte[]]$answer) {
         if ($length) { $name = $ascii.GetString($answer, $at + 3, $length) }  # none: one more value
         $at += 3 + $length
         $length = 256 * $answer[$at] + $answer[$at + 1]
-        if ($name -eq 'printer-uuid' -or $name -eq 'printer-make-and-model') {
-            $found += "$name=$([Text.Encoding]::UTF8.GetString($answer, $at + 2, $length))"
-        }
+        "$name=$([Text.Encoding]::UTF8.GetString($answer, $at + 2, $length))"
         $at += 2 + $length
     }
-    ($found | Sort-Object) -join ';'
 }
 
 # The identity of the printer that answers Get-Printer-Attributes with success,
-# or $null if no printer does.
+# which tells one printer from another, or $null if no printer does. It keeps the
+# names of that printer, by one of which Windows names the printer that it adds.
 function Ask-Printer {
     $ascii = [Text.Encoding]::ASCII
     [byte[]]$body = 2, 0, 0, 0x0b, 0, 0, 0, 1, 1
@@ -106,7 +103,9 @@ function Ask-Printer {
         @(0x48, 'attributes-natural-language', 'en'),
         @(0x45, 'printer-uri', 'ipp://localhost:9843/ipp/print'),
         @(0x44, 'requested-attributes', 'printer-uuid'),
-        @(0x44, '', 'printer-make-and-model'))) {
+        @(0x44, '', 'printer-make-and-model'),
+        @(0x44, '', 'printer-name'),
+        @(0x44, '', 'printer-info'))) {
         $body += [byte[]]@($a[0], 0, $a[1].Length) + $ascii.GetBytes($a[1])
         $body += [byte[]]@(0, $a[2].Length) + $ascii.GetBytes($a[2])
     }
@@ -118,7 +117,9 @@ function Ask-Printer {
         # An IPP answer to request 1, with a status of success.
         if ($r.StatusCode -ne 200 -or "$($r.Headers['Content-Type'])" -ne 'application/ipp' -or
             $answer.Length -lt 8 -or $answer[2] -ne 0 -or $answer[7] -ne 1) { return $null }
-        Get-Identity $answer
+        $values = @(Get-Values $answer)
+        $script:names = @($values -match '^printer-(name|info|make-and-model)=.' -replace '^[^=]*=')
+        (@($values -match '^printer-(uuid|make-and-model)=') | Sort-Object) -join ';'
     } catch {
         $null
     }
@@ -126,12 +127,14 @@ function Ask-Printer {
 
 # What this added: the name and port of the printer, and the identity of the
 # printer that answered. Until it knows which printer the add created, the name
-# and port are empty, and Before has the names of the printers from before it.
+# and port are empty, Before has the names and ports of the printers from before
+# it, and Shared has the names of the printers that it was added for.
 function Read-Record { Get-ItemProperty $key -ErrorAction SilentlyContinue }
-function Write-Record([string]$name, [string]$port, [string]$identity, [string[]]$before) {
+function Write-Record([string]$name, [string]$port, [string]$identity, [string[]]$before, [string[]]$shared) {
     New-Item $key -Force | Out-Null
     # The port is last: with it, the record is complete.
     Set-ItemProperty $key Before $before -Type MultiString
+    Set-ItemProperty $key Shared $shared -Type MultiString
     Set-ItemProperty $key Identity $identity
     Set-ItemProperty $key Name $name
     Set-ItemProperty $key Port $port
@@ -142,25 +145,43 @@ function Get-Printers {
     Bounded 60 'list' 'Get-Printer | Select-Object Name, PortName, DriverName'
 }
 
+# The IPP printers whose name and port no printer had before the add.
+function Get-New([object[]]$printers, [string[]]$before) {
+    $printers | Where-Object {
+        $_.DriverName -eq 'Microsoft IPP Class Driver' -and
+        $before -notcontains $_.Name -and $before -notcontains $_.PortName }
+}
+
 # Whose the printers are: 'ours' if ours is among them, 'other' if it is not and
 # one that it may not touch is in its way, else 'none'. An add can end after this
 # script gave up on it, or the script can end first, so a record with no port is
-# completed here. It throws if Windows does not say.
+# completed here. A person can add a printer of their own meanwhile, so a new one
+# is ours only with a name of the shared printer. It throws if Windows does not
+# say.
 function Get-Owner {
     $printers = @(Get-Printers)
     $record = Read-Record
     if ($record -and $record.Port) {
-        foreach ($p in $printers) {
-            if ($p.Name -eq $record.Name -and $p.PortName -eq $record.Port) { return 'ours' }
+        # The port tells ours, also with another name.
+        $found = @($printers | Where-Object PortName -eq $record.Port)
+        $named = @($found | Where-Object Name -eq $record.Name)
+        if ($named) { return 'ours' }
+        if ($found.Count -eq 1) {
+            Write-Record $found[0].Name $record.Port $record.Identity @($record.Before) @($record.Shared)
+            Log "the printer $($record.Name) is now $($found[0].Name)"
+            return 'ours'
         }
+        if ($found.Count -gt 1) { return 'other' }
     } elseif ($record -and $null -ne $record.Before) {
-        $new = @($printers | Where-Object {
-                $_.DriverName -eq 'Microsoft IPP Class Driver' -and @($record.Before) -notcontains $_.Name })
+        $shared = @($record.Shared) + $queue
+        # Windows adds (Copy 1) and so on to a name that is taken.
+        $new = @(Get-New $printers @($record.Before) |
+            Where-Object { $shared -contains ($_.Name -replace ' \(Copy \d+\)$') })
         # With more than one, which is ours is not known, so none is claimed, and
         # no further one is added.
         if ($new.Count -gt 1) { return 'other' }
         if ($new.Count -eq 1) {
-            Write-Record $new[0].Name $new[0].PortName $record.Identity @($record.Before)
+            Write-Record $new[0].Name $new[0].PortName $record.Identity @($record.Before) @($record.Shared)
             Log "added the printer $($new[0].Name) on $($new[0].PortName)"
             return 'ours'
         }
@@ -192,28 +213,36 @@ function Remove-Shared {
     Clear-Record
 }
 
-# Adds the printer, or makes it again for another one. Reports whether ours is there.
-function Add-Shared([string]$identity) {
+# Adds the printer, or at the second $now makes it again for another one.
+# Reports whether there is no more to do for this printer.
+function Add-Shared($state, [string]$identity, [double]$now) {
     $whose = Get-Owner
     if ($whose -eq 'other') {
-        Log "a printer $queue of somebody else, or more than one new printer, stays"
+        Log "a printer $queue of somebody else, or more than one that may be ours, stays"
         return $false
     }
     if ($whose -eq 'ours') {
-        if ((Read-Record).Identity -ceq $identity) { return $true }
-        if (Test-Printing) { return $false }
+        if ((Read-Record).Identity -ceq $identity) { $state.Since = $null; return $true }
+        # A job keeps the old printer, but not for ever: it may never end.
+        if ($null -eq $state.Since) { $state.Since = $now }
+        if ($now - $state.Since -lt $hold -and (Test-Printing)) { return $false }
         Remove-Shared
     }
+    $state.Since = $null  # No other printer waits for ours to go.
     # An earlier add may still bring its printer, so its list stays.
     $record = Read-Record
     if ($record -and -not $record.Port -and $null -ne $record.Before) {
         $before = @($record.Before)
+        $shared = @(@($record.Shared) + $names | Select-Object -Unique)
     } else {
-        $before = @(Get-Printers | ForEach-Object { $_.Name })
+        $before = @(Get-Printers | ForEach-Object { $_.Name; $_.PortName })
+        $shared = $names
     }
-    Write-Record '' '' $identity $before
+    Write-Record '' '' $identity $before $shared
+    $added = $false
     try {
         Bounded 180 'add' 'param($name, $url) Add-Printer -Name $name -IppURL $url' @($queue, $url)
+        $added = $true
     } catch {
         Log "$_"  # An error does not count if the printer comes all the same.
     }
@@ -222,24 +251,30 @@ function Add-Shared([string]$identity) {
         Start-Sleep -Seconds $interval
     }
     # The record stays: the printer may come later.
-    return $false
+    $unknown = @(Get-New @(Get-Printers) $before)
+    if (-not $added -or -not $unknown) { return $false }
+    # Another add could bring one more such printer each time.
+    Log "$($unknown[0].Name) is new, but has no name of the shared printer: it stays"
+    return $true
 }
 
 # Left: a printer of ours may be there. Made: the identity of the printer for
-# which it was added or found in this run.
-function New-State { @{ Misses = 0; Seen = $null; Later = 0; Left = $true; Made = $null } }
+# which it was added or found in this run. Since: when another printer was first
+# there in place of ours, while a job keeps ours.
+function New-State { @{ Misses = 0; Seen = $null; Later = 0; Left = $true; Made = $null; Since = $null } }
 
 # One step after a check, which gave $there at the second $now.
 function Update-Printer($state, $there, [double]$now) {
     if ($null -eq $state.Seen) { $state.Seen = $now }
     if ($null -eq $there) { $state.Misses++ } else { $state.Misses = 0; $state.Seen = $now }
+    if ($null -ne $there -and $state.Made -ceq $there) { $state.Since = $null }
     if ($now -lt $state.Later) { return }
     try {
         if ($null -ne $there) {
             if ($state.Made -cne $there) {
                 # A printer can be there, or come later, even if the add fails.
                 $state.Left = $true
-                if (Add-Shared $there) {
+                if (Add-Shared $state $there $now) {
                     $state.Made = $there
                 } else {
                     $state.Later = $now + $later
@@ -252,6 +287,7 @@ function Update-Printer($state, $there, [double]$now) {
             Remove-Shared
             $state.Left = $false
             $state.Made = $null
+            $state.Since = $null
         }
     } catch {
         Log "$_"
