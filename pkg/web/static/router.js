@@ -7,6 +7,7 @@ import { pollingState, renderFingerprint } from './refresh-state.js';
 import { emit, state } from './state.js';
 import { renderTree, setTreeView, treeView } from './tree.js';
 import { capabilityScreen } from './ui/capabilities.js';
+import { allowed, home } from './ui/desk.js';
 import { $ } from './ui/dom.js';
 import { decodeSelection, encodeSelection, readRoute, writeRoute } from './ui/route.js';
 import { screenFor } from './ui/screens.js';
@@ -101,7 +102,7 @@ export function syncRoute() {
 export function applyRoute() {
   const route = readRoute();
   if (route.view !== treeView) setTreeView(route.view);
-  const selected = decodeSelection(route.sel);
+  const selected = allowed(location.hash.includes('sel=') ? decodeSelection(route.sel) : home());
   // Straight onto the state rather than through select(): select() writes the
   // address, and this is the one path that must not, or the back button would
   // immediately push the entry it had just left.
@@ -131,9 +132,9 @@ let lastParentNode = '';
 
 function fallbackSelection() {
   if (lastParentNode && state.nodes.some((n) => n.name === lastParentNode)) {
-    return { type: 'node', name: lastParentNode };
+    return allowed({ type: 'node', name: lastParentNode });
   }
-  return { type: 'dc' };
+  return home();
 }
 
 export function renderContent() {

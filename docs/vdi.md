@@ -143,6 +143,13 @@ claims a desktop from a pool, starts it, inspects it, and releases it. Admins
 still create pools with `corral vdi pool create` or `corral vdi ct-pool apply`.
 The broker serves pools of VMs and [CT-backed pools](vdi-ct-pools.md).
 
+People who only want their desktop open `/desk`, for example
+`https://corral.example.com/desk`. That page has their desktops and the pools where
+they can get one, and nothing of the rest of Corral. **Open** starts a desktop that is
+off, and shows its screen when it runs. The page hides the rest and does not forbid it:
+who may do what is the same at every address. Use it for the start page of a browser or
+of a PC that only shows desktops, and send people links to it.
+
 ### Configuration
 
 | Variable | Meaning |
