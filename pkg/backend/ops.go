@@ -183,6 +183,12 @@ type Viewer interface {
 	View(name string) error
 }
 
+// GameStreamer marks a backend whose guests `corral sunshine setup` can set
+// up for a game stream (#923). Not a Family, for the same reason as Viewer.
+type GameStreamer interface {
+	GameStream()
+}
+
 // Screenshotter saves the guest's framebuffer as a PNG and reports what it
 // shows: over the QMP monitor for local QEMU, through the vnc/screenshot
 // subresource for KubeVirt. Not a Family, for the same reason as Viewer. The

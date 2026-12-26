@@ -1,11 +1,19 @@
 package sunshine
 
 import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strings"
+
+	"github.com/tuna-os/corral/pkg/config"
 )
 
 // Settings is what `stream` needs to sign in to one VM's Sunshine.
@@ -17,6 +25,30 @@ type Settings struct {
 	// What an unfinished Setup leaves for the next run.
 	Unconfirmed bool `json:"unconfirmed,omitempty"` // the guest may have another password
 	Restart     bool `json:"restart,omitempty"`     // the running Sunshine has the old account
+}
+
+// SettingsPath is the file of the saved settings of one KubeVirt VM, named by
+// its kubeconfig context, namespace and name.
+func SettingsPath(kubeContext, namespace, name string) (string, error) {
+	dir, err := config.LocateConfigDir()
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256([]byte(kubeContext + "\x00" + namespace + "\x00" + name))
+	return filepath.Join(dir, "sunshine", hex.EncodeToString(sum[:16])+".json"), nil
+}
+
+// KubeContext is kubeContext, or kubectl's current context if it is empty, so
+// that settings are never saved under an empty context.
+func KubeContext(ctx context.Context, kubeContext string) (string, error) {
+	if kubeContext != "" {
+		return kubeContext, nil
+	}
+	out, err := exec.CommandContext(ctx, "kubectl", "config", "current-context").Output()
+	if err != nil {
+		return "", fmt.Errorf("finding the Kubernetes context: %w", err)
+	}
+	return strings.TrimSpace(string(out)), nil
 }
 
 // Load reads the settings at path. A file that does not exist gives none.

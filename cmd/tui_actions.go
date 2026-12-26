@@ -62,7 +62,7 @@ func (m *tuiModel) runSelectedAction() tea.Cmd {
 	case "template", "start", "stop", "restart", "pause", "unpause", "migrate":
 		m.mode = ModeList
 		return m.runActionCmd(item.id)
-	case "ssh", "viewer", "export":
+	case "ssh", "viewer", "export", "gamestream":
 		actionID, t := item.id, m.target()
 		postQuitAction = func() { t.run(actionID) }
 		m.quitting = true
@@ -117,6 +117,10 @@ func (t actionTarget) run(action string) (notice, kind string) {
 	case "viewer":
 		if err := viewSelected(t.vm.Ref()); err != nil {
 			fmt.Fprintln(os.Stderr, "viewer failed:", err)
+		}
+	case "gamestream":
+		if err := streamGame(t.vm); err != nil {
+			fmt.Fprintln(os.Stderr, "game stream failed:", err)
 		}
 	case "ssh":
 		if err := sshSelected(t.vm); err != nil {
