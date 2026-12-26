@@ -1019,8 +1019,9 @@ sudo lpadmin -p office -E -v ipp://10.0.2.100:631/printers/office -m everywhere
 
 On Windows, add a printer by its address,
 `http://10.0.2.100:631/printers/office`. Use a queue of a driverless (IPP
-Everywhere) printer, such as one made with `-m everywhere`: in testing, Windows
-could not add a queue with the `generic.ppd` driver.
+Everywhere) printer, such as one made with `-m everywhere`: it is the only kind
+that has printed from Windows in testing. Windows could also add a queue with the
+`generic.ppd` driver, but printing on such a queue is not yet tested.
 
 The guest needs no driver. It can print on each of your CUPS queues, see and
 cancel its own jobs, and do no administration of CUPS. It does not see the jobs

@@ -128,8 +128,10 @@ const windowsAnswerFile = `<?xml version="1.0" encoding="utf-8"?>
 // there, before and after, and what the event logs say.
 //
 // After the page has left Windows, it tries to add the queue SECOND_NAME, if
-// there is one: a queue with a generic driver, which Windows did not add in
-// earlier runs. That only reports, on GUEST-HALL lines.
+// there is one: a queue with a generic driver. That only reports, on GUEST-HALL
+// lines, and nothing is printed on it. Windows did not add such a queue in
+// earlier runs, and did once the forwarder left out its incomplete device ID and
+// the queue was enabled. Which of the two mattered is not known.
 //
 // Lines that start with GUEST-STATE and GUEST-EVENT are for the annotations of
 // windows-printer.yml. The port writes them whole, so none is wrapped.
