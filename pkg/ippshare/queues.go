@@ -1,6 +1,8 @@
 package ippshare
 
 import (
+	"bufio"
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -22,47 +24,113 @@ import (
 // of a file name.
 var queueName = regexp.MustCompile(`^[^/\\?#%\s\x00-\x1f\x7f]{1,127}$`)
 
-// Queues is the print queues of a CUPS server for one guest, which reaches them
-// at ipp://address/printers/<queue>. Each queue is a Printer: the guest can
-// print and see its own jobs, and cannot manage the server. server is
-// ipp://host:port, reached over the unix socket if that file is there. The
+// Queues gives one guest each named CUPS queue at ipp://address/printers/<queue>
+// and the default queue at ipp://address/ipp/print. Each is a Printer: the
+// guest can print and see its own jobs, and cannot manage the server. server
+// is ipp://host:port, reached over the unix socket if that file is there. The
 // numbers of the guest's jobs are kept in jobs, a folder.
 func Queues(server, socket, address, jobs string) http.Handler {
+	type key struct{ name, path string }
 	var mu sync.Mutex
-	queues := map[string]*Printer{}
-	open := func(name string) (*Printer, error) {
+	queues := map[key]*Printer{}
+	open := func(name, path string) (*Printer, error) {
+		cacheKey := key{name, path}
 		mu.Lock()
 		defer mu.Unlock()
-		if p := queues[name]; p != nil {
+		if p := queues[cacheKey]; p != nil {
 			return p, nil
 		}
 		p, err := Open(server + "/printers/" + url.PathEscape(name))
 		if err != nil {
 			return nil, err
 		}
-		p.host, p.path, p.dir = address, "/printers/"+name, filepath.Join(jobs, name)
+		p.host, p.path, p.dir = address, path, filepath.Join(jobs, name)
 		if _, err := os.Stat(socket); err == nil {
 			p.client.Transport.(*http.Transport).DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
 				return (&net.Dialer{}).DialContext(ctx, "unix", socket)
 			}
 		}
-		queues[name] = p
+		queues[cacheKey] = p
 		return p, nil
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == Path {
+			guestHost, _, _ := net.SplitHostPort(address)
+			if r.Host != address && r.Host != guestHost {
+				http.Error(w, "use the address of the printer", http.StatusForbidden)
+				return
+			}
+			name, err := defaultQueue(r, server, socket)
+			if err != nil {
+				http.NotFound(w, r)
+				return
+			}
+			p, err := open(name, Path)
+			if err != nil {
+				http.NotFound(w, r)
+				return
+			}
+			p.ServeHTTP(w, r)
+			return
+		}
 		rest, found := strings.CutPrefix(r.URL.Path, "/printers/")
 		name, _, _ := strings.Cut(rest, "/")
 		if !found || !queueName.MatchString(name) || name == "." || name == ".." {
 			http.NotFound(w, r)
 			return
 		}
-		p, err := open(name)
+		p, err := open(name, "/printers/"+name)
 		if err != nil {
 			http.NotFound(w, r)
 			return
 		}
 		p.ServeHTTP(w, r)
 	})
+}
+
+// defaultQueue resolves CUPS' default destination for each guest connection.
+func defaultQueue(r *http.Request, server, socket string) (string, error) {
+	p, err := Open(strings.TrimSuffix(server, "/") + "/")
+	if err != nil {
+		return "", err
+	}
+	if _, err := os.Stat(socket); err == nil {
+		p.client.Transport.(*http.Transport).DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", socket)
+		}
+	}
+	request := &message{version: [2]byte{2, 0}, code: opGetDefault, id: 1, groups: []group{{
+		groupOperation, []attribute{text(tagCharset, "attributes-charset", "utf-8"), text(tagLanguage, "attributes-natural-language", "en")},
+	}}}
+	body, err := http.NewRequestWithContext(r.Context(), http.MethodPost, p.url, bytes.NewReader(request.bytes()))
+	if err != nil {
+		return "", err
+	}
+	body.Header.Set("Content-Type", "application/ipp")
+	response, err := p.client.Do(body)
+	if err != nil {
+		return "", err
+	}
+	defer logging.Close(response.Body)
+	if response.StatusCode != http.StatusOK {
+		return "", errors.New("CUPS-Get-Default: " + response.Status)
+	}
+	answer, err := readMessage(bufio.NewReader(response.Body), mostAnswered)
+	if err != nil {
+		return "", err
+	}
+	if answer.code >= firstStatusOfError {
+		return "", errors.New("CUPS has no default destination")
+	}
+	for _, g := range answer.groups {
+		if g.tag != groupPrinter {
+			continue
+		}
+		if a := g.find("printer-name"); a != nil && len(a.values) == 1 && queueName.MatchString(string(a.values[0].data)) {
+			return string(a.values[0].data), nil
+		}
+	}
+	return "", errors.New("CUPS-Get-Default returned no printer name")
 }
 
 // ServeStream answers the HTTP of one connection that comes in on in and goes

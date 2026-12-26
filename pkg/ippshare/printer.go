@@ -38,6 +38,7 @@ import (
 const Path = "/ipp/print"
 
 const (
+	opGetDefault        = 0x4001
 	opPrintJob          = 0x0002
 	opValidateJob       = 0x0004
 	opCreateJob         = 0x0005

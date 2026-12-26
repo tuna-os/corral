@@ -28,6 +28,10 @@ func printerProgram(t *testing.T, address string, env ...string) (port string, s
 // printerProgramHolding is printerProgram with the seconds for which a job keeps
 // the queue of a printer that does not answer.
 func printerProgramHolding(t *testing.T, hold, address string, env ...string) (port string, stop, exits func()) {
+	return printerProgramWithArgs(t, []string{address, "0.05", "0.5", hold}, env...)
+}
+
+func printerProgramWithArgs(t *testing.T, args []string, env ...string) (port string, stop, exits func()) {
 	t.Helper()
 	python, err := exec.LookPath("python3")
 	if err != nil {
@@ -42,7 +46,11 @@ func printerProgramHolding(t *testing.T, hold, address string, env ...string) (p
 		}
 	}
 	// The interval and the timeout of a check, in seconds.
-	cmd := exec.Command(python, "-I", script, port, address, "0.05", "0.5", hold)
+	command := []string{"-I", script}
+	if args[0] != "--local" {
+		command = append(command, port)
+	}
+	cmd := exec.Command(python, append(command, args...)...)
 	cmd.Env = append(os.Environ(), env...)
 	cmd.Stdout, cmd.Stderr = os.Stderr, os.Stderr
 	if err := cmd.Start(); err != nil {
@@ -267,6 +275,33 @@ func TestPrinterScript_AddsKeepsAndDropsThePrinter(t *testing.T) {
 	}
 	g.mode.Store(printer)
 	eventually(t, "the queue is added again", g.has)
+}
+
+func TestPrinterScript_LocalModeAddsAndDropsThePrinter(t *testing.T) {
+	g := newPrinterGuest(t)
+	localURI := "ipp://10.0.2.100:631/ipp/print"
+	g.mode.Store(printer)
+	printerProgramWithArgs(t, []string{"--local", g.address, localURI, "0.05", "0.5", "3600"}, g.env...)
+	eventually(t, "the local queue is added", func() bool { return g.file("queue") == localURI })
+	g.more(5)
+	if got := g.calls(); len(got) != 1 || got[0] != "-p corral -E -v "+localURI+" -m everywhere" {
+		t.Fatalf("lpadmin ran as %q", got)
+	}
+	g.mode.Store(noComputer)
+	eventually(t, "the local queue is removed", g.none)
+	if got := g.calls(); len(got) != 2 || got[1] != "-x corral" {
+		t.Fatalf("lpadmin ran as %q", got)
+	}
+}
+
+func TestPrinterScript_LocalModeDoesNothingWithoutAComputerPrinter(t *testing.T) {
+	g := newPrinterGuest(t)
+	g.mode.Store(noComputer)
+	printerProgramWithArgs(t, []string{"--local", g.address, "ipp://10.0.2.100:631/ipp/print", "0.05", "0.5", "3600"}, g.env...)
+	g.more(5)
+	if got := g.calls(); len(got) != 0 || !g.none() {
+		t.Errorf("lpadmin ran as %q with no printer", got)
+	}
 }
 
 func TestPrinterScript_OnlyAPrinterCounts(t *testing.T) {

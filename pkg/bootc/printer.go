@@ -23,6 +23,10 @@ var printerSetup = `if command -v python3 >/dev/null 2>&1 && PATH="$PATH:/usr/sb
 ` + printerScript + `CORRAL_EOF
   cat >/etc/systemd/system/corral-printer.service <<'CORRAL_EOF'
 ` + printerUnit + `CORRAL_EOF
+  cat >/etc/systemd/system/corral-printer-local.service <<'CORRAL_EOF'
+` + localPrinterUnit + `CORRAL_EOF
+  mkdir -p /etc/systemd/system/multi-user.target.wants
+  ln -sfn ../corral-printer-local.service /etc/systemd/system/multi-user.target.wants/corral-printer-local.service
   cat >/etc/udev/rules.d/91-corral-printer.rules <<'CORRAL_EOF'
 SUBSYSTEM=="virtio-ports", ATTR{name}=="` + davshare.Port + `", TAG+="systemd", ENV{SYSTEMD_WANTS}+="corral-printer.service"
 CORRAL_EOF
@@ -48,4 +52,26 @@ ProtectHome=yes
 ProtectSystem=strict
 PrivateTmp=yes
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+`
+
+const localPrinterUnit = `[Unit]
+Description=Add the default printer of the person's computer
+Documentation=https://github.com/tuna-os/corral/blob/main/docs/vdi.md
+Wants=network-online.target
+After=network-online.target cups.socket cups.service
+
+[Service]
+ExecStart=/usr/bin/env python3 -I /etc/corral/printer.py --local
+Restart=on-failure
+RestartSec=5
+KillMode=mixed
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+PrivateTmp=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX AF_NETLINK
+
+[Install]
+WantedBy=multi-user.target
 `

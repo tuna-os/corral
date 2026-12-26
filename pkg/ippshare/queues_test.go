@@ -124,3 +124,67 @@ func TestQueues(t *testing.T) {
 		t.Errorf("%d refused requests reached CUPS", len(q.asked)-before)
 	}
 }
+
+func TestQueuesDefault(t *testing.T) {
+	q := &queue{answer: func(*message) *message {
+		return ok(group{groupPrinter, []attribute{text(tagURI, "printer-uri-supported", "ipp://localhost/printers/office")}})
+	}}
+	defaultName := "office"
+	var defaults int
+	cups := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/" {
+			q.ServeHTTP(w, r)
+			return
+		}
+		defaults++
+		request, err := readMessage(bufio.NewReader(r.Body), 1<<20)
+		if err != nil {
+			t.Errorf("CUPS-Get-Default: %v", err)
+			return
+		}
+		if request.code != 0x4001 {
+			t.Errorf("operation = %#x, want CUPS-Get-Default", request.code)
+		}
+		answer := failed(statusNotFound)
+		if defaultName != "" {
+			answer = ok(group{groupPrinter, []attribute{text(tagName, "printer-name", defaultName)}})
+		}
+		_, _ = w.Write(answer.bytes())
+	}))
+	defer cups.Close()
+	server, jobs := strings.Replace(cups.URL, "http:", "ipp:", 1), t.TempDir()
+
+	got := askQueueForTest(t, server, jobs, "/ipp/print", operation(opGetPrinterAttribs))
+	if got == nil {
+		t.Fatal("default printer did not answer")
+	}
+	if !strings.Contains(string(got.bytes()), "ipp://10.0.2.100:631/ipp/print") ||
+		strings.Contains(string(got.bytes()), "localhost") {
+		t.Errorf("the guest gets %q", got.bytes())
+	}
+	if len(q.asked) != 1 || defaults != 1 {
+		t.Fatalf("CUPS got %d printer requests and %d default requests", len(q.asked), defaults)
+	}
+	requested := q.asked[0].groups[0].find("printer-uri")
+	if requested == nil || string(requested.values[0].data) != server+"/printers/office" {
+		t.Errorf("the default destination request is %+v", requested)
+	}
+
+	defaultName = ""
+	code, _ := askQueue(t, server, jobs, atGuest, "/ipp/print", operation(opGetPrinterAttribs), "")
+	if code != http.StatusNotFound {
+		t.Errorf("without a default: HTTP %d", code)
+	}
+	if len(q.asked) != 1 || defaults != 2 {
+		t.Errorf("no-default request reached printer; got %d printer requests and %d default requests", len(q.asked), defaults)
+	}
+}
+
+func askQueueForTest(t *testing.T, server, jobs, path string, m *message) *message {
+	t.Helper()
+	code, got := askQueue(t, server, jobs, atGuest, path, m, "")
+	if code != http.StatusOK {
+		t.Fatalf("HTTP %d", code)
+	}
+	return got
+}
