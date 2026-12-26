@@ -59,6 +59,14 @@ impl Mouse {
         self.seen.lock().unwrap().push(format!("position {x} {y}"));
     }
 
+    fn press(&self, button: u32) {
+        self.seen.lock().unwrap().push(format!("press {button}"));
+    }
+
+    fn release(&self, button: u32) {
+        self.seen.lock().unwrap().push(format!("release {button}"));
+    }
+
     #[zbus(property)]
     fn is_absolute(&self) -> bool {
         self.tablet

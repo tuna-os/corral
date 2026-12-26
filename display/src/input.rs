@@ -92,7 +92,9 @@ async fn input_receive_task(
     two: Two,
 ) {
     let mut through_agent = false;
-    let mut at = (0, 0);
+    let mut tablet = true;
+    // Where the viewer's pointer is.
+    let mut at = None;
     let mut waiting = None;
     let mut keys = BTreeSet::new();
     let mut buttons = Vec::new();
@@ -128,9 +130,12 @@ async fn input_receive_task(
                 }
             },
             Some(InputEvent::Mouse(ev)) => {
+                if let MouseEvent::Move { x, y } | MouseEvent::Button { x, y, .. } = ev {
+                    at = Some((u32::from(x), u32::from(y)));
+                }
                 // A button goes up the way that it went down.
                 if buttons.is_empty() {
-                    let tablet = console.mouse.is_absolute().await.unwrap_or(true);
+                    tablet = console.mouse.is_absolute().await.unwrap_or(true);
                     let two = two.load(Ordering::Relaxed);
                     through_agent = agent
                         .as_ref()
@@ -141,10 +146,26 @@ async fn input_receive_task(
                     (Some(agent), ev)
                         if through_agent && !matches!(ev, MouseEvent::HorizontalScroll { .. }) =>
                     {
-                        by_agent(agent, monitor, &ev, &mut at, &mut buttons);
+                        if let Some(at) = at {
+                            by_agent(agent, monitor, &ev, at, &mut buttons);
+                        }
                         Ok(())
                     }
-                    (_, ev) => by_qemu(&console, ev, &mut buttons).await,
+                    (_, ev) => {
+                        // A button or the wheel acts where this viewer's
+                        // pointer is. The agent or the other viewer may have
+                        // moved it since the tablet was last told. Not while
+                        // the agent places it: the tablet would be wrong.
+                        if tablet
+                            && !through_agent
+                            && !matches!(ev, MouseEvent::Move { .. })
+                            && let Some((x, y)) = at
+                            && let Err(e) = console.mouse.set_abs_position(x, y).await
+                        {
+                            eprintln!("input handling error: {e:?}");
+                        }
+                        by_qemu(&console, ev, &mut buttons).await
+                    }
                 }
             }
             None => break,
@@ -158,11 +179,16 @@ async fn input_receive_task(
     for key in keys {
         let _ = console.keyboard.release(key).await;
     }
-    if let (Some(agent), false) = (agent, buttons.is_empty()) {
-        agent.mouse(monitor, at.0, at.1, 0);
+    if buttons.is_empty() {
+        return;
     }
-    for button in buttons {
-        let _ = console.mouse.release(button).await;
+    match (agent, at) {
+        (Some(agent), Some((x, y))) if through_agent => agent.mouse(monitor, x, y, 0),
+        _ => {
+            for button in buttons {
+                let _ = console.mouse.release(button).await;
+            }
+        }
     }
 }
 
@@ -265,12 +291,12 @@ fn by_agent(
     agent: &Agent,
     monitor: u8,
     ev: &MouseEvent,
-    at: &mut (u32, u32),
+    at: (u32, u32),
     buttons: &mut Vec<MouseButton>,
 ) {
     let mut wheel = None;
     match ev {
-        MouseEvent::Move { x, y } => *at = ((*x).into(), (*y).into()),
+        MouseEvent::Move { .. } => {}
         MouseEvent::Button {
             button, pressed, ..
         } => {
@@ -324,7 +350,7 @@ async fn wheel(console: &Console, button: MouseButton) -> qemu_display::zbus::Re
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::agent::tests::setup;
+    use crate::agent::tests::{Setup, setup};
     use crate::fake::Qemu;
 
     #[test]
@@ -364,6 +390,123 @@ mod tests {
         let want = [30, 0, 0, 0, 20, 0, 0, 0, 0, 0, 0, 0, 1];
         assert_eq!(s.guest.next().await.body, want);
         assert_eq!(qemu.seen(), ["position 10 20"]);
+    }
+
+    /// A viewer of the first monitor of a VM with a tablet and an agent.
+    async fn viewer(name: &str) -> (Qemu, Setup, Two, UnboundedSender<InputEvent>, Task) {
+        let qemu = Qemu::start((1024, 768), true).await;
+        let s = setup(name, false, 1).await;
+        let two = Two::default();
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let console = qemu.console().await;
+        let agent = Some(s.agent.clone());
+        let task = tokio::spawn(input_receive_task(rx, console, agent, 0, two.clone()));
+        (qemu, s, two, tx, task)
+    }
+
+    type Task = task::JoinHandle<()>;
+
+    fn moved(x: u16, y: u16) -> InputEvent {
+        InputEvent::Mouse(MouseEvent::Move { x, y })
+    }
+
+    fn left(x: u16, y: u16, pressed: bool) -> InputEvent {
+        let button = RdpMouseButton::Left;
+        InputEvent::Mouse(MouseEvent::Button {
+            x,
+            y,
+            button,
+            pressed,
+        })
+    }
+
+    fn turned() -> InputEvent {
+        InputEvent::Mouse(MouseEvent::VerticalScroll { value: 120 })
+    }
+
+    /// What the agent of the guest hears next: x, y and the buttons.
+    async fn heard(s: &mut Setup) -> [u32; 3] {
+        let body = s.guest.next().await.body;
+        std::array::from_fn(|i| u32::from_le_bytes(body[i * 4..][..4].try_into().unwrap()))
+    }
+
+    #[tokio::test]
+    async fn a_click_after_the_agent_takes_over_stays_where_the_pointer_is() {
+        let (qemu, mut s, two, tx, _) = viewer("takes-over").await;
+        tx.send(moved(10, 20)).unwrap();
+        qemu.until(|seen| seen == ["position 10 20"]).await;
+        two.store(true, Ordering::Relaxed);
+        tx.send(turned()).unwrap();
+        assert_eq!(heard(&mut s).await, [10, 20, 16]);
+        assert_eq!(heard(&mut s).await, [10, 20, 0]);
+        tx.send(left(10, 20, true)).unwrap();
+        assert_eq!(heard(&mut s).await, [10, 20, 2]);
+    }
+
+    #[tokio::test]
+    async fn a_click_after_the_tablet_takes_over_stays_where_the_pointer_is() {
+        for (name, event, then) in [
+            ("click", left(30, 40, true), "press 0"),
+            ("wheel", turned(), "press 3"),
+        ] {
+            let (qemu, mut s, two, tx, _) = viewer(name).await;
+            tx.send(moved(10, 20)).unwrap();
+            qemu.until(|seen| seen == ["position 10 20"]).await;
+            two.store(true, Ordering::Relaxed);
+            tx.send(moved(30, 40)).unwrap();
+            assert_eq!(heard(&mut s).await, [30, 40, 0]);
+            two.store(false, Ordering::Relaxed);
+            tx.send(event).unwrap();
+            qemu.until(|seen| seen.len() >= 3).await;
+            assert_eq!(qemu.seen()[1..3], ["position 30 40", then]);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_button_at_a_new_place_goes_there() {
+        let (qemu, _s, _, tx, _) = viewer("new-place").await;
+        tx.send(moved(10, 20)).unwrap();
+        tx.send(left(50, 60, true)).unwrap();
+        tx.send(left(50, 60, false)).unwrap();
+        qemu.until(|seen| seen.len() >= 5).await;
+        let want = [
+            "position 10 20",
+            "position 50 60",
+            "press 0",
+            "position 50 60",
+            "release 0",
+        ];
+        assert_eq!(qemu.seen(), want);
+    }
+
+    #[tokio::test]
+    async fn a_click_goes_to_its_viewers_place_after_another_moved_the_tablet() {
+        // A guest without the agent's mouse: both viewers use the one tablet.
+        let (qemu, s, two, tx, _) = viewer("shared").await;
+        let (other, rx) = tokio::sync::mpsc::unbounded_channel();
+        let console = qemu.console().await;
+        tokio::spawn(input_receive_task(rx, console, None, 1, two));
+        tx.send(moved(10, 20)).unwrap();
+        qemu.until(|seen| seen.len() == 1).await;
+        other.send(moved(30, 40)).unwrap();
+        qemu.until(|seen| seen.len() == 2).await;
+        tx.send(turned()).unwrap();
+        qemu.until(|seen| seen.len() >= 4).await;
+        assert_eq!(qemu.seen()[2..4], ["position 10 20", "press 3"]);
+        drop(s);
+    }
+
+    #[tokio::test]
+    async fn a_button_still_down_goes_up_the_way_that_it_went_down() {
+        let (qemu, mut s, _, tx, task) = viewer("still-down").await;
+        tx.send(left(10, 20, true)).unwrap();
+        drop(tx);
+        task.await.unwrap();
+        qemu.until(|seen| seen.last().is_some_and(|s| s == "release 0"))
+            .await;
+        // The agent heard nothing of it.
+        s.agent.mouse(0, 1, 2, 0);
+        assert_eq!(heard(&mut s).await, [1, 2, 0]);
     }
 
     #[test]

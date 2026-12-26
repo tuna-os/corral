@@ -73,7 +73,8 @@ pub struct DisplayHandler {
     told: Told,
 }
 
-type Told = Arc<Mutex<DesktopSize>>;
+/// Nothing until the server has made its offer.
+type Told = Arc<Mutex<Option<DesktopSize>>>;
 
 struct DisplayUpdates {
     receiver: queue::Receiver,
@@ -97,10 +98,7 @@ impl DisplayHandler {
             graphics,
             keys,
             layouts,
-            told: Arc::new(Mutex::new(DesktopSize {
-                width: 0,
-                height: 0,
-            })),
+            told: Told::default(),
         })
     }
 
@@ -120,7 +118,7 @@ impl DisplayHandler {
         let desktop_size = DesktopSize { width, height };
         // The guest may not have taken the size that the client was told. Then
         // the client hears the real one before the first picture.
-        if *self.told.lock().unwrap() != desktop_size {
+        if *self.told.lock().unwrap() != Some(desktop_size) {
             let _ = sender.send(DisplayUpdate::Resize(desktop_size)).await;
         }
         let listener = Listener::new(sender, desktop_size);
@@ -153,7 +151,7 @@ impl RdpServerDisplayUpdates for DisplayUpdates {
     async fn next_update(&mut self) -> ServerResult<Option<DisplayUpdate>> {
         let update = self.next().await;
         if let Some(DisplayUpdate::Resize(size) | DisplayUpdate::GraphicsResize(size)) = &update {
-            *self.told.lock().unwrap() = *size;
+            *self.told.lock().unwrap() = Some(*size);
         }
         Ok(update)
     }
@@ -179,10 +177,11 @@ impl DisplayUpdates {
 
 #[async_trait::async_trait]
 impl RdpServerDisplay for DisplayHandler {
-    /// The server asks this for what it offers a new client.
+    /// The server asks this for what it offers a new client, and again before
+    /// each start of the picture. The client hears only the first answer.
     async fn size(&mut self) -> DesktopSize {
         let size = self.console_size().await;
-        *self.told.lock().unwrap() = size;
+        self.told.lock().unwrap().get_or_insert(size);
         size
     }
 
@@ -193,7 +192,7 @@ impl RdpServerDisplay for DisplayHandler {
             return self.console_size().await;
         }
         // The session starts at this size, whatever the guest does.
-        *self.told.lock().unwrap() = client_size;
+        *self.told.lock().unwrap() = Some(client_size);
         let asked = UiInfo {
             size: (client_size.width.into(), client_size.height.into()),
             ..UiInfo::default()
@@ -482,6 +481,14 @@ mod tests {
         }
     }
 
+    /// The calls of the server for a new client, before the picture.
+    async fn connect(display: &mut DisplayHandler, client: DesktopSize) -> DesktopSize {
+        display.size().await; // the offer
+        let got = display.request_initial_size(client).await;
+        display.size().await; // for the encoder
+        got
+    }
+
     async fn display(qemu: &Qemu, monitor: u8) -> DisplayHandler {
         let (layouts, _) = mpsc::channel();
         DisplayHandler {
@@ -490,7 +497,7 @@ mod tests {
             graphics: Graphics::default(),
             keys: None,
             layouts,
-            told: Arc::new(Mutex::new(size(0, 0))),
+            told: Told::default(),
         }
     }
 
@@ -499,8 +506,7 @@ mod tests {
         // It stays at this, whatever the viewer of the second monitor asks.
         let qemu = Qemu::start((640, 480), false).await;
         let mut second = display(&qemu, 1).await;
-        second.size().await;
-        let got = second.request_initial_size(size(900, 600)).await;
+        let got = connect(&mut second, size(900, 600)).await;
         assert_eq!(got, size(640, 480));
         assert_eq!(first_size(&second).await, Some(size(640, 480)));
         // The session starts again after a resize, and the client knows now.
@@ -512,12 +518,19 @@ mod tests {
         let qemu = Qemu::start((1024, 768), false).await;
         let mut first = display(&qemu, 0).await;
         let offered = first.size().await;
+        first.size().await;
         assert_eq!(first_size(&first).await, None);
         qemu.resize((800, 600));
         // The console's properties are cached, until QEMU says they changed.
         first.console = qemu.console().await;
         assert_eq!(first.request_initial_size(offered).await, size(800, 600));
+        assert_eq!(first.size().await, size(800, 600));
         assert_eq!(first_size(&first).await, Some(size(800, 600)));
+        // It changes again before the session starts again after that resize.
+        qemu.resize((1280, 720));
+        first.console = qemu.console().await;
+        assert_eq!(first.size().await, size(1280, 720));
+        assert_eq!(first_size(&first).await, Some(size(1280, 720)));
     }
 
     #[test]
