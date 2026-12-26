@@ -12,6 +12,8 @@ mod agent;
 mod clipboard;
 mod display;
 mod domain;
+#[cfg(test)]
+mod fake;
 mod graphics;
 mod idle;
 mod input;
@@ -31,7 +33,7 @@ const HELP: &str = "corral-display: the screen of a QEMU virtual machine over RD
                        [--agent FILE]                the port of the guest agent
                        [--files FILE]                where Corral can send files to the guest
                        [--idle FILE]                 where Corral can ask when somebody last used the VM
-                       [--allow clipboard,files,folder,printer]  what the viewer may do; nothing without it
+                       [--allow clipboard,files,folder,printer,monitor]  what the viewer may do; nothing without it
   corral-display connect --socket FILE               join the socket to stdin and stdout
                        [--exclusive]               say so first, or refuse a second one
   corral-display on-define-domain --domain XML       print the VM with a D-Bus display

@@ -32,8 +32,8 @@ const (
 	// copies it from the VM to the pod.
 	displayAnnotation = "corral.dev/display"
 	// displayAllowsAnnotation lists what a viewer may do besides seeing and
-	// typing: AllowClipboard, AllowFiles, AllowFolder and
-	// AllowPrinter.
+	// typing: AllowClipboard, AllowFiles, AllowFolder, AllowPrinter and
+	// AllowMonitor.
 	displayAllowsAnnotation = "corral.dev/display-allows"
 	// displayHeldAnnotation lists what somebody allowed for the VM and
 	// LimitDisplay took away. It comes back when the limit goes.
@@ -41,6 +41,8 @@ const (
 	hooksAnnotation       = "hooks.kubevirt.io/hookSidecars"
 	displaySocket         = "/var/run/kubevirt-hooks/display/rdp.sock"
 	filesSocket           = "/var/run/kubevirt-hooks/display/files.sock"
+	// secondSocket is the RDP of the second monitor. Not before display 0.5.0.
+	secondSocket = "/var/run/kubevirt-hooks/display/rdp2.sock"
 	// idleSocket says when a viewer last used the VM. Not in display 0.3.0.
 	idleSocket = "/var/run/kubevirt-hooks/display/idle.sock"
 	// shareSocket carries HTTP from the guest, for a folder or a printer.
@@ -54,6 +56,7 @@ const (
 	AllowFiles     = "files"
 	AllowFolder    = "folder"
 	AllowPrinter   = "printer"
+	AllowMonitor   = "monitor" // a second one
 )
 
 // MaxGuestFile is the largest file that Corral sends into a guest.
@@ -71,6 +74,8 @@ var (
 	ErrFolderOff = errors.New("this VM takes no shared folder: turn it on with `corral display on --folder`")
 	// ErrPrinterOff means that nobody allowed a printer for the VM.
 	ErrPrinterOff = errors.New("this VM takes no printer: turn it on with `corral display on --printer`")
+	// ErrMonitorOff means that nobody turned a second monitor on for the VM.
+	ErrMonitorOff = errors.New("this VM has no second monitor: turn it on with `corral display on --second-monitor` and restart it")
 	// ErrFileTooLarge means that a file is larger than MaxGuestFile.
 	ErrFileTooLarge = fmt.Errorf("the file is larger than %d GiB", MaxGuestFile>>30)
 )
@@ -134,7 +139,7 @@ func (k Kube) FindDisplay(namespace, name string) (d Display, ok bool) {
 const (
 	displayImage    = "ghcr.io/tuna-os/corral-display"
 	launcherImage   = "ghcr.io/tuna-os/corral-virt-launcher"
-	displayVersion  = "0.4.0"
+	displayVersion  = "0.5.0"
 	displayKubeVirt = "v1.8.2"
 )
 
@@ -308,6 +313,33 @@ func withDisplay(list, container, image string, allow ...string) ([]hookSidecar,
 		ours["args"] = args
 	}
 	return append(kept, ours), nil
+}
+
+// DialSecondMonitor connects to the RDP server of the second monitor of a
+// running VM.
+func (k Kube) DialSecondMonitor(namespace, name string) (net.Conn, error) {
+	display, err := k.secondMonitor(namespace, name)
+	if err != nil {
+		return nil, err
+	}
+	return RealConsoleDialer{Context: k.context}.dialSocket(namespace, display, secondSocket)
+}
+
+// CheckSecondMonitor says why a VM has no second monitor to connect to, or nil.
+func (k Kube) CheckSecondMonitor(namespace, name string) error {
+	_, err := k.secondMonitor(namespace, name)
+	return err
+}
+
+func (k Kube) secondMonitor(namespace, name string) (Display, error) {
+	display, ok := k.FindDisplay(namespace, name)
+	if !ok {
+		return display, ErrNoDisplay
+	}
+	if !display.Allowed(AllowMonitor) {
+		return display, ErrMonitorOff
+	}
+	return display, nil
 }
 
 // dialDisplay joins the RDP socket in the display's container.

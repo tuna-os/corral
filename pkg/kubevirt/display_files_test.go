@@ -72,6 +72,34 @@ func aDisplay(allows string) Kube {
 	return Kube{pkg: fake}
 }
 
+func TestSecondMonitor(t *testing.T) {
+	old := consoleCommand
+	t.Cleanup(func() { consoleCommand = old })
+	var argv string
+	consoleCommand = func(_ string, name string, args ...string) *exec.Cmd {
+		argv = name + " " + strings.Join(args, " ")
+		return exec.Command("true")
+	}
+	conn, err := aDisplay("files,monitor").DialSecondMonitor("vms", "desk")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.Close()
+	if want := "kubectl exec -i -n vms pod-a -c hook-sidecar-0 -- corral-display connect --socket /var/run/kubevirt-hooks/display/rdp2.sock"; argv != want {
+		t.Errorf("argv = %q, want %q", argv, want)
+	}
+	argv = ""
+	if _, err := aDisplay("files").DialSecondMonitor("vms", "desk"); !errors.Is(err, ErrMonitorOff) {
+		t.Errorf("a VM without a second monitor: %v", err)
+	}
+	if _, err := (Kube{pkg: shell.NewFake()}).DialSecondMonitor("vms", "desk"); !errors.Is(err, ErrNoDisplay) {
+		t.Errorf("a VM without the display: %v", err)
+	}
+	if argv != "" {
+		t.Errorf("nothing may start in the container: %q", argv)
+	}
+}
+
 func TestSendFile(t *testing.T) {
 	old := consoleCommand
 	t.Cleanup(func() { consoleCommand = old })
