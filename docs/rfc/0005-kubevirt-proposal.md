@@ -1,9 +1,10 @@
 # Draft: proposal to KubeVirt for QEMU's D-Bus display
 
-**State:** draft, not sent. It belongs to [RFC-0005](0005-integrated-display.md)
-and [#917](https://github.com/tuna-os/corral/issues/917). The maintainer sends it,
-as an issue in `kubevirt/kubevirt` or to the kubevirt-dev list. The text below
-the line is ready to copy.
+**State:** sent on 2026-12-27 as
+[kubevirt/kubevirt#20629](https://github.com/kubevirt/kubevirt/issues/20629). It belongs to
+[RFC-0005](0005-integrated-display.md) and
+[#917](https://github.com/tuna-os/corral/issues/917). The text below the line
+is what was sent.
 
 ---
 
