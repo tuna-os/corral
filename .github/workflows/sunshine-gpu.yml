@@ -1,0 +1,74 @@
+name: Sunshine GPU
+
+# Runs the pairing and stream test of sunshine-live.yml (#923) on a GPU
+# runner, with a hardware encoder instead of software encoding. Only VA-API:
+# NVENC needs the NVIDIA devices and drivers in the container, which this does
+# not set up.
+# Run by hand only. #923 stays open until a run of this on main passes.
+
+on:
+  workflow_dispatch:
+    inputs:
+      encoder:
+        description: Sunshine's encoder
+        type: choice
+        options:
+          - vaapi
+        default: vaapi
+
+permissions:
+  contents: read
+
+jobs:
+  stream:
+    runs-on: tuna-iso-gpu
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Report the render nodes
+        run: |
+          {
+            echo "## Render nodes"
+            echo
+          } >> "$GITHUB_STEP_SUMMARY"
+          found=
+          for node in /dev/dri/renderD*; do
+            [ -e "$node" ] || continue
+            found=1
+            driver=$(readlink -f "/sys/class/drm/${node##*/}/device/driver" || true)
+            if [ -e "$driver" ]; then driver=${driver##*/}; else driver=unknown; fi
+            echo "- \`${node##*/}\`: kernel driver \`$driver\`" >> "$GITHUB_STEP_SUMMARY"
+          done
+          if [ -z "$found" ]; then
+            echo "No /dev/dri/renderD* node: this runner has no GPU that a container can use." >> "$GITHUB_STEP_SUMMARY"
+            echo "::error::No render node in /dev/dri on this runner, so there is nothing to encode with."
+            exit 1
+          fi
+      - name: Build the plugin and its live test
+        run: |
+          mkdir "$RUNNER_TEMP/live" "$RUNNER_TEMP/logs"
+          CGO_ENABLED=0 go build -o "$RUNNER_TEMP/live/corral-sunshine" ./cmd/corral-sunshine
+          CGO_ENABLED=0 go test -c -o "$RUNNER_TEMP/live/sunshine.test" ./pkg/sunshine
+      - name: Pair and stream in a Fedora container with the GPU
+        env:
+          ENCODER: ${{ inputs.encoder }}
+        run: |
+          docker run --rm --device /dev/dri \
+            -e "CORRAL_SUNSHINE_LIVE_ENCODER=$ENCODER" \
+            -v "$GITHUB_WORKSPACE/e2e/sunshine-live.sh:/sunshine-live.sh:ro" \
+            -v "$GITHUB_WORKSPACE/e2e/sunshine-moonlight.sh:/sunshine-moonlight.sh:ro" \
+            -v "$RUNNER_TEMP/live:/live:ro" \
+            -v "$RUNNER_TEMP/logs:/logs" \
+            registry.fedoraproject.org/fedora:44 bash /sunshine-live.sh
+      - uses: actions/upload-artifact@v7.0.2
+        if: always()
+        with:
+          name: sunshine-gpu
+          path: ${{ runner.temp }}/logs
+          retention-days: 14
