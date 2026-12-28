@@ -110,3 +110,9 @@ func TestCreateOnAProxmoxContextCreatesOnPVE(t *testing.T) {
 	}
 	assertNoLocalVM(t, "vm1")
 }
+
+func TestCreateFlag_TemplateRegistered(t *testing.T) {
+	if createCmd.Flags().Lookup("template") == nil {
+		t.Fatal("corral create has no --template flag")
+	}
+}

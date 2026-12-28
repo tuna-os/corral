@@ -32,6 +32,9 @@ func (r request) createPlacement() (kubevirt.Placement, error) {
 // cannot honour them, rather than creating a VM without them.
 func (r request) refuseKubevirtOnlyFlags(backendName string) error {
 	var set []string
+	if r.Template != "" {
+		set = append(set, "--template")
+	}
 	if r.DedicatedCPUs {
 		set = append(set, "--dedicated-cpus")
 	}

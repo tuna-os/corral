@@ -9,7 +9,9 @@ import (
 
 	"github.com/tuna-os/corral/pkg/config"
 	"github.com/tuna-os/corral/pkg/incus"
+	"github.com/tuna-os/corral/pkg/kubevirt"
 	"github.com/tuna-os/corral/pkg/lima"
+	"github.com/tuna-os/corral/pkg/shell"
 	"github.com/tuna-os/corral/pkg/types"
 )
 
@@ -169,4 +171,93 @@ func TestCreateContextUsesBackendDefaultsAndExplicitTargets(t *testing.T) {
 			}
 		})
 	}
+}
+
+type fakeCreateRegistry struct {
+	entries map[types.InstanceRef]types.RegistryEntry
+}
+
+func (f *fakeCreateRegistry) SetRef(ref types.InstanceRef, entry types.RegistryEntry) error {
+	if f.entries == nil {
+		f.entries = map[types.InstanceRef]types.RegistryEntry{}
+	}
+	f.entries[ref] = entry
+	return nil
+}
+
+func TestCreateFromTemplate_ValidationAndExecution(t *testing.T) {
+	t.Run("rejects conflicting source flags", func(t *testing.T) {
+		for _, opts := range []Options{
+			{Template: "golden", Values: lima.Values{Image: "fedora"}},
+			{Template: "golden", Values: lima.Values{ContainerDisk: "quay.io/a:b"}},
+			{Template: "golden", Values: lima.Values{Import: "https://example.com/a.qcow2"}},
+			{Template: "golden", Values: lima.Values{ISO: "https://example.com/a.iso"}},
+			{Template: "golden", PVC: "disk-1"},
+			{Template: "golden", Values: lima.Values{Bootc: "ghcr.io/a/b:1"}},
+			{Template: "golden", QCOW: "./disk.qcow2"},
+		} {
+			isolateConfig(t)
+			svc := NewService(nil, nil)
+			svc.KubevirtCreate = func(types.CreateOpts) error { t.Fatal("unexpected KubevirtCreate"); return nil }
+			if err := svc.Execute("vm", opts); err == nil || !strings.Contains(err.Error(), "--template") {
+				t.Errorf("opts %+v: err = %v, want --template conflict error", opts, err)
+			}
+		}
+	})
+
+	t.Run("rejects non-kubevirt backend", func(t *testing.T) {
+		for _, opts := range []Options{
+			{Backend: "qemu", Template: "golden"},
+			{Incus: true, Template: "golden"},
+			{Backend: "libvirt", Template: "golden"},
+		} {
+			isolateConfig(t)
+			svc := NewService(nil, nil)
+			if err := svc.Execute("vm", opts); err == nil || !strings.Contains(err.Error(), "KubeVirt backend only") {
+				t.Errorf("opts %+v: err = %v, want KubeVirt backend only error", opts, err)
+			}
+		}
+	})
+
+	t.Run("clones template, applies proxy, and saves registry", func(t *testing.T) {
+		isolateConfig(t)
+		fake := shell.NewFake()
+		fake.AddResponseKV("kubectl", []string{"apply", "-f", "-"}, "applied", nil)
+		fake.AddResponseKV("kubectl", []string{"get", "ingressclass", "tailscale"}, "tailscale", nil)
+		kubevirt.SetApplyRunner(fake)
+		kubevirt.SetPackageRunner(fake)
+		t.Cleanup(func() {
+			kubevirt.SetApplyRunner(shell.Real{})
+			kubevirt.SetPackageRunner(shell.Real{})
+		})
+
+		reg := &fakeCreateRegistry{}
+		svc := NewService(nil, reg)
+		if err := svc.Execute("vm-from-tmpl", Options{Template: "win11-golden", Namespace: "vms"}); err != nil {
+			t.Fatalf("Execute: %v", err)
+		}
+
+		sawClone, sawProxy := false, false
+		for _, c := range fake.Calls() {
+			if len(c.Args) > 0 && c.Args[0] == "apply" {
+				if strings.Contains(c.Stdin, `"kind":"VirtualMachineClone"`) &&
+					strings.Contains(c.Stdin, `"name":"win11-golden"`) &&
+					strings.Contains(c.Stdin, `"name":"vm-from-tmpl"`) {
+					sawClone = true
+				}
+				if strings.Contains(c.Stdin, "vm-from-tmpl-proxy") {
+					sawProxy = true
+				}
+			}
+		}
+		if !sawClone {
+			t.Error("expected VirtualMachineClone manifest to be applied")
+		}
+		if !sawProxy {
+			t.Error("expected ApplyProxy to expose the cloned VM")
+		}
+		if len(reg.entries) != 1 {
+			t.Errorf("registry entries = %v, want 1 entry", reg.entries)
+		}
+	})
 }

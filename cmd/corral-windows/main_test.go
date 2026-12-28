@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/tuna-os/corral/pkg/config"
 	"github.com/tuna-os/corral/pkg/kubevirt"
 	"github.com/tuna-os/corral/pkg/shell"
 )
@@ -399,5 +400,59 @@ func TestCreateWindowsVM_ExistingISOPVCCreatesNoDataVolume(t *testing.T) {
 	}
 	if !sawClaim {
 		t.Error("VM does not reference the existing PVC win-iso")
+	}
+}
+
+func TestCreateWindowsVM_CustomVirtioImage(t *testing.T) {
+	custom := "quay.io/kubevirt/virtio-container-disk:v1.10.0"
+	fake := shell.NewFake()
+	fake.AddResponseKV("kubectl", []string{"apply", "-f", "-"}, "applied", nil)
+	fake.AddResponseKV("kubectl", []string{"get", "sc", "-o", "json"}, `{"items":[]}`, nil)
+	kubevirt.SetApplyRunner(fake)
+	kubevirt.SetPackageRunner(fake)
+	t.Cleanup(func() {
+		kubevirt.SetApplyRunner(shell.Real{})
+		kubevirt.SetPackageRunner(shell.Real{})
+	})
+	t.Setenv("HOME", t.TempDir())
+
+	if err := createWindowsVMWithOptions(kubevirt.WindowsOptions{
+		Name:        "win11",
+		Namespace:   "tailvm",
+		ISO:         "https://example.com/win11.iso",
+		Disk:        "64Gi",
+		Mem:         "8Gi",
+		CPU:         4,
+		Unattended:  false,
+		VirtioImage: custom,
+	}); err != nil {
+		t.Fatalf("createWindowsVMWithOptions: %v", err)
+	}
+	sawCustom := false
+	for _, c := range fake.Calls() {
+		if len(c.Args) > 0 && c.Args[0] == "apply" && strings.Contains(c.Stdin, `"kind":"VirtualMachine"`) {
+			if strings.Contains(c.Stdin, `"image":"`+custom+`"`) {
+				sawCustom = true
+			}
+		}
+	}
+	if !sawCustom {
+		t.Errorf("expected VM manifest to contain custom virtio image %q", custom)
+	}
+}
+
+func TestCreateCmd_VirtioImageFlag(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	if err := config.AddContext(config.ContextConfig{Name: "incus-ctx", Backend: "incus", Context: "local"}); err != nil {
+		t.Fatal(err)
+	}
+	cmd := newRootCmd()
+	if f := cmd.Commands()[0].Flags().Lookup("virtio-image"); f == nil {
+		t.Fatal("corral windows create has no --virtio-image flag")
+	}
+	cmd.SetArgs([]string{"create", "win11", "--context", "incus-ctx", "--iso", "/tmp/win.iso", "--virtio-image", "quay.io/kubevirt/virtio-container-disk:v1.10.0"})
+	err := cmd.Execute()
+	if err == nil || !strings.Contains(err.Error(), "--virtio-image is only supported on the kubevirt backend") {
+		t.Fatalf("err = %v, want non-kubevirt rejection for --virtio-image", err)
 	}
 }

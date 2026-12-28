@@ -11,11 +11,45 @@ import (
 	"github.com/tuna-os/corral/pkg/types"
 )
 
+func (r request) validateTemplateSources() error {
+	if r.Template == "" {
+		return nil
+	}
+	if r.Image != "" || r.ContainerDisk != "" || r.Import != "" || r.ISO != "" || r.PVC != "" || r.Bootc != "" || r.QCOW != "" {
+		return fmt.Errorf("--template is mutually exclusive with --image, --container-disk, --import, --iso, --pvc, --bootc, and --qcow")
+	}
+	return nil
+}
+
 func (r request) runKubevirtCreate(name string) error {
-	backend.ActivateContext(types.InstanceRef{Backend: "kubevirt", Context: r.createContext(config.KubeContext)})
+	kubeCtx := r.createContext(config.KubeContext)
+	backend.ActivateContext(types.InstanceRef{Backend: "kubevirt", Context: kubeCtx})
 	ns := r.Namespace
 	if ns == "" {
 		ns = kubevirt.DefaultNamespace
+	}
+	if r.Template != "" {
+		if err := r.validateTemplateSources(); err != nil {
+			return err
+		}
+		if err := kubevirt.NewClientForContext(ns, kubeCtx).CreateFromTemplate(r.Template, name); err != nil {
+			return err
+		}
+		if err := kubevirt.InContext(kubeCtx).ApplyProxy(name, ns, []int{22, 5900}); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: tailnet expose failed: %v\n", err)
+		}
+		if r.Registry != nil {
+			if err := r.Registry.SetRef(types.InstanceRef{Backend: "kubevirt", Context: kubeCtx, Namespace: ns, Name: name}, types.RegistryEntry{
+				Backend:   "kubevirt",
+				Namespace: ns,
+			}); err != nil {
+				return fmt.Errorf("saving registry: %w", err)
+			}
+		}
+		fmt.Fprintf(os.Stderr, "VM %q created from template %q in ns/%s\n", name, r.Template, ns)
+		fmt.Fprintf(os.Stderr, "  Start:  corral start %s\n", name)
+		fmt.Fprintf(os.Stderr, "  SSH:    corral ssh %s\n", name)
+		return nil
 	}
 	placement, err := r.createPlacement()
 	if err != nil {

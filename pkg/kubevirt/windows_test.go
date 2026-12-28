@@ -345,3 +345,84 @@ func TestCreateWindowsVMFromPVC_RequiresPVC(t *testing.T) {
 		t.Error("expected an error for an empty PVC name")
 	}
 }
+
+func TestGenerateWindowsVMWithOptions_CustomVirtioImage(t *testing.T) {
+	custom := "quay.io/kubevirt/virtio-container-disk:v1.10.0"
+	for _, tc := range []struct {
+		name  string
+		image string
+		want  string
+	}{
+		{"custom", custom, custom},
+		{"blank defaults to VirtioWinImage", "", VirtioWinImage},
+		{"whitespace defaults to VirtioWinImage", "   ", VirtioWinImage},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			vm := GenerateWindowsVMWithOptions(WindowsOptions{
+				Name:        "win11",
+				Namespace:   "default",
+				Mem:         "8Gi",
+				CPU:         4,
+				VirtioImage: tc.image,
+			})
+			volumes := getNested(t, vm, "spec", "template", "spec", "volumes").([]map[string]any)
+			var got string
+			for _, v := range volumes {
+				if v["name"] == "virtio-drivers" {
+					got = v["containerDisk"].(map[string]any)["image"].(string)
+				}
+			}
+			if got != tc.want {
+				t.Errorf("virtio-drivers image = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestCreateWindowsVMWithOptions_CustomVirtioImage(t *testing.T) {
+	custom := "quay.io/kubevirt/virtio-container-disk:v1.9.1"
+	for _, tc := range []struct {
+		name string
+		opts WindowsOptions
+		want string
+	}{
+		{
+			name: "iso url with custom virtio",
+			opts: WindowsOptions{Name: "win11", Namespace: "vms", ISO: "https://example.com/w.iso", VirtioImage: custom},
+			want: custom,
+		},
+		{
+			name: "iso pvc with default virtio",
+			opts: WindowsOptions{Name: "win11", Namespace: "vms", ISOPVC: "win-iso"},
+			want: VirtioWinImage,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fake := shell.NewFake()
+			fake.AddPrefixResponse("kubectl", "", nil)
+			SetApplyRunner(fake)
+			SetPackageRunner(fake)
+			t.Cleanup(func() {
+				SetApplyRunner(shell.Real{})
+				SetPackageRunner(shell.Real{})
+			})
+
+			if _, err := CreateWindowsVMWithOptionsInContext(tc.opts, ""); err != nil {
+				t.Fatalf("CreateWindowsVMWithOptionsInContext: %v", err)
+			}
+			sawVM := false
+			for _, c := range fake.Calls() {
+				if !strings.Contains(c.Stdin, `"kind":"VirtualMachine"`) {
+					continue
+				}
+				sawVM = true
+				if !strings.Contains(c.Stdin, `"image":"`+tc.want+`"`) {
+					t.Errorf("VM manifest missing virtio image %q: %s", tc.want, c.Stdin)
+				}
+			}
+			if !sawVM {
+				t.Fatal("no VM applied")
+			}
+		})
+	}
+}

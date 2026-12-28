@@ -12,7 +12,7 @@ import (
 )
 
 func createBackendVM(w http.ResponseWriter, req createRequest, target config.ContextConfig) {
-	if req.Windows || req.Bootc != "" {
+	if req.Windows || req.Bootc != "" || req.Template != "" {
 		errResp(w, http.StatusBadRequest, fmt.Errorf("%s does not support the selected workflow on backend %s", target.Name, target.Backend))
 		return
 	}

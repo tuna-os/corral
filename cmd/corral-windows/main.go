@@ -65,15 +65,20 @@ func generateWindowsVM(name, ns, mem string, cpu int, unattended bool) map[strin
 // When isoPVC is set, that existing PVC is used as the installer ISO and
 // nothing is imported.
 func createWindowsVM(name, ns, iso, isoPVC, disk, mem string, cpu int, unattended bool) error {
-	var password string
-	var err error
+	return createWindowsVMWithOptions(kubevirt.WindowsOptions{
+		Name: name, Namespace: ns, ISO: iso, ISOPVC: isoPVC,
+		Disk: disk, Mem: mem, CPU: cpu, Unattended: unattended,
+	})
+}
+
+func createWindowsVMWithOptions(opts kubevirt.WindowsOptions) error {
+	name, ns, iso, isoPVC, unattended := opts.Name, opts.Namespace, opts.ISO, opts.ISOPVC, opts.Unattended
 	if isoPVC != "" {
 		fmt.Fprintf(os.Stderr, "installer ISO: using existing PVC %s\n", isoPVC)
-		password, err = kubevirt.Kube{}.CreateWindowsVMFromPVC(name, ns, isoPVC, disk, mem, cpu, unattended)
 	} else {
 		fmt.Fprintf(os.Stderr, "installer ISO importing: %s-iso ← %s\n", name, iso)
-		password, err = kubevirt.CreateWindowsVM(name, ns, iso, disk, mem, cpu, unattended)
 	}
+	password, err := kubevirt.Kube{}.CreateWindowsVMWithOptions(opts)
 	if err != nil {
 		return err
 	}
@@ -229,13 +234,11 @@ func requirementsCmd(contextName *string) *cobra.Command {
 	}
 }
 
-func main() {
-	if sdk.HandleMetadata(sdk.Metadata{Name: "windows", Version: "0.2.0", Description: "Windows VM creation workflow", Capabilities: []string{"cli-command", "backend-workflow"}, Permissions: []string{"mutate Kubernetes resources and instance definitions", "download installer and driver images", "write disk images to the host"}, SupportedBackends: []string{"kubevirt", "libvirt", "incus"}}) {
-		return
-	}
+func newRootCmd() *cobra.Command {
 	var (
 		namespace, iso, isoPVC, disk, mem string
 		contextName, virtioISO            string
+		virtioImage                       string
 		cpu                               int
 		unattended                        bool
 	)
@@ -253,10 +256,23 @@ func main() {
 				return err
 			}
 			if ctx.Backend == "kubevirt" {
-				return createWindowsVM(args[0], namespace, iso, isoPVC, disk, mem, cpu, unattended)
+				return createWindowsVMWithOptions(kubevirt.WindowsOptions{
+					Name:        args[0],
+					Namespace:   namespace,
+					ISO:         iso,
+					ISOPVC:      isoPVC,
+					Disk:        disk,
+					Mem:         mem,
+					CPU:         cpu,
+					Unattended:  unattended,
+					VirtioImage: virtioImage,
+				})
 			}
 			if isoPVC != "" {
 				return fmt.Errorf("--iso-pvc is only supported on the kubevirt backend, not %s", ctx.Backend)
+			}
+			if virtioImage != "" {
+				return fmt.Errorf("--virtio-image is only supported on the kubevirt backend, not %s", ctx.Backend)
 			}
 			adapter, err := windows.For(ctx.Backend)
 			if err != nil {
@@ -288,6 +304,7 @@ func main() {
 	create.Flags().StringVar(&mem, "mem", "8Gi", "Memory")
 	create.Flags().IntVar(&cpu, "cpu", 4, "vCPU cores")
 	create.Flags().StringVar(&virtioISO, "virtio-iso", "", "Path to virtio-win.iso (downloaded to the cache if omitted; libvirt/Incus only)")
+	create.Flags().StringVar(&virtioImage, "virtio-image", "", "Custom VirtIO driver containerdisk image (default: pinned KubeVirt VirtioWinImage; KubeVirt only)")
 	create.Flags().BoolVar(&unattended, "unattended", true, "Run Windows Setup unattended via an injected autounattend.xml (no interactive prompts)")
 
 	drivers := &cobra.Command{
@@ -309,7 +326,14 @@ func main() {
 	root.PersistentFlags().StringVarP(&namespace, "namespace", "n", kubevirt.DefaultNamespace, "Namespace (KubeVirt only)")
 	root.PersistentFlags().StringVar(&contextName, "context", "", "Corral context to create in (default: the selected context)")
 	root.AddCommand(create, drivers, requirementsCmd(&contextName))
-	if err := root.Execute(); err != nil {
+	return root
+}
+
+func main() {
+	if sdk.HandleMetadata(sdk.Metadata{Name: "windows", Version: "0.2.0", Description: "Windows VM creation workflow", Capabilities: []string{"cli-command", "backend-workflow"}, Permissions: []string{"mutate Kubernetes resources and instance definitions", "download installer and driver images", "write disk images to the host"}, SupportedBackends: []string{"kubevirt", "libvirt", "incus"}}) {
+		return
+	}
+	if err := newRootCmd().Execute(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
 	}

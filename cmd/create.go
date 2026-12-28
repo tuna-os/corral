@@ -20,6 +20,7 @@ var (
 	createImage             string
 	createImport            string
 	createPVC               string
+	createTemplate          string
 	createNamespace         string
 	createNode              string
 	createCloudInitPassword string
@@ -121,6 +122,7 @@ func init() {
 	createCmd.Flags().StringVar(&createImage, "image", "", "[kubevirt] OS image from the catalog (see `corral images`)")
 	createCmd.Flags().StringVar(&createImport, "import", "", "[kubevirt] Import a qcow2/raw disk image URL via CDI")
 	createCmd.Flags().StringVar(&createPVC, "pvc", "", "[kubevirt] Existing PVC to use")
+	createCmd.Flags().StringVar(&createTemplate, "template", "", "[kubevirt] Golden-image template VM to clone (mutually exclusive with other source flags)")
 	createCmd.Flags().StringVarP(&createNamespace, "namespace", "n", kubevirt.DefaultNamespace, "[kubevirt] Namespace")
 	createCmd.Flags().StringVar(&createNode, "node", "", "[kubevirt] Schedule on specific node")
 	createCmd.Flags().StringVar(&createCloudInitPassword, "cloud-init-password", "", "[kubevirt] Cloud-init password")
@@ -180,6 +182,7 @@ func createOptions(kubevirtExplicit bool) create.Options {
 		QCOW:              createQCOW,
 		Force:             createForce,
 		PVC:               createPVC,
+		Template:          createTemplate,
 		Namespace:         createNamespace,
 		Node:              createNode,
 		CloudInitPassword: createCloudInitPassword,

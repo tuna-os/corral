@@ -31,6 +31,8 @@ type createRequest struct {
 	Windows       bool   `json:"windows"`      // Windows installer flow (windows plugin)
 	ISOPVC        string `json:"isoPvc"`       // Windows: an existing PVC holding the installer ISO, instead of ISO
 	Unattended    *bool  `json:"unattended"`   // Windows: inject autounattend.xml; default true
+	VirtioImage   string `json:"virtioImage"`  // Windows: custom VirtIO driver containerdisk image
+	Template      string `json:"template"`     // KubeVirt: golden-image template VM to clone
 	StorageClass  string `json:"storageClass"` // overrides the cluster-preferred StorageClass
 	Target        string `json:"target"`       // named Corral context; legacy "cluster" and "local" remain accepted
 	Firmware      string `json:"firmware"`     // "uefi" or "bios"
@@ -92,6 +94,7 @@ func handleCreateVM(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req.Name = strings.TrimSpace(req.Name)
+	req.Template = strings.TrimSpace(req.Template)
 	req.user, req.ctx = requestUser(r), r.Context()
 	if req.Name == "" {
 		errResp(w, http.StatusBadRequest, fmt.Errorf("name is required"))
@@ -99,7 +102,7 @@ func handleCreateVM(w http.ResponseWriter, r *http.Request) {
 	}
 	// The new guest's name and namespace reach the command lines that
 	// create it (kubectl create ns, kubectl get vm, incus launch).
-	if optionValue(req.Name, req.Namespace) {
+	if optionValue(req.Name, req.Namespace, req.Template) {
 		errResp(w, http.StatusBadRequest, errOptionValue)
 		return
 	}
@@ -127,6 +130,13 @@ func handleCreateVM(w http.ResponseWriter, r *http.Request) {
 	}
 
 	switch {
+	case req.Template != "":
+		if err := createTemplateInContext(req, ns, target.Context); err != nil {
+			errResp(w, statusFor(err), err)
+			return
+		}
+		jsonResp(w, http.StatusCreated, map[string]string{"name": req.Name, "namespace": ns})
+
 	case req.Bootc != "":
 		id, _, err := createBootcInContext(req, ns, target.Context)
 		if err != nil {
@@ -149,4 +159,22 @@ func handleCreateVM(w http.ResponseWriter, r *http.Request) {
 		}
 		jsonResp(w, http.StatusCreated, map[string]string{"name": req.Name, "namespace": ns})
 	}
+}
+
+func createTemplateInContext(req createRequest, ns, context string) error {
+	if req.ContainerDisk != "" || req.Image != "" || req.Import != "" ||
+		req.ISO != "" || req.PVC != "" || req.Bootc != "" ||
+		req.Windows || req.ISOPVC != "" || req.VirtioImage != "" {
+		return badRequest(fmt.Errorf("template cannot be combined with another boot source"))
+	}
+	if err := refuseExistingVM(req, ns, context); err != nil {
+		return err
+	}
+	done := taskBegin(req.user, "create template", ns+"/"+req.Name)
+	err := kubevirt.NewClientForContext(ns, context).WithContext(req.ctx).CreateFromTemplate(req.Template, req.Name)
+	if err == nil {
+		err = saveCreated(req.Name, ns, context, types.RegistryEntry{})
+	}
+	done(err)
+	return err
 }

@@ -237,6 +237,7 @@
         <option value="bootc">Bootc image (OS disk built on-cluster)</option>
         <option value="windows">Windows (UEFI/TPM, installer ISO)</option>
         <option value="pvc">Existing PVC</option>
+        <option value="template">Golden image template</option>
       </select>
     </label>
     <label id="catalog-field">Image
@@ -252,9 +253,19 @@
     <label id="pvc-source-field" hidden>Existing PVC / uploaded image
       <select name="pvcSource"></select>
     </label>
+    <label id="template-source-field" hidden>Golden image template
+      <select name="templateSource"></select>
+    </label>
     <label id="windows-iso-pvc-field" hidden>Installer ISO already in the cluster
       <select name="windowsIsoPvc"></select>
     </label>
+    <label id="windows-virtio-field" hidden>VirtIO drivers (optional — leave blank for default pinned image)
+      <input name="virtioImage" list="windows-virtio-catalog" placeholder="default pinned VirtIO containerdisk">
+    </label>
+    <datalist id="windows-virtio-catalog">
+      <option value="quay.io/kubevirt/virtio-container-disk:v1.10.0"></option>
+      <option value="quay.io/kubevirt/virtio-container-disk:v1.9.1"></option>
+    </datalist>
     <label id="windows-unattended-field" hidden><input name="unattended" type="checkbox" checked> Unattended install (inject autounattend.xml and set an Administrator password)</label>
     <datalist id="bootc-catalog"></datalist>
     <div class="row">

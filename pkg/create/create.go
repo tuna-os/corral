@@ -10,6 +10,9 @@ import (
 )
 
 func (r request) execute(name string) error {
+	if err := r.validateTemplateSources(); err != nil {
+		return err
+	}
 	if err := r.validateGuestOptions("qemu"); err != nil {
 		return err
 	}
@@ -60,7 +63,7 @@ func (r request) execute(name string) error {
 		backend = "kubevirt"
 	}
 	// KubeVirt-only source flags remain an explicit signal for backwards compatibility.
-	if backend == "qemu" && !r.Incus && (r.Image != "" || r.Import != "" || r.ContainerDisk != "" || r.PVC != "") {
+	if backend == "qemu" && !r.Incus && (r.Image != "" || r.Import != "" || r.ContainerDisk != "" || r.PVC != "" || (r.Backend == "" && r.Template != "")) {
 		backend = "kubevirt"
 	}
 	if err := r.validateGuestOptions(backend); err != nil {

@@ -25,6 +25,7 @@ type Options struct {
 	QCOW              string
 	Force             bool
 	PVC               string
+	Template          string
 	Namespace         string
 	Node              string
 	CloudInitPassword string
