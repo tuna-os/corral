@@ -43,17 +43,17 @@ func bootcBuilderOf(name string) string { return name + "-bootc-builder" }
 // each removed object as kubectl names it ("persistentvolumeclaim/web-disk").
 //
 // It deletes by name, which covers VMs created before VMLabel existed, and by
-// VMLabel, which covers hotplugged disks, snapshots and anything named
-// differently:
+// VMLabel, which covers hotplugged disks, snapshots, imported ISOs and anything
+// named differently:
 //
 //   - the VM, its VMI, and a leftover bootc builder VM (<name>-bootc-builder)
 //     with its VMI, cloud-init Secret, and size-check pod;
-//   - the disks: <name>-disk, -data, -iso, -bootc-disk DataVolumes and PVCs,
-//     plus labelled ones that no other VM mounts (a clone's disks inherit the
-//     source's labels, so a mounted disk is never collected). The one
-//     exception is the installer ISO PVC the VM was created from with
-//     --iso-pvc (ExternalISOAnnotation): it is the user's, so it is kept
-//     even when it is named <name>-iso;
+//   - the disks: <name>-bootc-disk, -disk, -data DataVolumes and PVCs by name,
+//     plus labelled DataVolumes and PVCs (including imported <name>-iso) that
+//     no other VM mounts and that are not the VM's ExternalISOAnnotation PVC.
+//     A clone's disks inherit the source's labels, so a mounted disk is never
+//     collected; and a user-uploaded ISO PVC named <name>-iso without VMLabel
+//     is never touched even after the VM object is gone;
 //   - the cloud-init Secret, the Windows answer file, the tailnet
 //     and LAN proxy objects, the scheduled start/stop, snapshot and backup
 //     CronJobs with the backup's rclone Secret;
@@ -69,11 +69,6 @@ func (c *Client) PurgeVM(name string) ([]string, error) {
 	builder := bootcBuilderOf(name)
 	selector := VMLabel + "=" + name
 
-	// The installer ISO is kept when it is the user's own PVC (read from the
-	// VM before the VM goes) or when another VM mounts it. When either cannot
-	// be read, it is kept rather than guessed.
-	keep := p.isoToKeep(name)
-
 	// The VMs first, so the guests stop and release their disks.
 	p.delete("vm", name)
 	p.delete("vm", builder)
@@ -81,16 +76,13 @@ func (c *Client) PurgeVM(name string) ([]string, error) {
 
 	// DataVolume before PVC: while a CDI importer pod still mounts the PVC,
 	// the PVC waits on its protection finalizer, and deleting the DataVolume
-	// is what stops the importer.
-	disks := make([]string, 0, len(pvcSuffixes))
-	for _, suffix := range pvcSuffixes {
-		if disk := name + suffix; !slices.Contains(keep, disk) {
-			disks = append(disks, disk)
-		}
-	}
+	// is what stops the importer. <name>-iso is omitted here so a user-uploaded
+	// ISO PVC without VMLabel survives even after the VM is gone; corral's
+	// imported <name>-iso carries VMLabel and is deleted by deleteUnmountedDisks.
+	disks := []string{name + "-bootc-disk", name + "-disk", name + "-data"}
 	p.delete("datavolume", disks...)
 	p.delete("pvc", disks...)
-	p.deleteUnmountedDisks(name, selector, append(disks, keep...))
+	p.deleteUnmountedDisks(name, selector, disks)
 
 	p.delete("secret", name+"-cloudinit", builder+"-cloudinit", "corral-backup-rclone-"+name, AutounattendName(name))
 	// Releases up to 0.7 kept the Windows answer file in a ConfigMap.
@@ -146,7 +138,8 @@ func (p *purge) run(kind string, args []string) {
 }
 
 // deleteUnmountedDisks removes the DataVolumes and PVCs labelled for name
-// that no other VM mounts, apart from those already deleted by name.
+// that no other VM mounts and that are not named by ExternalISOAnnotation,
+// apart from those already deleted by name.
 func (p *purge) deleteUnmountedDisks(name, selector string, named []string) {
 	labelled := map[string][]string{}
 	for _, kind := range []string{"datavolume", "pvc"} {
@@ -167,7 +160,7 @@ func (p *purge) deleteUnmountedDisks(name, selector string, named []string) {
 	if len(labelled["datavolume"]) == 0 && len(labelled["pvc"]) == 0 {
 		return
 	}
-	mounted, err := p.c.disksMountedByOthers(name)
+	external, mounted, err := p.c.vmDisks(name)
 	if err != nil {
 		p.errs = append(p.errs, err)
 		return
@@ -175,7 +168,7 @@ func (p *purge) deleteUnmountedDisks(name, selector string, named []string) {
 	for _, kind := range []string{"datavolume", "pvc"} {
 		var free []string
 		for _, disk := range labelled[kind] {
-			if !mounted[disk] {
+			if disk != external && !mounted[disk] {
 				free = append(free, disk)
 			}
 		}
@@ -183,34 +176,6 @@ func (p *purge) deleteUnmountedDisks(name, selector string, named []string) {
 			p.delete(kind, free...)
 		}
 	}
-}
-
-// isoToKeep returns the names among <name>-iso and the VM's
-// ExternalISOAnnotation PVC that a purge must not delete: the user's own ISO
-// PVC, and <name>-iso when another VM mounts it. When the VMs cannot be
-// read, the failure is recorded and <name>-iso is kept.
-func (p *purge) isoToKeep(name string) []string {
-	iso := name + "-iso"
-	external, mounted, err := p.c.vmDisks(name)
-	if err != nil {
-		p.errs = append(p.errs, err)
-		return []string{iso}
-	}
-	var keep []string
-	if external != "" {
-		keep = append(keep, external)
-	}
-	if mounted[iso] && external != iso {
-		keep = append(keep, iso)
-	}
-	return keep
-}
-
-// disksMountedByOthers returns the PVC and DataVolume names that a VM other
-// than name or its bootc builder mounts.
-func (c *Client) disksMountedByOthers(name string) (map[string]bool, error) {
-	_, mounted, err := c.vmDisks(name)
-	return mounted, err
 }
 
 // vmDisks lists the VMs of the namespace and returns the PVC named by name's
