@@ -360,7 +360,7 @@ async function loadCatalog(want = '') {
 const CREATE_HINTS = {
   iso: 'The installer ISO boots with a blank disk — finish the install in the Console tab.',
   bootc: 'The SSH key is baked into the built disk. Bootc builds take a few minutes — a live build log opens after submit.',
-  windows: 'UEFI + TPM + Hyper-V tuned, with the virtio-win driver CD-ROM attached. After boot, in Setup click “Load driver” → the virtio CD-ROM. Provide a Windows installer ISO URL.',
+  windows: 'UEFI + TPM + Hyper-V tuned, with the virtio-win driver CD-ROM attached. After boot, in Setup click “Load driver” → the virtio CD-ROM. Provide a Windows installer ISO URL, or pick an ISO that is already in the cluster.',
   pvc: 'Boots an existing disk as-is; cloud-init does not run again. The VM goes in the namespace of the disk.',
 };
 const DEFAULT_HINT = 'Cloud-init VMs get your SSH key and Tailscale auth key (if configured) automatically.';
@@ -411,6 +411,8 @@ function updateSourceFields(pvcWant = '', pvcNamespace = '') {
   $('#catalog-field').hidden = type !== 'catalog';
   $('#source-field').hidden = type === 'catalog' || type === 'pvc';
   $('#pvc-source-field').hidden = type !== 'pvc';
+  $('#windows-iso-pvc-field').hidden = type !== 'windows';
+  $('#windows-unattended-field').hidden = type !== 'windows';
   $('#create-hint').textContent = backend === 'talos'
     ? 'Talos VM. Source can be a URL (downloaded once, then uploaded to the content library) or the name of a file already in the library. The VM is created stopped.'
     : fileBacked
@@ -438,6 +440,7 @@ function updateSourceFields(pvcWant = '', pvcNamespace = '') {
     else src.removeAttribute('list');
   }
   if (type === 'pvc') return loadPVCSources(pvcWant, pvcNamespace);
+  if (type === 'windows') return loadWindowsISOs();
   return Promise.resolve();
 }
 
@@ -485,6 +488,19 @@ async function loadPVCSources(want = '', namespace = '') {
     : `<option value="">— no ready images in the library, use Import/Upload first —</option>`);
 }
 
+// Populates the Windows installer dropdown with the ready volumes of the
+// library (an uploaded or imported ISO). Its first option keeps the URL
+// import, which the Source field then supplies.
+async function loadWindowsISOs() {
+  const sel = document.querySelector('[name=windowsIsoPvc]');
+  if (!sel) return;
+  let dvs;
+  try { dvs = await api('/api/datavolumes'); } catch { dvs = []; }
+  const ready = dvs.filter((d) => d.phase === 'Succeeded');
+  setOptions(sel, '<option value="">— import from the URL above —</option>' +
+    ready.map((d) => `<option value="${esc(d.name)}" data-namespace="${esc(d.namespace)}">${esc(d.name)} (${esc(d.size || '?')}, ${esc(d.namespace)})</option>`).join(''));
+}
+
 document.querySelector('[name=sourceType]').onchange = () => { updateSourceFields(); };
 document.querySelector('#create-form [name=target]').onchange = () => { updateSourceFields(); };
 
@@ -526,7 +542,19 @@ $('#create-form').onsubmit = async (e) => {
   else if (type === 'import') body.import = src;
   else if (type === 'iso') body.iso = src;
   else if (type === 'bootc') body.bootc = src;
-  else if (type === 'windows') { body.windows = true; body.iso = src; }
+  else if (type === 'windows') {
+    body.windows = true;
+    body.unattended = document.querySelector('#create-form [name=unattended]').checked;
+    const isoPvc = document.querySelector('[name=windowsIsoPvc]');
+    if (isoPvc?.value) {
+      // An existing ISO is used where it is, so the VM goes in its namespace.
+      body.isoPvc = isoPvc.value;
+      const ns = isoPvc.selectedOptions[0]?.dataset.namespace;
+      if (ns) body.namespace = ns;
+    } else {
+      body.iso = src;
+    }
+  }
   else {
     body.pvc = f.get('pvcSource') || src; // pvc: prefer the library dropdown, fall back to free text
     const disk = document.querySelector('[name=pvcSource]').selectedOptions[0];

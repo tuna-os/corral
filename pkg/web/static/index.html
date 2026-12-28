@@ -252,6 +252,10 @@
     <label id="pvc-source-field" hidden>Existing PVC / uploaded image
       <select name="pvcSource"></select>
     </label>
+    <label id="windows-iso-pvc-field" hidden>Installer ISO already in the cluster
+      <select name="windowsIsoPvc"></select>
+    </label>
+    <label id="windows-unattended-field" hidden><input name="unattended" type="checkbox" checked> Unattended install (inject autounattend.xml and set an Administrator password)</label>
     <datalist id="bootc-catalog"></datalist>
     <div class="row">
       <label>CPU <input name="cpu" type="number" value="2" min="1"></label>

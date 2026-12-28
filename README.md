@@ -488,6 +488,10 @@ with Hyper-V enlightenments. It attaches the virtio-win driver ISO as a second
 CD-ROM, so Setup can see the virtio disk/network. It also sets up proper
 access to the console.
 
+An ISO that is already in a PVC (for example uploaded with `virtctl image-upload`)
+can be reused instead of importing a new copy: pass
+`--iso-pvc <pvc>` in place of `--iso`. The PVC must be in the VM's namespace.
+
 ### The VDI plugin
 
 `corral vdi` — desktop pools. Phase 1 of [RFC-0001](docs/rfc/0001-vdi-plugin.md):
