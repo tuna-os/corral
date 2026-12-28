@@ -342,19 +342,18 @@ func TestDownloadTo(t *testing.T) {
 
 func TestCheckISOSource(t *testing.T) {
 	cases := []struct {
-		name, iso, pvc, backend string
-		wantErr                 string
+		name, iso, pvc string
+		wantErr        string
 	}{
-		{"iso only", "https://x/w.iso", "", "kubevirt", ""},
-		{"pvc only", "", "win-iso", "kubevirt", ""},
-		{"both", "https://x/w.iso", "win-iso", "kubevirt", "mutually exclusive"},
-		{"neither", "", "", "kubevirt", "is required"},
-		{"pvc on libvirt", "", "win-iso", "libvirt", "only supported on the kubevirt"},
-		{"iso on libvirt", "/tmp/w.iso", "", "libvirt", ""},
+		{"iso only", "https://x/w.iso", "", ""},
+		{"pvc only", "", "win-iso", ""},
+		{"both", "https://x/w.iso", "win-iso", "mutually exclusive"},
+		{"neither", "", "", "is required"},
+		{"path", "/tmp/w.iso", "", ""},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			err := checkISOSource(c.iso, c.pvc, c.backend)
+			err := checkISOSource(c.iso, c.pvc)
 			if c.wantErr == "" {
 				if err != nil {
 					t.Fatalf("unexpected error: %v", err)

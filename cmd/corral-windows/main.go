@@ -114,15 +114,13 @@ clicks needed. Next steps:
 }
 
 // checkISOSource enforces that exactly one of --iso and --iso-pvc is given,
-// and that --iso-pvc is used on a backend that has PVCs.
-func checkISOSource(iso, isoPVC, backendName string) error {
+// (--iso-pvc is KubeVirt only; create rejects it on other backends).
+func checkISOSource(iso, isoPVC string) error {
 	switch {
 	case iso != "" && isoPVC != "":
 		return fmt.Errorf("--iso and --iso-pvc are mutually exclusive")
 	case iso == "" && isoPVC == "":
 		return fmt.Errorf("--iso or --iso-pvc is required (a Windows installer ISO: a URL for KubeVirt, a path for libvirt/Incus, or an existing PVC name with --iso-pvc on KubeVirt)")
-	case isoPVC != "" && backendName != "kubevirt":
-		return fmt.Errorf("--iso-pvc is only supported on the kubevirt backend, not %s", backendName)
 	}
 	return nil
 }
@@ -251,11 +249,14 @@ func main() {
 			if err != nil {
 				return err
 			}
-			if err := checkISOSource(iso, isoPVC, ctx.Backend); err != nil {
+			if err := checkISOSource(iso, isoPVC); err != nil {
 				return err
 			}
 			if ctx.Backend == "kubevirt" {
 				return createWindowsVM(args[0], namespace, iso, isoPVC, disk, mem, cpu, unattended)
+			}
+			if isoPVC != "" {
+				return fmt.Errorf("--iso-pvc is only supported on the kubevirt backend, not %s", ctx.Backend)
 			}
 			adapter, err := windows.For(ctx.Backend)
 			if err != nil {

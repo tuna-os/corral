@@ -170,7 +170,7 @@ func TestHandleCreateVM_WindowsExistingISOPVC(t *testing.T) {
 
 	resp := mustPost(t, fx.Server.URL+"/api/vms",
 		`{"name":"winvm","windows":true,"isoPvc":"uploaded-win11","cpu":4,"mem":"8Gi","disk":"64Gi"}`)
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusCreated {
 		b, _ := io.ReadAll(resp.Body)
 		t.Fatalf("got %d, want 201 — %s", resp.StatusCode, b)
@@ -205,7 +205,7 @@ func TestHandleCreateVM_WindowsUnattended(t *testing.T) {
 		fx.Runner.AddResponseKV("kubectl", []string{"apply", "-f", "-"}, "applied", nil)
 		fx.Runner.AddResponseKV("kubectl", []string{"get", "sc", "-o", "json"}, `{"items":[]}`, nil)
 		resp := mustPost(t, fx.Server.URL+"/api/vms", tc.body)
-		resp.Body.Close()
+		_ = resp.Body.Close()
 		if resp.StatusCode != http.StatusCreated {
 			t.Fatalf("%s: got %d, want 201", tc.body, resp.StatusCode)
 		}
@@ -227,7 +227,7 @@ func TestHandleCreateVM_WindowsISOAndISOPVCExclusive(t *testing.T) {
 	defer fx.Close()
 	resp := mustPost(t, fx.Server.URL+"/api/vms",
 		`{"name":"winvm","windows":true,"iso":"https://example.com/Win11.iso","isoPvc":"x"}`)
-	defer resp.Body.Close()
+	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("got %d, want 400", resp.StatusCode)
 	}
