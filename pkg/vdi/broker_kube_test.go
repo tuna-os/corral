@@ -334,6 +334,7 @@ func scriptRecycle(fake interface {
 	fake.AddPrefixResponse("/fake/bin/virtctl stop devpool-1", "", nil)
 	fake.AddResponseKV("kubectl", []string{"replace", "-f", "-"}, "", nil)
 	fake.AddPrefixResponse("kubectl delete", "", nil)
+	fake.AddResponseKV("kubectl", []string{"get", "vm", "-n", "corral-vms", "-o", "json"}, `{"items":[]}`, nil) // DeleteVM looks for other VMs that mount a disk
 	fake.AddPrefixResponse("kubectl get pvc -n corral-vms -l corral.dev/vm=devpool-1", "", nil)
 	fake.AddPrefixResponse("kubectl get datavolume -n corral-vms -l corral.dev/vm=devpool-1", "", nil)
 	fake.AddResponseKV("kubectl", []string{"apply", "-f", "-"}, "applied", nil)
