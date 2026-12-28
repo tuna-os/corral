@@ -17,8 +17,10 @@ func (c *Client) AddVolume(name, size string) (string, error) {
 	if size == "" {
 		size = "10Gi"
 	}
+	sc := c.kube().PreferredStorageClass()
+	claim := c.kube().storageClaimSpec(sc)
 	pvcName := fmt.Sprintf("%s-hp-%d", name, time.Now().Unix())
-	pvc := labelForVM(GeneratePVCWithClass(pvcName, c.Namespace, size, c.kube().PreferredStorageClass()), name)
+	pvc := labelForVM(generatePVCForClaim(pvcName, c.Namespace, size, sc, claim), name)
 	if err := c.kube().Apply(pvc); err != nil {
 		return "", fmt.Errorf("creating disk PVC: %w", err)
 	}

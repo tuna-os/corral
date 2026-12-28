@@ -146,7 +146,11 @@ func bootcBuildDisk(k Kube, name, namespace, imageURI, sshPublicKey, diskSize, s
 	fmt.Fprintf(progress, "  Disk:   pvc/%s (%s, block mode)\n", pvcName, diskSize)
 
 	// Step 1: block-mode target PVC the builder VM installs onto as a raw device.
-	pvc := labelForVM(generateBlockPVC(pvcName, namespace, diskSize, storageClass), name)
+	rawPVC := generateBlockPVC(pvcName, namespace, diskSize, storageClass)
+	if claim := k.storageClaimSpec(storageClass); claim.VolumeMode == "" {
+		applyStorageClaimSpec(rawPVC["spec"].(map[string]any), storageClass, claim)
+	}
+	pvc := labelForVM(rawPVC, name)
 	data, err := json.Marshal(pvc)
 	if err != nil {
 		return nil, fmt.Errorf("marshaling PVC: %w", err)
