@@ -8,6 +8,10 @@
 #   /sunshine-moonlight.sh the installer of Moonlight
 #
 # The test is TestLive in pkg/sunshine/live_test.go.
+#
+# CORRAL_SUNSHINE_LIVE_ENCODER, when set, is Sunshine's encoder instead of
+# software (.github/workflows/sunshine-gpu.yml, with --device /dev/dri). For
+# vaapi the script also installs VA-API from Fedora's repositories.
 set -euo pipefail
 
 # The logs are for the runner's user too.
@@ -21,16 +25,43 @@ dnf -y install Sunshine util-linux
 rpm -q Sunshine
 bash /sunshine-moonlight.sh
 
+encoder=${CORRAL_SUNSHINE_LIVE_ENCODER:-}
+live_env=()
+if [ -n "$encoder" ]; then
+	live_env+=("CORRAL_SUNSHINE_LIVE_ENCODER=$encoder")
+fi
+if [ "$encoder" = vaapi ]; then
+	dnf -y install libva libva-utils mesa-va-drivers
+	# The build with the H.264 encoder is in RPM Fusion, which this script does
+	# not enable: use it only when a repository that is already on has it.
+	dnf -y install --allowerasing mesa-va-drivers-freeworld || true
+fi
+
 # `setup` refuses root, and root could write a read-only file.
 useradd --create-home tester
 chown tester /logs
+# A GPU that the container has: tester needs the group of its render nodes.
+for node in /dev/dri/renderD*; do
+	[ -c "$node" ] || continue
+	gid=$(stat -c %g "$node")
+	group=$(getent group "$gid" | cut -d: -f1 || true)
+	if [ -z "$group" ]; then
+		group=gpu$gid
+		groupadd -g "$gid" "$group"
+	fi
+	usermod -aG "$group" tester
+done
+if [ "$encoder" = vaapi ]; then
+	# What VA-API offers, for the log; the test says whether Sunshine used it.
+	runuser -u tester -- vainfo >/logs/vainfo.log 2>&1 || echo "vainfo exited with status $?" >>/logs/vainfo.log
+fi
 install -d -m 1777 /tmp/.X11-unix
 status=0
 # shellcheck disable=SC2016 # the user's shell expands these
 runuser -u tester -- env HOME=/home/tester XDG_CONFIG_HOME=/home/tester/.config DISPLAY=:99 \
 	CORRAL_SUNSHINE_LIVE=/live/corral-sunshine \
 	CORRAL_SUNSHINE_LIVE_MOONLIGHT=/opt/moonlight/squashfs-root/AppRun \
-	CORRAL_SUNSHINE_LIVE_LOGS=/logs \
+	CORRAL_SUNSHINE_LIVE_LOGS=/logs "${live_env[@]}" \
 	sh -c '
 		mkdir -p "$XDG_CONFIG_HOME"
 		cd "$HOME"

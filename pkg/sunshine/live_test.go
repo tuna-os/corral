@@ -11,6 +11,10 @@ package sunshine
 //   - CORRAL_SUNSHINE_LIVE_MOONLIGHT, the Moonlight program;
 //   - CORRAL_SUNSHINE_LIVE_LOGS, a folder for the logs.
 //
+// CORRAL_SUNSHINE_LIVE_ENCODER is optional: Sunshine's encoder, "software" by
+// default. With another one (vaapi, nvenc) the test also fails when Sunshine's
+// log does not show that encoder picked (.github/workflows/sunshine-gpu.yml).
+//
 // There is no systemd: the test starts Sunshine where setup starts the service.
 
 import (
@@ -28,6 +32,7 @@ import (
 type liveGuest struct {
 	t       *testing.T
 	log     string // Sunshine's output
+	encoder string // Sunshine's encoder setting
 	scripts []string
 	stop    func()
 }
@@ -49,7 +54,7 @@ while [ ! -s "$cert" ]; do i=$((i+1)); [ "$i" -le 60 ]; sleep 1; done
 	return cmd.CombinedOutput()
 }
 
-// start (re)starts Sunshine with software encoding and waits for its web API.
+// start (re)starts Sunshine with its encoder and waits for its web API.
 func (g *liveGuest) start() {
 	g.t.Helper()
 	if g.stop != nil {
@@ -63,7 +68,7 @@ func (g *liveGuest) start() {
 	// The log keeps the earlier starts: wait for one more of this line.
 	const ready = "Configuration UI available"
 	starts := strings.Count(read(g.t, g.log), ready)
-	cmd := exec.Command("sunshine", "encoder=software", "system_tray=disabled")
+	cmd := exec.Command("sunshine", "encoder="+g.encoder, "system_tray=disabled")
 	cmd.Stdout, cmd.Stderr = out, out
 	if err := cmd.Start(); err != nil {
 		g.t.Fatal(err)
@@ -85,6 +90,39 @@ func (g *liveGuest) start() {
 		}
 		return strings.Count(read(g.t, g.log), ready) > starts
 	})
+}
+
+// encoderProblem says why Sunshine's log does not show that it picked encoder,
+// or returns "" when it does. Sunshine logs "Found H.264 encoder: <codec>
+// [<encoder>]", as "h264_vaapi [vaapi]", for each encoder that works. The
+// wording is from memory: the check takes the name in the brackets or in
+// the codec name. If no line has it, the message has the end of the log, to show
+// the real wording.
+func encoderProblem(log, encoder string) string {
+	if encoder == "software" {
+		return ""
+	}
+	var found []string
+	lines := strings.Split(log, "\n")
+	for _, line := range lines {
+		if strings.Contains(line, "Found H.264 encoder: ") {
+			found = append(found, strings.TrimSpace(line))
+		}
+		if _, rest, ok := strings.Cut(line, "Found H.264 encoder: "); ok &&
+			(strings.HasSuffix(strings.TrimSpace(rest), "["+encoder+"]") ||
+				strings.HasPrefix(rest, "h264_"+encoder+" [")) {
+			return ""
+		}
+	}
+	if len(found) > 0 {
+		return "Sunshine did not pick the " + encoder + " encoder: " + strings.Join(found, "; ")
+	}
+	tail := lines
+	if len(tail) > 60 {
+		tail = tail[len(tail)-60:]
+	}
+	return "no line shows that Sunshine picked the " + encoder + " encoder. End of its log:\n" +
+		strings.Join(tail, "\n")
 }
 
 func read(t *testing.T, path string) string {
@@ -120,7 +158,11 @@ func TestLive(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Minute)
 	defer cancel()
 
-	guest := &liveGuest{t: t, log: filepath.Join(logs, "sunshine.log")}
+	encoder := os.Getenv("CORRAL_SUNSHINE_LIVE_ENCODER")
+	if encoder == "" {
+		encoder = "software"
+	}
+	guest := &liveGuest{t: t, log: filepath.Join(logs, "sunshine.log"), encoder: encoder}
 	t.Cleanup(func() {
 		if guest.stop != nil {
 			guest.stop()
@@ -213,6 +255,9 @@ func TestLive(t *testing.T) {
 	})
 	if !strings.Contains(read(t, clientLog.Name()), "you do not need to type the PIN") {
 		t.Fatal("stream did not pair")
+	}
+	if problem := encoderProblem(read(t, guest.log), encoder); problem != "" {
+		t.Fatal(problem)
 	}
 	apps, err := exec.CommandContext(ctx, moonlight, "list", "127.0.0.1").CombinedOutput()
 	if err != nil || !strings.Contains(string(apps), "Desktop") {
