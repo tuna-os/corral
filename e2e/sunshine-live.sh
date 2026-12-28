@@ -32,13 +32,15 @@ if [ -n "$encoder" ]; then
 fi
 if [ "$encoder" = vaapi ]; then
 	# Fedora's mesa-va-drivers has no H.264 encoder (patents). The build that
-	# has it is mesa-va-drivers-freeworld in RPM Fusion free. The key that
-	# checks the repository comes from Fedora's distribution-gpg-keys package,
-	# so no package is installed unchecked.
+	# has it is mesa-va-drivers-freeworld in RPM Fusion free. The key comes
+	# from Fedora's distribution-gpg-keys package and is imported first. dnf
+	# does not check a package given as a URL unless localpkg_gpgcheck is on
+	# (its default is off), so the release package is installed with it on.
+	# The repository files in that package then name keys that were checked.
 	fedora=$(rpm -E %fedora)
 	dnf -y install libva libva-utils distribution-gpg-keys
 	rpmkeys --import "/usr/share/distribution-gpg-keys/rpmfusion/RPM-GPG-KEY-rpmfusion-free-fedora-$fedora"
-	dnf -y install "https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-$fedora.noarch.rpm"
+	dnf -y install --setopt=localpkg_gpgcheck=1 "https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-$fedora.noarch.rpm"
 	dnf -y install --allowerasing mesa-va-drivers-freeworld
 	if ! rpm -q mesa-va-drivers-freeworld; then
 		echo "::error::mesa-va-drivers-freeworld is not installed, so VA-API has no H.264 encoder"
