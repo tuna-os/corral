@@ -51,10 +51,6 @@ for node in /dev/dri/renderD*; do
 	fi
 	usermod -aG "$group" tester
 done
-if [ "$encoder" = vaapi ]; then
-	# What VA-API offers, for the log; the test says whether Sunshine used it.
-	runuser -u tester -- vainfo >/logs/vainfo.log 2>&1 || echo "vainfo exited with status $?" >>/logs/vainfo.log
-fi
 install -d -m 1777 /tmp/.X11-unix
 status=0
 # shellcheck disable=SC2016 # the user's shell expands these
@@ -65,6 +61,15 @@ runuser -u tester -- env HOME=/home/tester XDG_CONFIG_HOME=/home/tester/.config 
 	sh -c '
 		mkdir -p "$XDG_CONFIG_HOME"
 		cd "$HOME"
+		# What VA-API offers each render node, as tester, for the log; the
+		# test says whether Sunshine used it. Only a diagnostic: it never fails.
+		if [ "$CORRAL_SUNSHINE_LIVE_ENCODER" = vaapi ]; then
+			for node in /dev/dri/renderD*; do
+				[ -c "$node" ] || continue
+				echo "== vainfo --display drm --device $node"
+				vainfo --display drm --device "$node" || echo "vainfo exited with status $?"
+			done >/logs/vainfo.log 2>&1
+		fi
 		Xvfb "$DISPLAY" -screen 0 1280x720x24 >/logs/xvfb.log 2>&1 &
 		for _ in $(seq 30); do [ -S /tmp/.X11-unix/X99 ] && break; sleep 1; done
 		/live/sunshine.test -test.v -test.timeout 10m -test.run "^TestLive\$"

@@ -144,8 +144,9 @@ The first job runs in a Fedora container. It checks that:
 
 The [Sunshine GPU](../.github/workflows/sunshine-gpu.yml) workflow, run by hand,
 runs the same pairing and stream test in the first job's container on the GPU
-runners, with a hardware encoder (VA-API or NVENC) that the test checks Sunshine
-picked. Nothing has been confirmed on a GPU yet.
+runners, with a hardware encoder (VA-API or NVENC) instead of software. For the
+streamed session only, the test also fails when Sunshine's log does not show
+that encoder picked. Nothing has been confirmed on a GPU yet.
 
 The second job boots a Fedora 44 cloud VM in a KubeVirt cluster. The VM has a
 user with an SSH key, `sudo` and lingering, and Xvfb as its display. The job

@@ -31,7 +31,8 @@ import (
 // liveGuest runs the scripts of Setup on this computer.
 type liveGuest struct {
 	t       *testing.T
-	log     string // Sunshine's output
+	log     string // Sunshine's output, which keeps every start
+	from    int    // where the output of the latest start begins in log
 	encoder string // Sunshine's encoder setting
 	scripts []string
 	stop    func()
@@ -64,10 +65,10 @@ func (g *liveGuest) start() {
 	if err != nil {
 		g.t.Fatal(err)
 	}
-	// The tray icon needs a desktop, which there is none of.
-	// The log keeps the earlier starts: wait for one more of this line.
+	// The log keeps the earlier starts: later checks look only at this one.
+	g.from = len(read(g.t, g.log))
 	const ready = "Configuration UI available"
-	starts := strings.Count(read(g.t, g.log), ready)
+	// The tray icon needs a desktop, which there is none of.
 	cmd := exec.Command("sunshine", "encoder="+g.encoder, "system_tray=disabled")
 	cmd.Stdout, cmd.Stderr = out, out
 	if err := cmd.Start(); err != nil {
@@ -88,16 +89,24 @@ func (g *liveGuest) start() {
 			g.t.Fatalf("Sunshine stopped: %v", err)
 		default:
 		}
-		return strings.Count(read(g.t, g.log), ready) > starts
+		return strings.Contains(g.current(), ready)
 	})
 }
 
+// current is the output of the latest start of Sunshine, the one that serves
+// the stream.
+func (g *liveGuest) current() string {
+	g.t.Helper()
+	return read(g.t, g.log)[g.from:]
+}
+
 // encoderProblem says why Sunshine's log does not show that it picked encoder,
-// or returns "" when it does. Sunshine logs "Found H.264 encoder: <codec>
-// [<encoder>]", as "h264_vaapi [vaapi]", for each encoder that works. The
-// wording is from memory: the check takes the name in the brackets or in
-// the codec name. If no line has it, the message has the end of the log, to show
-// the real wording.
+// or returns "" when it does. log is the output of one start: an earlier start
+// that picked it must not hide a later one that did not. Sunshine logs
+// "Found H.264 encoder: <codec> [<encoder>]", as "h264_vaapi [vaapi]", for each
+// encoder that works. The wording is from memory: the check takes the name in
+// the brackets or in the codec name. If no line has it, the message has the end
+// of the log, to show the real wording.
 func encoderProblem(log, encoder string) string {
 	if encoder == "software" {
 		return ""
@@ -249,14 +258,14 @@ func TestLive(t *testing.T) {
 			t.Fatalf("stream ended: %v", err)
 		default:
 		}
-		sunshineLog := read(t, guest.log)
+		sunshineLog := guest.current()
 		return strings.Contains(sunshineLog, "New streaming session started") &&
 			strings.Contains(sunshineLog, "CLIENT CONNECTED")
 	})
 	if !strings.Contains(read(t, clientLog.Name()), "you do not need to type the PIN") {
 		t.Fatal("stream did not pair")
 	}
-	if problem := encoderProblem(read(t, guest.log), encoder); problem != "" {
+	if problem := encoderProblem(guest.current(), encoder); problem != "" {
 		t.Fatal(problem)
 	}
 	apps, err := exec.CommandContext(ctx, moonlight, "list", "127.0.0.1").CombinedOutput()
