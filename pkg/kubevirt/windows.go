@@ -26,6 +26,13 @@ import (
 // tags are, deliberately, not moving targets.
 const VirtioWinImage = "quay.io/kubevirt/virtio-container-disk:20260702_54ce361f5b@sha256:3925a851dd92aafdd0999c2133ae4aaaed67c20a7c124fc5d454bdab2fa1f13c"
 
+// ExternalISOAnnotation is set on a Windows VM whose installer ISO is a PVC
+// the user brought (corral windows create --iso-pvc), with the PVC's name. It
+// is what lets a delete tell that PVC from the <name>-iso DataVolume corral
+// imports, since the two can share a name. Corral never deletes a PVC named
+// here.
+const ExternalISOAnnotation = "corral.dev/external-iso-pvc"
+
 // GenerateWindowsVM builds the Windows-tuned VirtualMachine manifest. Boot
 // order is disk(1) → installer ISO(2): the empty disk falls through to the ISO
 // on first boot, and Windows boots from disk directly once installed.
@@ -33,6 +40,12 @@ const VirtioWinImage = "quay.io/kubevirt/virtio-container-disk:20260702_54ce361f
 // autounattend.xml ISO — see autounattend_secret.go) is attached so Windows
 // Setup runs with zero interactive prompts.
 func GenerateWindowsVM(name, ns, mem string, cpu int, unattended bool) map[string]any {
+	return GenerateWindowsVMWithISO(name, ns, mem, cpu, unattended, name+"-iso")
+}
+
+// GenerateWindowsVMWithISO is GenerateWindowsVM with the installer ISO read
+// from the PVC isoClaim, which is how an ISO that already exists is reused.
+func GenerateWindowsVMWithISO(name, ns, mem string, cpu int, unattended bool, isoClaim string) map[string]any {
 	disks := []map[string]any{
 		{"name": "rootdisk", "bootOrder": 1, "disk": map[string]any{"bus": "virtio"}},
 		{"name": "windows-iso", "bootOrder": 2, "cdrom": map[string]any{"bus": "sata"}},
@@ -40,7 +53,7 @@ func GenerateWindowsVM(name, ns, mem string, cpu int, unattended bool) map[strin
 	}
 	volumes := []map[string]any{
 		{"name": "rootdisk", "persistentVolumeClaim": map[string]any{"claimName": name + "-disk"}},
-		{"name": "windows-iso", "persistentVolumeClaim": map[string]any{"claimName": name + "-iso"}},
+		{"name": "windows-iso", "persistentVolumeClaim": map[string]any{"claimName": isoClaim}},
 		{"name": "virtio-drivers", "containerDisk": map[string]any{"image": VirtioWinImage}},
 	}
 	if unattended {
@@ -144,6 +157,27 @@ func CreateWindowsVM(name, ns, iso, disk, mem string, cpu int, unattended bool) 
 
 // CreateWindowsVM is the context-bound form of the package-level helper.
 func (k Kube) CreateWindowsVM(name, ns, iso, disk, mem string, cpu int, unattended bool) (password string, err error) {
+	if iso == "" {
+		return "", fmt.Errorf("a Windows installer ISO URL is required")
+	}
+	return k.createWindowsVM(name, ns, iso, "", disk, mem, cpu, unattended)
+}
+
+// CreateWindowsVMFromPVC is CreateWindowsVM for an installer ISO that is
+// already in the PVC isoPVC (in ns, for example one uploaded through CDI).
+// No ISO DataVolume is created. The VM records the PVC in
+// ExternalISOAnnotation, and deleting the VM (PurgeVM) or collecting orphans
+// (GC) leaves it alone, even when it is named <name>-iso.
+func (k Kube) CreateWindowsVMFromPVC(name, ns, isoPVC, disk, mem string, cpu int, unattended bool) (password string, err error) {
+	if isoPVC == "" {
+		return "", fmt.Errorf("an existing installer ISO PVC name is required")
+	}
+	return k.createWindowsVM(name, ns, "", isoPVC, disk, mem, cpu, unattended)
+}
+
+// createWindowsVM imports iso into a new <name>-iso DataVolume, or, when
+// isoPVC is set, uses that PVC as it is.
+func (k Kube) createWindowsVM(name, ns, iso, isoPVC, disk, mem string, cpu int, unattended bool) (password string, err error) {
 	if ns == "" {
 		ns = DefaultNamespace
 	}
@@ -156,14 +190,15 @@ func (k Kube) CreateWindowsVM(name, ns, iso, disk, mem string, cpu int, unattend
 	if cpu == 0 {
 		cpu = 4
 	}
-	if iso == "" {
-		return "", fmt.Errorf("a Windows installer ISO URL is required")
-	}
 	k.EnsureNamespace(ns)
 	sc := k.PreferredStorageClass()
 
-	if err := k.Apply(labelForVM(GenerateDataVolume(name+"-iso", ns, iso, DetectISOSize(iso)), name)); err != nil {
-		return "", fmt.Errorf("creating ISO DataVolume: %w", err)
+	isoClaim := isoPVC
+	if isoPVC == "" {
+		isoClaim = name + "-iso"
+		if err := k.Apply(labelForVM(GenerateDataVolume(isoClaim, ns, iso, DetectISOSize(iso)), name)); err != nil {
+			return "", fmt.Errorf("creating ISO DataVolume: %w", err)
+		}
 	}
 	if err := k.Apply(labelForVM(GeneratePVCWithClass(name+"-disk", ns, disk, sc), name)); err != nil {
 		return "", fmt.Errorf("creating boot disk PVC: %w", err)
@@ -175,7 +210,12 @@ func (k Kube) CreateWindowsVM(name, ns, iso, disk, mem string, cpu int, unattend
 			return "", fmt.Errorf("creating autounattend Secret: %w", err)
 		}
 	}
-	if err := k.Apply(GenerateWindowsVM(name, ns, mem, cpu, unattended)); err != nil {
+	vm := GenerateWindowsVMWithISO(name, ns, mem, cpu, unattended, isoClaim)
+	if isoPVC != "" {
+		meta := vm["metadata"].(map[string]any)
+		meta["annotations"] = map[string]any{ExternalISOAnnotation: isoPVC}
+	}
+	if err := k.Apply(vm); err != nil {
 		return "", fmt.Errorf("creating VM: %w", err)
 	}
 	if err := k.ApplyProxy(name, ns, ConsolePorts); err != nil {
@@ -186,4 +226,8 @@ func (k Kube) CreateWindowsVM(name, ns, iso, disk, mem string, cpu int, unattend
 
 func CreateWindowsVMInContext(name, ns, iso, disk, mem string, cpu int, unattended bool, context string) (password string, err error) {
 	return InContext(context).CreateWindowsVM(name, ns, iso, disk, mem, cpu, unattended)
+}
+
+func CreateWindowsVMFromPVCInContext(name, ns, isoPVC, disk, mem string, cpu int, unattended bool, context string) (password string, err error) {
+	return InContext(context).CreateWindowsVMFromPVC(name, ns, isoPVC, disk, mem, cpu, unattended)
 }

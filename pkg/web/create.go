@@ -29,6 +29,8 @@ type createRequest struct {
 	InstanceType  string `json:"instancetype"`
 	Preference    string `json:"preference"`
 	Windows       bool   `json:"windows"`      // Windows installer flow (windows plugin)
+	ISOPVC        string `json:"isoPvc"`       // Windows: an existing PVC holding the installer ISO, instead of ISO
+	Unattended    *bool  `json:"unattended"`   // Windows: inject autounattend.xml; default true
 	StorageClass  string `json:"storageClass"` // overrides the cluster-preferred StorageClass
 	Target        string `json:"target"`       // named Corral context; legacy "cluster" and "local" remain accepted
 	Firmware      string `json:"firmware"`     // "uefi" or "bios"

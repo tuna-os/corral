@@ -47,7 +47,7 @@ func TestDelete_SeveralNamesPrintOneJSONResultEach(t *testing.T) {
 		t.Fatal(err)
 	}
 	fake.AddResponse("kubectl delete vm web"+kvDelFlags, "virtualmachine.kubevirt.io/web\n", nil)
-	fake.AddResponse("kubectl delete pvc web-bootc-disk web-disk web-data web-iso"+kvDelFlags, "persistentvolumeclaim/web-disk\n", nil)
+	fake.AddResponse("kubectl delete pvc web-bootc-disk web-disk web-data"+kvDelFlags, "persistentvolumeclaim/web-disk\n", nil)
 	fake.AddResponse("kubectl delete vm db"+kvDelFlags, "virtualmachine.kubevirt.io/db\n", nil)
 	forceDeletes(t)
 	deleteFlags(t, false, time.Minute, true)
@@ -130,7 +130,7 @@ func TestDelete_WaitConfirmsTheObjectsAreGone(t *testing.T) {
 // --wait fails when an object outlives --timeout.
 func TestDelete_WaitFailsWhenObjectsRemain(t *testing.T) {
 	fake := kubevirtVMScratch(t, "web", kvEntry)
-	fake.AddResponse("kubectl delete pvc web-bootc-disk web-disk web-data web-iso"+kvDelFlags, "persistentvolumeclaim/web-disk\n", nil)
+	fake.AddResponse("kubectl delete pvc web-bootc-disk web-disk web-data"+kvDelFlags, "persistentvolumeclaim/web-disk\n", nil)
 	fake.AddResponse("kubectl get persistentvolumeclaim/web-disk -n corral-vms --ignore-not-found -o name", "persistentvolumeclaim/web-disk\n", nil)
 	forceDeletes(t)
 	deleteFlags(t, true, 10*time.Millisecond, true)
@@ -152,7 +152,7 @@ func TestDelete_RemovesLeftoversOfAnInterruptedCreate(t *testing.T) {
 	t.Setenv("CORRAL_DEFAULT_BACKEND", "kubevirt")
 	t.Setenv("CORRAL_KUBE_CONTEXT", "lab")
 	fake.AddResponse("kubectl delete vm gone-bootc-builder"+kvDelFlags, "virtualmachine.kubevirt.io/gone-bootc-builder\n", nil)
-	fake.AddResponse("kubectl delete pvc gone-bootc-disk gone-disk gone-data gone-iso"+kvDelFlags, "persistentvolumeclaim/gone-bootc-disk\n", nil)
+	fake.AddResponse("kubectl delete pvc gone-bootc-disk gone-disk gone-data"+kvDelFlags, "persistentvolumeclaim/gone-bootc-disk\n", nil)
 	forceDeletes(t)
 	deleteFlags(t, false, time.Minute, true)
 

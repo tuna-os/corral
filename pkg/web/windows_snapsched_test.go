@@ -150,3 +150,85 @@ func TestBootcRebuild_UnavailableOrNoImage(t *testing.T) {
 		t.Errorf("expected an error message, got %s", b)
 	}
 }
+
+// appliedStdin returns the manifests the fixture's runner was asked to apply.
+func appliedStdin(fx *TestFixture) []string {
+	var out []string
+	for _, c := range fx.Runner.Calls() {
+		if len(c.Args) > 0 && c.Args[0] == "apply" {
+			out = append(out, c.Stdin)
+		}
+	}
+	return out
+}
+
+func TestHandleCreateVM_WindowsExistingISOPVC(t *testing.T) {
+	fx := NewTestFixture()
+	defer fx.Close()
+	fx.Runner.AddResponseKV("kubectl", []string{"apply", "-f", "-"}, "applied", nil)
+	fx.Runner.AddResponseKV("kubectl", []string{"get", "sc", "-o", "json"}, `{"items":[]}`, nil)
+
+	resp := mustPost(t, fx.Server.URL+"/api/vms",
+		`{"name":"winvm","windows":true,"isoPvc":"uploaded-win11","cpu":4,"mem":"8Gi","disk":"64Gi"}`)
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusCreated {
+		b, _ := io.ReadAll(resp.Body)
+		t.Fatalf("got %d, want 201 — %s", resp.StatusCode, b)
+	}
+	sawVM := false
+	for _, in := range appliedStdin(fx) {
+		if strings.Contains(in, `"kind":"DataVolume"`) {
+			t.Errorf("an ISO DataVolume was applied: %s", in)
+		}
+		if strings.Contains(in, `"kind":"VirtualMachine"`) {
+			sawVM = true
+			if !strings.Contains(in, `"claimName":"uploaded-win11"`) || strings.Contains(in, "winvm-iso") {
+				t.Errorf("VM does not use the existing ISO PVC: %s", in)
+			}
+		}
+	}
+	if !sawVM {
+		t.Error("no VM applied")
+	}
+}
+
+func TestHandleCreateVM_WindowsUnattended(t *testing.T) {
+	for _, tc := range []struct {
+		body       string
+		wantSecret bool
+	}{
+		{`{"name":"winvm","windows":true,"iso":"https://example.com/Win11.iso"}`, true},
+		{`{"name":"winvm","windows":true,"iso":"https://example.com/Win11.iso","unattended":true}`, true},
+		{`{"name":"winvm","windows":true,"iso":"https://example.com/Win11.iso","unattended":false}`, false},
+	} {
+		fx := NewTestFixture()
+		fx.Runner.AddResponseKV("kubectl", []string{"apply", "-f", "-"}, "applied", nil)
+		fx.Runner.AddResponseKV("kubectl", []string{"get", "sc", "-o", "json"}, `{"items":[]}`, nil)
+		resp := mustPost(t, fx.Server.URL+"/api/vms", tc.body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("%s: got %d, want 201", tc.body, resp.StatusCode)
+		}
+		saw := false
+		for _, in := range appliedStdin(fx) {
+			if strings.Contains(in, "autounattend.xml") {
+				saw = true
+			}
+		}
+		if saw != tc.wantSecret {
+			t.Errorf("%s: autounattend Secret applied = %v, want %v", tc.body, saw, tc.wantSecret)
+		}
+		fx.Close()
+	}
+}
+
+func TestHandleCreateVM_WindowsISOAndISOPVCExclusive(t *testing.T) {
+	fx := NewTestFixture()
+	defer fx.Close()
+	resp := mustPost(t, fx.Server.URL+"/api/vms",
+		`{"name":"winvm","windows":true,"iso":"https://example.com/Win11.iso","isoPvc":"x"}`)
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("got %d, want 400", resp.StatusCode)
+	}
+}

@@ -1,6 +1,7 @@
 package kubevirt
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -42,14 +43,17 @@ func bootcBuilderOf(name string) string { return name + "-bootc-builder" }
 // each removed object as kubectl names it ("persistentvolumeclaim/web-disk").
 //
 // It deletes by name, which covers VMs created before VMLabel existed, and by
-// VMLabel, which covers hotplugged disks, snapshots and anything named
-// differently:
+// VMLabel, which covers hotplugged disks, snapshots, imported ISOs and anything
+// named differently:
 //
 //   - the VM, its VMI, and a leftover bootc builder VM (<name>-bootc-builder)
 //     with its VMI, cloud-init Secret, and size-check pod;
-//   - the disks: <name>-disk, -data, -iso, -bootc-disk DataVolumes and PVCs,
-//     plus labelled ones that no other VM mounts (a clone's disks inherit the
-//     source's labels, so a mounted disk is never collected);
+//   - the disks: <name>-bootc-disk, -disk, -data DataVolumes and PVCs by name,
+//     plus labelled DataVolumes and PVCs (including imported <name>-iso) that
+//     no other VM mounts and that are not the VM's ExternalISOAnnotation PVC.
+//     A clone's disks inherit the source's labels, so a mounted disk is never
+//     collected; and a user-uploaded ISO PVC named <name>-iso without VMLabel
+//     is never touched even after the VM object is gone;
 //   - the cloud-init Secret, the Windows answer file, the tailnet
 //     and LAN proxy objects, the scheduled start/stop, snapshot and backup
 //     CronJobs with the backup's rclone Secret;
@@ -65,6 +69,13 @@ func (c *Client) PurgeVM(name string) ([]string, error) {
 	builder := bootcBuilderOf(name)
 	selector := VMLabel + "=" + name
 
+	disks := []string{name + "-bootc-disk", name + "-disk", name + "-data"}
+
+	// Plan labelled-disk deletes (including reading name's ExternalISOAnnotation)
+	// before deleting vm/<name>: deleting a stopped VM removes the object
+	// immediately, so vmDisks would no longer see ExternalISOAnnotation afterwards.
+	unmounted := p.planUnmountedDiskDeletes(name, selector, disks)
+
 	// The VMs first, so the guests stop and release their disks.
 	p.delete("vm", name)
 	p.delete("vm", builder)
@@ -72,14 +83,16 @@ func (c *Client) PurgeVM(name string) ([]string, error) {
 
 	// DataVolume before PVC: while a CDI importer pod still mounts the PVC,
 	// the PVC waits on its protection finalizer, and deleting the DataVolume
-	// is what stops the importer.
-	disks := make([]string, 0, len(pvcSuffixes))
-	for _, suffix := range pvcSuffixes {
-		disks = append(disks, name+suffix)
-	}
+	// is what stops the importer. <name>-iso is omitted here so a user-uploaded
+	// ISO PVC without VMLabel survives even after the VM is gone; corral's
+	// imported <name>-iso carries VMLabel and is deleted below when unmounted.
 	p.delete("datavolume", disks...)
 	p.delete("pvc", disks...)
-	p.deleteUnmountedDisks(name, selector, disks)
+	for _, kind := range []string{"datavolume", "pvc"} {
+		if len(unmounted[kind]) > 0 {
+			p.delete(kind, unmounted[kind]...)
+		}
+	}
 
 	p.delete("secret", name+"-cloudinit", builder+"-cloudinit", "corral-backup-rclone-"+name, AutounattendName(name))
 	// Releases up to 0.7 kept the Windows answer file in a ConfigMap.
@@ -134,9 +147,10 @@ func (p *purge) run(kind string, args []string) {
 	}
 }
 
-// deleteUnmountedDisks removes the DataVolumes and PVCs labelled for name
-// that no other VM mounts, apart from those already deleted by name.
-func (p *purge) deleteUnmountedDisks(name, selector string, named []string) {
+// planUnmountedDiskDeletes returns the DataVolumes and PVCs labelled for name
+// (apart from those already deleted by name) that no other VM mounts and that
+// are not named by ExternalISOAnnotation.
+func (p *purge) planUnmountedDiskDeletes(name, selector string, named []string) map[string][]string {
 	labelled := map[string][]string{}
 	for _, kind := range []string{"datavolume", "pvc"} {
 		out, err := p.c.runner().Run("kubectl", "get", kind, "-n", p.c.Namespace, "-l", selector,
@@ -154,37 +168,41 @@ func (p *purge) deleteUnmountedDisks(name, selector string, named []string) {
 		}
 	}
 	if len(labelled["datavolume"]) == 0 && len(labelled["pvc"]) == 0 {
-		return
+		return nil
 	}
-	mounted, err := p.c.disksMountedByOthers(name)
+	external, mounted, err := p.c.vmDisks(name)
 	if err != nil {
 		p.errs = append(p.errs, err)
-		return
+		return nil
 	}
+	free := map[string][]string{}
 	for _, kind := range []string{"datavolume", "pvc"} {
-		var free []string
 		for _, disk := range labelled[kind] {
-			if !mounted[disk] {
-				free = append(free, disk)
+			if disk != external && !mounted[disk] {
+				free[kind] = append(free[kind], disk)
 			}
 		}
-		if len(free) > 0 {
-			p.delete(kind, free...)
-		}
 	}
+	return free
 }
 
-// disksMountedByOthers returns the PVC and DataVolume names that a VM other
-// than name or its bootc builder mounts.
-func (c *Client) disksMountedByOthers(name string) (map[string]bool, error) {
+// vmDisks lists the VMs of the namespace and returns the PVC named by name's
+// ExternalISOAnnotation ("" when it has none or does not exist), and the PVC
+// and DataVolume names that a VM other than name or its bootc builder mounts.
+func (c *Client) vmDisks(name string) (external string, mounted map[string]bool, err error) {
 	out, err := c.runner().Run("kubectl", "get", "vm", "-n", c.Namespace, "-o", "json")
 	if err != nil {
-		return nil, fmt.Errorf("list vm: %w", commandError(out, err))
+		return "", nil, fmt.Errorf("list vm: %w", commandError(out, err))
+	}
+	mounted = map[string]bool{}
+	if len(bytes.TrimSpace(out)) == 0 {
+		return "", mounted, nil
 	}
 	var list struct {
 		Items []struct {
 			Metadata struct {
-				Name string `json:"name"`
+				Name        string            `json:"name"`
+				Annotations map[string]string `json:"annotations"`
 			} `json:"metadata"`
 			Spec struct {
 				Template struct {
@@ -203,10 +221,12 @@ func (c *Client) disksMountedByOthers(name string) (map[string]bool, error) {
 		} `json:"items"`
 	}
 	if err := json.Unmarshal(out, &list); err != nil {
-		return nil, fmt.Errorf("list vm: %w", err)
+		return "", nil, fmt.Errorf("list vm: %w", err)
 	}
-	mounted := map[string]bool{}
 	for _, vm := range list.Items {
+		if vm.Metadata.Name == name {
+			external = vm.Metadata.Annotations[ExternalISOAnnotation]
+		}
 		if vm.Metadata.Name == name || vm.Metadata.Name == bootcBuilderOf(name) {
 			continue
 		}
@@ -219,7 +239,7 @@ func (c *Client) disksMountedByOthers(name string) (map[string]bool, error) {
 			}
 		}
 	}
-	return mounted, nil
+	return external, mounted, nil
 }
 
 // objectNameRe matches one line of `kubectl -o name` output, for example
