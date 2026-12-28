@@ -3,6 +3,7 @@ package kubevirt
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -68,6 +69,54 @@ func planOrphanPVCs(pvcs []pvcRef, liveVMs map[string]bool) []pvcRef {
 		}
 	}
 	return orphans
+}
+
+// mountedClaims returns the "<ns>/<claim>" of every PVC or DataVolume that a
+// VM in any namespace mounts. A disk that is mounted is in use, whatever its
+// name says about an owner: a reused installer ISO named <x>-iso looks like
+// the disk of a VM <x> that may not exist.
+func (k Kube) mountedClaims() (map[string]bool, error) {
+	out, err := k.runPkg("kubectl", "get", "vm", "-A", "-o", "json")
+	if err != nil {
+		return nil, fmt.Errorf("listing VM volumes: %w", commandError(out, err))
+	}
+	var list struct {
+		Items []struct {
+			Metadata struct {
+				Namespace string `json:"namespace"`
+			} `json:"metadata"`
+			Spec struct {
+				Template struct {
+					Spec struct {
+						Volumes []struct {
+							PersistentVolumeClaim *struct {
+								ClaimName string `json:"claimName"`
+							} `json:"persistentVolumeClaim"`
+							DataVolume *struct {
+								Name string `json:"name"`
+							} `json:"dataVolume"`
+						} `json:"volumes"`
+					} `json:"spec"`
+				} `json:"template"`
+			} `json:"spec"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(out, &list); err != nil {
+		return nil, fmt.Errorf("listing VM volumes: %w", err)
+	}
+	mounted := map[string]bool{}
+	for _, vm := range list.Items {
+		ns := vm.Metadata.Namespace
+		for _, v := range vm.Spec.Template.Spec.Volumes {
+			if v.PersistentVolumeClaim != nil {
+				mounted[ns+"/"+v.PersistentVolumeClaim.ClaimName] = true
+			}
+			if v.DataVolume != nil {
+				mounted[ns+"/"+v.DataVolume.Name] = true
+			}
+		}
+	}
+	return mounted, nil
 }
 
 // pvcRef is a namespace-qualified PVC name.
@@ -161,6 +210,16 @@ func (k Kube) collectOrphanPVCs(dryRun bool, liveVMs map[string]bool, result *GC
 		return
 	}
 	orphans := planOrphanPVCs(pvcs, liveVMs)
+	if len(orphans) == 0 {
+		return
+	}
+	// Never collect a PVC a VM mounts. Without the list, collect nothing.
+	mounted, err := k.mountedClaims()
+	if err != nil {
+		result.Errors = append(result.Errors, err.Error())
+		return
+	}
+	orphans = slices.DeleteFunc(orphans, func(p pvcRef) bool { return mounted[p.String()] })
 	sort.Slice(orphans, func(i, j int) bool { return orphans[i].String() < orphans[j].String() })
 	for _, p := range orphans {
 		if dryRun {

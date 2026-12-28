@@ -620,6 +620,7 @@ func newCompatClient(t *testing.T) *compatClient {
 	fake.AddResponseKV("kubectl", []string{"get", "sc", "-o", "json"}, `{"items":[]}`, nil)
 	fake.AddPrefixResponse("kubectl delete vm db -n tailvm", "deleted", nil)
 	fake.AddPrefixResponse("kubectl delete", "", nil)
+	fake.AddPrefixResponse("kubectl get vm -n tailvm -o json", `{"items":[]}`, nil) // PurgeVM looks for other VMs that mount a disk
 	fake.AddPrefixResponse("kubectl get pvc -n tailvm -l corral.dev/vm=db", "", nil)
 	fake.AddPrefixResponse("kubectl get datavolume -n tailvm -l corral.dev/vm=db", "", nil)
 	t.Cleanup(ts.Close)
@@ -647,6 +648,7 @@ func newCompatServer(t *testing.T, s *Server) *httptest.Server {
 	scriptCluster(fake)
 	fake.AddPrefixResponse("kubectl delete vm db -n tailvm", "deleted", nil)
 	fake.AddPrefixResponse("kubectl delete", "", nil)
+	fake.AddPrefixResponse("kubectl get vm -n tailvm -o json", `{"items":[]}`, nil) // PurgeVM looks for other VMs that mount a disk
 	fake.AddPrefixResponse("kubectl get pvc -n tailvm -l corral.dev/vm=db", "", nil)
 	fake.AddPrefixResponse("kubectl get datavolume -n tailvm -l corral.dev/vm=db", "", nil)
 	t.Setenv("HOME", t.TempDir())

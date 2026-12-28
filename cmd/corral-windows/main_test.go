@@ -72,7 +72,7 @@ func TestCreateWindowsVM_AppliesAllManifests(t *testing.T) {
 	})
 	t.Setenv("HOME", t.TempDir()) // registry write goes to a scratch HOME
 
-	if err := createWindowsVM("win11", "tailvm", "https://example.com/win11.iso",
+	if err := createWindowsVM("win11", "tailvm", "https://example.com/win11.iso", "",
 		"64Gi", "8Gi", 4, false); err != nil {
 		t.Fatalf("createWindowsVM: %v", err)
 	}
@@ -101,7 +101,7 @@ func TestCreateWindowsVM_UnattendedAppliesSecretAndReturnsPassword(t *testing.T)
 	})
 	t.Setenv("HOME", t.TempDir())
 
-	if err := createWindowsVM("win11", "tailvm", "https://example.com/win11.iso",
+	if err := createWindowsVM("win11", "tailvm", "https://example.com/win11.iso", "",
 		"64Gi", "8Gi", 4, true); err != nil {
 		t.Fatalf("createWindowsVM: %v", err)
 	}
@@ -158,7 +158,7 @@ func TestCreateWindowsVM_RegistryFailureReportsUnsavedCredentials(t *testing.T) 
 				}
 			})
 
-			err = createWindowsVM("win11", "tailvm", "https://example.com/win11.iso", "64Gi", "8Gi", 4, true)
+			err = createWindowsVM("win11", "tailvm", "https://example.com/win11.iso", "", "64Gi", "8Gi", 4, true)
 			if err == nil || !strings.Contains(err.Error(), "created (stopped) in ns/tailvm") || !strings.Contains(err.Error(), "VM and disks retained") {
 				t.Fatalf("missing created-resource persistence error: %v", err)
 			}
@@ -200,7 +200,7 @@ func TestCreateWindowsVM_ExposesConsolePorts(t *testing.T) {
 	// (it probes for the `tailscale` IngressClass) — pretend it is here.
 	fake.AddResponseKV("kubectl", []string{"get", "ingressclass", "tailscale"}, "tailscale", nil)
 
-	if err := createWindowsVM("win11", "tailvm", "https://example.com/win11.iso",
+	if err := createWindowsVM("win11", "tailvm", "https://example.com/win11.iso", "",
 		"64Gi", "8Gi", 4, false); err != nil {
 		t.Fatalf("createWindowsVM: %v", err)
 	}
@@ -338,4 +338,66 @@ func TestDownloadTo(t *testing.T) {
 			t.Error("nothing should be written when the download fails")
 		}
 	})
+}
+
+func TestCheckISOSource(t *testing.T) {
+	cases := []struct {
+		name, iso, pvc string
+		wantErr        string
+	}{
+		{"iso only", "https://x/w.iso", "", ""},
+		{"pvc only", "", "win-iso", ""},
+		{"both", "https://x/w.iso", "win-iso", "mutually exclusive"},
+		{"neither", "", "", "is required"},
+		{"path", "/tmp/w.iso", "", ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			err := checkISOSource(c.iso, c.pvc)
+			if c.wantErr == "" {
+				if err != nil {
+					t.Fatalf("unexpected error: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), c.wantErr) {
+				t.Fatalf("error = %v, want containing %q", err, c.wantErr)
+			}
+		})
+	}
+}
+
+func TestCreateWindowsVM_ExistingISOPVCCreatesNoDataVolume(t *testing.T) {
+	fake := shell.NewFake()
+	fake.AddResponseKV("kubectl", []string{"apply", "-f", "-"}, "applied", nil)
+	fake.AddResponseKV("kubectl", []string{"get", "sc", "-o", "json"}, `{"items":[]}`, nil)
+	kubevirt.SetApplyRunner(fake)
+	kubevirt.SetPackageRunner(fake)
+	t.Cleanup(func() {
+		kubevirt.SetApplyRunner(shell.Real{})
+		kubevirt.SetPackageRunner(shell.Real{})
+	})
+	t.Setenv("HOME", t.TempDir())
+
+	if err := createWindowsVM("win11", "tailvm", "", "win-iso", "64Gi", "8Gi", 4, false); err != nil {
+		t.Fatalf("createWindowsVM: %v", err)
+	}
+	applies, sawClaim := 0, false
+	for _, c := range fake.Calls() {
+		if len(c.Args) > 0 && c.Args[0] == "apply" {
+			applies++
+			if strings.Contains(c.Stdin, "DataVolume") {
+				t.Error("a DataVolume was applied for an existing ISO PVC")
+			}
+			if strings.Contains(c.Stdin, `"claimName":"win-iso"`) {
+				sawClaim = true
+			}
+		}
+	}
+	if applies != 2 { // boot PVC + VM
+		t.Errorf("applied %d manifests, want 2", applies)
+	}
+	if !sawClaim {
+		t.Error("VM does not reference the existing PVC win-iso")
+	}
 }

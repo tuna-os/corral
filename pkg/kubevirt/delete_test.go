@@ -35,6 +35,8 @@ const delFlags = " -n corral-vms --ignore-not-found --wait=false -o name"
 // labelled kinds by selector, so a VM from before the label still goes.
 func TestPurgeVM_DeletesEverythingCorralCreated(t *testing.T) {
 	c, r := purgeFake(t)
+	r.AddResponse(labelledGet("datavolume", "web"), "web-iso\n", nil)
+	r.AddResponse(labelledGet("pvc", "web"), "web-iso\n", nil)
 	if _, err := c.PurgeVM("web"); err != nil {
 		t.Fatal(err)
 	}
@@ -43,8 +45,10 @@ func TestPurgeVM_DeletesEverythingCorralCreated(t *testing.T) {
 		"kubectl delete vm web" + delFlags,
 		"kubectl delete vm web-bootc-builder" + delFlags,
 		"kubectl delete vmi web web-bootc-builder" + delFlags,
-		"kubectl delete datavolume web-bootc-disk web-disk web-data web-iso" + delFlags,
-		"kubectl delete pvc web-bootc-disk web-disk web-data web-iso" + delFlags,
+		"kubectl delete datavolume web-bootc-disk web-disk web-data" + delFlags,
+		"kubectl delete pvc web-bootc-disk web-disk web-data" + delFlags,
+		"kubectl delete datavolume web-iso" + delFlags,
+		"kubectl delete pvc web-iso" + delFlags,
 		"kubectl delete secret web-cloudinit web-bootc-builder-cloudinit corral-backup-rclone-web web-autounattend" + delFlags,
 		"kubectl delete configmap web-autounattend" + delFlags,
 		"kubectl delete pod web-sizecheck" + delFlags,
@@ -66,10 +70,12 @@ func TestPurgeVM_DeletesEverythingCorralCreated(t *testing.T) {
 	// The VM goes first so its guest releases the disks, and the
 	// DataVolume before its PVC so a running importer stops.
 	vm := slices.Index(calls, "kubectl delete vm web"+delFlags)
-	dv := slices.Index(calls, "kubectl delete datavolume web-bootc-disk web-disk web-data web-iso"+delFlags)
-	pvc := slices.Index(calls, "kubectl delete pvc web-bootc-disk web-disk web-data web-iso"+delFlags)
-	if !(vm < dv && dv < pvc) {
-		t.Errorf("delete order vm=%d dv=%d pvc=%d, want vm < dv < pvc", vm, dv, pvc)
+	dv := slices.Index(calls, "kubectl delete datavolume web-bootc-disk web-disk web-data"+delFlags)
+	pvc := slices.Index(calls, "kubectl delete pvc web-bootc-disk web-disk web-data"+delFlags)
+	isoDV := slices.Index(calls, "kubectl delete datavolume web-iso"+delFlags)
+	isoPVC := slices.Index(calls, "kubectl delete pvc web-iso"+delFlags)
+	if !(vm < dv && dv < pvc && pvc < isoDV && isoDV < isoPVC) {
+		t.Errorf("delete order vm=%d dv=%d pvc=%d isoDV=%d isoPVC=%d, want vm < dv < pvc < isoDV < isoPVC", vm, dv, pvc, isoDV, isoPVC)
 	}
 }
 
@@ -78,7 +84,7 @@ func TestPurgeVM_ReportsRemovedObjects(t *testing.T) {
 	c, r := purgeFake(t)
 	r.AddResponse("kubectl delete vm web"+delFlags, "virtualmachine.kubevirt.io/web\n", nil)
 	r.AddResponse("kubectl delete vm web-bootc-builder"+delFlags, "virtualmachine.kubevirt.io/web-bootc-builder\n", nil)
-	r.AddResponse("kubectl delete pvc web-bootc-disk web-disk web-data web-iso"+delFlags,
+	r.AddResponse("kubectl delete pvc web-bootc-disk web-disk web-data"+delFlags,
 		"persistentvolumeclaim/web-bootc-disk\n", nil)
 	r.AddResponse("kubectl delete service web-proxy web-lan"+delFlags, "service/web-proxy\n", nil)
 	// The selector matches the Service the delete by name left terminating.
@@ -105,7 +111,7 @@ func TestPurgeVM_ReportsRemovedObjects(t *testing.T) {
 // cluster does not serve is not a failure.
 func TestPurgeVM_SurfacesErrorsAndContinues(t *testing.T) {
 	c, r := purgeFake(t)
-	r.AddResponse("kubectl delete pvc web-bootc-disk web-disk web-data web-iso"+delFlags,
+	r.AddResponse("kubectl delete pvc web-bootc-disk web-disk web-data"+delFlags,
 		`Error from server (Forbidden): persistentvolumeclaims "web-disk" is forbidden`, errors.New("exit status 1"))
 	r.AddResponse("kubectl delete vmrestore -n corral-vms -l corral.dev/vm=web --ignore-not-found --wait=false -o name",
 		`error: the server doesn't have a resource type "vmrestore"`, errors.New("exit status 1"))
@@ -141,6 +147,139 @@ func TestPurgeVM_KeepsLabelledDisksOtherVMsMount(t *testing.T) {
 	for _, call := range calls {
 		if strings.HasPrefix(call, "kubectl delete") && strings.Contains(call, "restore-abc-rootdisk") {
 			t.Errorf("deleted a disk another VM mounts: %q", call)
+		}
+	}
+}
+
+const vmListGet = "kubectl get vm -n corral-vms -o json"
+
+func labelledGet(kind, vm string) string {
+	return `kubectl get ` + kind + ` -n corral-vms -l corral.dev/vm=` + vm + ` -o jsonpath={range .items[*]}{.metadata.name}{"\n"}{end}`
+}
+
+// win11From is a VM list holding win11 created from isoPVC.
+func win11From(isoPVC string) string {
+	return `{"items":[{"metadata":{"name":"win11","annotations":{"corral.dev/external-iso-pvc":"` + isoPVC + `"}}}]}`
+}
+
+func deletedPVCs(r *shell.Fake) string {
+	var out []string
+	for _, call := range callLines(r) {
+		if strings.HasPrefix(call, "kubectl delete pvc ") || strings.HasPrefix(call, "kubectl delete datavolume ") {
+			out = append(out, call)
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
+// vmDeletingRunner wraps a Fake so deleting vm removes it from subsequent
+// `kubectl get vm -n <ns> -o json` listings, matching a real cluster where a
+// stopped VM disappears as soon as `kubectl delete vm` returns.
+type vmDeletingRunner struct {
+	*shell.Fake
+	vm      string
+	deleted bool
+}
+
+func (r *vmDeletingRunner) Run(name string, args ...string) ([]byte, error) {
+	if name == "kubectl" && len(args) >= 3 && args[0] == "delete" && args[1] == "vm" && slices.Contains(args[2:], r.vm) {
+		r.deleted = true
+	}
+	if r.deleted && name == "kubectl" && len(args) >= 2 && args[0] == "get" && args[1] == "vm" {
+		_, _ = r.Fake.Run(name, args...)
+		return []byte(`{"items":[]}`), nil
+	}
+	return r.Fake.Run(name, args...)
+}
+
+// A VM created with --iso-pvc win11-iso must not take the user's uploaded
+// PVC with it, though the name matches the <vm>-iso corral would import.
+func TestPurgeVM_KeepsTheISOPVCTheVMWasCreatedFrom(t *testing.T) {
+	_, r := purgeFake(t)
+	r.AddResponse(labelledGet("pvc", "win11"), "win11-iso\n", nil)
+	r.AddResponse(vmListGet, win11From("win11-iso"), nil)
+	c := NewClientWithRunner("corral-vms", &vmDeletingRunner{Fake: r, vm: "win11"})
+	if _, err := c.PurgeVM("win11"); err != nil {
+		t.Fatal(err)
+	}
+	calls := callLines(r)
+	getVM := slices.Index(calls, vmListGet)
+	delVM := slices.Index(calls, "kubectl delete vm win11"+delFlags)
+	if getVM < 0 || delVM < 0 || getVM >= delVM {
+		t.Errorf("kubectl get vm (%d) must run before kubectl delete vm (%d):\n%v", getVM, delVM, calls)
+	}
+	got := deletedPVCs(r)
+	if strings.Contains(got, "win11-iso") {
+		t.Errorf("deleted the reused ISO PVC:\n%s", got)
+	}
+	for _, want := range []string{"win11-disk", "win11-data", "win11-bootc-disk"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("did not delete %s:\n%s", want, got)
+		}
+	}
+}
+
+// A VM that imported its own ISO still deletes its labelled <name>-iso.
+func TestPurgeVM_DeletesTheImportedISO(t *testing.T) {
+	c, r := purgeFake(t)
+	r.AddResponse(labelledGet("datavolume", "win11"), "win11-iso\n", nil)
+	r.AddResponse(labelledGet("pvc", "win11"), "win11-iso\n", nil)
+	r.AddResponse(vmListGet, `{"items":[]}`, nil)
+	if _, err := c.PurgeVM("win11"); err != nil {
+		t.Fatal(err)
+	}
+	got := deletedPVCs(r)
+	if !strings.Contains(got, "kubectl delete datavolume win11-iso"+delFlags) ||
+		!strings.Contains(got, "kubectl delete pvc win11-iso"+delFlags) {
+		t.Errorf("imported ISO not deleted:\n%s", got)
+	}
+}
+
+// A VM from another PVC keeps a same-named PVC that a different VM mounts.
+func TestPurgeVM_KeepsTheISOPVCAnotherVMMounts(t *testing.T) {
+	c, r := purgeFake(t)
+	r.AddResponse(labelledGet("datavolume", "win11"), "win11-iso\n", nil)
+	r.AddResponse(labelledGet("pvc", "win11"), "win11-iso\n", nil)
+	r.AddResponse(vmListGet, `{"items":[
+		{"metadata":{"name":"other"},"spec":{"template":{"spec":{"volumes":[{"persistentVolumeClaim":{"claimName":"win11-iso"}}]}}}}
+	]}`, nil)
+	if _, err := c.PurgeVM("win11"); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(deletedPVCs(r), "win11-iso") {
+		t.Errorf("deleted an ISO PVC another VM mounts:\n%s", deletedPVCs(r))
+	}
+}
+
+// When the VM cannot be read, labelled disks are kept and the error is returned.
+func TestPurgeVM_KeepsISOWhenTheVMCannotBeRead(t *testing.T) {
+	c, r := purgeFake(t)
+	r.AddResponse(labelledGet("datavolume", "win11"), "win11-iso\n", nil)
+	r.AddResponse(labelledGet("pvc", "win11"), "win11-iso\n", nil)
+	r.AddResponse(vmListGet, "boom", errors.New("exit status 1"))
+	if _, err := c.PurgeVM("win11"); err == nil {
+		t.Error("want the read failure returned")
+	}
+	if strings.Contains(deletedPVCs(r), "win11-iso") {
+		t.Errorf("deleted the ISO PVC without knowing its source:\n%s", deletedPVCs(r))
+	}
+}
+
+// When the VM is already gone (e.g., partial purge or leftover cleanup) and
+// <name>-iso does not carry corral.dev/vm=<name>, the user's ISO PVC survives.
+func TestPurgeVM_KeepsUnlabelledISOWhenVMIsAlreadyGone(t *testing.T) {
+	c, r := purgeFake(t)
+	r.AddResponse(vmListGet, `{"items":[]}`, nil)
+	if _, err := c.PurgeVM("win11"); err != nil {
+		t.Fatal(err)
+	}
+	got := deletedPVCs(r)
+	if strings.Contains(got, "win11-iso") {
+		t.Errorf("deleted unlabelled win11-iso after VM was gone:\n%s", got)
+	}
+	for _, want := range []string{"win11-bootc-disk", "win11-disk", "win11-data"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("did not delete %s:\n%s", want, got)
 		}
 	}
 }

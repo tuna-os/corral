@@ -61,9 +61,19 @@ func generateWindowsVM(name, ns, mem string, cpu int, unattended bool) map[strin
 // way cloud-init VM passwords already are, so `corral ssh`/RDP just work
 // once install finishes. Registry failures retain the VM and report the
 // unattended password as unsaved so the user can keep it for explicit login.
-func createWindowsVM(name, ns, iso, disk, mem string, cpu int, unattended bool) error {
-	fmt.Fprintf(os.Stderr, "installer ISO importing: %s-iso ← %s\n", name, iso)
-	password, err := kubevirt.CreateWindowsVM(name, ns, iso, disk, mem, cpu, unattended)
+//
+// When isoPVC is set, that existing PVC is used as the installer ISO and
+// nothing is imported.
+func createWindowsVM(name, ns, iso, isoPVC, disk, mem string, cpu int, unattended bool) error {
+	var password string
+	var err error
+	if isoPVC != "" {
+		fmt.Fprintf(os.Stderr, "installer ISO: using existing PVC %s\n", isoPVC)
+		password, err = kubevirt.Kube{}.CreateWindowsVMFromPVC(name, ns, isoPVC, disk, mem, cpu, unattended)
+	} else {
+		fmt.Fprintf(os.Stderr, "installer ISO importing: %s-iso ← %s\n", name, iso)
+		password, err = kubevirt.CreateWindowsVM(name, ns, iso, disk, mem, cpu, unattended)
+	}
 	if err != nil {
 		return err
 	}
@@ -100,6 +110,18 @@ clicks needed. Next steps:
   4. in Windows Setup, click "Load driver" → browse the virtio CD-ROM
      (E:\amd64\<your windows version>) to see the disk.
 `, name, name, name)
+	return nil
+}
+
+// checkISOSource enforces that exactly one of --iso and --iso-pvc is given,
+// (--iso-pvc is KubeVirt only; create rejects it on other backends).
+func checkISOSource(iso, isoPVC string) error {
+	switch {
+	case iso != "" && isoPVC != "":
+		return fmt.Errorf("--iso and --iso-pvc are mutually exclusive")
+	case iso == "" && isoPVC == "":
+		return fmt.Errorf("--iso or --iso-pvc is required (a Windows installer ISO: a URL for KubeVirt, a path for libvirt/Incus, or an existing PVC name with --iso-pvc on KubeVirt)")
+	}
 	return nil
 }
 
@@ -212,26 +234,29 @@ func main() {
 		return
 	}
 	var (
-		namespace, iso, disk, mem string
-		contextName, virtioISO    string
-		cpu                       int
-		unattended                bool
+		namespace, iso, isoPVC, disk, mem string
+		contextName, virtioISO            string
+		cpu                               int
+		unattended                        bool
 	)
 
 	create := &cobra.Command{
-		Use:   "create <name> --iso <windows-iso-url>",
+		Use:   "create <name> (--iso <windows-iso-url> | --iso-pvc <pvc>)",
 		Short: "Create a Windows-ready VM (UEFI, TPM, virtio drivers, Hyper-V enlightenments)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			if iso == "" {
-				return fmt.Errorf("--iso is required (a Windows installer ISO: a URL for KubeVirt, a path for libvirt/Incus)")
-			}
 			ctx, err := target(contextName)
 			if err != nil {
 				return err
 			}
+			if err := checkISOSource(iso, isoPVC); err != nil {
+				return err
+			}
 			if ctx.Backend == "kubevirt" {
-				return createWindowsVM(args[0], namespace, iso, disk, mem, cpu, unattended)
+				return createWindowsVM(args[0], namespace, iso, isoPVC, disk, mem, cpu, unattended)
+			}
+			if isoPVC != "" {
+				return fmt.Errorf("--iso-pvc is only supported on the kubevirt backend, not %s", ctx.Backend)
 			}
 			adapter, err := windows.For(ctx.Backend)
 			if err != nil {
@@ -258,6 +283,7 @@ func main() {
 		},
 	}
 	create.Flags().StringVar(&iso, "iso", "", "Windows installer ISO URL (imported via CDI)")
+	create.Flags().StringVar(&isoPVC, "iso-pvc", "", "Existing PVC (in --namespace) holding the installer ISO, for example one uploaded with CDI; KubeVirt only, exclusive with --iso")
 	create.Flags().StringVar(&disk, "disk", "64Gi", "Boot disk size")
 	create.Flags().StringVar(&mem, "mem", "8Gi", "Memory")
 	create.Flags().IntVar(&cpu, "cpu", 4, "vCPU cores")

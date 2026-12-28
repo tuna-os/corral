@@ -43,6 +43,59 @@ describe('Create VM from a disk', () => {
   });
 });
 
+describe('Create VM from a Windows installer', () => {
+  globalThis.FormData = class {
+    constructor(form) { this.form = form; }
+    get(name) { return this.form.querySelector(`[name=${name}]`)?.value ?? null; }
+  };
+  const iso = (namespace) => ({ name: 'win11-iso', namespace, phase: 'Succeeded', size: '6Gi' });
+  const submit = () => {
+    $('#create-form').onsubmit({ preventDefault() {}, target: Object.assign($('#create-form'), { reset() {} }) });
+    return request('/api/vms', 'POST');
+  };
+  const open = async () => {
+    openCreateDialog();
+    $('#create-form [name=sourceType]').value = 'windows';
+    $('#create-form [name=sourceType]').onchange();
+    await request('/api/datavolumes').answer([iso('isos'), { name: 'half', namespace: 'isos', phase: 'ImportInProgress' }]);
+    await settle();
+  };
+
+  test('the form offers the ready ISOs and the unattended choice', async () => {
+    await open();
+    assert.equal($('#windows-iso-pvc-field').hidden, false);
+    assert.equal($('#windows-unattended-field').hidden, false);
+    const values = $('#create-form [name=windowsIsoPvc]').options.map((o) => o.value);
+    assert.deepEqual(values, ['', 'win11-iso']);
+    $('#create-dialog').close();
+  });
+
+  test('a chosen ISO is sent as isoPvc, in its namespace, and unattended can be off', async () => {
+    await open();
+    $('#create-form [name=windowsIsoPvc]').value = 'win11-iso';
+    $('#create-form [name=unattended]').checked = false;
+    const { body } = submit();
+    assert.equal(body.windows, true);
+    assert.equal(body.isoPvc, 'win11-iso');
+    assert.equal(body.namespace, 'isos');
+    assert.equal(body.unattended, false);
+    assert.equal(body.iso, undefined);
+    $('#create-dialog').close();
+  });
+
+  test('without a chosen ISO the URL is imported', async () => {
+    await open();
+    $('#create-form [name=windowsIsoPvc]').value = '';
+    $('#create-form [name=source]').value = 'https://example.com/Win11.iso';
+    $('#create-form [name=unattended]').checked = true;
+    const { body } = submit();
+    assert.equal(body.iso, 'https://example.com/Win11.iso');
+    assert.equal(body.isoPvc, undefined);
+    assert.equal(body.unattended, true);
+    $('#create-dialog').close();
+  });
+});
+
 describe('watchBuild', () => {
   beforeEach(() => mock.timers.enable({ apis: ['setInterval'] }));
   afterEach(() => { mock.timers.reset(); $('#build-dialog').close(); });

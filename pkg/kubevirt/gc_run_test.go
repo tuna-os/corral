@@ -246,3 +246,37 @@ func TestDeleteVM_RemovesProxyThroughClientRunner(t *testing.T) {
 		}
 	}
 }
+
+// A reused installer ISO named <x>-iso looks like the disk of a VM <x> that
+// does not exist. While a VM mounts it, GC leaves it alone; once none does,
+// it is an orphan like any other.
+func TestGC_KeepsOrphanShapedPVCsAVMMounts(t *testing.T) {
+	r := gcCluster(t, "team-a/win11-iso\nteam-a/gone-disk\nteam-b/win11-iso\n")
+	r.AddResponseKV("kubectl", []string{"get", "vm", "-A", "-o", "json"}, `{"items":[
+		{"metadata":{"name":"srv","namespace":"team-a"},"spec":{"template":{"spec":{"volumes":[{"persistentVolumeClaim":{"claimName":"win11-iso"}}]}}}}
+	]}`, nil)
+	res, err := GC(false, GCDefaultDeleteAfter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Join(res.OrphanedPVCs, ",")
+	if got != "team-a/gone-disk,team-b/win11-iso" {
+		t.Errorf("orphans = %q, want team-a/gone-disk and team-b/win11-iso (team-a/win11-iso is mounted)", got)
+	}
+	if hasMutation(mutations(r), "kubectl delete pvc win11-iso -n team-a") {
+		t.Error("deleted a PVC a VM mounts")
+	}
+}
+
+// Without the list of mounted PVCs, GC deletes no orphan.
+func TestGC_NoOrphanDeletesWhenMountsCannotBeListed(t *testing.T) {
+	r := gcCluster(t, "team-a/gone-disk\n")
+	r.AddResponseKV("kubectl", []string{"get", "vm", "-A", "-o", "json"}, "", errors.New("exit status 1"))
+	res, err := GC(false, GCDefaultDeleteAfter)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.OrphanedPVCs) != 0 || len(res.Errors) == 0 || hasMutation(mutations(r), "kubectl delete pvc") {
+		t.Errorf("result = %+v, muts = %v", res, mutations(r))
+	}
+}
