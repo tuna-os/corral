@@ -1,7 +1,9 @@
 name: Sunshine GPU
 
 # Runs the pairing and stream test of sunshine-live.yml (#923) on a GPU
-# runner, with the hardware encoder of the input instead of software encoding.
+# runner, with a hardware encoder instead of software encoding. Only VA-API:
+# NVENC needs the NVIDIA devices and drivers in the container, which this does
+# not set up.
 # Run by hand only. #923 stays open until a run of this on main passes.
 
 on:
@@ -12,7 +14,6 @@ on:
         type: choice
         options:
           - vaapi
-          - nvenc
         default: vaapi
 
 permissions:

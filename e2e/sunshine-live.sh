@@ -11,7 +11,7 @@
 #
 # CORRAL_SUNSHINE_LIVE_ENCODER, when set, is Sunshine's encoder instead of
 # software (.github/workflows/sunshine-gpu.yml, with --device /dev/dri). For
-# vaapi the script also installs VA-API from Fedora's repositories.
+# vaapi the script also installs VA-API, with the H.264 driver of RPM Fusion.
 set -euo pipefail
 
 # The logs are for the runner's user too.
@@ -31,10 +31,19 @@ if [ -n "$encoder" ]; then
 	live_env+=("CORRAL_SUNSHINE_LIVE_ENCODER=$encoder")
 fi
 if [ "$encoder" = vaapi ]; then
-	dnf -y install libva libva-utils mesa-va-drivers
-	# The build with the H.264 encoder is in RPM Fusion, which this script does
-	# not enable: use it only when a repository that is already on has it.
-	dnf -y install --allowerasing mesa-va-drivers-freeworld || true
+	# Fedora's mesa-va-drivers has no H.264 encoder (patents). The build that
+	# has it is mesa-va-drivers-freeworld in RPM Fusion free. The key that
+	# checks the repository comes from Fedora's distribution-gpg-keys package,
+	# so no package is installed unchecked.
+	fedora=$(rpm -E %fedora)
+	dnf -y install libva libva-utils distribution-gpg-keys
+	rpmkeys --import "/usr/share/distribution-gpg-keys/rpmfusion/RPM-GPG-KEY-rpmfusion-free-fedora-$fedora"
+	dnf -y install "https://mirrors.rpmfusion.org/free/fedora/rpmfusion-free-release-$fedora.noarch.rpm"
+	dnf -y install --allowerasing mesa-va-drivers-freeworld
+	if ! rpm -q mesa-va-drivers-freeworld; then
+		echo "::error::mesa-va-drivers-freeworld is not installed, so VA-API has no H.264 encoder"
+		exit 1
+	fi
 fi
 
 # `setup` refuses root, and root could write a read-only file.

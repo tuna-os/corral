@@ -12,7 +12,7 @@ package sunshine
 //   - CORRAL_SUNSHINE_LIVE_LOGS, a folder for the logs.
 //
 // CORRAL_SUNSHINE_LIVE_ENCODER is optional: Sunshine's encoder, "software" by
-// default. With another one (vaapi, nvenc) the test also fails when Sunshine's
+// default. With another one (vaapi) the test also fails when Sunshine's
 // log does not show that encoder picked (.github/workflows/sunshine-gpu.yml).
 //
 // There is no systemd: the test starts Sunshine where setup starts the service.
@@ -102,26 +102,36 @@ func (g *liveGuest) current() string {
 
 // encoderProblem says why Sunshine's log does not show that it picked encoder,
 // or returns "" when it does. log is the output of one start: an earlier start
-// that picked it must not hide a later one that did not. Sunshine logs
-// "Found H.264 encoder: <codec> [<encoder>]", as "h264_vaapi [vaapi]", for each
-// encoder that works. The wording is from memory: the check takes the name in
-// the brackets or in the codec name. If no line has it, the message has the end
-// of the log, to show the real wording.
+// that picked it must not hide a later one that did not. Sunshine
+// (src/video.cpp, probe) logs "Found H.264 encoder: <codec> [<encoder>]", as
+// "h264_vaapi [vaapi]", once, for the encoder it chose. When the encoder of the
+// setting does not work it first logs "Couldn't find any working encoder
+// matching [<encoder>]" and then chooses another one, so a fallback shows as
+// that error or as a line for another encoder. Both fail the check. If no line
+// names an encoder at all, the message has the end of the log, in case the
+// wording differs in the Sunshine version under test.
 func encoderProblem(log, encoder string) string {
 	if encoder == "software" {
 		return ""
 	}
 	var found []string
+	var picked string
 	lines := strings.Split(log, "\n")
 	for _, line := range lines {
-		if strings.Contains(line, "Found H.264 encoder: ") {
-			found = append(found, strings.TrimSpace(line))
+		line = strings.TrimSpace(line)
+		if strings.Contains(line, "Couldn't find any working encoder matching ["+encoder+"]") {
+			return "Sunshine could not use the " + encoder + " encoder: " + line
 		}
-		if _, rest, ok := strings.Cut(line, "Found H.264 encoder: "); ok &&
-			(strings.HasSuffix(strings.TrimSpace(rest), "["+encoder+"]") ||
-				strings.HasPrefix(rest, "h264_"+encoder+" [")) {
-			return ""
+		if _, rest, ok := strings.Cut(line, "Found H.264 encoder: "); ok {
+			found = append(found, line)
+			picked = ""
+			if i := strings.LastIndex(rest, "["); i >= 0 {
+				picked = strings.TrimSuffix(rest[i+1:], "]")
+			}
 		}
+	}
+	if picked == encoder {
+		return ""
 	}
 	if len(found) > 0 {
 		return "Sunshine did not pick the " + encoder + " encoder: " + strings.Join(found, "; ")

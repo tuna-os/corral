@@ -14,11 +14,13 @@ func TestEncoderProblem(t *testing.T) {
 		log, encoder string
 		want         string // a part of the problem, or "" for none
 	}{
-		"software needs no check": {"anything\n", "software", ""},
-		"picked":                  {"a\n" + vaapi + "b\n", "vaapi", ""},
-		"fell back":               {"a\n" + soft + "b\n", "vaapi", "Found H.264 encoder: libx264 [software]"},
-		"no wording":              {"a\nb\n", "nvenc", "no line shows"},
-		"other encoder":           {vaapi, "nvenc", "Found H.264 encoder: h264_vaapi"},
+		"software needs no check":  {"anything\n", "software", ""},
+		"picked":                   {"a\n" + vaapi + "b\n", "vaapi", ""},
+		"fell back":                {"a\n" + soft + "b\n", "vaapi", "Found H.264 encoder: libx264 [software]"},
+		"error then fallback":      {"Error: Couldn't find any working encoder matching [vaapi]\n" + soft, "vaapi", "Couldn't find any working encoder matching [vaapi]"},
+		"no wording":               {"a\nb\n", "nvenc", "no line shows"},
+		"other encoder":            {vaapi, "nvenc", "Found H.264 encoder: h264_vaapi"},
+		"vaapi line then software": {vaapi + soft, "vaapi", "Found H.264 encoder: libx264 [software]"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got := encoderProblem(tc.log, tc.encoder)
@@ -32,8 +34,7 @@ func TestEncoderProblem(t *testing.T) {
 	}
 }
 
-// The log keeps every start of Sunshine: an earlier start that picked vaapi
-// must not hide a later one that fell back to software.
+// The log keeps every start of Sunshine: the check reads only the latest one.
 func TestEncoderProblemLatestStart(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "sunshine.log")
 	g := &liveGuest{t: t, log: path}
@@ -48,13 +49,26 @@ func TestEncoderProblemLatestStart(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	startAgain := func() { g.from = len(read(t, path)) } // what start does before it starts Sunshine
+
+	// An earlier start that picked vaapi must not hide a later one that
+	// logged no encoder.
 	appendLog("Info: Found H.264 encoder: h264_vaapi [vaapi]\nInfo: Configuration UI available\n")
-	g.from = len(read(t, path)) // what start does before it starts Sunshine
-	appendLog("Info: Found H.264 encoder: libx264 [software]\nInfo: Configuration UI available\n")
+	startAgain()
+	appendLog("Info: Configuration UI available\n")
 	if got := encoderProblem(read(t, path), "vaapi"); got != "" {
 		t.Fatalf("the whole log shows vaapi picked, as the test must not rely on: %q", got)
 	}
-	if got := encoderProblem(g.current(), "vaapi"); !strings.Contains(got, "libx264 [software]") {
-		t.Fatalf("the later fallback is hidden: %q", got)
+	if got := encoderProblem(g.current(), "vaapi"); !strings.Contains(got, "no line shows") {
+		t.Fatalf("the later start is hidden: %q", got)
+	}
+
+	// An earlier start that failed must not fail a later one that picked it.
+	startAgain()
+	appendLog("Error: Couldn't find any working encoder matching [vaapi]\n")
+	startAgain()
+	appendLog("Info: Found H.264 encoder: h264_vaapi [vaapi]\n")
+	if got := encoderProblem(g.current(), "vaapi"); got != "" {
+		t.Fatalf("the earlier failure is held against the later start: %q", got)
 	}
 }
