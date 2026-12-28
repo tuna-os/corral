@@ -814,28 +814,31 @@ func (k Kube) CreateVM(opts types.CreateOpts) (string, error) {
 		sc = k.PreferredStorageClass()
 	}
 
-	if hasISO {
-		if err := k.Apply(labelForVM(GenerateDataVolume(name+"-iso", ns, opts.ISO, DetectISOSize(opts.ISO)), name)); err != nil {
-			return "", fmt.Errorf("creating ISO DataVolume: %w", err)
-		}
-		fmt.Fprintf(os.Stderr, "ISO DataVolume: %s-iso (importing from %s)\n", name, opts.ISO)
-		if err := k.Apply(labelForVM(GeneratePVCWithClass(name+"-disk", ns, diskSize, sc), name)); err != nil {
-			return "", fmt.Errorf("creating boot PVC: %w", err)
-		}
-		fmt.Fprintf(os.Stderr, "Boot PVC: %s-disk (%s)\n", name, diskSize)
-	} else if hasImport {
-		// CDI imports the qcow2/raw image straight into the boot disk PVC.
-		if err := k.Apply(labelForVM(GenerateBootDataVolume(name+"-disk", ns, opts.ImportURL, diskSize, sc), name)); err != nil {
-			return "", fmt.Errorf("creating import DataVolume: %w", err)
-		}
-		fmt.Fprintf(os.Stderr, "Importing %s → %s-disk (%s)\n", opts.ImportURL, name, diskSize)
-	} else if hasContainer && opts.Disk != "" {
-		if err := k.Apply(labelForVM(GeneratePVCWithClass(name+"-data", ns, opts.Disk, sc), name)); err != nil {
-			return "", fmt.Errorf("creating data PVC: %w", err)
-		}
-	} else if !hasPVC && !hasContainer {
-		if err := k.Apply(labelForVM(GeneratePVCWithClass(name+"-disk", ns, diskSize, sc), name)); err != nil {
-			return "", fmt.Errorf("creating boot PVC: %w", err)
+	if hasISO || hasImport || (hasContainer && opts.Disk != "") || (!hasPVC && !hasContainer) {
+		claim := k.storageClaimSpec(sc)
+		if hasISO {
+			if err := k.Apply(labelForVM(generateDataVolumeForClaim(name+"-iso", ns, opts.ISO, DetectISOSize(opts.ISO), sc, claim), name)); err != nil {
+				return "", fmt.Errorf("creating ISO DataVolume: %w", err)
+			}
+			fmt.Fprintf(os.Stderr, "ISO DataVolume: %s-iso (importing from %s)\n", name, opts.ISO)
+			if err := k.Apply(labelForVM(generatePVCForClaim(name+"-disk", ns, diskSize, sc, claim), name)); err != nil {
+				return "", fmt.Errorf("creating boot PVC: %w", err)
+			}
+			fmt.Fprintf(os.Stderr, "Boot PVC: %s-disk (%s)\n", name, diskSize)
+		} else if hasImport {
+			// CDI imports the qcow2/raw image straight into the boot disk PVC.
+			if err := k.Apply(labelForVM(generateBootDataVolumeForClaim(name+"-disk", ns, opts.ImportURL, diskSize, sc, claim), name)); err != nil {
+				return "", fmt.Errorf("creating import DataVolume: %w", err)
+			}
+			fmt.Fprintf(os.Stderr, "Importing %s → %s-disk (%s)\n", opts.ImportURL, name, diskSize)
+		} else if hasContainer && opts.Disk != "" {
+			if err := k.Apply(labelForVM(generatePVCForClaim(name+"-data", ns, opts.Disk, sc, claim), name)); err != nil {
+				return "", fmt.Errorf("creating data PVC: %w", err)
+			}
+		} else if !hasPVC && !hasContainer {
+			if err := k.Apply(labelForVM(generatePVCForClaim(name+"-disk", ns, diskSize, sc, claim), name)); err != nil {
+				return "", fmt.Errorf("creating boot PVC: %w", err)
+			}
 		}
 	}
 
