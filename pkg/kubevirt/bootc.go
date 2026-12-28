@@ -146,11 +146,7 @@ func bootcBuildDisk(k Kube, name, namespace, imageURI, sshPublicKey, diskSize, s
 	fmt.Fprintf(progress, "  Disk:   pvc/%s (%s, block mode)\n", pvcName, diskSize)
 
 	// Step 1: block-mode target PVC the builder VM installs onto as a raw device.
-	rawPVC := generateBlockPVC(pvcName, namespace, diskSize, storageClass)
-	if claim := k.storageClaimSpec(storageClass); claim.VolumeMode == "" {
-		applyStorageClaimSpec(rawPVC["spec"].(map[string]any), storageClass, claim)
-	}
-	pvc := labelForVM(rawPVC, name)
+	pvc := bootcTargetPVC(k, name, namespace, diskSize, storageClass)
 	data, err := json.Marshal(pvc)
 	if err != nil {
 		return nil, fmt.Errorf("marshaling PVC: %w", err)
@@ -244,6 +240,18 @@ func bootcResumeState(k Kube, name, namespace string) (imageURI, pvcName string,
 		return imageURI, pvcName, false, true
 	}
 	return imageURI, pvcName, true, false
+}
+
+// bootcTargetPVC builds the target PVC manifest for a bootc disk build.
+func bootcTargetPVC(k Kube, name, namespace, size, storageClass string) map[string]any {
+	rawPVC := generateBlockPVC(name+"-bootc-disk", namespace, size, storageClass)
+	// Keep RWO+Filesystem when RWX is only supported in Block mode:
+	// generateBlockPVC pins volumeMode=Filesystem for disk.img (local-path
+	// lacks Block support and bootcDiskResult mounts /disk/disk.img).
+	if claim := k.storageClaimSpec(storageClass); claim.VolumeMode == "" {
+		applyStorageClaimSpec(rawPVC["spec"].(map[string]any), storageClass, claim)
+	}
+	return labelForVM(rawPVC, name)
 }
 
 // generateBlockPVC returns a block-mode PVC manifest. The builder VM attaches it

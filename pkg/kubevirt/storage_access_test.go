@@ -71,6 +71,23 @@ func collectAppliedVolumes(t *testing.T, r *shell.Fake) []appliedVolumeSpec {
 	return vols
 }
 
+func assertAppliedVolumes(t *testing.T, got, want []appliedVolumeSpec) {
+	t.Helper()
+	if len(got) != len(want) {
+		t.Fatalf("applied %d volumes (%+v), want %d (%+v)", len(got), got, len(want), want)
+	}
+	for i := range want {
+		nameMismatch := want[i].Name != "" && got[i].Name != want[i].Name
+		if got[i].Kind != want[i].Kind ||
+			nameMismatch ||
+			got[i].StorageClassName != want[i].StorageClassName ||
+			got[i].VolumeMode != want[i].VolumeMode ||
+			!slices.Equal(got[i].AccessModes, want[i].AccessModes) {
+			t.Errorf("volume[%d] = %+v, want %+v", i, got[i], want[i])
+		}
+	}
+}
+
 func newTestISOServer(t *testing.T) string {
 	t.Helper()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -214,19 +231,7 @@ func TestCreateVM_AccessModes(t *testing.T) {
 			if err := CreateVM(tc.opts); err != nil {
 				t.Fatalf("CreateVM: %v", err)
 			}
-			got := collectAppliedVolumes(t, r)
-			if len(got) != len(tc.want) {
-				t.Fatalf("applied %d volumes (%+v), want %d (%+v)", len(got), got, len(tc.want), tc.want)
-			}
-			for i := range tc.want {
-				if got[i].Kind != tc.want[i].Kind ||
-					got[i].Name != tc.want[i].Name ||
-					got[i].StorageClassName != tc.want[i].StorageClassName ||
-					got[i].VolumeMode != tc.want[i].VolumeMode ||
-					!slices.Equal(got[i].AccessModes, tc.want[i].AccessModes) {
-					t.Errorf("volume[%d] = %+v, want %+v", i, got[i], tc.want[i])
-				}
-			}
+			assertAppliedVolumes(t, collectAppliedVolumes(t, r), tc.want)
 		})
 	}
 }
@@ -296,19 +301,7 @@ func TestCreateWindowsVM_AccessModes(t *testing.T) {
 			if _, err := CreateWindowsVM("win", "tailvm", isoURL, "64Gi", "8Gi", 4, false); err != nil {
 				t.Fatalf("CreateWindowsVM: %v", err)
 			}
-			got := collectAppliedVolumes(t, r)
-			if len(got) != len(tc.want) {
-				t.Fatalf("applied %d volumes (%+v), want %d (%+v)", len(got), got, len(tc.want), tc.want)
-			}
-			for i := range tc.want {
-				if got[i].Kind != tc.want[i].Kind ||
-					got[i].Name != tc.want[i].Name ||
-					got[i].StorageClassName != tc.want[i].StorageClassName ||
-					got[i].VolumeMode != tc.want[i].VolumeMode ||
-					!slices.Equal(got[i].AccessModes, tc.want[i].AccessModes) {
-					t.Errorf("volume[%d] = %+v, want %+v", i, got[i], tc.want[i])
-				}
-			}
+			assertAppliedVolumes(t, collectAppliedVolumes(t, r), tc.want)
 		})
 	}
 }
@@ -320,15 +313,18 @@ func TestAddVolume_And_ImportDataVolume_AccessModes(t *testing.T) {
 		{"metadata":{"name":"ceph-block","annotations":{"storageclass.kubernetes.io/is-default-class":"true"}}}
 	]}`
 	const rwxProfile = `{"status":{"claimPropertySets":[{"accessModes":["ReadWriteMany","ReadWriteOnce"]}]}}`
+	const rwxBlockProfile = `{"status":{"claimPropertySets":[{"accessModes":["ReadWriteMany"],"volumeMode":"Block"}]}}`
 	const rwoProfile = `{"status":{"claimPropertySets":[{"accessModes":["ReadWriteOnce"]}]}}`
 
 	for _, tc := range []struct {
 		name           string
 		storageProfile string
-		wantMode       string
+		wantAccessMode string
+		wantVolumeMode string
 	}{
-		{"RWX supported", rwxProfile, "ReadWriteMany"},
-		{"RWO only", rwoProfile, "ReadWriteOnce"},
+		{"RWX supported", rwxProfile, "ReadWriteMany", ""},
+		{"RWX Block-only", rwxBlockProfile, "ReadWriteMany", "Block"},
+		{"RWO only", rwoProfile, "ReadWriteOnce", ""},
 	} {
 		t.Run("AddVolume/"+tc.name, func(t *testing.T) {
 			c, r := newFeaturesFake(t)
@@ -340,10 +336,9 @@ func TestAddVolume_And_ImportDataVolume_AccessModes(t *testing.T) {
 			if _, err := c.AddVolume("web", "10Gi"); err != nil {
 				t.Fatalf("AddVolume: %v", err)
 			}
-			got := collectAppliedVolumes(t, r)
-			if len(got) != 1 || !slices.Equal(got[0].AccessModes, []string{tc.wantMode}) {
-				t.Fatalf("AddVolume applied %+v, want accessMode %s", got, tc.wantMode)
-			}
+			assertAppliedVolumes(t, collectAppliedVolumes(t, r), []appliedVolumeSpec{
+				{Kind: "PersistentVolumeClaim", StorageClassName: "ceph-block", AccessModes: []string{tc.wantAccessMode}, VolumeMode: tc.wantVolumeMode},
+			})
 		})
 
 		t.Run("ImportDataVolume/"+tc.name, func(t *testing.T) {
@@ -355,10 +350,9 @@ func TestAddVolume_And_ImportDataVolume_AccessModes(t *testing.T) {
 			if err := ImportDataVolume("fedora", "tailvm", isoURL, "10Gi"); err != nil {
 				t.Fatalf("ImportDataVolume: %v", err)
 			}
-			got := collectAppliedVolumes(t, r)
-			if len(got) != 1 || !slices.Equal(got[0].AccessModes, []string{tc.wantMode}) {
-				t.Fatalf("ImportDataVolume applied %+v, want accessMode %s", got, tc.wantMode)
-			}
+			assertAppliedVolumes(t, collectAppliedVolumes(t, r), []appliedVolumeSpec{
+				{Kind: "DataVolume", Name: "fedora", StorageClassName: "ceph-block", AccessModes: []string{tc.wantAccessMode}, VolumeMode: tc.wantVolumeMode},
+			})
 		})
 	}
 }
