@@ -1307,6 +1307,7 @@ func TestWebRegistryMutationReportsActualFilesystemFailure(t *testing.T) {
 				}
 			case "delete":
 				fx.Runner.AddPrefixResponse("kubectl delete", "", nil)
+				fx.Runner.AddPrefixResponse("kubectl get vm -n team -o json", `{"items":[]}`, nil)
 				fx.Runner.AddPrefixResponse("kubectl get pvc -n team -l corral.dev/vm=owned", "", nil)
 				fx.Runner.AddPrefixResponse("kubectl get datavolume -n team -l corral.dev/vm=owned", "", nil)
 				response = mustDelete(t, fx.Server.URL+"/api/vms/team/owned")

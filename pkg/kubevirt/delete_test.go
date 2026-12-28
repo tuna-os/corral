@@ -145,6 +145,79 @@ func TestPurgeVM_KeepsLabelledDisksOtherVMsMount(t *testing.T) {
 	}
 }
 
+const vmListGet = "kubectl get vm -n corral-vms -o json"
+
+// win11From is a VM list holding win11 created from isoPVC.
+func win11From(isoPVC string) string {
+	return `{"items":[{"metadata":{"name":"win11","annotations":{"corral.dev/external-iso-pvc":"` + isoPVC + `"}}}]}`
+}
+
+func deletedPVCs(r *shell.Fake) string {
+	var out []string
+	for _, call := range callLines(r) {
+		if strings.HasPrefix(call, "kubectl delete pvc ") || strings.HasPrefix(call, "kubectl delete datavolume ") {
+			out = append(out, call)
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
+// A VM created with --iso-pvc win11-iso must not take the user's uploaded
+// PVC with it, though the name matches the <vm>-iso corral would import.
+func TestPurgeVM_KeepsTheISOPVCTheVMWasCreatedFrom(t *testing.T) {
+	c, r := purgeFake(t)
+	r.AddResponse(vmListGet, win11From("win11-iso"), nil)
+	if _, err := c.PurgeVM("win11"); err != nil {
+		t.Fatal(err)
+	}
+	got := deletedPVCs(r)
+	if strings.Contains(got, "win11-iso") {
+		t.Errorf("deleted the reused ISO PVC:\n%s", got)
+	}
+	for _, want := range []string{"win11-disk", "win11-data", "win11-bootc-disk"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("did not delete %s:\n%s", want, got)
+		}
+	}
+}
+
+// A VM that imported its own ISO still deletes <name>-iso.
+func TestPurgeVM_DeletesTheImportedISO(t *testing.T) {
+	c, r := purgeFake(t)
+	if _, err := c.PurgeVM("win11"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(deletedPVCs(r), "win11-iso") {
+		t.Errorf("imported ISO not deleted:\n%s", deletedPVCs(r))
+	}
+}
+
+// A VM from another PVC keeps a same-named PVC that a different VM mounts.
+func TestPurgeVM_KeepsTheISOPVCAnotherVMMounts(t *testing.T) {
+	c, r := purgeFake(t)
+	r.AddResponse("kubectl get vm -n corral-vms -o json", `{"items":[
+		{"metadata":{"name":"other"},"spec":{"template":{"spec":{"volumes":[{"persistentVolumeClaim":{"claimName":"win11-iso"}}]}}}}
+	]}`, nil)
+	if _, err := c.PurgeVM("win11"); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(deletedPVCs(r), "win11-iso") {
+		t.Errorf("deleted an ISO PVC another VM mounts:\n%s", deletedPVCs(r))
+	}
+}
+
+// When the VM cannot be read, the ISO is kept and the error is returned.
+func TestPurgeVM_KeepsISOWhenTheVMCannotBeRead(t *testing.T) {
+	c, r := purgeFake(t)
+	r.AddResponse(vmListGet, "boom", errors.New("exit status 1"))
+	if _, err := c.PurgeVM("win11"); err == nil {
+		t.Error("want the read failure returned")
+	}
+	if strings.Contains(deletedPVCs(r), "win11-iso") {
+		t.Errorf("deleted the ISO PVC without knowing its source:\n%s", deletedPVCs(r))
+	}
+}
+
 // scriptedRunner answers each call with the next of its answers.
 type scriptedRunner struct {
 	answers []string

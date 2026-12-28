@@ -304,6 +304,42 @@ func TestCreateWindowsVMFromPVC_NoISODataVolume(t *testing.T) {
 	}
 }
 
+// The VM records the user's ISO PVC so a delete and GC leave it alone; a VM
+// that imports its own ISO records nothing.
+func TestCreateWindowsVM_RecordsTheExternalISOPVC(t *testing.T) {
+	for _, tc := range []struct {
+		pvc  string
+		want bool
+	}{{"win11-iso", true}, {"", false}} {
+		fake := shell.NewFake()
+		fake.AddPrefixResponse("kubectl", "", nil)
+		SetApplyRunner(fake)
+		SetPackageRunner(fake)
+		t.Cleanup(func() {
+			SetApplyRunner(shell.Real{})
+			SetPackageRunner(shell.Real{})
+		})
+		var err error
+		if tc.pvc != "" {
+			_, err = (Kube{}).CreateWindowsVMFromPVC("win11", "vms", tc.pvc, "", "", 0, false)
+		} else {
+			_, err = (Kube{}).CreateWindowsVM("win11", "vms", "https://example.com/w.iso", "", "", 0, false)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range fake.Calls() {
+			if !strings.Contains(c.Stdin, `"kind":"VirtualMachine"`) {
+				continue
+			}
+			got := strings.Contains(c.Stdin, `"`+ExternalISOAnnotation+`":"`+tc.pvc+`"`)
+			if got != tc.want {
+				t.Errorf("pvc=%q: annotation present = %v, want %v: %s", tc.pvc, got, tc.want, c.Stdin)
+			}
+		}
+	}
+}
+
 func TestCreateWindowsVMFromPVC_RequiresPVC(t *testing.T) {
 	if _, err := (Kube{}).CreateWindowsVMFromPVC("win11", "vms", "", "64Gi", "8Gi", 4, false); err == nil {
 		t.Error("expected an error for an empty PVC name")

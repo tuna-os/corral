@@ -458,6 +458,7 @@ func TestHandleDeleteVM_Success(t *testing.T) {
 
 	// DeleteVM runs a delete per object kind and lists the labelled disks.
 	fx.Runner.AddPrefixResponse("kubectl delete", "", nil)
+	fx.Runner.AddPrefixResponse("kubectl get vm -n tailvm -o json", `{"items":[]}`, nil)
 	fx.Runner.AddPrefixResponse("kubectl get pvc -n tailvm -l corral.dev/vm=myvm", "", nil)
 	fx.Runner.AddPrefixResponse("kubectl get datavolume -n tailvm -l corral.dev/vm=myvm", "", nil)
 
@@ -897,6 +898,7 @@ func TestHandleCreateDelete_RegistryRoundtrip(t *testing.T) {
 
 	// Now delete — should remove from registry
 	fx.Runner.AddPrefixResponse("kubectl delete", "", nil)
+	fx.Runner.AddPrefixResponse("kubectl get vm -n tailvm -o json", `{"items":[]}`, nil)
 	fx.Runner.AddPrefixResponse("kubectl get pvc -n tailvm -l corral.dev/vm=web", "", nil)
 	fx.Runner.AddPrefixResponse("kubectl get datavolume -n tailvm -l corral.dev/vm=web", "", nil)
 

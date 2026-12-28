@@ -26,6 +26,13 @@ import (
 // tags are, deliberately, not moving targets.
 const VirtioWinImage = "quay.io/kubevirt/virtio-container-disk:20260702_54ce361f5b@sha256:3925a851dd92aafdd0999c2133ae4aaaed67c20a7c124fc5d454bdab2fa1f13c"
 
+// ExternalISOAnnotation is set on a Windows VM whose installer ISO is a PVC
+// the user brought (corral windows create --iso-pvc), with the PVC's name. It
+// is what lets a delete tell that PVC from the <name>-iso DataVolume corral
+// imports, since the two can share a name. Corral never deletes a PVC named
+// here.
+const ExternalISOAnnotation = "corral.dev/external-iso-pvc"
+
 // GenerateWindowsVM builds the Windows-tuned VirtualMachine manifest. Boot
 // order is disk(1) → installer ISO(2): the empty disk falls through to the ISO
 // on first boot, and Windows boots from disk directly once installed.
@@ -158,8 +165,9 @@ func (k Kube) CreateWindowsVM(name, ns, iso, disk, mem string, cpu int, unattend
 
 // CreateWindowsVMFromPVC is CreateWindowsVM for an installer ISO that is
 // already in the PVC isoPVC (in ns, for example one uploaded through CDI).
-// No ISO DataVolume is created, and the PVC is neither modified nor deleted
-// with the VM's other disks.
+// No ISO DataVolume is created. The VM records the PVC in
+// ExternalISOAnnotation, and deleting the VM (PurgeVM) or collecting orphans
+// (GC) leaves it alone, even when it is named <name>-iso.
 func (k Kube) CreateWindowsVMFromPVC(name, ns, isoPVC, disk, mem string, cpu int, unattended bool) (password string, err error) {
 	if isoPVC == "" {
 		return "", fmt.Errorf("an existing installer ISO PVC name is required")
@@ -202,7 +210,12 @@ func (k Kube) createWindowsVM(name, ns, iso, isoPVC, disk, mem string, cpu int, 
 			return "", fmt.Errorf("creating autounattend Secret: %w", err)
 		}
 	}
-	if err := k.Apply(GenerateWindowsVMWithISO(name, ns, mem, cpu, unattended, isoClaim)); err != nil {
+	vm := GenerateWindowsVMWithISO(name, ns, mem, cpu, unattended, isoClaim)
+	if isoPVC != "" {
+		meta := vm["metadata"].(map[string]any)
+		meta["annotations"] = map[string]any{ExternalISOAnnotation: isoPVC}
+	}
+	if err := k.Apply(vm); err != nil {
 		return "", fmt.Errorf("creating VM: %w", err)
 	}
 	if err := k.ApplyProxy(name, ns, ConsolePorts); err != nil {
