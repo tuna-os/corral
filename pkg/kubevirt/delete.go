@@ -69,6 +69,13 @@ func (c *Client) PurgeVM(name string) ([]string, error) {
 	builder := bootcBuilderOf(name)
 	selector := VMLabel + "=" + name
 
+	disks := []string{name + "-bootc-disk", name + "-disk", name + "-data"}
+
+	// Plan labelled-disk deletes (including reading name's ExternalISOAnnotation)
+	// before deleting vm/<name>: deleting a stopped VM removes the object
+	// immediately, so vmDisks would no longer see ExternalISOAnnotation afterwards.
+	unmounted := p.planUnmountedDiskDeletes(name, selector, disks)
+
 	// The VMs first, so the guests stop and release their disks.
 	p.delete("vm", name)
 	p.delete("vm", builder)
@@ -78,11 +85,14 @@ func (c *Client) PurgeVM(name string) ([]string, error) {
 	// the PVC waits on its protection finalizer, and deleting the DataVolume
 	// is what stops the importer. <name>-iso is omitted here so a user-uploaded
 	// ISO PVC without VMLabel survives even after the VM is gone; corral's
-	// imported <name>-iso carries VMLabel and is deleted by deleteUnmountedDisks.
-	disks := []string{name + "-bootc-disk", name + "-disk", name + "-data"}
+	// imported <name>-iso carries VMLabel and is deleted below when unmounted.
 	p.delete("datavolume", disks...)
 	p.delete("pvc", disks...)
-	p.deleteUnmountedDisks(name, selector, disks)
+	for _, kind := range []string{"datavolume", "pvc"} {
+		if len(unmounted[kind]) > 0 {
+			p.delete(kind, unmounted[kind]...)
+		}
+	}
 
 	p.delete("secret", name+"-cloudinit", builder+"-cloudinit", "corral-backup-rclone-"+name, AutounattendName(name))
 	// Releases up to 0.7 kept the Windows answer file in a ConfigMap.
@@ -137,10 +147,10 @@ func (p *purge) run(kind string, args []string) {
 	}
 }
 
-// deleteUnmountedDisks removes the DataVolumes and PVCs labelled for name
-// that no other VM mounts and that are not named by ExternalISOAnnotation,
-// apart from those already deleted by name.
-func (p *purge) deleteUnmountedDisks(name, selector string, named []string) {
+// planUnmountedDiskDeletes returns the DataVolumes and PVCs labelled for name
+// (apart from those already deleted by name) that no other VM mounts and that
+// are not named by ExternalISOAnnotation.
+func (p *purge) planUnmountedDiskDeletes(name, selector string, named []string) map[string][]string {
 	labelled := map[string][]string{}
 	for _, kind := range []string{"datavolume", "pvc"} {
 		out, err := p.c.runner().Run("kubectl", "get", kind, "-n", p.c.Namespace, "-l", selector,
@@ -158,24 +168,22 @@ func (p *purge) deleteUnmountedDisks(name, selector string, named []string) {
 		}
 	}
 	if len(labelled["datavolume"]) == 0 && len(labelled["pvc"]) == 0 {
-		return
+		return nil
 	}
 	external, mounted, err := p.c.vmDisks(name)
 	if err != nil {
 		p.errs = append(p.errs, err)
-		return
+		return nil
 	}
+	free := map[string][]string{}
 	for _, kind := range []string{"datavolume", "pvc"} {
-		var free []string
 		for _, disk := range labelled[kind] {
 			if disk != external && !mounted[disk] {
-				free = append(free, disk)
+				free[kind] = append(free[kind], disk)
 			}
 		}
-		if len(free) > 0 {
-			p.delete(kind, free...)
-		}
 	}
+	return free
 }
 
 // vmDisks lists the VMs of the namespace and returns the PVC named by name's

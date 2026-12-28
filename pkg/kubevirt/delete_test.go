@@ -172,14 +172,41 @@ func deletedPVCs(r *shell.Fake) string {
 	return strings.Join(out, "\n")
 }
 
+// vmDeletingRunner wraps a Fake so deleting vm removes it from subsequent
+// `kubectl get vm -n <ns> -o json` listings, matching a real cluster where a
+// stopped VM disappears as soon as `kubectl delete vm` returns.
+type vmDeletingRunner struct {
+	*shell.Fake
+	vm      string
+	deleted bool
+}
+
+func (r *vmDeletingRunner) Run(name string, args ...string) ([]byte, error) {
+	if name == "kubectl" && len(args) >= 3 && args[0] == "delete" && args[1] == "vm" && slices.Contains(args[2:], r.vm) {
+		r.deleted = true
+	}
+	if r.deleted && name == "kubectl" && len(args) >= 2 && args[0] == "get" && args[1] == "vm" {
+		_, _ = r.Fake.Run(name, args...)
+		return []byte(`{"items":[]}`), nil
+	}
+	return r.Fake.Run(name, args...)
+}
+
 // A VM created with --iso-pvc win11-iso must not take the user's uploaded
 // PVC with it, though the name matches the <vm>-iso corral would import.
 func TestPurgeVM_KeepsTheISOPVCTheVMWasCreatedFrom(t *testing.T) {
-	c, r := purgeFake(t)
+	_, r := purgeFake(t)
 	r.AddResponse(labelledGet("pvc", "win11"), "win11-iso\n", nil)
 	r.AddResponse(vmListGet, win11From("win11-iso"), nil)
+	c := NewClientWithRunner("corral-vms", &vmDeletingRunner{Fake: r, vm: "win11"})
 	if _, err := c.PurgeVM("win11"); err != nil {
 		t.Fatal(err)
+	}
+	calls := callLines(r)
+	getVM := slices.Index(calls, vmListGet)
+	delVM := slices.Index(calls, "kubectl delete vm win11"+delFlags)
+	if getVM < 0 || delVM < 0 || getVM >= delVM {
+		t.Errorf("kubectl get vm (%d) must run before kubectl delete vm (%d):\n%v", getVM, delVM, calls)
 	}
 	got := deletedPVCs(r)
 	if strings.Contains(got, "win11-iso") {
