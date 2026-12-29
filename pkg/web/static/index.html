@@ -268,7 +268,7 @@
     </datalist>
     <label id="windows-unattended-field" hidden><input name="unattended" type="checkbox" checked> Unattended install (inject autounattend.xml and set an Administrator password)</label>
     <datalist id="bootc-catalog"></datalist>
-    <div class="row">
+    <div class="row" id="sizing-row">
       <label>CPU <input name="cpu" type="number" value="2" min="1"></label>
       <label>Memory <input name="mem" value="4G"></label>
       <label>Disk <input name="disk" value="20G"></label>
@@ -276,7 +276,7 @@
     <label id="sshkey-field">SSH access — public key or GitHub username
       <input name="sshKey" placeholder="ssh-ed25519 AAAA… or gh:your-github-name">
     </label>
-    <details>
+    <details id="advanced-fields">
       <summary>Advanced</summary>
       <div class="row">
         <label>Namespace <input name="namespace" placeholder="corral-vms"></label>

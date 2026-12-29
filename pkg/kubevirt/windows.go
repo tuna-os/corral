@@ -254,15 +254,16 @@ func (k Kube) createWindowsVM(opts WindowsOptions) (password string, err error) 
 	}
 	k.EnsureNamespace(ns)
 	sc := k.PreferredStorageClass()
+	claim := k.storageClaimSpec(sc)
 
 	isoClaim := opts.ISOPVC
 	if opts.ISOPVC == "" {
 		isoClaim = name + "-iso"
-		if err := k.Apply(labelForVM(GenerateDataVolume(isoClaim, ns, opts.ISO, DetectISOSize(opts.ISO)), name)); err != nil {
+		if err := k.Apply(labelForVM(generateDataVolumeForClaim(isoClaim, ns, opts.ISO, DetectISOSize(opts.ISO), sc, claim), name)); err != nil {
 			return "", fmt.Errorf("creating ISO DataVolume: %w", err)
 		}
 	}
-	if err := k.Apply(labelForVM(GeneratePVCWithClass(name+"-disk", ns, disk, sc), name)); err != nil {
+	if err := k.Apply(labelForVM(generatePVCForClaim(name+"-disk", ns, disk, sc, claim), name)); err != nil {
 		return "", fmt.Errorf("creating boot disk PVC: %w", err)
 	}
 	if opts.Unattended {

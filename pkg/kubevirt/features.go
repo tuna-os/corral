@@ -3,6 +3,7 @@ package kubevirt
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -178,6 +179,23 @@ func (c *Client) CreateFromTemplate(template, newName string) error {
 	return nil
 }
 
+// EnsureVMAbsent returns an error when a VM called name exists in the
+// client's namespace, or when the cluster cannot say. A clone applied over a
+// name that is taken must not go ahead on a guess.
+func (c *Client) EnsureVMAbsent(name string) error {
+	out, err := c.runner().Run("kubectl", "get", "vm", "--ignore-not-found", "-o", "name", "-n", c.Namespace, name)
+	if err != nil {
+		return fmt.Errorf("cannot tell whether VM %q already exists, so it was not created: %s (%w)", name, strings.TrimSpace(string(out)), err)
+	}
+	// kubectl may print warnings too; only a resource name is an answer.
+	for _, line := range strings.Fields(string(out)) {
+		if strings.HasSuffix(line, "/"+name) {
+			return fmt.Errorf("VM %q already exists in namespace %q", name, c.Namespace)
+		}
+	}
+	return nil
+}
+
 // ── Instancetypes / preferences ───────────────────────────────────
 
 // ListInstanceTypes returns cluster-wide KubeVirt instancetype names (sizing).
@@ -313,11 +331,9 @@ func (k Kube) ImportDataVolume(name, namespace, url, size string) error {
 		size = DetectISOSize(url)
 	}
 	k.EnsureNamespace(namespace)
-	dv := GenerateDataVolume(name, namespace, url, size)
-	if sc := k.PreferredStorageClass(); sc != "" {
-		dv["spec"].(map[string]any)["pvc"].(map[string]any)["storageClassName"] = sc
-	}
-	return k.Apply(dv)
+	sc := k.PreferredStorageClass()
+	claim := k.storageClaimSpec(sc)
+	return k.Apply(generateDataVolumeForClaim(name, namespace, url, size, sc, claim))
 }
 
 // DeleteDataVolume removes a DataVolume (and its PVC).
@@ -532,6 +548,87 @@ func GeneratePVCWithClass(name, namespace, size, storageClass string) map[string
 		pvc["spec"].(map[string]any)["storageClassName"] = storageClass
 	}
 	return pvc
+}
+
+const (
+	accessModeRWO = "ReadWriteOnce"
+	accessModeRWX = "ReadWriteMany"
+)
+
+type storageClaimSpec struct {
+	AccessMode string
+	VolumeMode string // non-empty only when RWX requires Block (e.g. ceph-block RBD)
+}
+
+// storageClaimSpec queries CDI's StorageProfile for storageClass to pick
+// ReadWriteMany (for live migration) when supported, falling back to
+// ReadWriteOnce when the StorageClass is unset, has no profile, or lacks RWX.
+func (k Kube) storageClaimSpec(storageClass string) storageClaimSpec {
+	def := storageClaimSpec{AccessMode: accessModeRWO}
+	if storageClass == "" {
+		return def
+	}
+	out, err := k.runPkg("kubectl", "get", "storageprofile", storageClass, "-o", "json")
+	if err != nil {
+		return def
+	}
+	var prof struct {
+		Status struct {
+			ClaimPropertySets []struct {
+				AccessModes []string `json:"accessModes"`
+				VolumeMode  string   `json:"volumeMode"`
+			} `json:"claimPropertySets"`
+		} `json:"status"`
+	}
+	if json.Unmarshal(out, &prof) != nil {
+		return def
+	}
+	var blockRWX bool
+	for _, set := range prof.Status.ClaimPropertySets {
+		if !slices.Contains(set.AccessModes, accessModeRWX) {
+			continue
+		}
+		if set.VolumeMode == "" || set.VolumeMode == "Filesystem" {
+			return storageClaimSpec{AccessMode: accessModeRWX}
+		}
+		if set.VolumeMode == "Block" {
+			blockRWX = true
+		}
+	}
+	if blockRWX {
+		return storageClaimSpec{AccessMode: accessModeRWX, VolumeMode: "Block"}
+	}
+	return def
+}
+
+func applyStorageClaimSpec(pvcSpec map[string]any, storageClass string, claim storageClaimSpec) {
+	if storageClass != "" {
+		pvcSpec["storageClassName"] = storageClass
+	}
+	if claim.AccessMode != "" {
+		pvcSpec["accessModes"] = []string{claim.AccessMode}
+	}
+	if claim.VolumeMode != "" {
+		pvcSpec["volumeMode"] = claim.VolumeMode
+	}
+}
+
+func generatePVCForClaim(name, namespace, size, storageClass string, claim storageClaimSpec) map[string]any {
+	pvc := GeneratePVCWithClass(name, namespace, size, storageClass)
+	applyStorageClaimSpec(pvc["spec"].(map[string]any), storageClass, claim)
+	return pvc
+}
+
+func generateDataVolumeForClaim(name, namespace, isoURL, size, storageClass string, claim storageClaimSpec) map[string]any {
+	dv := GenerateDataVolume(name, namespace, isoURL, size)
+	applyStorageClaimSpec(dv["spec"].(map[string]any)["pvc"].(map[string]any), storageClass, claim)
+	return dv
+}
+
+func generateBootDataVolumeForClaim(name, namespace, url, size, storageClass string, claim storageClaimSpec) map[string]any {
+	dv := GenerateBootDataVolume(name, namespace, url, size, storageClass)
+	applyStorageClaimSpec(dv["spec"].(map[string]any)["pvc"].(map[string]any), storageClass, claim)
+	return dv
 }
 
 // PreferredStorageClass returns the StorageClass Corral prefers for new disks:

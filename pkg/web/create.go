@@ -95,6 +95,7 @@ func handleCreateVM(w http.ResponseWriter, r *http.Request) {
 	}
 	req.Name = strings.TrimSpace(req.Name)
 	req.Template = strings.TrimSpace(req.Template)
+	req.VirtioImage = strings.TrimSpace(req.VirtioImage)
 	req.user, req.ctx = requestUser(r), r.Context()
 	if req.Name == "" {
 		errResp(w, http.StatusBadRequest, fmt.Errorf("name is required"))
@@ -102,7 +103,7 @@ func handleCreateVM(w http.ResponseWriter, r *http.Request) {
 	}
 	// The new guest's name and namespace reach the command lines that
 	// create it (kubectl create ns, kubectl get vm, incus launch).
-	if optionValue(req.Name, req.Namespace, req.Template) {
+	if optionValue(req.Name, req.Namespace, req.Template, req.VirtioImage) {
 		errResp(w, http.StatusBadRequest, errOptionValue)
 		return
 	}
@@ -114,6 +115,16 @@ func handleCreateVM(w http.ResponseWriter, r *http.Request) {
 	target, err := resolveCreateTarget(req.Target, req)
 	if err != nil {
 		errResp(w, http.StatusBadRequest, err)
+		return
+	}
+	// virtioImage belongs to the Windows installer flow, which only KubeVirt
+	// has. Anywhere else it would be dropped while the request succeeded.
+	if req.VirtioImage != "" && !req.Windows {
+		errResp(w, http.StatusBadRequest, fmt.Errorf("virtioImage applies only to a Windows install: set windows to true"))
+		return
+	}
+	if req.VirtioImage != "" && target.Backend != "kubevirt" {
+		errResp(w, http.StatusBadRequest, fmt.Errorf("virtioImage is supported only on a KubeVirt target, not backend %s", target.Backend))
 		return
 	}
 	if req.SecureBoot && target.Backend != "qemu" {
@@ -166,6 +177,27 @@ func createTemplateInContext(req createRequest, ns, context string) error {
 		req.ISO != "" || req.PVC != "" || req.Bootc != "" ||
 		req.Windows || req.ISOPVC != "" || req.VirtioImage != "" {
 		return badRequest(fmt.Errorf("template cannot be combined with another boot source"))
+	}
+	// A clone is the template as it stands. Sizing, placement, guest and
+	// installer options would be dropped while the request returned 201.
+	var ignored []string
+	for _, f := range []struct {
+		set  bool
+		name string
+	}{
+		{req.CPU != 0, "cpu"}, {req.Mem != "", "mem"}, {req.Disk != "", "disk"},
+		{req.StorageClass != "", "storageClass"}, {req.Node != "", "node"},
+		{req.CloudInit != "", "cloudInit"}, {req.SSHKey != "", "sshKey"},
+		{req.InstanceType != "", "instancetype"}, {req.Preference != "", "preference"},
+		{req.Firmware != "", "firmware"}, {req.UEFI, "uefi"}, {req.TPM, "tpm"}, {req.SecureBoot, "secureBoot"},
+		{req.Unattended != nil, "unattended"},
+	} {
+		if f.set {
+			ignored = append(ignored, f.name)
+		}
+	}
+	if len(ignored) > 0 {
+		return badRequest(fmt.Errorf("template clones the template VM as it is, so it cannot be combined with %s", strings.Join(ignored, ", ")))
 	}
 	if err := refuseExistingVM(req, ns, context); err != nil {
 		return err

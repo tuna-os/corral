@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 
@@ -155,10 +156,20 @@ func TestBootcRebuild_UnavailableOrNoImage(t *testing.T) {
 }
 
 // appliedStdin returns the manifests the fixture's runner was asked to apply.
+// applyArgs drops the leading --context=<name> that a context-bound runner
+// adds, so a call is compared by what kubectl is asked to do.
+func applyArgs(args []string) []string {
+	if len(args) > 0 && strings.HasPrefix(args[0], "--context=") {
+		return args[1:]
+	}
+	return args
+}
+
 func appliedStdin(fx *TestFixture) []string {
 	var out []string
 	for _, c := range fx.Runner.Calls() {
-		if strings.Contains(strings.Join(c.Args, " "), "apply -f -") {
+		// A request bound to a context puts --context=<name> in front.
+		if slices.Equal(applyArgs(c.Args), []string{"apply", "-f", "-"}) {
 			out = append(out, c.Stdin)
 		}
 	}
@@ -337,6 +348,27 @@ func TestHandleCreateVM_Template(t *testing.T) {
 		}
 	})
 
+	t.Run("rejects options a clone cannot honour", func(t *testing.T) {
+		withContexts(t, config.ContextConfig{Name: "prod", Backend: "kubevirt", Context: "prod"})
+		for _, extra := range []string{
+			`"storageClass":"fast"`, `"mem":"8Gi"`, `"cpu":4`, `"disk":"40Gi"`, `"node":"n1"`,
+			`"cloudInit":"#cloud-config"`, `"sshKey":"ssh-ed25519 AAAA"`, `"instancetype":"u1.small"`,
+			`"preference":"fedora"`, `"firmware":"uefi"`, `"unattended":false`, `"virtioImage":"quay.io/a:b"`,
+		} {
+			fx := NewTestFixture()
+			resp := mustPost(t, fx.Server.URL+"/api/vms", `{"name":"c","target":"prod","template":"golden",`+extra+`}`)
+			b, _ := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusBadRequest {
+				t.Errorf("%s: got %d, want 400 — %s", extra, resp.StatusCode, b)
+			}
+			if len(appliedStdin(fx)) != 0 {
+				t.Errorf("%s: applied manifests despite the refusal", extra)
+			}
+			fx.Close()
+		}
+	})
+
 	t.Run("refuses existing VM", func(t *testing.T) {
 		withContexts(t, config.ContextConfig{Name: "prod", Backend: "kubevirt", Context: "prod"})
 		fx := NewTestFixture()
@@ -362,4 +394,29 @@ func TestHandleCreateVM_Template(t *testing.T) {
 			t.Fatalf("got %d, want 400", resp.StatusCode)
 		}
 	})
+}
+
+func TestHandleCreateVM_VirtioImageNeedsWindowsOnKubeVirt(t *testing.T) {
+	withContexts(t,
+		config.ContextConfig{Name: "prod", Backend: "kubevirt", Context: "prod"},
+		config.ContextConfig{Name: "box", Backend: "incus", Context: "box"})
+	for name, body := range map[string]string{
+		"without windows":          `{"name":"v","target":"prod","image":"fedora","virtioImage":"quay.io/a:b"}`,
+		"windows off kubevirt":     `{"name":"v","target":"box","windows":true,"iso":"https://example.com/a.iso","virtioImage":"quay.io/a:b"}`,
+		"non-windows off kubevirt": `{"name":"v","target":"box","image":"debian","virtioImage":"quay.io/a:b"}`,
+		"an option-like value":     `{"name":"v","target":"prod","windows":true,"iso":"https://example.com/a.iso","virtioImage":"--evil"}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			fx := NewTestFixture()
+			defer fx.Close()
+			resp := mustPost(t, fx.Server.URL+"/api/vms", body)
+			defer func() { _ = resp.Body.Close() }()
+			if resp.StatusCode != http.StatusBadRequest {
+				t.Fatalf("got %d, want 400", resp.StatusCode)
+			}
+			if len(appliedStdin(fx)) != 0 {
+				t.Error("applied manifests despite the refusal")
+			}
+		})
+	}
 }

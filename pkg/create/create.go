@@ -10,7 +10,7 @@ import (
 )
 
 func (r request) execute(name string) error {
-	if err := r.validateTemplateSources(); err != nil {
+	if err := r.validateTemplate(); err != nil {
 		return err
 	}
 	if err := r.validateGuestOptions("qemu"); err != nil {

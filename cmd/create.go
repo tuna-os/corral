@@ -8,50 +8,51 @@ import (
 )
 
 var (
-	createKubevirt          bool
-	createIncus             bool
-	createMem               string
-	createCPU               int
-	createDisk              string
-	createISO               string
-	createQCOW              string
-	createForce             bool
-	createContainerDisk     string
-	createImage             string
-	createImport            string
-	createPVC               string
-	createTemplate          string
-	createNamespace         string
-	createNode              string
-	createCloudInitPassword string
-	createCloudInit         string
-	createInstanceType      string
-	createPreference        string
-	createFile              string
-	createStorageClass      string
-	createBootc             string
-	createProvisionScript   string
-	createKargs             []string
-	createStart             bool
-	createWaitSSH           bool
-	createTimeout           int
-	createSSHUser           string
-	createEphemeral         bool
-	createTTL               string
-	createLAN               bool
-	createNetworkNAD        string
-	createBridgeIface       string
-	createLANService        bool
-	createFirmware          string
-	createArch              string
-	createLoopback          bool
-	createVsock             bool
-	createVsockCID          uint32
-	createTPM               bool
-	createSecureBoot        bool
-	createDedicatedCPUs     bool
-	createIsolateEmulator   bool
-	createTags              []string
+	createKubevirt             bool
+	createIncus                bool
+	createMem                  string
+	createCPU                  int
+	createDisk                 string
+	createISO                  string
+	createQCOW                 string
+	createForce                bool
+	createContainerDisk        string
+	createImage                string
+	createImport               string
+	createPVC                  string
+	createTemplate             string
+	createMemSet, createCPUSet bool // --mem / --cpu given, for --template
+	createNamespace            string
+	createNode                 string
+	createCloudInitPassword    string
+	createCloudInit            string
+	createInstanceType         string
+	createPreference           string
+	createFile                 string
+	createStorageClass         string
+	createBootc                string
+	createProvisionScript      string
+	createKargs                []string
+	createStart                bool
+	createWaitSSH              bool
+	createTimeout              int
+	createSSHUser              string
+	createEphemeral            bool
+	createTTL                  string
+	createLAN                  bool
+	createNetworkNAD           string
+	createBridgeIface          string
+	createLANService           bool
+	createFirmware             string
+	createArch                 string
+	createLoopback             bool
+	createVsock                bool
+	createVsockCID             uint32
+	createTPM                  bool
+	createSecureBoot           bool
+	createDedicatedCPUs        bool
+	createIsolateEmulator      bool
+	createTags                 []string
 )
 
 var createCmd = &cobra.Command{
@@ -101,6 +102,7 @@ pair with --tag (stored as corral.dev/tag.<key> labels):
   corral create perf-a --kubevirt --image fedora --node n1 --dedicated-cpus --tag pair=run42 --tag desktop=gnome`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
+		createMemSet, createCPUSet = cmd.Flags().Changed("mem"), cmd.Flags().Changed("cpu")
 		return executeCreate(args[0], cmd.Flags().Changed("kubevirt"))
 	},
 }
@@ -183,6 +185,8 @@ func createOptions(kubevirtExplicit bool) create.Options {
 		Force:             createForce,
 		PVC:               createPVC,
 		Template:          createTemplate,
+		MemSet:            createMemSet,
+		CPUSet:            createCPUSet,
 		Namespace:         createNamespace,
 		Node:              createNode,
 		CloudInitPassword: createCloudInitPassword,
