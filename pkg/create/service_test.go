@@ -224,11 +224,15 @@ func TestCreateFromTemplate_ValidationAndExecution(t *testing.T) {
 		fake := shell.NewFake()
 		fake.AddResponseKV("kubectl", []string{"apply", "-f", "-"}, "applied", nil)
 		fake.AddResponseKV("kubectl", []string{"get", "ingressclass", "tailscale"}, "tailscale", nil)
+		// EnsureVMAbsent runs through the client runner; an empty answer means the VM is absent.
+		fake.AddResponseKV("kubectl", []string{"get", "vm", "--ignore-not-found", "-o", "name", "-n", "vms", "vm-from-tmpl"}, "", nil)
 		kubevirt.SetApplyRunner(fake)
 		kubevirt.SetPackageRunner(fake)
+		kubevirt.SetDefaultRunner(fake)
 		t.Cleanup(func() {
 			kubevirt.SetApplyRunner(shell.Real{})
 			kubevirt.SetPackageRunner(shell.Real{})
+			kubevirt.SetDefaultRunner(nil)
 		})
 
 		reg := &fakeCreateRegistry{}
