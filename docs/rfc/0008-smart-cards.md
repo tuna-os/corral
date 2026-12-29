@@ -1,7 +1,7 @@
 # RFC-0008: Smart cards without the USB reader
 
-**Status:** Proposed. Nothing is built. The maintainer decides, because a card
-signs people in ([questions](#questions-for-the-maintainer)).
+**Status:** Accepted in part (decided for the maintainer on 2026-12-29). Nothing
+is built yet ([decisions](#decisions)).
 **Date:** 2026-12-29
 **Tracks:** [#1061](https://github.com/tuna-os/corral/issues/1061)
 
@@ -94,18 +94,40 @@ command such as `corral card attach desk` runs beside the browser, as
 
 ## Recommendation
 
-1. **B for Windows guests reached over their own RDP.** Smallest step, standard,
-   and no change to the cluster.
-2. **D for consoles and Linux guests, after a test.** The test is in plain QEMU
+1. **Build B for Windows guests reached over their own RDP.** Smallest step,
+   standard, and no change to the cluster. It is off until an admin turns it on,
+   and a VDI pool that forbids devices forbids cards too. The GNOME app runs on
+   Linux, so B from it needs a PC/SC part for Linux. Only a client on Windows may
+   get away with turning it on, and that is not tested.
+2. **Only test D, for consoles and Linux guests.** The test is in plain QEMU
    with a software card: a sign-in and a signature, in a Linux and a Windows
    guest, with 0 to 500 ms of delay each way. If commands time out near the
-   delay where A fails, D is not worth its cost.
-3. **Not C.** It is the one to reconsider if D fails the test and Linux guests
-   matter enough to put vpcd in their images.
+   delay where A fails, D is not worth its cost. No sidecar, launcher or QEMU
+   module work starts until a new decision has reviewed the results.
+3. **Not C.** It is not approved. It is the one to reconsider, in a new decision,
+   if D fails the test and Linux guests matter enough to put vpcd in their
+   images.
 
-## Questions for the maintainer
+## Decisions
 
-1. Which of B, C and D may be built?
-2. Is it acceptable that Corral builds and maintains more QEMU modules for D?
-3. Is it acceptable that `corral web` can see a PIN in transit (C and D)?
-4. Is it enough that browser users need a command on their computer?
+Decided for the maintainer on 2026-12-29.
+
+1. **Which of B, C and D may be built?** B, for Windows guests reached over their
+   own RDP. It is off until an admin turns it on, and a VDI pool that forbids
+   devices forbids cards too. D is approved only for the plain-QEMU test in the
+   [Recommendation](#recommendation): no sidecar, launcher or QEMU module work
+   until a new decision has reviewed the results. C is not approved.
+2. **Does Corral build and maintain more QEMU modules for D?** Not yet. Corral
+   does not take on building or maintaining extra QEMU modules or `libcacard`.
+   The results of the D test decide this.
+3. **May `corral web` see a PIN in transit?** With B it does not. The GNOME app
+   and other RDP clients use the raw mode of the RDP bridge, where `corral web`
+   only passes on the bytes and TLS runs from the client to the guest. (The
+   dashboard's RDP tab is different: there `corral web` does the TLS, so B does
+   not go that way.) For a later D build, a PIN in transit through `corral web`
+   is acceptable only if the connection to it uses TLS, APDUs are never logged or
+   stored, and the feature is off until an admin turns it on. This approves no C
+   or D build.
+4. **Is a command on their computer enough for browser users?** Yes, a local
+   command beside the browser is enough for a D build. B needs an app or another
+   RDP client.
