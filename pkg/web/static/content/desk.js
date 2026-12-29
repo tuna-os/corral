@@ -4,7 +4,7 @@
 
 import { icon } from '../icons.js';
 import { esc } from '../ui/dom.js';
-import { canClaim, desktopState, noAccess, oldRules, poolGives, poolRules, updateLimit, updateState } from '../vdi.js';
+import { canClaim, desktopState, mayRelease, noAccess, oldRules, poolGives, poolRules, updateLimit, updateState, visitText } from '../vdi.js';
 
 const line = (text) => (text ? `<p class="muted">${esc(text)}</p>` : '');
 
@@ -22,12 +22,12 @@ function desktopCard(d, opening) {
   return `<section class="desk-card" aria-label="${esc(d.member)}">
     <h2>${icon('desktop')} ${esc(d.member)}</h2>
     <p class="desk-state">${esc(stateOf(d, opening))}</p>
-    ${line(d.waitReason)}${line(updateLimit(d))}${line(oldRules(d))}
+    ${line(d.waitReason)}${line(updateLimit(d))}${line(oldRules(d))}${line(visitText(d))}
     ${problem ? `<p class="doc-broken">${esc(problem)}</p>` : ''}
     ${canOpen ? `<button class="btn primary desk-open" data-vdi-open="${esc(d.id)}" ${opening || d.waiting ? 'disabled' : ''}>Open</button>` : ''}
     <div class="desk-more">
       ${updateState(d) === 'ready' && !noAccess(d) ? `<button class="btn" data-vdi-update="${esc(d.id)}">${icon('restart')} Restart and update</button>` : ''}
-      <button class="btn ghost" data-vdi-release="${esc(d.id)}">Give it back</button>
+      ${mayRelease(d) ? `<button class="btn ghost" data-vdi-release="${esc(d.id)}">Give it back</button>` : ''}
     </div>
   </section>`;
 }
@@ -47,6 +47,16 @@ function poolCard(p, wait) {
 export function otherPools(pools, mine) {
   const has = new Set(mine.map((d) => `${d.kind}/${d.namespace}/${d.pool}`));
   return pools.filter((p) => !has.has(`${p.kind}/${p.namespace}/${p.name}`));
+}
+
+/**
+ * The desktop that opens when the person arrives: the only one that they have. It
+ * is null if they have to read or choose something first.
+ */
+export function opensItself(mine) {
+  const [d, another] = mine;
+  if (!d || another || noAccess(d) || d.waiting || d.startError || updateState(d)) return null;
+  return d;
 }
 
 /** The page. opening is the ID of the desktop that opens when it runs. */

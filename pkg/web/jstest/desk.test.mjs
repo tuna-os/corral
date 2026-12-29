@@ -5,7 +5,7 @@ import './dom-stub.mjs';
 import assert from 'node:assert/strict';
 import { afterEach, describe, test } from 'node:test';
 
-import { deskMarkup, otherPools } from '../static/content/desk.js';
+import { deskMarkup, opensItself, otherPools } from '../static/content/desk.js';
 import { allowed, home, onDesk } from '../static/ui/desk.js';
 
 const at = (pathname) => { globalThis.location = { pathname }; };
@@ -55,6 +55,18 @@ describe('the cards', () => {
       assert.match(html, /data-vdi-release/);
     }
     assert.match(show({ mine: [desk({ accessError: 'you are not on the list' })] }), /you are not on the list/);
+  });
+  test('one that keeps the files of its person cannot be given back', () => {
+    assert.match(show({ mine: [desk({ release: 'yes' })] }), /Give it back/);
+    assert.doesNotMatch(show({ mine: [desk({ release: 'no' })] }), /Give it back/);
+  });
+  test('the only desktop opens by itself, unless there is something to read', () => {
+    for (const running of [true, false]) assert.equal(opensItself([desk({ running })])?.member, 'office-1');
+    assert.equal(opensItself([]), null);
+    assert.equal(opensItself([desk(), desk({ id: 'vm/desks/lab-1' })]), null);
+    for (const over of [{ updating: true }, { updateReady: 'v2' }, { accessError: 'x' }, { waiting: true }, { startError: 'x' }]) {
+      assert.equal(opensItself([desk(over)]), null, JSON.stringify(over));
+    }
   });
   test('an update that waits is offered', () => {
     assert.match(show({ mine: [desk({ updateReady: true })] }), /data-vdi-update/);

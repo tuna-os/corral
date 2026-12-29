@@ -72,6 +72,7 @@ func claimOf(namespace string, l lease) MemberClaim {
 	c.Golden, c.Home = l.Metadata.Annotations[annoGolden], l.Metadata.Annotations[annoHome]
 	c.Accounts, c.Settings, c.Rules = l.Metadata.Annotations[annoAccounts], l.Metadata.Annotations[annoSettings], l.Metadata.Annotations[annoRules]
 	c.Release = parseReleaseMark(l.Metadata.Annotations[annoRelease])
+	c.Wipe, c.Visit = l.Metadata.Annotations[annoWipe], parseVisitMark(l.Metadata.Annotations[annoVisit])
 	c.Update = UpdateMarks{Ready: l.Metadata.Annotations[annoUpdateReady], Now: l.Metadata.Annotations[annoUpdateNow]}
 	c.Update.By, _ = time.Parse(time.RFC3339Nano, l.Metadata.Annotations[annoUpdateBy])
 	return c
@@ -95,7 +96,7 @@ func claimLease(c MemberClaim) lease {
 			marks[key] = at.UTC().Format(time.RFC3339Nano)
 		}
 	}
-	for key, value := range map[string]string{annoRelease: c.Release.String(), annoGolden: c.Golden, annoHome: c.Home, annoAccounts: c.Accounts, annoSettings: c.Settings, annoRules: c.Rules, annoUpdateReady: c.Update.Ready, annoUpdateNow: c.Update.Now} {
+	for key, value := range map[string]string{annoRelease: c.Release.String(), annoWipe: c.Wipe, annoVisit: c.Visit.String(), annoGolden: c.Golden, annoHome: c.Home, annoAccounts: c.Accounts, annoSettings: c.Settings, annoRules: c.Rules, annoUpdateReady: c.Update.Ready, annoUpdateNow: c.Update.Now} {
 		if value != "" {
 			marks[key] = value
 		}
@@ -318,7 +319,7 @@ func (kubeBrokerCluster) MemberState(c MemberClaim) (MemberState, error) {
 	}
 	return MemberState{
 		Phase: phase, Running: running, Integrated: integrated, OldRules: oldRules, Unschedulable: unschedulable(phase, v.Status.Conditions), Stopped: phase == "Stopped",
-		Ephemeral: v.Metadata.Labels[labelMode] == PoolModeEphemeral || c.Golden != "",
+		Ephemeral: v.Metadata.Labels[labelMode] == PoolModeEphemeral || c.Golden != "" && c.Wipe == "",
 		VNC:       devices.Graphics == nil || *devices.Graphics, Terminal: devices.Serial == nil || *devices.Serial,
 	}, nil
 }
@@ -360,6 +361,10 @@ func (kubeBrokerCluster) UpdateClaim(c MemberClaim) (bool, error) {
 		return false, fmt.Errorf("claim of %s has no resourceVersion", c.Member.ID())
 	}
 	return updateLease(c.Member.Namespace, claimLease(c)), nil
+}
+
+func (kubeBrokerCluster) WipeSource(c MemberClaim) (string, error) {
+	return wipeSource(c.Member.Namespace, c.Pool)
 }
 
 func (kubeBrokerCluster) ReleaseMember(c MemberClaim) error {

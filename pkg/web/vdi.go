@@ -37,15 +37,15 @@ const vdiReclaimInterval = 30 * time.Second
 // vdiNow is the clock of the broker and of what it knows about consoles.
 var vdiNow = time.Now
 
-// vdiIdleTimes returns the idle time of each pool in a namespace that has one
-// (#957). Nil: no pool has one.
-var vdiIdleTimes vdi.IdleTimes = vdi.PoolIdleTimes
+// vdiPoolTimes returns the idle time and the disconnect time of each pool in a
+// namespace. Nil: no pool has any.
+var vdiPoolTimes vdi.ReadTimes = vdi.PoolTimesOf
 
 // newVDIBroker builds the broker from the environment:
 //
 //	CORRAL_VDI_BROKER            1/true/yes turns the broker on
 //	CORRAL_VDI_NAMESPACES        namespaces whose pools it serves (default: corral's default namespace)
-//	CORRAL_VDI_DISCONNECT_GRACE  end a session this long after the last console closes (default 15m; 0 disables)
+//	CORRAL_VDI_DISCONNECT_GRACE  end a session this long after the last console closes (default: 8h for an ephemeral desktop, never for a persistent one; 0 disables). A pool can say something else
 //	CORRAL_VDI_MAX_SESSION       end a session this old, connected or not (default 0: no ceiling)
 func newVDIBroker() (*vdi.Broker, error) {
 	if !envEnabled("CORRAL_VDI_BROKER") {
@@ -55,7 +55,8 @@ func newVDIBroker() (*vdi.Broker, error) {
 	if len(namespaces) == 0 {
 		namespaces = []string{kubevirt.DefaultNamespace}
 	}
-	grace, err := envDuration("CORRAL_VDI_DISCONNECT_GRACE", 15*time.Minute)
+	const graceKey = "CORRAL_VDI_DISCONNECT_GRACE"
+	grace, err := envDuration(graceKey, vdi.DefaultDisconnectGrace)
 	if err != nil {
 		return nil, err
 	}
@@ -65,7 +66,8 @@ func newVDIBroker() (*vdi.Broker, error) {
 	}
 	return vdi.NewBroker(vdiCluster, vdi.BrokerConfig{
 		Namespaces: namespaces, Audit: auditVDI, DisconnectGrace: grace, MaxSession: maxSession,
-		EveryoneAdmin: len(adminLogins()) == 0, IdleTimes: vdiIdleTimes, Now: vdiNow,
+		EveryoneAdmin: len(adminLogins()) == 0, Times: vdiPoolTimes, Now: vdiNow,
+		PersistentRuns: strings.TrimSpace(os.Getenv(graceKey)) == "",
 	}), nil
 }
 
@@ -247,13 +249,13 @@ func vdiStatus(err error) int {
 	switch {
 	case errors.Is(err, vdi.ErrUnauthenticated):
 		return http.StatusUnauthorized
-	case errors.Is(err, vdi.ErrForbidden), errors.Is(err, vdi.ErrNoAccess):
+	case errors.Is(err, vdi.ErrForbidden), errors.Is(err, vdi.ErrNoAccess), errors.Is(err, vdi.ErrKeepsFiles):
 		return http.StatusForbidden
 	case errors.Is(err, vdi.ErrNotFound), errors.Is(err, vdi.ErrPoolNotFound):
 		return http.StatusNotFound
 	case errors.Is(err, vdi.ErrPoolExhausted), errors.Is(err, vdi.ErrPersistentCTPool),
 		errors.Is(err, vdi.ErrNotRunning), errors.Is(err, vdi.ErrClaimExpired), errors.Is(err, vdi.ErrUnreachable),
-		errors.Is(err, vdi.ErrNoUpdate), errors.Is(err, vdi.ErrReleasing), errors.Is(err, vdi.ErrStopping), errors.Is(err, vdi.ErrUpdating), errors.Is(err, vdi.ErrHomeBusy), errors.Is(err, vdi.ErrAccountsNeedAdmins),
+		errors.Is(err, vdi.ErrNoUpdate), errors.Is(err, vdi.ErrNeedsWipe), errors.Is(err, vdi.ErrNoTemplate), errors.Is(err, vdi.ErrReleasing), errors.Is(err, vdi.ErrStopping), errors.Is(err, vdi.ErrUpdating), errors.Is(err, vdi.ErrHomeBusy), errors.Is(err, vdi.ErrAccountsNeedAdmins),
 		errors.Is(err, vdi.ErrAccountsNeedBroker), errors.Is(err, vdi.ErrAccessNeedsAdmins),
 		errors.Is(err, vdi.ErrAccountsPersistent):
 		return http.StatusConflict
@@ -349,9 +351,15 @@ func handleVDIUpdate(w http.ResponseWriter, r *http.Request, b *vdi.Broker, a vd
 // POST /api/vdi/desktops/{kind}/{ns}/{member}/release — end the claim.
 // Authorization is synchronous; the release itself runs as a task (an
 // ephemeral member is recreated, which takes minutes). 202 {"task": id}.
+// A persistent desktop has the files of its person. Only an admin can release it,
+// and must say ?files=delete: the desktop is then made again, too.
 func handleVDIRelease(w http.ResponseWriter, r *http.Request, b *vdi.Broker, a vdi.Actor) {
 	ref := memberRef(r)
-	release, err := b.BeginRelease(a, ref)
+	begin := b.BeginRelease
+	if r.URL.Query().Get("files") == "delete" {
+		begin = b.BeginWipe
+	}
+	release, err := begin(a, ref)
 	if err != nil {
 		errResp(w, vdiStatus(err), err)
 		return

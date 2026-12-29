@@ -234,9 +234,9 @@ func limitOfJobs(t *testing.T, mode string) {
 			}
 			return true
 		})
-		// A person's release counts too.
+		// A release that somebody asks for counts too.
 		asked := make(chan error, 1)
-		run, err := b.BeginRelease(person(size), member(size))
+		run, err := b.BeginWipe(admin, member(size))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -338,7 +338,7 @@ func TestRelease_ReconnectWhileItWaits(t *testing.T) {
 func TestRelease_FailedOneGivesTheDesktopBack(t *testing.T) {
 	_, c, b := slowEnv(t, vdi.PoolModePersistent, 1, 0)
 	c.FailReleases(desk1, 1)
-	if err := release(t, b, person(1), desk1); err == nil {
+	if err := release(t, b, admin, desk1); err == nil {
 		t.Fatal("the failure got lost")
 	}
 	if cl, _ := c.Claim(desk1); cl.Holder != person(1).Identity || cl.Release.Asked() {
@@ -350,7 +350,7 @@ func TestRelease_FailedOneGivesTheDesktopBack(t *testing.T) {
 	if _, err := b.Start(person(1), desk1); err != nil {
 		t.Fatal(err)
 	}
-	if err := release(t, b, person(1), desk1); err != nil {
+	if err := release(t, b, admin, desk1); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -360,7 +360,7 @@ func TestRelease_FailedOneGivesTheDesktopBack(t *testing.T) {
 func TestRelease_TakenUpAfterARestart(t *testing.T) {
 	clk, c, dead := slowEnv(t, vdi.PoolModePersistent, 1, 0)
 	letGo := c.hold(desk1)
-	run, err := dead.BeginRelease(person(1), desk1)
+	run, err := dead.BeginWipe(admin, desk1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -371,7 +371,7 @@ func TestRelease_TakenUpAfterARestart(t *testing.T) {
 
 	var events []vdi.AuditEvent
 	next := vdi.NewBroker(c.Cluster, vdi.BrokerConfig{Namespaces: []string{"vdi"}, Now: clk.Now, Audit: func(e vdi.AuditEvent) { events = append(events, e) }})
-	if _, err := next.BeginRelease(person(1), desk1); !errors.Is(err, vdi.ErrReleasing) {
+	if _, err := next.BeginWipe(admin, desk1); !errors.Is(err, vdi.ErrReleasing) {
 		t.Errorf("a second process releases it too: %v", err)
 	}
 	clk.Advance(before.Release.Until.Sub(clk.Now()) - time.Second)
@@ -385,8 +385,8 @@ func TestRelease_TakenUpAfterARestart(t *testing.T) {
 	if err := next.Reconcile(); err != nil {
 		t.Fatal(err)
 	}
-	if c.Holder(desk1) != "" || c.Running(desk1) {
-		t.Fatal("the release was not taken up")
+	if _, _, wipes := c.Counts(desk1); c.Holder(desk1) != "" || c.Running(desk1) || wipes != 1 {
+		t.Fatal("the release was not taken up with its wipe")
 	}
 	if len(events) != 1 || events[0].Reason != vdi.ReclaimUnfinished || events[0].Holder != person(1).Identity {
 		t.Fatalf("audit = %+v", events)
@@ -609,7 +609,7 @@ func randomBrokers(t *testing.T, seed int) (stops, takenUp int) {
 			}
 		case 2:
 			a.ask(ref)
-			if run, err := b.BeginRelease(admin, ref); err == nil {
+			if run, err := b.BeginWipe(admin, ref); err == nil {
 				if b == first {
 					asked.Go(func() { _ = run() })
 				} else { // it can die

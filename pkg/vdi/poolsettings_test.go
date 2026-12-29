@@ -3,6 +3,7 @@ package vdi
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -303,7 +304,7 @@ func TestPoolSettings_NamesDoNotMeet(t *testing.T) {
 	}
 }
 
-func TestPoolIdleTimes(t *testing.T) {
+func TestPoolTimesOf_Idle(t *testing.T) {
 	s := settingsPool(t, CreateOpts{Size: 1})
 	idle := func(value string) error {
 		_, err := ChangeSettings(simNS, "desk", func(p *PoolSettings) error { p.Idle = value; return nil })
@@ -319,13 +320,60 @@ func TestPoolIdleTimes(t *testing.T) {
 		if err := idle(value); err != nil {
 			t.Fatal(err)
 		}
-		times, err := PoolIdleTimes(simNS)
-		if err != nil || times == nil || times[desk] != want {
+		times, err := PoolTimesOf(simNS)
+		if err != nil || times == nil || times[desk].Idle != want {
 			t.Errorf("%q = %v, %v", value, times, err)
 		}
 	}
 	s.setData("spec", `{"version":1,"idle":"soon","source":{"mode":"persistent"}}`)
-	if times, err := PoolIdleTimes(simNS); !errors.Is(err, ErrPoolSettings) || times[desk] != 0 {
+	if times, err := PoolTimesOf(simNS); !errors.Is(err, ErrPoolSettings) || times[desk].Idle != 0 {
 		t.Errorf("a wrong idle time in the ConfigMap = %v, %v", times, err)
+	}
+}
+
+func TestPoolTimesOf_Disconnect(t *testing.T) {
+	s := settingsPool(t, CreateOpts{Size: 1})
+	desk := PoolRef{Kind: PoolKindVM, Namespace: simNS, Name: "desk"}
+	set := func(value string) error {
+		_, err := ChangeSettings(simNS, "desk", func(p *PoolSettings) error { p.Disconnect = value; return nil })
+		return err
+	}
+	for _, wrong := range []string{"30", "0", "-5m", "30s", "3000h", "Never"} {
+		if err := set(wrong); err == nil {
+			t.Errorf("a disconnect time of %q is accepted", wrong)
+		}
+	}
+	for value, want := range map[string]time.Duration{"8h": 8 * time.Hour, DisconnectNever: 0} {
+		if err := set(value); err != nil {
+			t.Fatal(err)
+		}
+		if times, err := PoolTimesOf(simNS); err != nil || times[desk].Disconnect == nil || *times[desk].Disconnect != want {
+			t.Errorf("%q = %+v, %v", value, times, err)
+		}
+	}
+	if err := set(""); err != nil {
+		t.Fatal(err)
+	}
+	if times, err := PoolTimesOf(simNS); err != nil || times[desk].Disconnect != nil || len(times) != 1 {
+		t.Errorf("no setting = %+v, %v", times, err)
+	}
+	// Nobody knows what the pool wants, so its desktops run on.
+	s.setData("spec", `{"version":1,"disconnect":"soon","source":{"mode":"persistent"}}`)
+	if times, err := PoolTimesOf(simNS); !errors.Is(err, ErrPoolSettings) || times[desk].Disconnect == nil || *times[desk].Disconnect != 0 {
+		t.Errorf("a wrong time in the ConfigMap = %+v, %v", times, err)
+	}
+}
+
+// Only those who are named get into a new pool, and a second run does not change it.
+func TestCreatePool_Allow(t *testing.T) {
+	opts := CreateOpts{Size: 1, Allow: AllowList{"alice@example.com"}}
+	settingsPool(t, opts)
+	access, err := accessOf(simNS, "desk")
+	if err != nil || !slices.Equal(access.Allow, opts.Allow) {
+		t.Fatalf("access = %+v, %v", access, err)
+	}
+	opts.Name, opts.Namespace, opts.From, opts.Allow = "desk", simNS, "golden", nil
+	if _, err := CreatePool(opts); err == nil {
+		t.Error("a second create opened the pool to everybody")
 	}
 }

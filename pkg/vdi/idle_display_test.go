@@ -174,8 +174,8 @@ func TestIdleDisplay_Restart(t *testing.T) {
 	env, old := newDisplayEnv(t)
 	env.pass(t, idleAfter+time.Minute)
 	env.wantNotice(t, desk1, true)
-	env.withIdle(func(string) (map[vdi.PoolRef]time.Duration, error) {
-		return map[vdi.PoolRef]time.Duration{vmPool: idleAfter}, nil
+	env.withIdle(func(string) (map[vdi.PoolRef]vdi.PoolTimes, error) {
+		return idleTimes(map[vdi.PoolRef]time.Duration{vmPool: idleAfter}), nil
 	})
 	env.pass(t, 5*time.Minute)
 	again := env.openDisplay("desk-1")

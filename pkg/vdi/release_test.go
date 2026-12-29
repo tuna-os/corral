@@ -82,6 +82,102 @@ func TestRelease_FaultAtEachStepIsTakenUp(t *testing.T) {
 	}
 }
 
+// The same for the wipe of a persistent desktop. Nobody ever gets it with the files
+// of alice, and it stays a persistent one.
+func TestWipe_FaultAtEachStepIsTakenUp(t *testing.T) {
+	desk := MemberRef{Kind: PoolKindVM, Namespace: simNS, Name: "desk-1"}
+	root := Actor{Identity: "root", Admin: true}
+	for _, fault := range []simFault{simFailBefore, simFailAfter, simCrash} {
+		for step := 1; ; step++ {
+			s := settingsPool(t, CreateOpts{Size: 1})
+			if _, err := Claim(simNS, "desk", "alice"); err != nil {
+				t.Fatal(err)
+			}
+			sub(meta(s.objects["vm/desk-1"]), "annotations")["files"] = "of alice"
+			b := simBroker(0)
+			c, _, err := KubeCluster().GetClaim(desk)
+			if err == nil {
+				c, err = b.checkFiles(root, c, true)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			base, hit := s.calls, false
+			s.inject = func(n int, _ string) simFault {
+				if n == base+step {
+					hit = true
+					return fault
+				}
+				return simOK
+			}
+			s.runAll(func() { _ = b.release(c) })
+			s.inject = nil
+			if !hit {
+				if step < 15 {
+					t.Errorf("only %d steps", step)
+				}
+				break
+			}
+			next := simBroker(releaseJobLimit + time.Minute)
+			if err := next.Reconcile(); err != nil {
+				t.Fatalf("step %d: %v\n%s", step, err, strings.Join(s.log, "\n"))
+			}
+			if s.holder("desk-1") == "alice" { // it failed before the first write, or was given back to her
+				again, err := next.BeginWipe(root, desk)
+				if err != nil {
+					t.Fatalf("step %d: %v", step, err)
+				}
+				if err := again(); err != nil {
+					t.Fatalf("step %d: %v\n%s", step, err, strings.Join(s.log, "\n"))
+				}
+			}
+			if _, err := Claim(simNS, "desk", "bob"); err != nil {
+				t.Fatalf("step %d: %v", step, err)
+			}
+			m := meta(s.objects["vm/desk-1"])
+			if sub(m, "annotations")["files"] != nil {
+				t.Fatalf("step %d: bob has the files of alice\n%s", step, strings.Join(s.log, "\n"))
+			}
+			if sub(m, "labels")[labelMode] != nil || sub(m, "annotations")[annoGolden] != nil {
+				t.Fatalf("step %d: the desktop is an ephemeral one now: %v", step, m)
+			}
+			if c, _, _ := KubeCluster().GetClaim(desk); c.Wipe != "" || c.Golden != "" {
+				t.Fatalf("step %d: the claim of bob has the marks of a wipe: %+v", step, c)
+			}
+		}
+	}
+}
+
+// The command does the same, also for a desktop that nobody has.
+func TestWipe_FromTheCommandLine(t *testing.T) {
+	s := settingsPool(t, CreateOpts{Size: 1})
+	for _, claimed := range []bool{true, false} {
+		if claimed {
+			if _, err := Claim(simNS, "desk", "alice"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		sub(meta(s.objects["vm/desk-1"]), "annotations")["files"] = "of alice"
+		if err := Wipe(simNS, "desk-1"); err != nil {
+			t.Fatal(err)
+		}
+		s.isFree("desk-1")
+		if sub(meta(s.objects["vm/desk-1"]), "annotations")["files"] != nil {
+			t.Error("the files are still there")
+		}
+	}
+	// Without a template, nothing is deleted.
+	if _, err := ChangeSettings(simNS, "desk", func(p *PoolSettings) error { p.Source.From = ""; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Claim(simNS, "desk", "alice"); err != nil {
+		t.Fatal(err)
+	}
+	if err := Wipe(simNS, "desk-1"); !errors.Is(err, ErrNoTemplate) || s.holder("desk-1") != "alice" || s.objects["vm/desk-1"] == nil {
+		t.Errorf("a wipe without a template: %v", err)
+	}
+}
+
 // A pool update and a release want the same desktop. The Lease lets one of them
 // have it.
 func TestRelease_AndPoolUpdate(t *testing.T) {

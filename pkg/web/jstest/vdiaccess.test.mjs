@@ -57,4 +57,13 @@ describe('the Desktops screen', () => {
     assert.equal(main.querySelectorAll('[data-vdi-connect]').length, 1);
     assert.equal(desktopMenuItems(desktop).length, 3);
   });
+
+  test('offers no release of a desktop that keeps the files of its person', async () => {
+    const kept = { ...desktop, release: 'no' };
+    await draw([], [kept]);
+    assert.equal(main.querySelectorAll('[data-vdi-connect]').length, 1);
+    assert.equal(main.querySelectorAll('[data-vdi-release]').length, 0);
+    assert.ok(!desktopMenuItems(kept).some((i) => /elease|back/.test(i.label)));
+    assert.ok(desktopMenuItems({ ...desktop, release: 'wipe' }).some((i) => /Take the desktop back/.test(i.label)));
+  });
 });

@@ -37,7 +37,7 @@ type vdiFixture struct {
 
 // The settings of the pools are in a real cluster. A test of the idle time sets
 // what it needs.
-func init() { vdiIdleTimes = nil }
+func init() { vdiPoolTimes = nil }
 
 func newVDIFixture(t *testing.T) *vdiFixture {
 	t.Helper()
@@ -101,7 +101,7 @@ func (f *vdiFixture) claim(t *testing.T, login string) vdi.Desktop {
 func (f *vdiFixture) release(t *testing.T, login string, ref vdi.MemberRef) int {
 	t.Helper()
 	var accepted map[string]string
-	code := f.do(t, "POST", "/api/vdi/desktops/"+ref.ID()+"/release", login, nil, &accepted)
+	code := f.do(t, "POST", "/api/vdi/desktops/"+ref.ID()+"/release?files=delete", login, nil, &accepted)
 	if code == http.StatusAccepted {
 		task, ok := tasks.get(accepted["task"])
 		if !ok || accepted["desktop"] != ref.ID() {
@@ -214,8 +214,14 @@ func TestVDI_AnonymousCallerIsRejected(t *testing.T) {
 func TestVDI_OwnerAndAdminRelease(t *testing.T) {
 	f := newVDIFixture(t)
 	f.claim(t, "alice@example.com")
-	if code := f.release(t, "alice@example.com", vdiDesk1); code != http.StatusAccepted {
-		t.Fatalf("owner release: HTTP %d", code)
+	if code := f.release(t, "alice@example.com", vdiDesk1); code != http.StatusForbidden {
+		t.Fatalf("the owner gives a desktop with files back: HTTP %d", code)
+	}
+	if code := f.do(t, "POST", "/api/vdi/desktops/"+vdiDesk1.ID()+"/release", "root@example.com", nil, nil); code != http.StatusConflict {
+		t.Fatalf("an admin who says nothing about the files: HTTP %d", code)
+	}
+	if code := f.release(t, "root@example.com", vdiDesk1); code != http.StatusAccepted {
+		t.Fatalf("admin release: HTTP %d", code)
 	}
 	if f.cluster.Holder(vdiDesk1) != "" || f.cluster.Running(vdiDesk1) {
 		t.Fatal("release left the claim or the VM running")
@@ -235,7 +241,7 @@ func TestVDI_OwnerAndAdminRelease(t *testing.T) {
 	f.do(t, "GET", "/api/tasklog", "root@example.com", nil, &log)
 	var audited bool
 	for _, e := range log {
-		if e.Action == "vdi force-release" && e.User == "root@example.com" && strings.Contains(e.Target, "held by bob@example.com") {
+		if e.Action == "vdi wipe" && e.User == "root@example.com" && strings.Contains(e.Target, "held by bob@example.com") {
 			audited = true
 		}
 	}
@@ -338,6 +344,7 @@ func (f *vdiFixture) waitDesktop(t *testing.T, login string, cond func(vdi.Deskt
 }
 
 func TestVDI_ConsoleSessionIsTracked(t *testing.T) {
+	t.Setenv("CORRAL_VDI_DISCONNECT_GRACE", "15m")
 	f := newVDIFixture(t)
 	serverSide, _ := net.Pipe()
 	orig := consoleDialer
@@ -450,7 +457,7 @@ func TestVDI_ConnectAuthorizationAndStaleClaims(t *testing.T) {
 	if code := f.do(t, "GET", path, "alice@example.com", nil, nil); code != http.StatusConflict {
 		t.Errorf("stopped: HTTP %d, want 409", code)
 	}
-	f.release(t, "alice@example.com", vdiDesk1)
+	f.release(t, "root@example.com", vdiDesk1)
 	if code := f.do(t, "GET", path, "alice@example.com", nil, nil); code != http.StatusNotFound {
 		t.Errorf("released: HTTP %d, want 404", code)
 	}

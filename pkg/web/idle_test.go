@@ -40,16 +40,16 @@ func (c *movedClock) advance(d time.Duration) {
 
 func withIdleTime(t *testing.T, after time.Duration, pools ...vdi.PoolRef) *movedClock {
 	t.Helper()
-	now, times, clk := vdiNow, vdiIdleTimes, &movedClock{}
+	now, times, clk := vdiNow, vdiPoolTimes, &movedClock{}
 	vdiNow = clk.now
-	vdiIdleTimes = func(string) (map[vdi.PoolRef]time.Duration, error) {
-		out := map[vdi.PoolRef]time.Duration{}
+	vdiPoolTimes = func(string) (map[vdi.PoolRef]vdi.PoolTimes, error) {
+		out := map[vdi.PoolRef]vdi.PoolTimes{}
 		for _, p := range pools {
-			out[p] = after
+			out[p] = vdi.PoolTimes{Idle: after}
 		}
 		return out, nil
 	}
-	t.Cleanup(func() { vdiNow, vdiIdleTimes = now, times })
+	t.Cleanup(func() { vdiNow, vdiPoolTimes = now, times })
 	return clk
 }
 
@@ -64,6 +64,7 @@ func (f *vdiFixture) idle(t *testing.T, method, login string) (s vdi.IdleStatus)
 }
 
 func TestIdle_NoticeInputAndClose(t *testing.T) {
+	t.Setenv("CORRAL_VDI_DISCONNECT_GRACE", "15m")
 	clk := withIdleTime(t, 30*time.Minute, vdi.PoolRef{Kind: vdi.PoolKindVM, Namespace: "vdi", Name: "desk"})
 	f := newVDIFixture(t)
 	f.claim(t, alice)

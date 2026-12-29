@@ -180,7 +180,10 @@ func (b *Broker) AuthorizeConsole(a Actor, namespace, member string) error {
 		if a.Identity == c.Holder && b.updating(c) { // an admin may look at what goes wrong
 			return fmt.Errorf("%s: %w", ref.ID(), ErrUpdating)
 		}
-		return b.mayUse(a, c.poolRef())
+		if err := b.mayUse(a, c.poolRef()); err != nil || a.Identity == c.Holder || b.everyoneAdmin {
+			return err
+		}
+		return b.noteVisit(a, c)
 	}
 	if !b.everyoneAdmin && !a.Service {
 		return nil

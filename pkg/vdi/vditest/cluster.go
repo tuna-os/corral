@@ -423,6 +423,9 @@ func (c *Cluster) Claim(ref vdi.MemberRef) (vdi.MemberClaim, bool) {
 	return cl, ok
 }
 
+// WipeSource implements vdi.Cluster.
+func (c *Cluster) WipeSource(vdi.MemberClaim) (string, error) { return "golden", nil }
+
 // ReleaseMember implements vdi.Cluster.
 func (c *Cluster) ReleaseMember(cl vdi.MemberClaim) error {
 	c.mu.Lock()
@@ -439,7 +442,7 @@ func (c *Cluster) ReleaseMember(cl vdi.MemberClaim) error {
 	if m, ok := c.members[id]; ok {
 		m.running = false
 		c.stops[id]++
-		if c.ephemeral(m) {
+		if c.ephemeral(m) || cl.Wipe != "" {
 			c.recreates[id]++
 		}
 	}

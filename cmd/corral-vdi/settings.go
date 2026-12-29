@@ -51,6 +51,16 @@ var poolSettings = []poolSetting{
 		},
 	},
 	{
+		flag:  "disconnect",
+		usage: "How long a desktop runs on after its last console closed, such as 8h, or never to let it run. Then a persistent desktop stops, and an ephemeral one is made again",
+		get:   func(s vdi.PoolSettings) string { return s.Disconnect },
+		set: func(s *vdi.PoolSettings, value string) error {
+			s.Disconnect = strings.TrimSpace(value)
+			_, err := s.DisconnectTime()
+			return err
+		},
+	},
+	{
 		flag:  "rule",
 		usage: "Turn something off for all desktops of the pool, such as clipboard=off: " + strings.Join(vdi.RuleNames, ", ") + ". =on takes the rule away. Can be repeated",
 		get: func(s vdi.PoolSettings) string {
@@ -88,7 +98,7 @@ corral-vdi-pool-<name>. An empty value takes a setting away.
 
 --allow says who may use the pool in corral web: a login, or a group such as
 group:design. Give it once for each. The new list takes the place of the old one.
---everybody opens the pool to everybody who signs in, as a new pool is. The
+--everybody opens the pool to everybody who signs in. The
 groups are those of the OIDC sign-in and those of corral vdi group.
 
 A pool of an older Corral has no settings. The first change makes them.`,

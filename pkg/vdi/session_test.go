@@ -309,7 +309,7 @@ func TestSession_PresenceOfAnEarlierClaimIsIgnored(t *testing.T) {
 	env := newSessionEnv(t, 0)
 	mustClaim(t, env.broker, alice, vmPool)
 	env.broker.ConsoleOpened("vdi", "desk-1")()
-	if err := release(t, env.broker, alice, desk1); err != nil {
+	if err := release(t, env.broker, admin, desk1); err != nil {
 		t.Fatal(err)
 	}
 	env.clk.Advance(time.Minute)

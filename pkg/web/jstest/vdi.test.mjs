@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { describe, test } from 'node:test';
 
 import {
-  canClaim, claimDesktop, consoleSelection, freeText, noAccess, oldRules, othersDesktops, poolFor, poolGives, poolRules, scaleProblem, scaleText, sessionText, updateState, vdiClaimURL, vdiDesktopsURL, vdiDesktopURL, vdiPoolsURL, vmRules,
+  canClaim, claimDesktop, consoleSelection, freeText, noAccess, oldRules, othersDesktops, poolFor, poolGives, poolRules, releaseText, scaleProblem, scaleText, sessionText, updateState, usedText, vdiClaimURL, vdiDesktopsURL, vdiDesktopURL, vdiPoolsURL, vdiReleaseURL, visitText, vmRules,
 } from '../static/vdi.js';
 
 const vm = (over = {}) => ({ namespace: 'vdi', name: 'desk-1', ...over });
@@ -80,7 +80,7 @@ describe('sessionText', () => {
   test('says that a desktop with files stops, and that nobody else gets it', () => {
     assert.equal(sessionText({ connected: false, reclaimReason: 'disconnect-grace', reclaimAction: 'stop', reclaimAt: '2026-10-15T09:15:00Z' }, now),
       'disconnected · stops in 15 min unless you reconnect');
-    assert.equal(sessionText({ connected: false, stoppedAt: '2026-10-15T08:00:00Z' }, now), 'stopped, and kept until it is released');
+    assert.equal(sessionText({ connected: false, stoppedAt: '2026-10-15T08:00:00Z' }, now), 'stopped, and kept for its person');
   });
 
   test('says not connected when no console ever opened', () => {
@@ -210,5 +210,30 @@ describe('who may use a pool', () => {
   test('a desktop says why its person cannot open it any more', () => {
     assert.equal(noAccess({ accessError: 'ask an admin' }), 'ask an admin');
     assert.equal(noAccess({}), '');
+  });
+});
+
+describe('giving a desktop back', () => {
+  const d = { id: 'vm/vdi/desk-1', member: 'desk-1', owner: 'alice' };
+  test('a wipe says so in the request and in the question', () => {
+    assert.equal(vdiReleaseURL(d), '/api/vdi/desktops/vm/vdi/desk-1/release');
+    assert.equal(vdiReleaseURL({ ...d, release: 'wipe' }), '/api/vdi/desktops/vm/vdi/desk-1/release?files=delete');
+    assert.match(releaseText({ ...d, release: 'wipe' }), /desk-1 is deleted with all files on it.*stays with alice/);
+    assert.match(releaseText({ ...d, release: 'yes' }), /made again for the next person/);
+  });
+});
+
+describe('who used a desktop', () => {
+  const now = Date.parse('2026-12-29T12:00:00Z');
+  test('an admin sees which desktops nobody uses', () => {
+    assert.equal(usedText({}, now), 'never opened');
+    assert.equal(usedText({ connected: true }, now), '');
+    assert.equal(usedText({ lastUsedAt: '2026-12-29T08:00:00Z' }, now), 'used in the last day');
+    assert.equal(usedText({ lastUsedAt: '2026-12-28T08:00:00Z' }, now), 'last used yesterday');
+    assert.equal(usedText({ lastUsedAt: '2026-09-30T12:00:00Z' }, now), 'last used 90 days ago');
+  });
+  test('a person sees that an admin was there', () => {
+    assert.equal(visitText({}), '');
+    assert.match(visitText({ visitor: 'root', visitedAt: '2026-12-28T08:00:00Z' }), /^root \(admin\) opened this desktop on /);
   });
 });

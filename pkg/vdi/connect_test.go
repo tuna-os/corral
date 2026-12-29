@@ -111,7 +111,7 @@ func TestConnect_StaleAndStoppedDesktops(t *testing.T) {
 	if _, err := b.Connect(alice, desk1, rdpClosed); !errors.Is(err, vdi.ErrNotRunning) || !strings.Contains(err.Error(), "start it") {
 		t.Errorf("stopped desktop: %v", err)
 	}
-	if err := release(t, b, alice, desk1); err != nil {
+	if err := release(t, b, admin, desk1); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := b.Connect(alice, desk1, rdpClosed); !errors.Is(err, vdi.ErrNotFound) {

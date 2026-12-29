@@ -16,6 +16,8 @@ const MEMBERS = [`${POOL}-1`, `${POOL}-2`];
 const GIFTS = 'e2egifts';
 // A pool where each person has a home disk.
 const HOMES = 'e2efiles';
+// What the desktops of both pools are made from again, after a release.
+const GOLDEN = 'e2ebrowser-golden';
 const ANA = 'ana@e2e';
 const BEN = 'ben@e2e';
 
@@ -28,6 +30,7 @@ const pages = {};
 const lease = (member, path) => kubectl(['get', 'lease', `corral-vdi-${member}`, '-n', NS, '--ignore-not-found', '-o', `jsonpath=${path}`]);
 const holder = (member) => lease(member, '{.spec.holderIdentity}');
 const strategy = (member) => kubectl(['get', 'vm', member, '-n', NS, '-o', 'jsonpath={.spec.runStrategy}']);
+const uid = (member) => kubectl(['get', 'vm', member, '-n', NS, '-o', 'jsonpath={.metadata.uid}']);
 const mine = (page) => page.locator('#vdi-mine tbody tr');
 const poolRow = (page, pool = POOL) => page.locator('#vdi-pools tbody tr', { hasText: pool });
 const heldBy = (who, members = MEMBERS) => members.find((m) => holder(m) === who) || '';
@@ -42,7 +45,7 @@ async function desktops(page) {
 
 const clean = () => {
   kubectl(['delete', 'vm', '-n', NS, '-l', `corral.dev/vdi-pool=${POOL}`, '--ignore-not-found', '--timeout=170s']);
-  kubectl(['delete', 'vm', `${GIFTS}-1`, '-n', NS, '--ignore-not-found', '--timeout=60s']);
+  kubectl(['delete', 'vm', `${GIFTS}-1`, GOLDEN, '-n', NS, '--ignore-not-found', '--timeout=60s']);
   kubectl(['delete', 'vm', '-n', NS, '-l', `corral.dev/vdi-pool=${HOMES}`, '--ignore-not-found', '--timeout=170s']);
   kubectl(['delete', 'lease', '-n', NS, '--ignore-not-found', ...[...MEMBERS, ...HOME_MEMBERS].map((m) => `corral-vdi-${m}`)]);
   kubectl(['delete', 'pvc', '-n', NS, '-l', `corral.dev/vdi-home-pool=${HOMES}`, '--ignore-not-found', '--timeout=60s']);
@@ -54,9 +57,13 @@ test.beforeAll(async ({ browser }, info) => {
     apiVersion: 'v1',
     kind: 'List',
     items: [
-      ...MEMBERS.map((name) => ({ name, namespace: NS, labels: { 'corral.dev/vdi-pool': POOL } })),
+      { name: GOLDEN, namespace: NS },
+      ...MEMBERS.map((name) => ({
+        name, namespace: NS, labels: { 'corral.dev/vdi-pool': POOL, 'corral.dev/vdi-mode': 'ephemeral' }, annotations: { 'corral.dev/vdi-golden': GOLDEN },
+      })),
       ...HOME_MEMBERS.map((name) => ({
-        name, namespace: NS, labels: { 'corral.dev/vdi-pool': HOMES }, annotations: { 'corral.dev/vdi-home': '{"size":"64Mi"}' },
+        name, namespace: NS, labels: { 'corral.dev/vdi-pool': HOMES, 'corral.dev/vdi-mode': 'ephemeral' },
+        annotations: { 'corral.dev/vdi-home': '{"size":"64Mi"}', 'corral.dev/vdi-golden': GOLDEN },
       })),
       {
         name: `${GIFTS}-1`,
@@ -166,14 +173,16 @@ test('only the person of the desktop is asked about its update, and the yes is o
   expect(holder(member), 'an update does not take the desktop away').toBe(ANA);
 });
 
-test('Release gives the desktop back and stops it', async () => {
+test('Release gives the desktop back, and it is made again', async () => {
   const member = heldBy(BEN);
+  const before = uid(member);
   const page = pages[BEN];
   await desktops(page);
   await mine(page).getByRole('button', { name: 'Release' }).click();
   await page.getByRole('dialog').getByRole('button', { name: 'Release' }).click();
   await expect.poll(() => holder(member), { timeout: 120_000 }).toBe('');
   await expect.poll(() => strategy(member), { timeout: 60_000 }).toBe('Halted');
+  expect(uid(member), 'the VM that Ben had').not.toBe(before);
   await desktops(page);
   await expect(page.locator('#vdi-mine')).toContainText('You have no desktop');
   await expect(poolRow(page).getByRole('button', { name: 'Get a desktop' })).toBeEnabled();
@@ -187,6 +196,9 @@ test('the page of a person has their desktop and nothing else, and opens it when
   await card(POOL).getByRole('button', { name: 'Get a desktop' }).click();
   await expect.poll(() => heldBy(BEN), { message: 'the Lease of Ben' }).not.toBe('');
   const member = heldBy(BEN);
+  // It opens by itself when it runs.
+  await expect(page.locator('#vnc-screen canvas')).toBeVisible({ timeout: 240_000 });
+  await page.getByRole('button', { name: 'Your desktops' }).click();
   await expect(card(member)).toBeVisible();
   await expect(card(heldBy(ANA)), "Ana's desktop").toHaveCount(0);
   await expect(card(POOL), 'the pool, for a second desktop').toHaveCount(0);

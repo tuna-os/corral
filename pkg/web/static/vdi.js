@@ -141,8 +141,37 @@ export function poolFor(p) {
   return p.allow?.length ? `${p.allow.join(', ')} and admins` : 'only people on its list';
 }
 
-// noAccess is why the caller cannot open or start their own desktop any more, or
-// ''. They can still release it.
+// mayRelease says whether the caller can give a desktop back. A persistent one has
+// the files of its person, so only an admin can take it back, and that wipes it.
+export const mayRelease = (d) => d.release !== 'no';
+export const wipes = (d) => d.release === 'wipe';
+export const vdiReleaseURL = (d) => `${vdiDesktopURL(d.id, 'release')}${wipes(d) ? '?files=delete' : ''}`;
+
+// releaseText is the question before a release.
+export function releaseText(d) {
+  if (wipes(d)) return `${d.member} is deleted with all files on it, and made again from the template of its pool. A home disk stays with ${d.owner || 'its person'}.`;
+  return 'The desktop is made again for the next person. All that is on it is lost, except your home disk if the pool has them.';
+}
+
+const shortDay = { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' };
+
+// visitText tells a person that an admin opened their desktop. Empty: nobody did.
+export function visitText(d) {
+  if (!d.visitor || !d.visitedAt) return '';
+  return `${d.visitor} (admin) opened this desktop on ${new Date(d.visitedAt).toLocaleString([], shortDay)}`;
+}
+
+// usedText tells an admin which desktops nobody uses. Corral sees only the consoles
+// that go through it.
+export function usedText(d, now = Date.now()) {
+  if (d.connected) return '';
+  if (!d.lastUsedAt) return 'never opened';
+  const days = Math.floor((now - Date.parse(d.lastUsedAt)) / 86400000);
+  if (days < 1) return 'used in the last day';
+  return days === 1 ? 'last used yesterday' : `last used ${days} days ago`;
+}
+
+// noAccess is why the caller cannot open or start their own desktop any more, or ''.
 export function noAccess(d) {
   return d.accessError || '';
 }
@@ -157,7 +186,7 @@ function minutesUntil(at, now) {
 // released by itself; another one stops, and stays with its person. An open
 // console is presence, not activity, and the text does not claim more.
 export function sessionText(d, now = Date.now()) {
-  if (d.stoppedAt) return 'stopped, and kept until it is released';
+  if (d.stoppedAt) return 'stopped, and kept for its person';
   const what = d.reclaimAction === 'stop' ? 'stops' : 'released';
   const ends = d.reclaimReason === 'max-duration' && d.reclaimAt ? ` · ${what} ${minutesUntil(d.reclaimAt, now)}` : '';
   if (d.connected) return `connected${ends}`;
