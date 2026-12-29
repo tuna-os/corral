@@ -565,8 +565,8 @@ func waitForVMWhile(ns, name string, timeout time.Duration, goOn func() error) e
 		if client.VMExists(name) {
 			return nil
 		}
-		if cloneFailed(ns, name) {
-			return fmt.Errorf("KubeVirt could not make the clone %q: see kubectl describe vmclone -n %s", name, ns)
+		if why := newestCloneFailure(ns, name); why != "" {
+			return fmt.Errorf("KubeVirt could not make the clone %q: %s", name, why)
 		}
 		if time.Now().After(deadline) {
 			return fmt.Errorf("timed out after %s waiting for the clone to produce VM %q", timeout, name)
@@ -576,14 +576,6 @@ func waitForVMWhile(ns, name string, timeout time.Duration, goOn func() error) e
 		}
 		time.Sleep(clonePollInterval)
 	}
-}
-
-// cloneFailed reports whether the newest clone into the VM name has failed. An
-// error counts as not failed: the caller asks again.
-func cloneFailed(ns, name string) bool {
-	out, err := run("kubectl", "get", "vmclone", "-n", ns, "-l", kubevirt.VMLabel+"="+name,
-		"--sort-by=.metadata.creationTimestamp", "-o", "jsonpath={.items[-1:].status.phase}")
-	return err == nil && strings.TrimSpace(string(out)) == "Failed"
 }
 
 // labelMember writes a member's presentation state: the pool label and, for
@@ -1159,40 +1151,6 @@ func recycleVM(namespace, member string, spec memberSpec, exists bool, timeout t
 	}
 	spec.ephemeral = true
 	return stampMember(namespace, member, spec, true)
-}
-
-// cloneRuns reports whether one clone from golden is about to make member. One that
-// is older than poolCloneTimeout is stuck and does not count. Two would disturb each
-// other, so then none counts.
-func cloneRuns(namespace, golden, member string) (bool, error) {
-	out, err := run("kubectl", "get", "vmclone", "-n", namespace, "-l", kubevirt.VMLabel+"="+member, "-o", "json")
-	if err != nil {
-		return false, fmt.Errorf("list the clones of %s: %w", member, err)
-	}
-	var list struct {
-		Items []struct {
-			Metadata struct {
-				Created time.Time `json:"creationTimestamp"`
-			} `json:"metadata"`
-			Spec struct {
-				Source struct {
-					Name string `json:"name"`
-				} `json:"source"`
-			} `json:"spec"`
-			Status struct {
-				Phase string `json:"phase"`
-			} `json:"status"`
-		} `json:"items"`
-	}
-	if err := json.Unmarshal(out, &list); err != nil {
-		return false, fmt.Errorf("decode the clones of %s: %w", member, err)
-	}
-	if len(list.Items) != 1 {
-		return false, nil
-	}
-	c := list.Items[0]
-	return c.Spec.Source.Name == golden && c.Status.Phase != "Failed" && c.Status.Phase != "Succeeded" &&
-		time.Since(c.Metadata.Created) < poolCloneTimeout, nil
 }
 
 // removeVM deletes a member with its own disks, and waits until it is gone: a

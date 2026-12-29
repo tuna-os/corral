@@ -555,9 +555,6 @@ func (s *simKube) get(names []string, flags map[string]string) ([]byte, error) {
 		for _, c := range s.clones {
 			if flags["-l"] == kubevirt.VMLabel+"="+c.to {
 				out = "virtualmachineclone.clone.kubevirt.io/clone-" + c.to
-				if flags["-o"] != "name" {
-					out = map[bool]string{true: "Failed"}[c.failed]
-				}
 			}
 		}
 		return []byte(out), nil

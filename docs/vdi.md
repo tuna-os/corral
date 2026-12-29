@@ -177,8 +177,10 @@ namespace. `deploy/corral-web.yaml` grants the VM and Lease rules.
 - For VM pools with [accounts](#accounts): `secrets` `get`, `create`, `delete`.
   It needs no `list`.
 - For ephemeral VM pools: `create`, `delete`, `get` and `list` of
-  `clone.kubevirt.io` `virtualmachineclones`, and `delete` of the VM and of
-  what belongs to it.
+  `clone.kubevirt.io` `virtualmachineclones`, `get` of `snapshot.kubevirt.io`
+  `virtualmachinesnapshots` and `virtualmachinerestores`, and `delete` of the VM and of
+  what belongs to it. Without the snapshots and restores, a clone that failed there is
+  only reported after 30 minutes.
 - `configmaps` `get`/`list`, for the [settings](#settings-of-a-pool) of VM pools and
   for CT pools. Without it, only admins get desktops.
 - For CT pools: the `pods`, `services`, and

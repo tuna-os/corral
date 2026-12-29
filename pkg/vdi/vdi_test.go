@@ -96,10 +96,12 @@ func TestCreatePool_StopsWhenTheCloneFails(t *testing.T) {
 	noPoolSettings(fake)
 	fake.AddResponseKV("kubectl", []string{"get", "vm", "golden", "-n", "corral-vms", "-o", "name"}, "vm/golden", nil)
 	fake.AddResponseKV("kubectl", []string{"apply", "-f", "-"}, "applied", nil)
-	fake.AddResponseKV("kubectl", []string{"get", "vmclone", "-n", "corral-vms", "-l", "corral.dev/vm=devpool-1",
-		"--sort-by=.metadata.creationTimestamp", "-o", "jsonpath={.items[-1:].status.phase}"}, "Failed", nil)
+	fake.AddResponseKV("kubectl", []string{"get", "vmclone", "-n", "corral-vms", "-l", "corral.dev/vm=devpool-1", "-o", "json"},
+		`{"items":[{"status":{"phase":"SnapshotInProgress","snapshotName":"tmp-1"}}]}`, nil)
+	fake.AddResponseKV("kubectl", []string{"get", "vmsnapshot", "tmp-1", "-n", "corral-vms", "-o", "json"},
+		`{"status":{"phase":"Failed","error":{"message":"DeadlineExceeded"}}}`, nil)
 	_, err := CreatePool(CreateOpts{Name: "devpool", Namespace: "corral-vms", From: "golden", Size: 1})
-	if err == nil || !strings.Contains(err.Error(), "could not make the clone") {
+	if err == nil || !strings.Contains(err.Error(), "could not make the clone") || !strings.Contains(err.Error(), "DeadlineExceeded") {
 		t.Fatalf("got: %v", err)
 	}
 }

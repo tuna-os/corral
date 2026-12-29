@@ -420,6 +420,8 @@ func TestRelease_RetryGoesOnWithTheCloneThatRuns(t *testing.T) {
 		"done, but gone": {clone("golden", "Succeeded", time.Minute), false},
 		"stuck":          {clone("golden", "SnapshotInProgress", 31*time.Minute), false},
 		"two":            {runs + "," + runs, false},
+		// A retry that waits for this one would never end well.
+		"dead snapshot": {strings.Replace(runs, `"phase":`, `"snapshotName":"dead","phase":`, 1), false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			cloned, deleted := retryRelease(t, `{"items":[`+c.clones+`]}`)
@@ -435,6 +437,7 @@ func retryRelease(t *testing.T, clones string) (cloned, deleted bool) {
 	t.Helper()
 	fake := withFake(t)
 	fake.AddPrefixResponse("kubectl get vmclone -n corral-vms -l corral.dev/vm=devpool-1 -o json", clones, nil)
+	fake.AddPrefixResponse("kubectl get vmsnapshot dead ", `{"status":{"phase":"Failed"}}`, nil)
 	fake.AddResponse("kubectl "+leaseGetArgs, `{"metadata":{"name":"corral-vdi-devpool-1","resourceVersion":"7","labels":{"corral.dev/vdi-pool":"devpool"}},`+
 		`"spec":{"holderIdentity":"alice","renewTime":"2099-01-01T00:00:00Z","leaseDurationSeconds":3600}}`, nil)
 	fake.AddResponseKV("kubectl", []string{"get", "vm", "devpool-1", "-n", "corral-vms", "--ignore-not-found", "-o", "json"}, "", nil)
