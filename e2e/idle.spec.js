@@ -155,16 +155,18 @@ test('an unused desktop stops, stays with its person, and an admin sees it', asy
   await advance('15m1s');
   const d = await desktop(member);
   expect([d.running, d.owner, !!d.stoppedAt]).toEqual([false, ANA, true]);
-  for (const [who, where] of [[ANA, '#vdi-mine'], ['root@e2e', '#vdi-others']]) {
+  // It has her files, so only an admin can take it back.
+  for (const [who, where, takes] of [[ANA, '#vdi-mine', 0], ['root@e2e', '#vdi-others', 1]]) {
     const context = await browser.newContext({ extraHTTPHeaders: { 'Tailscale-User-Login': who } });
     const page = await context.newPage();
     await page.goto(URL);
     await page.locator('#tree').getByText('Desktops', { exact: true }).click();
     const row = page.locator(`${where} tbody tr`);
     await expect(row).toHaveCount(1);
-    await expect(row).toContainText('stopped, and kept until it is released');
+    await expect(row).toContainText('stopped, and kept for its person');
     await expect(row.getByRole('button', { name: 'Start' })).toBeVisible();
-    await expect(row.getByRole('button', { name: 'Release' })).toBeVisible();
+    await expect(row.getByRole('button', { name: 'Take back' })).toHaveCount(takes);
+    await expect(row.getByRole('button', { name: 'Release' })).toHaveCount(0);
     await page.screenshot({ path: info.outputPath(`desktops-${who}.png`) });
     await context.close();
   }
