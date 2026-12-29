@@ -150,6 +150,12 @@ off, and shows its screen when it runs. The page hides the rest and does not for
 who may do what is the same at every address. Use it for the start page of a browser or
 of a PC that only shows desktops, and send people links to it.
 
+A person with exactly one desktop does not have to select **Open**: `/desk` opens it
+once when the page loads, and starts it first when it is off. It does not when they
+come back from the desktop or reload the page, when an update runs, is accepted or is past
+its deadline, or when they may not open it. With no desktop it claims none. No setting turns
+this off; a link to `/desk#sel=desktops` shows the page and opens nothing.
+
 ### Configuration
 
 | Variable | Meaning |
