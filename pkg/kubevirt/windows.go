@@ -152,7 +152,9 @@ func GenerateWindowsVMWithOptions(opts WindowsOptions) map[string]any {
 								"hyperv": map[string]any{},
 							},
 						},
-						"cpu": map[string]any{"cores": cpu},
+						// Same hotplug-ready CPU and memory spec as Linux VMs.
+						"cpu":    cpuSpec(cpu),
+						"memory": memSpec(parseMem(mem)),
 						"devices": map[string]any{
 							"tpm":   map[string]any{},
 							"disks": disks,
@@ -164,9 +166,6 @@ func GenerateWindowsVMWithOptions(opts WindowsOptions) map[string]any {
 							"inputs": []map[string]any{
 								{"type": "tablet", "bus": "usb", "name": "tablet"},
 							},
-						},
-						"resources": map[string]any{
-							"requests": map[string]any{"memory": mem},
 						},
 					},
 					"networks": []map[string]any{
