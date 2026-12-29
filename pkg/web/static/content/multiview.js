@@ -3,6 +3,7 @@
 import { registerScreen } from '../ui/screens.js';
 import { api, vmKey, wsURL } from '../api.js';
 import { idleURL, watchIdle } from '../console/idle.js';
+import { paceKeys } from '../console/keypace.js';
 import { renderContent, select } from '../router.js';
 import { icon } from '../icons.js';
 import { state } from '../state.js';
@@ -138,6 +139,7 @@ export async function renderMultiview(main) {
     grid.appendChild(tile);
     try {
       const tileRFB = new RFB(tile.querySelector('.mv-screen'), wsURL('vnc', vm));
+      paceKeys(tileRFB);
       tileRFB.viewOnly = false;
       tileRFB.scaleViewport = true;
       tile.querySelector('.mv-screen').onclick = () => tileRFB.focus();
