@@ -49,6 +49,21 @@ export function otherPools(pools, mine) {
   return pools.filter((p) => !has.has(`${p.kind}/${p.namespace}/${p.name}`));
 }
 
+/** Which desktop opens by itself. The answer to the first call after the page
+ * loads is the only desktop of the person, if they may open it; every later one
+ * is null. hash is the address at load: the page writes one as soon as it draws,
+ * so a load with one is a return, and nothing opens. */
+export function autoOpener(hash) {
+  let done = !!hash;
+  return (mine) => {
+    if (done) return null;
+    done = true;
+    const [d] = mine;
+    const may = mine.length === 1 && !noAccess(d) && !['running', 'accepted'].includes(updateState(d));
+    return may ? d : null;
+  };
+}
+
 /** The page. opening is the ID of the desktop that opens when it runs. */
 export function deskMarkup({ mine, pools, opening = '', waitFor = () => '' }) {
   const others = otherPools(pools, mine);
