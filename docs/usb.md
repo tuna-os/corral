@@ -43,6 +43,16 @@ For a [VDI desktop](vdi.md), `corral vdi usb redir <member>` is an alias of
 `corral usb attach` that first checks that the desktop is assigned (with
 `--user`, to that person) and runs, and asks you to confirm.
 
+### Barcode scanners
+
+Most scanners type their code as a keyboard. Such a code needs no USB device in the VM: it
+goes through the open console like all keys. The browser's VNC console sends fast keys no
+quicker than QEMU takes them, so a code of 300 digits takes about 7 seconds and arrives
+whole. The other consoles were not tested with long codes.
+
+A scanner in serial mode can be passed as a USB device. Then its codes do not go through
+the console, and have no such limit.
+
 ## With the GNOME app
 
 Open a KubeVirt VM of a server, and then its Hardware page. Turn on **Ports for
