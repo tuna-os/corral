@@ -43,6 +43,16 @@ For a [VDI desktop](vdi.md), `corral vdi usb redir <member>` is an alias of
 `corral usb attach` that first checks that the desktop is assigned (with
 `--user`, to that person) and runs, and asks you to confirm.
 
+### Barcode scanners
+
+Most scanners type their code as a keyboard. Such a code needs no USB device in the VM: it
+goes through the open console like all keys. The browser's VNC console sends fast keys no
+quicker than QEMU takes them, so a code of 300 digits takes about 7 seconds and arrives
+whole. The other consoles were not tested with long codes.
+
+A scanner in serial mode can be passed as a USB device. Then its codes do not go through
+the console, and have no such limit.
+
 ## With the GNOME app
 
 Open a KubeVirt VM of a server, and then its Hardware page. Turn on **Ports for
@@ -67,6 +77,27 @@ shows who gave a device to which VM. It does not show which device it was.
 
 `corral usb` without a peer does not go through `corral web`. It uses your own
 rights on the cluster.
+
+## Smart card readers
+
+A card reader goes to the VM as any USB device does, with two limits:
+
+- **It needs a near network.** The reader driver in the guest waits a fixed time
+  for the reader. What a Linux guest with `pcscd` did when it started the reader:
+
+  | Delay each way | Result |
+  |---|---|
+  | 0, 20 and 35 ms | `pcscd` reads the ATR of the card |
+  | 50 ms | `ReadUSB() read failed: LIBUSB_ERROR_TIMEOUT`, then `init failed`. The desktop has no reader |
+
+  Measured on 2026-12-29 with the software card reader of QEMU and a program in
+  place of `virtctl`. There was no real reader and no KubeVirt cluster. Only the
+  start of the reader was tested, not a sign-in or a signature.
+- **The reader has one owner.** While the VM has it, your computer cannot use
+  it, for example to sign you in.
+
+[RFC-0008](rfc/0008-smart-cards.md) compares ways to pass the card without the
+reader. None of them is built.
 
 ## Security
 

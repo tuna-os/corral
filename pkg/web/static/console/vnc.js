@@ -6,6 +6,7 @@
 // decides when to close. Unit tests: pkg/web/jstest/console.test.mjs.
 
 import { wsURL } from '../api.js';
+import { paceKeys } from './keypace.js';
 import { KEYS, MODIFIERS } from './keys.js';
 import { openView } from './view.js';
 
@@ -49,6 +50,7 @@ export async function openVNC(screen, vm, { onZoom } = {}) {
   };
   const view = openView(screen, { onZoom: (z) => { applyScale(); onZoom?.(z); } });
   const rfb = new RFB(view.host, wsURL('vnc', vm));
+  const dropKeys = paceKeys(rfb);
   applyScale();
   const held = (mods) => Object.keys(MODIFIERS).filter((m) => mods[m]).map((m) => MODIFIERS[m]);
   const chord = (keys) => {
@@ -85,6 +87,7 @@ export async function openVNC(screen, vm, { onZoom } = {}) {
     focus: () => rfb.focus(),
     blur: () => rfb.blur(),
     close() {
+      dropKeys();
       try { rfb.disconnect(); } catch { /* already gone */ }
       view.close();
     },
