@@ -831,4 +831,15 @@ mod tests {
         assert_eq!(cores(2509.0), "2.5 cores");
         assert_eq!(cores(214.0), "214m");
     }
+
+    #[test]
+    fn only_a_desktop_that_does_not_keep_files_is_given_back_here() {
+        for (says, want) in [("", true), ("yes", true), ("no", false), ("wipe", false)] {
+            let d = VdiDesktop {
+                release: says.into(),
+                ..Default::default()
+            };
+            assert_eq!(d.can_release(), want, "{says:?}");
+        }
+    }
 }
