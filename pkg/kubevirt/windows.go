@@ -152,9 +152,9 @@ func GenerateWindowsVMWithOptions(opts WindowsOptions) map[string]any {
 								"hyperv": map[string]any{},
 							},
 						},
-						// Same hotplug-ready CPU and memory spec as Linux VMs.
-						"cpu":    cpuSpec(cpu),
-						"memory": memSpec(parseMem(mem)),
+						// Hotplug-ready like Linux VMs, but see windowsCPUSpec.
+						"cpu":    windowsCPUSpec(cpu),
+						"memory": windowsMemSpec(mem),
 						"devices": map[string]any{
 							"tpm":   map[string]any{},
 							"disks": disks,
@@ -250,6 +250,13 @@ func (k Kube) createWindowsVM(opts WindowsOptions) (password string, err error) 
 	cpu := opts.CPU
 	if cpu == 0 {
 		cpu = 4
+	}
+	// Checked before anything is applied, so a bad size leaves nothing behind.
+	if cpu < 0 {
+		return "", fmt.Errorf("invalid cpu %d: must be 1 or more", cpu)
+	}
+	if _, err := windowsMemMib(mem); err != nil {
+		return "", err
 	}
 	k.EnsureNamespace(ns)
 	sc := k.PreferredStorageClass()

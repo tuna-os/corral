@@ -775,6 +775,8 @@ works depends on the cluster:
   Corral applies it in a single stop→patch→start. Corral creates new VMs
   sockets-based, with `maxSockets` / `maxGuest` headroom, so they *can*
   hotplug.
+  Windows VMs keep their vCPUs in `cores` (Windows 10/11 use at most 2
+  sockets), with `maxSockets: 2`, so most CPU changes restart them.
 - **Live migration / live hotplug** — needs `vmRolloutStrategy: LiveUpdate`
   and masquerade networking (Corral sets this). It also needs migratable
   storage (RWX), **and a target node with the same CPU vendor**. You cannot

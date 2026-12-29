@@ -11,7 +11,7 @@ import (
 type vmDomainInfo struct {
 	sockets, cores, threads, maxSockets int
 	guestMib, maxGuestMib               int
-	running                             bool
+	running, windows                    bool
 }
 
 func (c *Client) vmDomain(name string) (vmDomainInfo, error) {
@@ -20,6 +20,9 @@ func (c *Client) vmDomain(name string) (vmDomainInfo, error) {
 		return vmDomainInfo{}, fmt.Errorf("reading VM %s: %w", name, err)
 	}
 	var vm struct {
+		Metadata struct {
+			Labels map[string]string `json:"labels"`
+		} `json:"metadata"`
 		Spec struct {
 			Running  *bool `json:"running"`
 			Template struct {
@@ -52,6 +55,7 @@ func (c *Client) vmDomain(name string) (vmDomainInfo, error) {
 		guestMib:    quantityToMib(d.Memory.Guest),
 		maxGuestMib: quantityToMib(d.Memory.MaxGuest),
 		running:     vm.Spec.Running != nil && *vm.Spec.Running,
+		windows:     vm.Metadata.Labels["corral.dev/os"] == "windows",
 	}, nil
 }
 
@@ -89,6 +93,9 @@ func (c *Client) Scale(name string, vcpus int, mem string) error {
 	}
 	socketsBased := d.cores <= 1 && d.threads <= 1
 	cpuFits := vcpus == 0 || (socketsBased && d.maxSockets >= vcpus)
+	if d.windows && vcpus > 2 {
+		cpuFits = false // see windowsCPUSpec
+	}
 	memFits := mem == "" || mib <= d.maxGuestMib
 
 	if d.running && cpuFits && memFits && c.canLiveMigrate(name) {
@@ -110,6 +117,9 @@ func (c *Client) Scale(name string, vcpus int, mem string) error {
 	domain := map[string]any{}
 	if vcpus > 0 {
 		domain["cpu"] = cpuSpec(vcpus)
+		if d.windows {
+			domain["cpu"] = windowsCPUSpec(vcpus)
+		}
 	}
 	if mem != "" {
 		domain["memory"] = memSpec(mib)

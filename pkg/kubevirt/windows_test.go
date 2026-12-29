@@ -187,11 +187,14 @@ func TestGenerateWindowsVM_InputDevice(t *testing.T) {
 }
 
 func TestGenerateWindowsVM_CPUHotplugSpec(t *testing.T) {
-	vm := GenerateWindowsVM("win11", "default", "8Gi", 4, false)
-	cpu := vm["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)["domain"].(map[string]any)["cpu"].(map[string]any)
-	want := map[string]any{"sockets": 4, "cores": 1, "threads": 1, "maxSockets": 16, "model": "host-passthrough"}
-	if !reflect.DeepEqual(cpu, want) {
-		t.Errorf("cpu = %v, want %v", cpu, want)
+	// Windows 10/11 use at most 2 sockets (Home 1), so the vCPUs are cores.
+	for _, n := range []int{4, 8} {
+		vm := GenerateWindowsVM("win11", "default", "8Gi", n, false)
+		cpu := getNested(t, vm, "spec", "template", "spec", "domain", "cpu")
+		want := map[string]any{"sockets": 1, "cores": n, "threads": 1, "maxSockets": 2, "model": "host-passthrough"}
+		if !reflect.DeepEqual(cpu, want) {
+			t.Errorf("cpu = %v, want %v", cpu, want)
+		}
 	}
 }
 
