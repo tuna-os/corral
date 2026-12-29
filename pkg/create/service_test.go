@@ -264,4 +264,114 @@ func TestCreateFromTemplate_ValidationAndExecution(t *testing.T) {
 			t.Errorf("registry entries = %v, want 1 entry", reg.entries)
 		}
 	})
+
+	t.Run("rejects flags a clone ignores, and applies nothing", func(t *testing.T) {
+		for _, tt := range []struct {
+			name string
+			opts Options
+			want string
+		}{
+			{"ephemeral and ttl", Options{Ephemeral: true, TTL: "2h"}, "--ephemeral, --ttl"},
+			{"mem", Options{MemSet: true}, "--mem"},
+			{"cpu", Options{CPUSet: true}, "--cpu"},
+			{"disk", Options{Disk: "40Gi"}, "--disk"},
+			{"storage class", Options{StorageClass: "fast"}, "--storage-class"},
+			{"node", Options{Node: "n1"}, "--node"},
+			{"lan", Options{LAN: true}, "--lan"},
+			{"force", Options{Force: true}, "--force"},
+			{"cloud-init", Options{CloudInit: "#cloud-config"}, "--cloud-init"},
+			{"cloud-init password", Options{CloudInitPassword: "pw"}, "--cloud-init-password"},
+			{"instancetype", Options{InstanceType: "u1.small"}, "--instancetype"},
+			{"preference", Options{Preference: "fedora"}, "--preference"},
+			{"network-nad", Options{NetworkNAD: "br0"}, "--network-nad"},
+			{"bridge-iface", Options{BridgeIface: "eth1"}, "--bridge-iface"},
+			{"lan-service", Options{LANService: true}, "--lan-service"},
+			{"start", Options{Start: true}, "--start"},
+			{"wait-ssh", Options{WaitSSH: true}, "--wait-ssh"},
+			{"dedicated-cpus", Options{DedicatedCPUs: true}, "--dedicated-cpus"},
+			{"isolate-emulator-thread", Options{IsolateEmulator: true}, "--isolate-emulator-thread"},
+			{"tag", Options{Tags: []string{"a"}}, "--tag"},
+			{"karg", Options{Kargs: []string{"quiet"}}, "--karg"},
+			{"firmware", Options{Firmware: "uefi"}, "--firmware"},
+			{"arch", Options{Arch: "arm64"}, "--arch"},
+			{"loopback", Options{Loopback: true}, "--loopback"},
+			{"vsock", Options{Vsock: true}, "--vsock"},
+			{"tpm", Options{TPM: true}, "--tpm"},
+			{"secure-boot", Options{SecureBoot: true}, "--secure-boot"},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				isolateConfig(t)
+				fake := shell.NewFake()
+				useFakeKubevirt(t, fake)
+				tt.opts.Template, tt.opts.Namespace = "golden", "vms"
+				svc := NewService(nil, &fakeCreateRegistry{})
+				svc.KubevirtCreate = func(types.CreateOpts) error { t.Fatal("unexpected KubevirtCreate"); return nil }
+				err := svc.Execute("clone", tt.opts)
+				if err == nil || !strings.Contains(err.Error(), "cannot be combined with") || !strings.Contains(err.Error(), tt.want) {
+					t.Fatalf("err = %v, want \"cannot be combined with ... %s\"", err, tt.want)
+				}
+				if n := len(fake.Calls()); n != 0 {
+					t.Errorf("ran %d commands despite the refusal: %v", n, fake.Calls())
+				}
+			})
+		}
+	})
+
+	t.Run("refuses a VM that exists, and applies no clone", func(t *testing.T) {
+		isolateConfig(t)
+		fake := shell.NewFake()
+		fake.AddResponseKV("kubectl", getVMArgs("vms", "taken"), "virtualmachine.kubevirt.io/taken", nil)
+		useFakeKubevirt(t, fake)
+		reg := &fakeCreateRegistry{}
+		err := NewService(nil, reg).Execute("taken", Options{Template: "golden", Namespace: "vms"})
+		if err == nil || !strings.Contains(err.Error(), "already exists") {
+			t.Fatalf("err = %v, want already exists", err)
+		}
+		assertNothingApplied(t, fake)
+		if len(reg.entries) != 0 {
+			t.Errorf("registry entries = %v, want none", reg.entries)
+		}
+	})
+
+	t.Run("refuses when kubectl cannot say whether the VM exists", func(t *testing.T) {
+		isolateConfig(t)
+		fake := shell.NewFake()
+		fake.AddResponseKV("kubectl", getVMArgs("vms", "unknown"), "forbidden", errors.New("exit status 1"))
+		useFakeKubevirt(t, fake)
+		reg := &fakeCreateRegistry{}
+		err := NewService(nil, reg).Execute("unknown", Options{Template: "golden", Namespace: "vms"})
+		if err == nil || !strings.Contains(err.Error(), "cannot tell whether VM") {
+			t.Fatalf("err = %v, want cannot tell whether VM", err)
+		}
+		assertNothingApplied(t, fake)
+		if len(reg.entries) != 0 {
+			t.Errorf("registry entries = %v, want none", reg.entries)
+		}
+	})
+}
+
+func getVMArgs(ns, name string) []string {
+	return []string{"get", "vm", "--ignore-not-found", "-o", "name", "-n", ns, name}
+}
+
+// useFakeKubevirt routes the kubevirt package's kubectl calls to fake.
+func useFakeKubevirt(t *testing.T, fake *shell.Fake) {
+	t.Helper()
+	kubevirt.SetApplyRunner(fake)
+	kubevirt.SetPackageRunner(fake)
+	kubevirt.SetDefaultRunner(fake)
+	t.Cleanup(func() {
+		kubevirt.SetApplyRunner(shell.Real{})
+		kubevirt.SetPackageRunner(shell.Real{})
+		kubevirt.SetDefaultRunner(nil)
+	})
+}
+
+func assertNothingApplied(t *testing.T, fake *shell.Fake) {
+	t.Helper()
+	for _, c := range fake.Calls() {
+		if len(c.Args) > 0 && c.Args[0] == "apply" {
+			t.Errorf("applied a manifest despite the refusal: %s", c.Stdin)
+		}
+	}
 }

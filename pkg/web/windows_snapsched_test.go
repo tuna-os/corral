@@ -2,11 +2,13 @@ package web
 
 import (
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/tuna-os/corral/pkg/config"
 	"github.com/tuna-os/corral/pkg/kubevirt"
@@ -321,6 +323,55 @@ func TestHandleCreateVM_Template(t *testing.T) {
 		}
 		if _, ok := store.Get("kubevirt/prod/isos/winclone"); !ok {
 			t.Error("cloned VM was not saved in the registry")
+		}
+	})
+
+	t.Run("exposes the clone on the tailnet", func(t *testing.T) {
+		withContexts(t, config.ContextConfig{Name: "prod", Backend: "kubevirt", Context: "prod"})
+		fx := NewTestFixture()
+		defer fx.Close()
+		fx.Runner.AddResponse("kubectl --context=prod apply -f -", "applied", nil)
+		fx.Runner.AddResponse("kubectl --context=prod get ingressclass tailscale", "tailscale", nil)
+
+		resp := mustPost(t, fx.Server.URL+"/api/vms",
+			`{"name":"winclone","target":"prod","namespace":"isos","template":"win11-golden"}`)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusCreated {
+			t.Fatalf("got %d, want 201", resp.StatusCode)
+		}
+		// ApplyProxy runs after the response, so wait for it.
+		deadline := time.Now().Add(5 * time.Second)
+		for {
+			for _, in := range appliedStdin(fx) {
+				if strings.Contains(in, "winclone-proxy") {
+					return
+				}
+			}
+			if time.Now().After(deadline) {
+				t.Fatalf("no tailnet proxy applied for the clone: %v", appliedStdin(fx))
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+	})
+
+	t.Run("does not expose a clone that failed", func(t *testing.T) {
+		withContexts(t, config.ContextConfig{Name: "prod", Backend: "kubevirt", Context: "prod"})
+		fx := NewTestFixture()
+		defer fx.Close()
+		fx.Runner.AddResponse("kubectl --context=prod apply -f -", "", errors.New("clone refused"))
+		fx.Runner.AddResponse("kubectl --context=prod get ingressclass tailscale", "tailscale", nil)
+
+		resp := mustPost(t, fx.Server.URL+"/api/vms",
+			`{"name":"winclone","target":"prod","namespace":"isos","template":"win11-golden"}`)
+		_ = resp.Body.Close()
+		if resp.StatusCode < 400 {
+			t.Fatalf("got %d, want an error status", resp.StatusCode)
+		}
+		time.Sleep(100 * time.Millisecond)
+		for _, in := range appliedStdin(fx) {
+			if strings.Contains(in, "-proxy") {
+				t.Errorf("proxy applied for a failed clone: %s", in)
+			}
 		}
 	})
 

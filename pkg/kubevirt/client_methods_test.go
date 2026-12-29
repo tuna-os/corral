@@ -399,3 +399,39 @@ var errTestSentinel = &testError{"simulated"}
 type testError struct{ msg string }
 
 func (e *testError) Error() string { return e.msg }
+
+// ── EnsureVMAbsent ────────────────────────────────────────────────
+
+func ensureAbsentArgs(name string) []string {
+	return []string{"get", "vm", "--ignore-not-found", "-o", "name", "-n", "tailvm", name}
+}
+
+func TestClient_EnsureVMAbsent(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		out     string
+		err     error
+		wantErr string
+	}{
+		{name: "absent", out: ""},
+		{name: "other VM with a longer name", out: "virtualmachine.kubevirt.io/testvm-2"},
+		{name: "exists", out: "virtualmachine.kubevirt.io/testvm", wantErr: "already exists"},
+		{name: "exists after a warning", out: "Warning: something\nvirtualmachine.kubevirt.io/testvm\n", wantErr: "already exists"},
+		{name: "kubectl fails", out: "forbidden", err: errSimulated, wantErr: "cannot tell whether VM"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			c, r := newFakeClient()
+			r.AddResponseKV("kubectl", ensureAbsentArgs("testvm"), tt.out, tt.err)
+			err := c.EnsureVMAbsent("testvm")
+			if tt.wantErr == "" {
+				if err != nil {
+					t.Fatalf("EnsureVMAbsent: %v", err)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("EnsureVMAbsent err = %v, want %q", err, tt.wantErr)
+			}
+		})
+	}
+}

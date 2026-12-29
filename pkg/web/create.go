@@ -208,5 +208,14 @@ func createTemplateInContext(req createRequest, ns, context string) error {
 		err = saveCreated(req.Name, ns, context, types.RegistryEntry{})
 	}
 	done(err)
-	return err
+	if err != nil {
+		return err
+	}
+	// Tailnet-by-default, as for the generic path and `corral create
+	// --template`. Best-effort and async: ApplyProxy retries for up to a minute.
+	go func() {
+		dp := taskBegin(req.user, "tailnet expose", ns+"/"+req.Name)
+		dp(kubevirt.InContext(context).ApplyProxy(req.Name, ns, kubevirt.ConsolePorts))
+	}()
+	return nil
 }
