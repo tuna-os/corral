@@ -185,169 +185,167 @@ func (f *fakeCreateRegistry) SetRef(ref types.InstanceRef, entry types.RegistryE
 	return nil
 }
 
-func TestCreateFromTemplate_ValidationAndExecution(t *testing.T) {
-	t.Run("rejects conflicting source flags", func(t *testing.T) {
-		for _, opts := range []Options{
-			{Template: "golden", Values: lima.Values{Image: "fedora"}},
-			{Template: "golden", Values: lima.Values{ContainerDisk: "quay.io/a:b"}},
-			{Template: "golden", Values: lima.Values{Import: "https://example.com/a.qcow2"}},
-			{Template: "golden", Values: lima.Values{ISO: "https://example.com/a.iso"}},
-			{Template: "golden", PVC: "disk-1"},
-			{Template: "golden", Values: lima.Values{Bootc: "ghcr.io/a/b:1"}},
-			{Template: "golden", QCOW: "./disk.qcow2"},
-		} {
+func TestCreateFromTemplate_RejectsConflictingSources(t *testing.T) {
+	for _, opts := range []Options{
+		{Template: "golden", Values: lima.Values{Image: "fedora"}},
+		{Template: "golden", Values: lima.Values{ContainerDisk: "quay.io/a:b"}},
+		{Template: "golden", Values: lima.Values{Import: "https://example.com/a.qcow2"}},
+		{Template: "golden", Values: lima.Values{ISO: "https://example.com/a.iso"}},
+		{Template: "golden", PVC: "disk-1"},
+		{Template: "golden", Values: lima.Values{Bootc: "ghcr.io/a/b:1"}},
+		{Template: "golden", QCOW: "./disk.qcow2"},
+	} {
+		isolateConfig(t)
+		svc := NewService(nil, nil)
+		svc.KubevirtCreate = func(types.CreateOpts) error { t.Fatal("unexpected KubevirtCreate"); return nil }
+		if err := svc.Execute("vm", opts); err == nil || !strings.Contains(err.Error(), "--template") {
+			t.Errorf("opts %+v: err = %v, want --template conflict error", opts, err)
+		}
+	}
+}
+
+func TestCreateFromTemplate_RejectsNonKubevirtBackend(t *testing.T) {
+	for _, opts := range []Options{
+		{Backend: "qemu", Template: "golden"},
+		{Incus: true, Template: "golden"},
+		{Backend: "libvirt", Template: "golden"},
+	} {
+		isolateConfig(t)
+		svc := NewService(nil, nil)
+		if err := svc.Execute("vm", opts); err == nil || !strings.Contains(err.Error(), "KubeVirt backend only") {
+			t.Errorf("opts %+v: err = %v, want KubeVirt backend only error", opts, err)
+		}
+	}
+}
+
+func TestCreateFromTemplate_ClonesProxiesAndSavesRegistry(t *testing.T) {
+	isolateConfig(t)
+	fake := shell.NewFake()
+	fake.AddResponseKV("kubectl", []string{"apply", "-f", "-"}, "applied", nil)
+	fake.AddResponseKV("kubectl", []string{"get", "ingressclass", "tailscale"}, "tailscale", nil)
+	// EnsureVMAbsent runs through the client runner; an empty answer means the VM is absent.
+	fake.AddResponseKV("kubectl", []string{"get", "vm", "--ignore-not-found", "-o", "name", "-n", "vms", "vm-from-tmpl"}, "", nil)
+	kubevirt.SetApplyRunner(fake)
+	kubevirt.SetPackageRunner(fake)
+	kubevirt.SetDefaultRunner(fake)
+	t.Cleanup(func() {
+		kubevirt.SetApplyRunner(shell.Real{})
+		kubevirt.SetPackageRunner(shell.Real{})
+		kubevirt.SetDefaultRunner(nil)
+	})
+
+	reg := &fakeCreateRegistry{}
+	svc := NewService(nil, reg)
+	if err := svc.Execute("vm-from-tmpl", Options{Template: "win11-golden", Namespace: "vms"}); err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+
+	sawClone, sawProxy := false, false
+	for _, c := range fake.Calls() {
+		if len(c.Args) > 0 && c.Args[0] == "apply" {
+			if strings.Contains(c.Stdin, `"kind":"VirtualMachineClone"`) &&
+				strings.Contains(c.Stdin, `"name":"win11-golden"`) &&
+				strings.Contains(c.Stdin, `"name":"vm-from-tmpl"`) {
+				sawClone = true
+			}
+			if strings.Contains(c.Stdin, "vm-from-tmpl-proxy") {
+				sawProxy = true
+			}
+		}
+	}
+	if !sawClone {
+		t.Error("expected VirtualMachineClone manifest to be applied")
+	}
+	if !sawProxy {
+		t.Error("expected ApplyProxy to expose the cloned VM")
+	}
+	if len(reg.entries) != 1 {
+		t.Errorf("registry entries = %v, want 1 entry", reg.entries)
+	}
+}
+
+func TestCreateFromTemplate_RejectsIgnoredFlags(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		opts Options
+		want string
+	}{
+		{"ephemeral and ttl", Options{Ephemeral: true, TTL: "2h"}, "--ephemeral, --ttl"},
+		{"mem", Options{MemSet: true}, "--mem"},
+		{"cpu", Options{CPUSet: true}, "--cpu"},
+		{"disk", Options{Disk: "40Gi"}, "--disk"},
+		{"storage class", Options{StorageClass: "fast"}, "--storage-class"},
+		{"node", Options{Node: "n1"}, "--node"},
+		{"lan", Options{LAN: true}, "--lan"},
+		{"force", Options{Force: true}, "--force"},
+		{"cloud-init", Options{CloudInit: "#cloud-config"}, "--cloud-init"},
+		{"cloud-init password", Options{CloudInitPassword: "pw"}, "--cloud-init-password"},
+		{"instancetype", Options{InstanceType: "u1.small"}, "--instancetype"},
+		{"preference", Options{Preference: "fedora"}, "--preference"},
+		{"network-nad", Options{NetworkNAD: "br0"}, "--network-nad"},
+		{"bridge-iface", Options{BridgeIface: "eth1"}, "--bridge-iface"},
+		{"lan-service", Options{LANService: true}, "--lan-service"},
+		{"start", Options{Start: true}, "--start"},
+		{"wait-ssh", Options{WaitSSH: true}, "--wait-ssh"},
+		{"dedicated-cpus", Options{DedicatedCPUs: true}, "--dedicated-cpus"},
+		{"isolate-emulator-thread", Options{IsolateEmulator: true}, "--isolate-emulator-thread"},
+		{"tag", Options{Tags: []string{"a"}}, "--tag"},
+		{"karg", Options{Kargs: []string{"quiet"}}, "--karg"},
+		{"firmware", Options{Firmware: "uefi"}, "--firmware"},
+		{"arch", Options{Arch: "arm64"}, "--arch"},
+		{"loopback", Options{Loopback: true}, "--loopback"},
+		{"vsock", Options{Vsock: true}, "--vsock"},
+		{"tpm", Options{TPM: true}, "--tpm"},
+		{"secure-boot", Options{SecureBoot: true}, "--secure-boot"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
 			isolateConfig(t)
-			svc := NewService(nil, nil)
+			fake := shell.NewFake()
+			useFakeKubevirt(t, fake)
+			tt.opts.Template, tt.opts.Namespace = "golden", "vms"
+			svc := NewService(nil, &fakeCreateRegistry{})
 			svc.KubevirtCreate = func(types.CreateOpts) error { t.Fatal("unexpected KubevirtCreate"); return nil }
-			if err := svc.Execute("vm", opts); err == nil || !strings.Contains(err.Error(), "--template") {
-				t.Errorf("opts %+v: err = %v, want --template conflict error", opts, err)
+			err := svc.Execute("clone", tt.opts)
+			if err == nil || !strings.Contains(err.Error(), "cannot be combined with") || !strings.Contains(err.Error(), tt.want) {
+				t.Fatalf("err = %v, want \"cannot be combined with ... %s\"", err, tt.want)
 			}
-		}
-	})
-
-	t.Run("rejects non-kubevirt backend", func(t *testing.T) {
-		for _, opts := range []Options{
-			{Backend: "qemu", Template: "golden"},
-			{Incus: true, Template: "golden"},
-			{Backend: "libvirt", Template: "golden"},
-		} {
-			isolateConfig(t)
-			svc := NewService(nil, nil)
-			if err := svc.Execute("vm", opts); err == nil || !strings.Contains(err.Error(), "KubeVirt backend only") {
-				t.Errorf("opts %+v: err = %v, want KubeVirt backend only error", opts, err)
+			if n := len(fake.Calls()); n != 0 {
+				t.Errorf("ran %d commands despite the refusal: %v", n, fake.Calls())
 			}
-		}
-	})
-
-	t.Run("clones template, applies proxy, and saves registry", func(t *testing.T) {
-		isolateConfig(t)
-		fake := shell.NewFake()
-		fake.AddResponseKV("kubectl", []string{"apply", "-f", "-"}, "applied", nil)
-		fake.AddResponseKV("kubectl", []string{"get", "ingressclass", "tailscale"}, "tailscale", nil)
-		// EnsureVMAbsent runs through the client runner; an empty answer means the VM is absent.
-		fake.AddResponseKV("kubectl", []string{"get", "vm", "--ignore-not-found", "-o", "name", "-n", "vms", "vm-from-tmpl"}, "", nil)
-		kubevirt.SetApplyRunner(fake)
-		kubevirt.SetPackageRunner(fake)
-		kubevirt.SetDefaultRunner(fake)
-		t.Cleanup(func() {
-			kubevirt.SetApplyRunner(shell.Real{})
-			kubevirt.SetPackageRunner(shell.Real{})
-			kubevirt.SetDefaultRunner(nil)
 		})
+	}
+}
 
-		reg := &fakeCreateRegistry{}
-		svc := NewService(nil, reg)
-		if err := svc.Execute("vm-from-tmpl", Options{Template: "win11-golden", Namespace: "vms"}); err != nil {
-			t.Fatalf("Execute: %v", err)
-		}
+func TestCreateFromTemplate_RefusesExistingVM(t *testing.T) {
+	isolateConfig(t)
+	fake := shell.NewFake()
+	fake.AddResponseKV("kubectl", getVMArgs("vms", "taken"), "virtualmachine.kubevirt.io/taken", nil)
+	useFakeKubevirt(t, fake)
+	reg := &fakeCreateRegistry{}
+	err := NewService(nil, reg).Execute("taken", Options{Template: "golden", Namespace: "vms"})
+	if err == nil || !strings.Contains(err.Error(), "already exists") {
+		t.Fatalf("err = %v, want already exists", err)
+	}
+	assertNothingApplied(t, fake)
+	if len(reg.entries) != 0 {
+		t.Errorf("registry entries = %v, want none", reg.entries)
+	}
+}
 
-		sawClone, sawProxy := false, false
-		for _, c := range fake.Calls() {
-			if len(c.Args) > 0 && c.Args[0] == "apply" {
-				if strings.Contains(c.Stdin, `"kind":"VirtualMachineClone"`) &&
-					strings.Contains(c.Stdin, `"name":"win11-golden"`) &&
-					strings.Contains(c.Stdin, `"name":"vm-from-tmpl"`) {
-					sawClone = true
-				}
-				if strings.Contains(c.Stdin, "vm-from-tmpl-proxy") {
-					sawProxy = true
-				}
-			}
-		}
-		if !sawClone {
-			t.Error("expected VirtualMachineClone manifest to be applied")
-		}
-		if !sawProxy {
-			t.Error("expected ApplyProxy to expose the cloned VM")
-		}
-		if len(reg.entries) != 1 {
-			t.Errorf("registry entries = %v, want 1 entry", reg.entries)
-		}
-	})
-
-	t.Run("rejects flags a clone ignores, and applies nothing", func(t *testing.T) {
-		for _, tt := range []struct {
-			name string
-			opts Options
-			want string
-		}{
-			{"ephemeral and ttl", Options{Ephemeral: true, TTL: "2h"}, "--ephemeral, --ttl"},
-			{"mem", Options{MemSet: true}, "--mem"},
-			{"cpu", Options{CPUSet: true}, "--cpu"},
-			{"disk", Options{Disk: "40Gi"}, "--disk"},
-			{"storage class", Options{StorageClass: "fast"}, "--storage-class"},
-			{"node", Options{Node: "n1"}, "--node"},
-			{"lan", Options{LAN: true}, "--lan"},
-			{"force", Options{Force: true}, "--force"},
-			{"cloud-init", Options{CloudInit: "#cloud-config"}, "--cloud-init"},
-			{"cloud-init password", Options{CloudInitPassword: "pw"}, "--cloud-init-password"},
-			{"instancetype", Options{InstanceType: "u1.small"}, "--instancetype"},
-			{"preference", Options{Preference: "fedora"}, "--preference"},
-			{"network-nad", Options{NetworkNAD: "br0"}, "--network-nad"},
-			{"bridge-iface", Options{BridgeIface: "eth1"}, "--bridge-iface"},
-			{"lan-service", Options{LANService: true}, "--lan-service"},
-			{"start", Options{Start: true}, "--start"},
-			{"wait-ssh", Options{WaitSSH: true}, "--wait-ssh"},
-			{"dedicated-cpus", Options{DedicatedCPUs: true}, "--dedicated-cpus"},
-			{"isolate-emulator-thread", Options{IsolateEmulator: true}, "--isolate-emulator-thread"},
-			{"tag", Options{Tags: []string{"a"}}, "--tag"},
-			{"karg", Options{Kargs: []string{"quiet"}}, "--karg"},
-			{"firmware", Options{Firmware: "uefi"}, "--firmware"},
-			{"arch", Options{Arch: "arm64"}, "--arch"},
-			{"loopback", Options{Loopback: true}, "--loopback"},
-			{"vsock", Options{Vsock: true}, "--vsock"},
-			{"tpm", Options{TPM: true}, "--tpm"},
-			{"secure-boot", Options{SecureBoot: true}, "--secure-boot"},
-		} {
-			t.Run(tt.name, func(t *testing.T) {
-				isolateConfig(t)
-				fake := shell.NewFake()
-				useFakeKubevirt(t, fake)
-				tt.opts.Template, tt.opts.Namespace = "golden", "vms"
-				svc := NewService(nil, &fakeCreateRegistry{})
-				svc.KubevirtCreate = func(types.CreateOpts) error { t.Fatal("unexpected KubevirtCreate"); return nil }
-				err := svc.Execute("clone", tt.opts)
-				if err == nil || !strings.Contains(err.Error(), "cannot be combined with") || !strings.Contains(err.Error(), tt.want) {
-					t.Fatalf("err = %v, want \"cannot be combined with ... %s\"", err, tt.want)
-				}
-				if n := len(fake.Calls()); n != 0 {
-					t.Errorf("ran %d commands despite the refusal: %v", n, fake.Calls())
-				}
-			})
-		}
-	})
-
-	t.Run("refuses a VM that exists, and applies no clone", func(t *testing.T) {
-		isolateConfig(t)
-		fake := shell.NewFake()
-		fake.AddResponseKV("kubectl", getVMArgs("vms", "taken"), "virtualmachine.kubevirt.io/taken", nil)
-		useFakeKubevirt(t, fake)
-		reg := &fakeCreateRegistry{}
-		err := NewService(nil, reg).Execute("taken", Options{Template: "golden", Namespace: "vms"})
-		if err == nil || !strings.Contains(err.Error(), "already exists") {
-			t.Fatalf("err = %v, want already exists", err)
-		}
-		assertNothingApplied(t, fake)
-		if len(reg.entries) != 0 {
-			t.Errorf("registry entries = %v, want none", reg.entries)
-		}
-	})
-
-	t.Run("refuses when kubectl cannot say whether the VM exists", func(t *testing.T) {
-		isolateConfig(t)
-		fake := shell.NewFake()
-		fake.AddResponseKV("kubectl", getVMArgs("vms", "unknown"), "forbidden", errors.New("exit status 1"))
-		useFakeKubevirt(t, fake)
-		reg := &fakeCreateRegistry{}
-		err := NewService(nil, reg).Execute("unknown", Options{Template: "golden", Namespace: "vms"})
-		if err == nil || !strings.Contains(err.Error(), "cannot tell whether VM") {
-			t.Fatalf("err = %v, want cannot tell whether VM", err)
-		}
-		assertNothingApplied(t, fake)
-		if len(reg.entries) != 0 {
-			t.Errorf("registry entries = %v, want none", reg.entries)
-		}
-	})
+func TestCreateFromTemplate_RefusesWhenExistenceUnknown(t *testing.T) {
+	isolateConfig(t)
+	fake := shell.NewFake()
+	fake.AddResponseKV("kubectl", getVMArgs("vms", "unknown"), "forbidden", errors.New("exit status 1"))
+	useFakeKubevirt(t, fake)
+	reg := &fakeCreateRegistry{}
+	err := NewService(nil, reg).Execute("unknown", Options{Template: "golden", Namespace: "vms"})
+	if err == nil || !strings.Contains(err.Error(), "cannot tell whether VM") {
+		t.Fatalf("err = %v, want cannot tell whether VM", err)
+	}
+	assertNothingApplied(t, fake)
+	if len(reg.entries) != 0 {
+		t.Errorf("registry entries = %v, want none", reg.entries)
+	}
 }
 
 func getVMArgs(ns, name string) []string {
