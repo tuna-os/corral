@@ -1,7 +1,8 @@
 # RFC-0008: Smart cards without the USB reader
 
-**Status:** Proposed. Nothing is built. The maintainer decides, because a card
-signs people in ([questions](#questions-for-the-maintainer)).
+**Status:** Way B is approved for Windows guests reached over their own RDP
+([#1067](https://github.com/tuna-os/corral/issues/1067)). The GNOME app can
+answer the card calls, but it does not use a card yet. Nothing else is built.
 **Date:** 2026-12-29
 **Tracks:** [#1061](https://github.com/tuna-os/corral/issues/1061)
 

@@ -34,6 +34,9 @@ mod display;
 mod engine;
 mod graph;
 mod hardware;
+// Not in a session yet: that needs the card service of this computer.
+#[allow(dead_code)]
+mod scard;
 #[cfg(debug_assertions)]
 mod scenes;
 mod state;
