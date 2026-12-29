@@ -68,6 +68,27 @@ shows who gave a device to which VM. It does not show which device it was.
 `corral usb` without a peer does not go through `corral web`. It uses your own
 rights on the cluster.
 
+## Smart card readers
+
+A card reader goes to the VM as any USB device does, with two limits:
+
+- **It needs a near network.** The reader driver in the guest waits a fixed time
+  for the reader. What a Linux guest with `pcscd` did when it started the reader:
+
+  | Delay each way | Result |
+  |---|---|
+  | 0, 20 and 35 ms | `pcscd` reads the ATR of the card |
+  | 50 ms | `ReadUSB() read failed: LIBUSB_ERROR_TIMEOUT`, then `init failed`. The desktop has no reader |
+
+  Measured on 2026-12-29 with the software card reader of QEMU and a program in
+  place of `virtctl`. There was no real reader and no KubeVirt cluster. Only the
+  start of the reader was tested, not a sign-in or a signature.
+- **The reader has one owner.** While the VM has it, your computer cannot use
+  it, for example to sign you in.
+
+[RFC-0008](rfc/0008-smart-cards.md) compares ways to pass the card without the
+reader. None of them is built.
+
 ## Security
 
 - **For you:** the guest has full control of the device. It can read and write a
