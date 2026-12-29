@@ -94,6 +94,85 @@ describe('Create VM from a Windows installer', () => {
     assert.equal(body.unattended, true);
     $('#create-dialog').close();
   });
+
+  test('virtioImage field shows for windows with presets and sends only when non-empty', async () => {
+    await open();
+    assert.equal($('#windows-virtio-field').hidden, false);
+    const presets = $('#windows-virtio-catalog').options.map((o) => o.value);
+    assert.deepEqual(presets, [
+      'quay.io/kubevirt/virtio-container-disk:v1.10.0',
+      'quay.io/kubevirt/virtio-container-disk:v1.9.1',
+    ]);
+    $('#create-form [name=source]').value = 'https://example.com/Win11.iso';
+    $('#create-form [name=virtioImage]').value = '   ';
+    assert.equal(submit().body.virtioImage, undefined);
+
+    $('#create-form [name=virtioImage]').value = 'quay.io/kubevirt/virtio-container-disk:v1.10.0';
+    assert.equal(submit().body.virtioImage, 'quay.io/kubevirt/virtio-container-disk:v1.10.0');
+
+    $('#create-form [name=sourceType]').value = 'catalog';
+    $('#create-form [name=sourceType]').onchange();
+    assert.equal($('#windows-virtio-field').hidden, true);
+    $('#create-dialog').close();
+  });
+});
+
+describe('Create VM from a golden image template', () => {
+  globalThis.FormData = class {
+    constructor(form) { this.form = form; }
+    get(name) { return this.form.querySelector(`[name=${name}]`)?.value ?? null; }
+  };
+  const submit = () => {
+    $('#create-form').onsubmit({ preventDefault() {}, target: Object.assign($('#create-form'), { reset() {} }) });
+    return request('/api/vms', 'POST');
+  };
+  afterEach(() => { state.vms = []; $('#create-dialog').close(); });
+
+  test('populates templates from state.vms and sends template + its namespace', async () => {
+    state.vms = [
+      { name: 'regular', namespace: 'corral-vms', backend: 'kubevirt', isTemplate: false },
+      { name: 'win11-golden', namespace: 'isos', backend: 'kubevirt', isTemplate: true },
+    ];
+    openCreateDialog();
+    $('#create-form [name=sourceType]').value = 'template';
+    $('#create-form [name=sourceType]').onchange();
+    assert.equal($('#template-source-field').hidden, false);
+    assert.equal($('#source-field').hidden, true);
+    assert.equal($('#create-form [name=namespace]').closest('label').hidden, true);
+    assert.deepEqual($('#create-form [name=templateSource]').options.map((o) => o.value), ['win11-golden']);
+    $('#create-form [name=name]').value = 'win-clone';
+    const { body } = submit();
+    assert.equal(body.template, 'win11-golden');
+    assert.equal(body.namespace, 'isos');
+  });
+
+  test('only the templates of the selected target are offered', () => {
+    const target = $('#create-form [name=target]');
+    const saved = target.innerHTML;
+    target.innerHTML = '<option value="prod" data-backend="kubevirt" data-context="prod-ctx" selected>prod</option>';
+    state.vms = [
+      { name: 'prod-golden', namespace: 'isos', backend: 'kubevirt', context: 'prod-ctx', isTemplate: true },
+      { name: 'lab-golden', namespace: 'isos', backend: 'kubevirt', context: 'lab-ctx', isTemplate: true },
+      { name: 'box-golden', namespace: 'isos', backend: 'incus', context: 'prod-ctx', isTemplate: true },
+    ];
+    openCreateDialog();
+    $('#create-form [name=sourceType]').value = 'template';
+    $('#create-form [name=sourceType]').onchange();
+    assert.deepEqual($('#create-form [name=templateSource]').options.map((o) => o.value), ['prod-golden']);
+    target.innerHTML = saved;
+  });
+
+  test('a clone request carries no sizing or placement fields', () => {
+    state.vms = [{ name: 'win11-golden', namespace: 'isos', backend: 'kubevirt', isTemplate: true }];
+    openCreateDialog();
+    $('#create-form [name=sourceType]').value = 'template';
+    $('#create-form [name=sourceType]').onchange();
+    assert.equal($('#sizing-row').hidden, true);
+    assert.equal($('#advanced-fields').hidden, true);
+    $('#create-form [name=name]').value = 'win-clone';
+    const { body } = submit();
+    assert.deepEqual(Object.keys(body).sort(), ['name', 'namespace', 'target', 'template']);
+  });
 });
 
 describe('watchBuild', () => {
@@ -196,5 +275,37 @@ describe('the wizard and the bootc catalog', () => {
     assert.match($('#wiz-selected').textContent, /ghcr\.io\/ublue-os\/bluefin:stable/);
     pick(3);
     assert.equal($('#wiz-selected').querySelector('a'), null);
+  });
+
+  test('Windows 11 / Server card switches to the Windows create form without altering wizImages or count', async () => {
+    await open();
+    assert.equal($('#wiz-count').textContent, '5 images');
+    const winCard = $('#wiz-windows');
+    assert.ok(winCard, 'expected #wiz-windows card in #wiz-cards');
+    assert.match(winCard.textContent, /Windows 11 \/ Server/);
+    assert.ok($('#wiz-add-src'), 'expected #wiz-add-src alongside #wiz-windows');
+
+    winCard.onclick();
+    assert.equal($('#wizard-simple').hidden, true);
+    assert.equal($('#create-form').hidden, false);
+    assert.equal($('#create-form [name=sourceType]').value, 'windows');
+    assert.equal($('#windows-iso-pvc-field').hidden, false);
+    assert.equal($('#windows-virtio-field').hidden, false);
+    await request('/api/datavolumes').answer([]);
+  });
+
+  test('the Windows card is for KubeVirt targets only', async () => {
+    const target = $('#create-form [name=target]');
+    const saved = target.innerHTML;
+    target.innerHTML = '<option value="box" data-backend="incus" selected>box</option>';
+    target.onchange();
+    await open();
+    assert.equal($('#wiz-windows'), null);
+    assert.ok($('#wiz-add-src'), 'the other cards stay');
+    target.innerHTML = '<option value="lab" data-backend="kubevirt" selected>lab</option>';
+    target.onchange();
+    assert.ok($('#wiz-windows'));
+    target.innerHTML = saved;
+    target.onchange();
   });
 });

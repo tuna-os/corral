@@ -178,13 +178,21 @@ function wizardRenderCards() {
       <span class="muted">${esc(i.description || '')}</span>
       ${wizPills(i)}
     </div>`).join('');
+  // Windows 11 / Server action card (switches to the Windows create form).
+  // Windows creation is KubeVirt-only, so the card is for KubeVirt targets.
+  const winCard = selectedCreateBackend() !== 'kubevirt' ? '' : `<div class="wiz-card" id="wiz-windows">
+      <span class="wiz-badge">W</span>
+      <strong>Windows 11 / Server</strong>
+      <span class="muted">UEFI + TPM + VirtIO + autounattend</span>
+      <span class="pill">installer</span>
+    </div>`;
   // An always-present "add your own" card.
   const addCard = `<div class="wiz-card wiz-add" id="wiz-add-src">
       <span class="wiz-add-plus">${icon('plus')}</span>
       <strong>Add source</strong>
       <span class="muted">your own image or ISO URL</span>
     </div>`;
-  grid.innerHTML = cards + addCard;
+  grid.innerHTML = cards + winCard + addCard;
   wizBindLogoFallbacks(grid);
   grid.querySelectorAll('[data-wiz]').forEach((card) => {
     card.onclick = (e) => {
@@ -210,6 +218,16 @@ function wizardRenderCards() {
       wizardLoad();
     };
   });
+  const winBtn = $('#wiz-windows');
+  if (winBtn) {
+    winBtn.onclick = () => {
+      $('#wizard-simple').hidden = true;
+      $('#create-form').hidden = false;
+      const srcType = document.querySelector('#create-form [name=sourceType]');
+      if (srcType) srcType.value = 'windows';
+      updateSourceFields();
+    };
+  }
   $('#wiz-add-src').onclick = addCustomSource;
 }
 
@@ -362,6 +380,7 @@ const CREATE_HINTS = {
   bootc: 'The SSH key is baked into the built disk. Bootc builds take a few minutes — a live build log opens after submit.',
   windows: 'UEFI + TPM + Hyper-V tuned, with the virtio-win driver CD-ROM attached. After boot, in Setup click “Load driver” → the virtio CD-ROM. Provide a Windows installer ISO URL, or pick an ISO that is already in the cluster.',
   pvc: 'Boots an existing disk as-is; cloud-init does not run again. The VM goes in the namespace of the disk.',
+  template: 'Clones an existing golden image template into a new VM in the template’s namespace.',
 };
 const DEFAULT_HINT = 'Cloud-init VMs get your SSH key and Tailscale auth key (if configured) automatically.';
 
@@ -406,12 +425,19 @@ function updateSourceFields(pvcWant = '', pvcNamespace = '') {
   }
 
   const type = srcSel.value;
-  // A VM can only use a disk in its own namespace, so the disk decides.
-  if (type === 'pvc') document.querySelector('#create-form [name=namespace]').closest('label').hidden = true;
+  // A VM can only use a disk or template in its own namespace, so that decides.
+  if (type === 'pvc' || type === 'template') document.querySelector('#create-form [name=namespace]').closest('label').hidden = true;
   $('#catalog-field').hidden = type !== 'catalog';
-  $('#source-field').hidden = type === 'catalog' || type === 'pvc';
+  $('#source-field').hidden = type === 'catalog' || type === 'pvc' || type === 'template';
   $('#pvc-source-field').hidden = type !== 'pvc';
+  $('#template-source-field').hidden = type !== 'template';
+  // A clone is the template as it stands: sizing, SSH key and the advanced
+  // options do not apply, and the request does not carry them.
+  $('#sizing-row').hidden = type === 'template';
+  $('#advanced-fields').hidden = type === 'template';
+  if (type === 'template') $('#sshkey-field').hidden = true;
   $('#windows-iso-pvc-field').hidden = type !== 'windows';
+  $('#windows-virtio-field').hidden = type !== 'windows';
   $('#windows-unattended-field').hidden = type !== 'windows';
   $('#create-hint').textContent = backend === 'talos'
     ? 'Talos VM. Source can be a URL (downloaded once, then uploaded to the content library) or the name of a file already in the library. The VM is created stopped.'
@@ -440,6 +466,7 @@ function updateSourceFields(pvcWant = '', pvcNamespace = '') {
     else src.removeAttribute('list');
   }
   if (type === 'pvc') return loadPVCSources(pvcWant, pvcNamespace);
+  if (type === 'template') { loadTemplateSources(); return Promise.resolve(); }
   if (type === 'windows') return loadWindowsISOs();
   return Promise.resolve();
 }
@@ -452,11 +479,12 @@ export async function loadCreateTargets() {
   try {
     const result = await api('/api/contexts');
     const targets = result.contexts || [];
-    select.innerHTML = targets.map((c) => `<option value="${esc(c.name)}" data-backend="${esc(c.backend)}" ${c.name === result.default ? 'selected' : ''}>${esc(c.name)} · ${esc(c.backend)}${c.context ? ` · ${esc(c.context)}` : ''}</option>`).join('');
+    select.innerHTML = targets.map((c) => `<option value="${esc(c.name)}" data-backend="${esc(c.backend)}" data-context="${esc(c.context || '')}" ${c.name === result.default ? 'selected' : ''}>${esc(c.name)} · ${esc(c.backend)}${c.context ? ` · ${esc(c.context)}` : ''}</option>`).join('');
   } catch {
     select.innerHTML = '<option value="cluster" data-backend="kubevirt">cluster · kubevirt</option>';
   }
   updateSourceFields();
+  wizardRenderCards(); // the Windows card depends on the default target
 }
 
 // The KubeVirt instance types and preferences the form offers.
@@ -488,6 +516,21 @@ async function loadPVCSources(want = '', namespace = '') {
     : `<option value="">— no ready images in the library, use Import/Upload first —</option>`);
 }
 
+// Populates the "Golden image template" dropdown from the template VMs of the
+// selected target. state.vms spans every context and backend, and a clone is
+// made in the target it is sent to, so another target's templates are left out.
+function loadTemplateSources() {
+  const sel = document.querySelector('[name=templateSource]');
+  if (!sel) return;
+  const target = document.querySelector('#create-form [name=target]')?.selectedOptions[0];
+  const context = target?.dataset.context || '';
+  const templates = (state.vms || []).filter((v) => v.isTemplate && v.backend === 'kubevirt'
+    && (v.context || '') === context);
+  setOptions(sel, templates.length
+    ? templates.map((t) => `<option value="${esc(t.name)}" data-namespace="${esc(t.namespace || '')}">${esc(t.name)}${t.namespace ? ` (${esc(t.namespace)})` : ''}</option>`).join('')
+    : `<option value="">— no golden image templates yet (mark a VM as template first) —</option>`);
+}
+
 // Populates the Windows installer dropdown with the ready volumes of the
 // library (an uploaded or imported ISO). Its first option keeps the URL
 // import, which the Source field then supplies.
@@ -502,7 +545,7 @@ async function loadWindowsISOs() {
 }
 
 document.querySelector('[name=sourceType]').onchange = () => { updateSourceFields(); };
-document.querySelector('#create-form [name=target]').onchange = () => { updateSourceFields(); };
+document.querySelector('#create-form [name=target]').onchange = () => { updateSourceFields(); wizardRenderCards(); };
 
 $('#create-form').onsubmit = async (e) => {
   e.preventDefault();
@@ -545,6 +588,8 @@ $('#create-form').onsubmit = async (e) => {
   else if (type === 'windows') {
     body.windows = true;
     body.unattended = document.querySelector('#create-form [name=unattended]').checked;
+    const virtioImage = (f.get('virtioImage') || '').trim();
+    if (virtioImage) body.virtioImage = virtioImage;
     const isoPvc = document.querySelector('[name=windowsIsoPvc]');
     if (isoPvc?.value) {
       // An existing ISO is used where it is, so the VM goes in its namespace.
@@ -554,8 +599,17 @@ $('#create-form').onsubmit = async (e) => {
     } else {
       body.iso = src;
     }
-  }
-  else {
+  } else if (type === 'template') {
+    const tmplSel = document.querySelector('[name=templateSource]');
+    const tmpl = f.get('templateSource') || '';
+    if (!tmpl) { toast('Pick a golden image template first'); return; }
+    body.template = tmpl;
+    // Only the template, its namespace and the target go: a clone takes
+    // nothing else, and the server refuses a request that says otherwise.
+    for (const k of ['cpu', 'mem', 'disk', 'node', 'cloudInit', 'instancetype', 'preference', 'sshKey']) delete body[k];
+    const ns = tmplSel?.selectedOptions[0]?.dataset.namespace;
+    if (ns) body.namespace = ns; else delete body.namespace;
+  } else {
     body.pvc = f.get('pvcSource') || src; // pvc: prefer the library dropdown, fall back to free text
     const disk = document.querySelector('[name=pvcSource]').selectedOptions[0];
     if (disk?.dataset.namespace) body.namespace = disk.dataset.namespace;

@@ -3,6 +3,7 @@ package create
 import (
 	"fmt"
 	"os"
+	"strings"
 
 	"github.com/tuna-os/corral/pkg/backend"
 	"github.com/tuna-os/corral/pkg/catalog"
@@ -11,11 +12,78 @@ import (
 	"github.com/tuna-os/corral/pkg/types"
 )
 
+// validateTemplate refuses a --template request that names another boot
+// source or sets a flag a clone cannot honour. A clone copies the template as
+// it is, so --mem, --ttl and the other creation options would be dropped
+// without a word while the command succeeded.
+func (r request) validateTemplate() error {
+	if r.Template == "" {
+		return nil
+	}
+	if r.Image != "" || r.ContainerDisk != "" || r.Import != "" || r.ISO != "" || r.PVC != "" || r.Bootc != "" || r.QCOW != "" {
+		return fmt.Errorf("--template is mutually exclusive with --image, --container-disk, --import, --iso, --pvc, --bootc, and --qcow")
+	}
+	var ignored []string
+	for _, f := range []struct {
+		set  bool
+		name string
+	}{
+		{r.File != "", "--file"},
+		{r.MemSet, "--mem"}, {r.CPUSet, "--cpu"}, {r.Disk != "", "--disk"},
+		{r.Force, "--force"},
+		{r.Node != "", "--node"},
+		{r.CloudInit != "", "--cloud-init"}, {r.CloudInitPassword != "", "--cloud-init-password"},
+		{r.InstanceType != "", "--instancetype"}, {r.Preference != "", "--preference"},
+		{r.StorageClass != "", "--storage-class"},
+		{r.Ephemeral, "--ephemeral"}, {r.TTL != "", "--ttl"},
+		{r.LAN, "--lan"}, {r.NetworkNAD != "", "--network-nad"}, {r.BridgeIface != "", "--bridge-iface"}, {r.LANService, "--lan-service"},
+		{r.Start, "--start"}, {r.WaitSSH, "--wait-ssh"},
+		{r.DedicatedCPUs, "--dedicated-cpus"}, {r.IsolateEmulator, "--isolate-emulator-thread"}, {len(r.Tags) > 0, "--tag"},
+		{len(r.Kargs) > 0, "--karg"},
+		{r.Firmware != "", "--firmware"}, {r.Arch != "", "--arch"}, {r.Loopback, "--loopback"},
+		{r.Vsock || r.VsockCID != 0, "--vsock"}, {r.TPM, "--tpm"}, {r.SecureBoot, "--secure-boot"},
+	} {
+		if f.set {
+			ignored = append(ignored, f.name)
+		}
+	}
+	if len(ignored) > 0 {
+		return fmt.Errorf("--template clones the template VM as it is, so it cannot be combined with %s", strings.Join(ignored, ", "))
+	}
+	return nil
+}
+
 func (r request) runKubevirtCreate(name string) error {
-	backend.ActivateContext(types.InstanceRef{Backend: "kubevirt", Context: r.createContext(config.KubeContext)})
+	kubeCtx := r.createContext(config.KubeContext)
+	backend.ActivateContext(types.InstanceRef{Backend: "kubevirt", Context: kubeCtx})
 	ns := r.Namespace
 	if ns == "" {
 		ns = kubevirt.DefaultNamespace
+	}
+	if r.Template != "" {
+		client := kubevirt.NewClientForContext(ns, kubeCtx)
+		// The clone would otherwise be applied over, or fail on, a VM that is there.
+		if err := client.EnsureVMAbsent(name); err != nil {
+			return err
+		}
+		if err := client.CreateFromTemplate(r.Template, name); err != nil {
+			return err
+		}
+		if err := kubevirt.InContext(kubeCtx).ApplyProxy(name, ns, []int{22, 5900}); err != nil {
+			fmt.Fprintf(os.Stderr, "warning: tailnet expose failed: %v\n", err)
+		}
+		if r.Registry != nil {
+			if err := r.Registry.SetRef(types.InstanceRef{Backend: "kubevirt", Context: kubeCtx, Namespace: ns, Name: name}, types.RegistryEntry{
+				Backend:   "kubevirt",
+				Namespace: ns,
+			}); err != nil {
+				return fmt.Errorf("saving registry: %w", err)
+			}
+		}
+		fmt.Fprintf(os.Stderr, "VM %q created from template %q in ns/%s\n", name, r.Template, ns)
+		fmt.Fprintf(os.Stderr, "  Start:  corral start %s\n", name)
+		fmt.Fprintf(os.Stderr, "  SSH:    corral ssh %s\n", name)
+		return nil
 	}
 	placement, err := r.createPlacement()
 	if err != nil {

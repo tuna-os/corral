@@ -179,6 +179,23 @@ func (c *Client) CreateFromTemplate(template, newName string) error {
 	return nil
 }
 
+// EnsureVMAbsent returns an error when a VM called name exists in the
+// client's namespace, or when the cluster cannot say. A clone applied over a
+// name that is taken must not go ahead on a guess.
+func (c *Client) EnsureVMAbsent(name string) error {
+	out, err := c.runner().Run("kubectl", "get", "vm", "--ignore-not-found", "-o", "name", "-n", c.Namespace, name)
+	if err != nil {
+		return fmt.Errorf("cannot tell whether VM %q already exists, so it was not created: %s (%w)", name, strings.TrimSpace(string(out)), err)
+	}
+	// kubectl may print warnings too; only a resource name is an answer.
+	for _, line := range strings.Fields(string(out)) {
+		if strings.HasSuffix(line, "/"+name) {
+			return fmt.Errorf("VM %q already exists in namespace %q", name, c.Namespace)
+		}
+	}
+	return nil
+}
+
 // ── Instancetypes / preferences ───────────────────────────────────
 
 // ListInstanceTypes returns cluster-wide KubeVirt instancetype names (sizing).

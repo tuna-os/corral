@@ -491,6 +491,9 @@ access to the console.
 An ISO that is already in a PVC (for example uploaded with `virtctl image-upload`)
 can be reused instead of importing a new copy: pass
 `--iso-pvc <pvc>` in place of `--iso`. The PVC must be in the VM's namespace.
+Pass `--virtio-image <image>` (KubeVirt only) to override the default pinned
+VirtIO driver containerdisk image (for example
+`quay.io/kubevirt/virtio-container-disk:v1.10.0`).
 
 ### The VDI plugin
 
@@ -688,7 +691,7 @@ corral list             all VMs, every configured context
 corral context          get | use <name> | add <name> --backend <bck> | list | rm <name>
 corral create <name>    --kubevirt | (default: local qemu)
                         --mem 4G --cpu 2 --disk 20G --iso … --container-disk …
-                        --pvc … --node … --cloud-init … --instancetype …
+                        --pvc … --template … --node … --cloud-init … --instancetype …
                         --storage-class … --ephemeral --ttl 4h
                         --lan | --network-nad ns/name [--bridge-iface net1]  (LAN bridge NIC)
 corral gc               [kubevirt] [--dry-run] [--delete-after 72h]

@@ -27,13 +27,17 @@ func createWindowsInContext(req createRequest, ns, context string) error {
 		return err
 	}
 	done := taskBegin(req.user, "create windows", ns+"/"+req.Name)
-	var password string
-	var err error
-	if req.ISOPVC != "" {
-		password, err = kubevirt.CreateWindowsVMFromPVCInContext(req.Name, ns, req.ISOPVC, req.Disk, req.Mem, req.CPU, unattended, context)
-	} else {
-		password, err = kubevirt.CreateWindowsVMInContext(req.Name, ns, req.ISO, req.Disk, req.Mem, req.CPU, unattended, context)
-	}
+	password, err := kubevirt.CreateWindowsVMWithOptionsInContext(kubevirt.WindowsOptions{
+		Name:        req.Name,
+		Namespace:   ns,
+		ISO:         req.ISO,
+		ISOPVC:      req.ISOPVC,
+		Disk:        req.Disk,
+		Mem:         req.Mem,
+		CPU:         req.CPU,
+		Unattended:  unattended,
+		VirtioImage: req.VirtioImage,
+	}, context)
 	if err == nil && password != "" {
 		err = saveCreated(req.Name, ns, context, types.RegistryEntry{Username: "Administrator", Password: password})
 	}

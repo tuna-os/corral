@@ -99,6 +99,10 @@ func localVMAction(w http.ResponseWriter, user, name, action string) {
 // prepared qcow2 — a path on this host, or a URL downloaded once into
 // VMHome/cache. qemu has no cloud-init path, so no key/user-data fields.
 func createLocalVM(w http.ResponseWriter, req createRequest) {
+	if req.Template != "" {
+		errResp(w, http.StatusBadRequest, fmt.Errorf("local QEMU backend does not support golden-image templates"))
+		return
+	}
 	// The failure paths below remove VMHome/<name>: the name must be a
 	// plain new VM name, and must not be a VM this request did not create.
 	if err := qemu.ValidateVMName(req.Name); err != nil {

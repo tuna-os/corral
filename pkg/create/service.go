@@ -25,6 +25,7 @@ type Options struct {
 	QCOW              string
 	Force             bool
 	PVC               string
+	Template          string
 	Namespace         string
 	Node              string
 	CloudInitPassword string
@@ -53,6 +54,10 @@ type Options struct {
 	DedicatedCPUs     bool
 	IsolateEmulator   bool
 	Tags              []string
+
+	// MemSet and CPUSet say that --mem and --cpu were given. Their defaults
+	// are not zero, so the values alone cannot tell.
+	MemSet, CPUSet bool
 }
 
 // Registry persists creation metadata.
