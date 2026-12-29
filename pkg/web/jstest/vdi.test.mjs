@@ -77,6 +77,15 @@ describe('sessionText', () => {
       'disconnected · released now unless you reconnect');
   });
 
+  test('says a long time in hours and days', () => {
+    const left = (seconds) => sessionText({ connected: false, reclaimReason: 'disconnect-grace', reclaimAction: 'stop', reclaimAt: new Date(now + seconds * 1000).toISOString() }, now)
+      .replace(/^disconnected · stops in (.*) unless you reconnect$/, '$1');
+    assert.deepEqual([119 * 60, 120 * 60, 4 * 3600, 4 * 3600 - 60, 4 * 3600 - 20, 47 * 3600 + 59 * 60, 48 * 3600, 49 * 3600, 168 * 3600].map(left),
+      ['119 min', '2 h', '4 h', '3 h 59 min', '4 h', '47 h 59 min', '2 d', '2 d 1 h', '7 d']);
+    assert.equal(sessionText({ connected: true, reclaimReason: 'max-duration', reclaimAt: '2026-10-15T17:00:00Z' }, now),
+      'connected · released in 8 h');
+  });
+
   test('says that a desktop with files stops, and that nobody else gets it', () => {
     assert.equal(sessionText({ connected: false, reclaimReason: 'disconnect-grace', reclaimAction: 'stop', reclaimAt: '2026-10-15T09:15:00Z' }, now),
       'disconnected · stops in 15 min unless you reconnect');

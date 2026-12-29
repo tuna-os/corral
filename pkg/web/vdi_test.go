@@ -362,6 +362,26 @@ func TestVDI_ConsoleSessionIsTracked(t *testing.T) {
 	}
 }
 
+// The pool's own grace time (#1058) reaches the broker of corral web.
+func TestVDI_DisconnectGraceOfThePool(t *testing.T) {
+	orig := vdiPoolGrace
+	vdiPoolGrace = func(p vdi.PoolRef) (time.Duration, bool, error) {
+		return 4 * time.Hour, p == vdi.PoolRef{Kind: vdi.PoolKindVM, Namespace: "vdi", Name: "desk"}, nil
+	}
+	t.Cleanup(func() { vdiPoolGrace = orig })
+	f := newVDIFixture(t)
+	f.claim(t, alice)
+	ws, guest := f.consoleTo(t, "/api/vnc/vdi/desk-1", alice, nil)
+	before, _ := recorded(t, "novnc-qemu.txt", 3000)
+	send(t, ws, before)
+	guest.expect(t, before) // the console is there now
+	_ = ws.Close()
+	d := f.waitDesktop(t, alice, func(d vdi.Desktop) bool { return !d.Connected && d.DisconnectedAt != nil })
+	if d.ReclaimAt == nil || !d.ReclaimAt.Equal(d.DisconnectedAt.Add(4*time.Hour)) {
+		t.Fatalf("after disconnect: %+v", d)
+	}
+}
+
 func TestVDI_ReclaimPolicyFromEnvironment(t *testing.T) {
 	t.Setenv("CORRAL_VDI_BROKER", "1")
 	t.Setenv("CORRAL_VDI_DISCONNECT_GRACE", "soon")
