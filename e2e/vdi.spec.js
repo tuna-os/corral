@@ -180,6 +180,30 @@ test('Release gives the desktop back and stops it', async () => {
   expect(heldBy(ANA), 'Ana keeps hers').not.toBe('');
 });
 
+test('the page of a person has their desktop and nothing else, and opens it when it is off', async () => {
+  const page = pages[BEN];
+  await page.goto(`${web.url}/desk`);
+  const card = (name) => page.getByRole('region', { name, exact: true });
+  await card(POOL).getByRole('button', { name: 'Get a desktop' }).click();
+  await expect.poll(() => heldBy(BEN), { message: 'the Lease of Ben' }).not.toBe('');
+  const member = heldBy(BEN);
+  await expect(card(member)).toBeVisible();
+  await expect(card(heldBy(ANA)), "Ana's desktop").toHaveCount(0);
+  await expect(card(POOL), 'the pool, for a second desktop').toHaveCount(0);
+  await expect(page.locator('#tree')).toBeHidden();
+
+  kubectl(['patch', 'vm', member, '-n', NS, '--type', 'merge', '-p', '{"spec":{"runStrategy":"Halted"}}']);
+  await expect(card(member)).toContainText('Off', { timeout: 120_000 });
+  await card(member).getByRole('button', { name: 'Open' }).click();
+  await expect(page.locator('#vnc-screen canvas')).toBeVisible({ timeout: 240_000 });
+  await expect(page.locator('.guest-head')).toBeHidden();
+
+  await page.getByRole('button', { name: 'Your desktops' }).click();
+  await card(member).getByRole('button', { name: 'Give it back' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Give it back' }).click();
+  await expect.poll(() => holder(member), { timeout: 120_000 }).toBe('');
+});
+
 /** Gets a desktop with a home disk, and signs in on its terminal. Returns its name. */
 async function homeDesktop(who) {
   const page = pages[who];

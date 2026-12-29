@@ -16,17 +16,21 @@ import { state } from '../state.js';
 import { treeRow } from '../tree.js';
 import { confirmAction } from '../ui/ask.js';
 import { registerCapability } from '../ui/capabilities.js';
+import { onDesk } from '../ui/desk.js';
 import { $, esc, toast } from '../ui/dom.js';
 import { attachContextMenu } from '../ui/menu.js';
 import {
   canClaim, claimDesktop, consoleSelection, desktopState, freeText, noAccess, oldRules, othersDesktops, poolFor, poolGives, poolRules, scaleProblem, scaleText, sessionText, updateLimit, updateState, vdiClaimURL, vdiDesktopURL, vdiDesktopsURL, vdiPoolsURL,
 } from '../vdi.js';
+import { deskMarkup } from './desk.js';
 
 // The caller's desktops, from the last poll. Null while the broker is off.
 let desktops = null;
 // The desktop a link asked to connect to, once it has been tried, so a
 // redraw does not open its console again.
 let linkTried = '';
+// On /desk, the desktop that opens as soon as it runs.
+let opening = '';
 // The pools that make a desktop for this person: pool ID to { text }, which is
 // what the server says. The page asks again by itself until the desktop is there.
 const waits = new Map();
@@ -47,7 +51,7 @@ async function claimPool(id) {
       goOn: mine,
       pause: (ms) => new Promise((done) => { setTimeout(done, ms); }),
     });
-    if (d) toast(d.startError || `${d.member} is yours. Select Connect when it runs.`);
+    if (d) toast(d.startError || `${d.member} is yours. ${onDesk() ? 'Select Open.' : 'Select Connect when it runs.'}`);
   } catch (e) {
     toast(e.message);
   }
@@ -66,14 +70,22 @@ async function connect(id) {
   if (target.skipped?.length) toast(`Opened ${target.protocol}. Skipped ${target.skipped.join('; ')}`);
 }
 
-async function post(url, done) {
+async function post(url, done, failed = () => {}) {
   try {
     const result = await api(url, { method: 'POST' });
     done(result);
   } catch (e) {
+    failed();
     toast(e.message);
   }
   refresh(true);
+}
+
+// openDesktop starts a desktop that is off, and connects when it runs.
+async function openDesktop(id) {
+  if (desktops?.find((d) => d.id === id)?.running) { connect(id); return; }
+  opening = id;
+  await post(vdiDesktopURL(id, 'start'), (d) => { if (d.startError) { toast(d.startError); opening = ''; } }, () => { opening = ''; });
 }
 
 const noDesktop = '<p class="muted">You have no desktop. Get one from a pool below.</p>';
@@ -112,13 +124,14 @@ function poolRows(pools) {
 }
 
 function bind(main, list = [], others = [], pools = []) {
+  main.querySelectorAll('[data-vdi-open]').forEach((b) => { b.onclick = () => openDesktop(b.dataset.vdiOpen); });
   main.querySelectorAll('[data-vdi-connect]').forEach((b) => { b.onclick = () => connect(b.dataset.vdiConnect); });
   const startDesktop = (id) => post(vdiDesktopURL(id, 'start'), (d) => toast(d.startError || `Starting ${d.member}`));
   const releaseDesktop = async (id) => {
     if (!await confirmAction({
-      title: `Release ${id}?`,
+      title: onDesk() ? 'Give this desktop back?' : `Release ${id}?`,
       note: 'The desktop stops and goes back to its pool. The next person can get it with the files that are on it. A home disk stays yours. An ephemeral desktop loses its changes.',
-      action: 'Release',
+      action: onDesk() ? 'Give it back' : 'Release',
       danger: true,
     })) return;
     post(vdiDesktopURL(id, 'release'), () => toast(`Releasing ${id}`));
@@ -174,7 +187,27 @@ function bind(main, list = [], others = [], pools = []) {
   }
 }
 
+// The page of a person: see content/desk.js.
+async function renderDesk(main) {
+  let pools;
+  let mine;
+  try { [pools, mine] = await Promise.all([api(vdiPoolsURL), api(vdiDesktopsURL)]); }
+  catch (e) {
+    main.innerHTML = `<div class="desk-page"><div class="desk-none"><h1>Your desktops cannot be shown</h1><p class="muted">${esc(e.message)}</p></div></div>`;
+    return;
+  }
+  if (state.selected.type !== 'desktops') return; // one was opened meanwhile
+  main.innerHTML = `<div class="desk-page">${deskMarkup({ mine, pools, opening, waitFor: (id) => waits.get(id)?.text })}</div>`;
+  bind(main, mine, [], pools);
+  const next = mine.find((d) => d.id === opening);
+  if (opening && (!next || next.running)) {
+    opening = '';
+    if (next) connect(next.id);
+  }
+}
+
 async function renderDesktops(main, linked) {
+  if (onDesk()) return renderDesk(main);
   main.innerHTML = `<div class="page-head"><h1>${icon('desktop')} Desktops</h1></div>
     <p class="muted" style="margin-bottom:14px">Get a desktop from a pool and connect to it.
       Release it when you are done with it for good. A desktop with no console open stops after a grace period.
