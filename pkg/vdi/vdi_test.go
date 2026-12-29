@@ -96,11 +96,45 @@ func TestCreatePool_StopsWhenTheCloneFails(t *testing.T) {
 	noPoolSettings(fake)
 	fake.AddResponseKV("kubectl", []string{"get", "vm", "golden", "-n", "corral-vms", "-o", "name"}, "vm/golden", nil)
 	fake.AddResponseKV("kubectl", []string{"apply", "-f", "-"}, "applied", nil)
-	fake.AddResponseKV("kubectl", []string{"get", "vmclone", "-n", "corral-vms", "-l", "corral.dev/vm=devpool-1",
-		"--sort-by=.metadata.creationTimestamp", "-o", "jsonpath={.items[-1:].status.phase}"}, "Failed", nil)
+	fake.AddPrefixResponse("kubectl get vmclone -n corral-vms -l corral.dev/vm=devpool-1", "Failed//", nil)
 	_, err := CreatePool(CreateOpts{Name: "devpool", Namespace: "corral-vms", From: "golden", Size: 1})
 	if err == nil || !strings.Contains(err.Error(), "could not make the clone") {
 		t.Fatalf("got: %v", err)
+	}
+}
+
+// The clone stays in its phase when its snapshot or restore fails for good.
+func TestCreatePool_StopsWhenAStepOfTheCloneFails(t *testing.T) {
+	for name, c := range map[string]struct {
+		clone, get, object string
+		err                error
+		want               string
+	}{
+		"snapshot": {"SnapshotInProgress/snap/", "vmsnapshot snap",
+			`{"status":{"phase":"Failed","error":{"message":"DeadlineExceeded"}}}`, nil, "DeadlineExceeded"},
+		"snapshot without error": {"SnapshotInProgress/snap/", "vmsnapshot snap",
+			`{"status":{"phase":"Failed","conditions":[{"type":"Failure","status":"True","reason":"too late"}]}}`, nil, "too late"},
+		"restore": {"CreatingTargetVM/snap/rest", "vmrestore rest",
+			`{"status":{"conditions":[{"type":"Failure","status":"True","reason":"target not ready"}]}}`, nil, "target not ready"},
+		"snapshot unreadable": {"SnapshotInProgress/snap/", "vmsnapshot snap", "forbidden", errors.New("exit 1"), "timed out"},
+		"snapshot retrying": {"SnapshotInProgress/snap/", "vmsnapshot snap",
+			`{"status":{"phase":"InProgress","error":{"message":"busy"}}}`, nil, "timed out"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			fake := withFake(t)
+			noPoolSettings(fake)
+			orig, origInterval := poolCloneTimeout, clonePollInterval
+			poolCloneTimeout, clonePollInterval = 20*time.Millisecond, time.Millisecond
+			defer func() { poolCloneTimeout, clonePollInterval = orig, origInterval }()
+			fake.AddResponseKV("kubectl", []string{"get", "vm", "golden", "-n", "corral-vms", "-o", "name"}, "vm/golden", nil)
+			fake.AddResponseKV("kubectl", []string{"apply", "-f", "-"}, "applied", nil)
+			fake.AddPrefixResponse("kubectl get vmclone -n corral-vms -l corral.dev/vm=devpool-1", c.clone, nil)
+			fake.AddPrefixResponse("kubectl get "+c.get+" -n corral-vms", c.object, c.err)
+			_, err := CreatePool(CreateOpts{Name: "devpool", Namespace: "corral-vms", From: "golden", Size: 1})
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("got %v, want %q", err, c.want)
+			}
+		})
 	}
 }
 
