@@ -4,7 +4,7 @@
 
 import { icon } from '../icons.js';
 import { esc } from '../ui/dom.js';
-import { canClaim, desktopState, noAccess, oldRules, poolGives, poolRules, updateLimit, updateState } from '../vdi.js';
+import { canClaim, desktopState, noAccess, oldRules, poolGives, poolRules, updateDue, updateLimit, updateState } from '../vdi.js';
 
 const line = (text) => (text ? `<p class="muted">${esc(text)}</p>` : '');
 
@@ -59,7 +59,7 @@ export function autoOpener(hash) {
     if (done) return null;
     done = true;
     const [d] = mine;
-    const may = mine.length === 1 && !noAccess(d) && !['running', 'accepted'].includes(updateState(d));
+    const may = mine.length === 1 && !noAccess(d) && !['running', 'accepted'].includes(updateState(d)) && !updateDue(d);
     return may ? d : null;
   };
 }

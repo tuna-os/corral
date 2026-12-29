@@ -152,8 +152,8 @@ of a PC that only shows desktops, and send people links to it.
 
 A person with exactly one desktop does not have to select **Open**: `/desk` opens it
 once when the page loads, and starts it first when it is off. It does not when they
-come back from the desktop or reload the page, when an update runs or will restart the
-desktop, or when they may not open it. With no desktop it claims none. No setting turns
+come back from the desktop or reload the page, when an update runs, is accepted or is past
+its deadline, or when they may not open it. With no desktop it claims none. No setting turns
 this off; a link to `/desk#sel=desktops` shows the page and opens nothing.
 
 ### Configuration
