@@ -41,11 +41,15 @@ var vdiNow = time.Now
 // (#957). Nil: no pool has one.
 var vdiIdleTimes vdi.IdleTimes = vdi.PoolIdleTimes
 
+// vdiPoolGrace returns the grace time of a pool that has its own (#1058). Nil:
+// no pool has one.
+var vdiPoolGrace = vdi.PoolGrace
+
 // newVDIBroker builds the broker from the environment:
 //
 //	CORRAL_VDI_BROKER            1/true/yes turns the broker on
 //	CORRAL_VDI_NAMESPACES        namespaces whose pools it serves (default: corral's default namespace)
-//	CORRAL_VDI_DISCONNECT_GRACE  end a session this long after the last console closes (default 15m; 0 disables)
+//	CORRAL_VDI_DISCONNECT_GRACE  end a session this long after the last console closes (default 15m; 0 disables; a pool can have its own)
 //	CORRAL_VDI_MAX_SESSION       end a session this old, connected or not (default 0: no ceiling)
 func newVDIBroker() (*vdi.Broker, error) {
 	if !envEnabled("CORRAL_VDI_BROKER") {
@@ -65,7 +69,7 @@ func newVDIBroker() (*vdi.Broker, error) {
 	}
 	return vdi.NewBroker(vdiCluster, vdi.BrokerConfig{
 		Namespaces: namespaces, Audit: auditVDI, DisconnectGrace: grace, MaxSession: maxSession,
-		EveryoneAdmin: len(adminLogins()) == 0, IdleTimes: vdiIdleTimes, Now: vdiNow,
+		EveryoneAdmin: len(adminLogins()) == 0, IdleTimes: vdiIdleTimes, PoolGrace: vdiPoolGrace, Now: vdiNow,
 	}), nil
 }
 

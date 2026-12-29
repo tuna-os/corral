@@ -37,7 +37,7 @@ type vdiFixture struct {
 
 // The settings of the pools are in a real cluster. A test of the idle time sets
 // what it needs.
-func init() { vdiIdleTimes = nil }
+func init() { vdiIdleTimes, vdiPoolGrace = nil, nil }
 
 func newVDIFixture(t *testing.T) *vdiFixture {
 	t.Helper()

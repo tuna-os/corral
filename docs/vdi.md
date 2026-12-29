@@ -158,7 +158,7 @@ of a PC that only shows desktops, and send people links to it.
 | `CORRAL_VDI_NAMESPACES` | Comma-separated namespaces whose pools the broker serves. Default: Corral's default namespace. The broker ignores pool labels in any other namespace. |
 | `CORRAL_ADMINS` | The admin allowlist of [ADR-0003](adr/0003-identity-source.md). Admins may inspect, start, and release any user's desktop. Pools with [accounts](#accounts) and pools that are [not for everybody](#who-may-use-a-pool) need it. |
 | `CORRAL_AUTH_REQUIRED=1` | Recommended. Refuses every anonymous call to `/api`, `/api2` and `/metrics`, not only the broker's. `/api2` accepts `CORRAL_PROXMOX_TOKEN` instead, and `/metrics` accepts `CORRAL_METRICS_TOKEN`. |
-| `CORRAL_VDI_DISCONNECT_GRACE` | How long a desktop runs on after its last console closes. Default `15m`; `0` turns this off. See [Sessions and reclaim](#sessions-and-reclaim). |
+| `CORRAL_VDI_DISCONNECT_GRACE` | How long a desktop runs on after its last console closes, in a pool without a [grace time](#grace-time-of-a-pool) of its own. Default `15m`; `0` turns this off. See [Sessions and reclaim](#sessions-and-reclaim). |
 | `CORRAL_VDI_MAX_SESSION` | The longest session, such as `8h`, from the claim or the last start. Default `0`: no maximum. |
 
 ### Permissions
@@ -252,7 +252,8 @@ annotations. Every 30 seconds it applies this policy:
 
 1. **Explicit release** ends the claim at once.
 2. **Disconnect grace.** When the last console of a desktop closes, the
-   grace period starts (`CORRAL_VDI_DISCONNECT_GRACE`). A reconnect within
+   grace period starts (the [grace time of the pool](#grace-time-of-a-pool), or
+   `CORRAL_VDI_DISCONNECT_GRACE`). A reconnect within
    it cancels this. The next disconnect starts a new grace period. At its end,
    the session ends.
 3. **Maximum duration.** When you set `CORRAL_VDI_MAX_SESSION`, a session
@@ -398,6 +399,31 @@ passed its [idle time](#idle-time). So a desktop that is open in an app normally
 seconds since the last use and nothing else: see
 [its README](../display/README.md#when-somebody-last-used-the-vm).
 
+### Grace time of a pool
+
+How long a desktop runs on after its last console closed can differ between VM
+pools:
+
+```bash
+corral vdi pool set office --grace 4h     # run through a long meeting
+corral vdi pool set kiosk --grace 1m      # end almost at once
+corral vdi pool set lab --grace 0         # a disconnect ends no session
+corral vdi pool set office --grace ""     # take it away
+```
+
+It is `0`, or from `1m` to `168h`, and `corral web` uses a new one within 30
+seconds, also for desktops that are disconnected then. A pool without one, and a
+CT pool, has `CORRAL_VDI_DISCONNECT_GRACE`. The maximum duration still holds.
+
+The default is `15m` for all pools, persistent ones too. A desktop that runs
+holds memory, CPU and maybe a GPU, so an admin gives a longer time to the pools
+that need it. For people who leave their desk, set the grace time of a
+persistent pool to some hours.
+
+If `corral web` cannot read the settings of a pool, the last grace time that it
+read stays. If it never read one, for example after a restart, no disconnect
+ends a session in that pool, and the log says why.
+
 ### Idle time
 
 A VM pool can have an idle time. No pool has one unless an admin sets it:
@@ -416,9 +442,9 @@ for that long:
    cancels it, in any of them.
 2. Without that, the broker closes the consoles.
 3. The time to come back starts, as after any disconnect
-   (`CORRAL_VDI_DISCONNECT_GRACE`). Then the session ends: a persistent desktop
-   stops and stays with its person, and an ephemeral one is released. With
-   `CORRAL_VDI_DISCONNECT_GRACE=0` the desktop runs on.
+   ([grace time of the pool](#grace-time-of-a-pool)). Then the session ends: a
+   persistent desktop stops and stays with its person, and an ephemeral one is
+   released. With a grace time of `0` the desktop runs on.
 
 **Unsaved work is lost when the desktop stops.** Corral does not look into the
 guest. **A long job without input, such as a build or a film, counts as idle.**
@@ -442,7 +468,7 @@ For a console on Corral's integrated display:
 see: `corral display listen`, a native client that goes straight to the guest, or
 the machines of this computer in the GNOME app. It gets no notice, and the broker
 does not close it. A desktop with only such a connection counts as one with no
-console open, so it stops after `CORRAL_VDI_DISCONNECT_GRACE` if its person had one
+console open, so it stops after the grace time if its person had one
 open through the server before. If its person also has a console open through the
 server and does not use that, the desktop can be idle. Only input on Corral's
 integrated display counts then too, and only while one of the consoles that the
@@ -521,7 +547,8 @@ namespace. It has the label `corral.dev/vdi-pool=<pool>` and two keys:
 
 `pool set` accepts only settings that something acts on, or that are for people,
 such as the description. `--allow` says [who may use the pool](#who-may-use-a-pool),
-and `--idle` is the [idle time](#idle-time). Later versions add more.
+`--idle` is the [idle time](#idle-time), and `--grace` the
+[grace time](#grace-time-of-a-pool). Later versions add more.
 
 - **The marks on the VMs win.** A claim and a release go by them, and `pool show`
   prints what they say. `source` is for what they do not say, for example the
