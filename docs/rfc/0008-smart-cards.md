@@ -1,7 +1,9 @@
 # RFC-0008: Smart cards without the USB reader
 
-**Status:** Accepted in part (decided for the maintainer on 2026-12-29). Nothing
-is built yet ([decisions](#decisions)).
+**Status:** Accepted in part (decided for the maintainer on 2026-12-29). The
+GNOME app can answer the card calls of way B for
+[#1067](https://github.com/tuna-os/corral/issues/1067), but it does not use a
+card yet. Nothing else is built ([decisions](#decisions)).
 **Date:** 2026-12-29
 **Tracks:** [#1061](https://github.com/tuna-os/corral/issues/1061)
 
