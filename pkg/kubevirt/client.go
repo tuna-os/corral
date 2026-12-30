@@ -807,7 +807,7 @@ func (k Kube) CreateVM(opts types.CreateOpts) (string, error) {
 	hasPVC := opts.PVC != ""
 	diskSize := opts.Disk
 	if diskSize == "" {
-		diskSize = "20G"
+		diskSize = "20Gi"
 	}
 	sc := opts.StorageClass
 	if sc == "" {

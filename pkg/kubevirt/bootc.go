@@ -812,7 +812,7 @@ func generateBootcVM(name, namespace, pvcName, imageURI, sshKey, mem string, cpu
 // generateBootcVM is the context-bound form of the package-level helper.
 func (k Kube) generateBootcVM(name, namespace, pvcName, imageURI, sshKey, mem string, cpu int, node string) map[string]any {
 	if mem == "" {
-		mem = "4G"
+		mem = "4Gi"
 	}
 	if cpu == 0 {
 		cpu = 2

@@ -89,7 +89,7 @@ cluster capabilities. Corral detects them and gates the UI rather than failing:
 | `--bootc <image>` | kubevirt | build disk from a bootable container image (implies KubeVirt) |
 | `--mem 4G` | both | memory |
 | `--cpu 2` | both | cores |
-| `--disk 20G` | both | disk size (bootc default: 50Gi) |
+| `--disk 20G` | both | disk size (default 20G, KubeVirt 20Gi; bootc default: 50Gi) |
 | `--iso <path/url>` | both | qemu: local ISO; kubevirt: CDI imports from URL |
 | `--qcow <path>` | qemu | template disk |
 | `--container-disk <image>` | kubevirt | ephemeral container disk |
