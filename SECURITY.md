@@ -6,6 +6,14 @@ Corral is pre-1.0 and ships from `main` plus tagged releases. We give
 security fixes only to the most recent release. If you use an older tag,
 upgrade to the latest release first. The fix lands there.
 
+## Security Notices
+
+- [December 2026](docs/security/2026-12-corral-web.md): `corral web`, the peer
+  relay and local VMs. Upgrade to v0.10.0 or later.
+
+The [Security tab](https://github.com/tuna-os/corral/security/advisories) has the
+published advisories.
+
 ## Reporting a Vulnerability
 
 **Please do not report security vulnerabilities through public GitHub issues.**
