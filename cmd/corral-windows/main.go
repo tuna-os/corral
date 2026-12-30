@@ -73,7 +73,9 @@ func createWindowsVM(name, ns, iso, isoPVC, disk, mem string, cpu int, unattende
 
 func createWindowsVMWithOptions(opts kubevirt.WindowsOptions) error {
 	name, ns, iso, isoPVC, unattended := opts.Name, opts.Namespace, opts.ISO, opts.ISOPVC, opts.Unattended
-	if isoPVC != "" {
+	if opts.Import != "" {
+		fmt.Fprintf(os.Stderr, "disk importing: %s-disk ← %s\n", name, opts.Import)
+	} else if isoPVC != "" {
 		fmt.Fprintf(os.Stderr, "installer ISO: using existing PVC %s\n", isoPVC)
 	} else {
 		fmt.Fprintf(os.Stderr, "installer ISO importing: %s-iso ← %s\n", name, iso)
@@ -106,6 +108,14 @@ clicks needed. Next steps:
   3. Administrator password:    %s  (saved — corral ssh/RDP will use it automatically)
   4. once Setup finishes rebooting, connect:  corral web → Console, or corral vdi connect %s
 `, name, name, password, name)
+		return nil
+	}
+	if opts.Import != "" {
+		fmt.Fprintf(os.Stderr, `VM %q created (stopped). Next steps:
+  1. wait for the disk import:  corral images
+  2. start it:                  corral start %s
+     or make a pool of it:      corral vdi pool create POOL --from %s
+`, name, name, name)
 		return nil
 	}
 	fmt.Fprintf(os.Stderr, `VM %q created (stopped). Next steps:
@@ -237,6 +247,7 @@ func requirementsCmd(contextName *string) *cobra.Command {
 func newRootCmd() *cobra.Command {
 	var (
 		namespace, iso, isoPVC, disk, mem string
+		imported                          string
 		contextName, virtioISO            string
 		virtioImage                       string
 		cpu                               int
@@ -244,7 +255,7 @@ func newRootCmd() *cobra.Command {
 	)
 
 	create := &cobra.Command{
-		Use:   "create <name> (--iso <windows-iso-url> | --iso-pvc <pvc>)",
+		Use:   "create <name> (--iso <windows-iso-url> | --iso-pvc <pvc> | --import <disk>)",
 		Short: "Create a Windows-ready VM (UEFI, TPM, virtio drivers, Hyper-V enlightenments)",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -252,7 +263,13 @@ func newRootCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err := checkISOSource(iso, isoPVC); err != nil {
+			if imported != "" {
+				if ctx.Backend != "kubevirt" {
+					return fmt.Errorf("--import is only supported on the kubevirt backend, not %s", ctx.Backend)
+				}
+				// Unattended is the default for Setup, and here there is no Setup.
+				unattended = unattended && cmd.Flags().Changed("unattended")
+			} else if err := checkISOSource(iso, isoPVC); err != nil {
 				return err
 			}
 			if ctx.Backend == "kubevirt" {
@@ -261,6 +278,7 @@ func newRootCmd() *cobra.Command {
 					Namespace:   namespace,
 					ISO:         iso,
 					ISOPVC:      isoPVC,
+					Import:      imported,
 					Disk:        disk,
 					Mem:         mem,
 					CPU:         cpu,
@@ -300,6 +318,7 @@ func newRootCmd() *cobra.Command {
 	}
 	create.Flags().StringVar(&iso, "iso", "", "Windows installer ISO URL (imported via CDI)")
 	create.Flags().StringVar(&isoPVC, "iso-pvc", "", "Existing PVC (in --namespace) holding the installer ISO, for example one uploaded with CDI; KubeVirt only, exclusive with --iso")
+	create.Flags().StringVar(&imported, "import", "", "A finished Windows disk with virtio drivers, instead of an installer: a URL, or docker://IMAGE for the disk in a container image; KubeVirt only")
 	create.Flags().StringVar(&disk, "disk", "64Gi", "Boot disk size")
 	create.Flags().StringVar(&mem, "mem", "8Gi", "Memory")
 	create.Flags().IntVar(&cpu, "cpu", 4, "vCPU cores")
