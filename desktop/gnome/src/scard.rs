@@ -18,12 +18,21 @@ use ironrdp::rdpdr::pdu::esc::*;
 use ironrdp::svc::SvcMessage;
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
-/// A guest makes one context for each program that uses the card.
+/// A guest makes one context for each program that uses the card. This limits
+/// the threads, and so the contexts of the card service.
 const MOST_CONTEXTS: usize = 32;
+/// The stack of the thread of one context.
+const STACK: usize = 2 << 20;
+/// The longest answers: of a command (an extended APDU), of a control call and
+/// of an attribute. The last two are the limits of RDP.
+const MOST_RECEIVED: u32 = 65_548;
+const MOST_CONTROL: u32 = 66_560;
+const MOST_ATTRIBUTE: u32 = 65_536;
+const LONGEST_ATR: u32 = 36;
 /// How long one wait in the card service lasts, so that Cancel and the end of
 /// the sharing are not late.
 const SLICE: Duration = Duration::from_millis(250);
@@ -89,6 +98,17 @@ struct Job {
 struct Context {
     jobs: Sender<Job>,
     cancels: Arc<AtomicU64>,
+    /// Set when the context must reach the card no more.
+    ended: Arc<AtomicBool>,
+}
+
+/// One thread that runs, of the most that there can be.
+struct Place(Arc<AtomicUsize>);
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 /// The smart card device of one session. Dropping it ends all use of the card.
@@ -96,8 +116,9 @@ pub struct Cards<P: PcSc> {
     pcsc: Arc<P>,
     contexts: HashMap<u32, Context>,
     last: u32,
-    /// Set when the contexts of now must answer nothing more.
-    ended: Arc<AtomicBool>,
+    /// The threads that run. A released context has one until its last call ends.
+    threads: Arc<AtomicUsize>,
+    stack: usize,
     answers: Sender<DeviceControlResponse>,
     ready: Receiver<DeviceControlResponse>,
 }
@@ -109,7 +130,8 @@ impl<P: PcSc> Cards<P> {
             pcsc: Arc::new(pcsc),
             contexts: HashMap::new(),
             last: 0,
-            ended: Arc::default(),
+            threads: Arc::default(),
+            stack: STACK,
             answers,
             ready,
         }
@@ -118,13 +140,14 @@ impl<P: PcSc> Cards<P> {
     /// Ends every context. Each thread then resets its cards, so that they
     /// forget the PIN, and releases its context.
     fn end(&mut self) {
-        self.ended.store(true, Ordering::Release);
-        self.ended = Arc::default();
-        self.contexts.clear();
+        for (_, context) in self.contexts.drain() {
+            context.ended.store(true, Ordering::Release);
+        }
     }
 
     fn establish(&mut self) -> Result<u32, ReturnCode> {
-        if self.contexts.len() >= MOST_CONTEXTS {
+        // Only this thread adds, so the number cannot grow after the check.
+        if self.threads.load(Ordering::Acquire) >= MOST_CONTEXTS {
             return Err(ReturnCode::NoMemory);
         }
         let native = self.pcsc.establish()?;
@@ -132,6 +155,8 @@ impl<P: PcSc> Cards<P> {
         let id = self.last;
         let (jobs, todo) = channel();
         let cancels = Arc::new(AtomicU64::new(0));
+        let ended = Arc::new(AtomicBool::new(false));
+        self.threads.fetch_add(1, Ordering::AcqRel);
         let worker = Worker {
             pcsc: self.pcsc.clone(),
             context: native,
@@ -139,17 +164,32 @@ impl<P: PcSc> Cards<P> {
             cards: HashMap::new(),
             last: 0,
             cancels: cancels.clone(),
-            ended: self.ended.clone(),
+            ended: ended.clone(),
+            _place: Place(self.threads.clone()),
         };
         let answers = self.answers.clone();
-        std::thread::spawn(move || worker.run(todo, answers));
-        self.contexts.insert(id, Context { jobs, cancels });
+        let spawned = std::thread::Builder::new()
+            .name("smart card".into())
+            .stack_size(self.stack)
+            .spawn(move || worker.run(todo, answers));
+        if spawned.is_err() {
+            self.pcsc.release(native);
+            return Err(ReturnCode::NoMemory);
+        }
+        self.contexts.insert(id, Context { jobs, cancels, ended });
         Ok(id)
     }
 
     /// The answer, if it needs no thread.
     fn answer(&mut self, req: Request, call: ScardCall) -> Option<DeviceControlResponse> {
         let code = req.io_control_code;
+        // The server makes a call again when its answer does not fit, so such a
+        // call must have had no effect.
+        if let Some(output) = largest(&call)
+            && output.size() > req.output_buffer_length as usize
+        {
+            return Some(complete_call(req, output));
+        }
         let context = match &call {
             ScardCall::AccessStartedEventCall(_) => return Some(long(req, ReturnCode::Success)),
             ScardCall::EstablishContextCall(_) => {
@@ -179,19 +219,24 @@ impl<P: PcSc> Cards<P> {
             ScardCall::StateCall(c) => c.handle.context(),
             ScardCall::ControlCall(c) => c.handle.context(),
             ScardCall::GetAttribCall(c) => c.handle.context(),
+            // There is no started event here, so there is nothing to release.
+            _ if code == ScardIoCtlCode::ReleaseTartedEvent => return Some(long(req, ReturnCode::Success)),
             _ => return Some(call.error_response(req, ReturnCode::UnsupportedFeature)),
         };
         let id = context.value();
         let Some(found) = self.contexts.get(&id) else {
             return Some(call.error_response(req, ReturnCode::InvalidHandle));
         };
-        // These two cannot wait behind the call that they are to end.
+        // These cannot wait behind a call that waits.
+        if code == ScardIoCtlCode::IsValidContext {
+            return Some(long(req, ReturnCode::Success));
+        }
         if code == ScardIoCtlCode::Cancel {
             found.cancels.fetch_add(1, Ordering::AcqRel);
             return Some(long(req, ReturnCode::Success));
         }
         if code == ScardIoCtlCode::ReleaseContext {
-            found.cancels.fetch_add(1, Ordering::AcqRel);
+            found.ended.store(true, Ordering::Release);
             self.contexts.remove(&id);
             return Some(long(req, ReturnCode::Success));
         }
@@ -216,13 +261,14 @@ struct Worker<P: PcSc> {
     last: u32,
     cancels: Arc<AtomicU64>,
     ended: Arc<AtomicBool>,
+    _place: Place,
 }
 
 impl<P: PcSc> Worker<P> {
     fn run(mut self, jobs: Receiver<Job>, answers: Sender<DeviceControlResponse>) {
         for Job { req, call, cancels } in jobs {
             let answer = if self.ended.load(Ordering::Acquire) {
-                call.error_response(req, ReturnCode::NoService)
+                call.error_response(req, ReturnCode::InvalidHandle)
             } else {
                 self.answer(req, call, cancels)
             };
@@ -265,11 +311,10 @@ impl<P: PcSc> Worker<P> {
                     CharacterSet::Unicode
                 };
                 let readers = self.pcsc.list_readers(self.context)?;
-                let bytes = count(encoded_multistring_len(&readers, charset));
-                if c.readers_is_null {
-                    Box::new(ListReadersReturn::probe(ok, bytes, charset))
-                } else {
-                    Box::new(ListReadersReturn::new(ok, readers, charset))
+                let (bytes, probe) = names_room(&readers, charset, c.readers_is_null, c.readers_size);
+                match probe {
+                    Some(result) => Box::new(ListReadersReturn::probe(result, bytes, charset)),
+                    None => Box::new(ListReadersReturn::new(ok, readers, charset)),
                 }
             }
             ScardCall::GetStatusChangeCall(c) => {
@@ -285,8 +330,14 @@ impl<P: PcSc> Worker<P> {
             }
             ScardCall::LocateCardsByAtrCall(c) => {
                 let mut readers = c.states.clone();
-                self.pcsc
-                    .status_change(self.context, Duration::ZERO, &mut readers)?;
+                // A time out says that nothing changed, and still what is there.
+                match self
+                    .pcsc
+                    .status_change(self.context, Duration::ZERO, &mut readers)
+                {
+                    Ok(()) | Err(ReturnCode::Timeout) => {}
+                    Err(e) => return Err(e),
+                }
                 for r in &mut readers {
                     let common = &mut r.common;
                     let has = c.atr_masks.iter().any(|m| {
@@ -330,20 +381,28 @@ impl<P: PcSc> Worker<P> {
                     ScardIoCtlCode::BeginTransaction => self.pcsc.begin(card)?,
                     ScardIoCtlCode::EndTransaction => self.pcsc.end(card, c.disposition)?,
                     _ => {
-                        self.cards.remove(&c.handle.value());
                         self.pcsc.disconnect(card, c.disposition)?;
+                        self.cards.remove(&c.handle.value());
                     }
                 }
                 Box::new(LongReturn::new(ok))
             }
             ScardCall::TransmitCall(c) => {
                 let (card, protocol) = self.card(c.handle)?;
+                // The card cannot say the length of an answer without doing the
+                // command, and a command must not run only for that.
+                if c.recv_buffer_is_null {
+                    return Err(ReturnCode::InvalidParameter);
+                }
                 let answer = self.pcsc.transmit(card, protocol, &c.send_buffer)?;
                 let len = count(answer.len());
-                if c.recv_buffer_is_null {
-                    Box::new(TransmitReturn::recv_probe(ok, None, len))
+                if len > c.recv_length.min(MOST_RECEIVED) {
+                    Box::new(TransmitReturn::recv_probe(
+                        ReturnCode::InsufficientBuffer,
+                        None,
+                        len,
+                    ))
                 } else {
-                    fits(len, c.recv_length)?;
                     Box::new(TransmitReturn::new(ok, None, answer))
                 }
             }
@@ -360,19 +419,18 @@ impl<P: PcSc> Worker<P> {
                 atr[..len].copy_from_slice(&status.atr[..len]);
                 let names = vec![status.reader];
                 let (state, protocol) = (status.state, status.protocol);
-                if c.reader_names_is_null {
-                    let bytes = count(encoded_multistring_len(&names, charset));
-                    Box::new(StatusReturn::names_probe(
-                        ok,
+                let (bytes, probe) = names_room(&names, charset, c.reader_names_is_null, c.reader_length);
+                match probe {
+                    Some(result) => Box::new(StatusReturn::names_probe(
+                        result,
                         bytes,
                         state,
                         protocol,
                         atr,
                         count(len),
                         charset,
-                    ))
-                } else {
-                    Box::new(StatusReturn::new(
+                    )),
+                    None => Box::new(StatusReturn::new(
                         ok,
                         names,
                         state,
@@ -380,17 +438,20 @@ impl<P: PcSc> Worker<P> {
                         atr,
                         count(len),
                         charset,
-                    ))
+                    )),
                 }
             }
             ScardCall::StateCall(c) => {
                 let (card, _) = self.card(c.handle)?;
                 let status = self.pcsc.status(card)?;
                 let len = count(status.atr.len());
-                if c.atr_is_null {
-                    Box::new(StateReturn::atr_probe(ok, status.state, status.protocol, len))
+                let probe =
+                    |result| StateReturn::atr_probe(result, status.state, status.protocol.clone(), len);
+                if c.atr_is_null || c.atr_length == 0 {
+                    Box::new(probe(ok))
+                } else if len > c.atr_length.min(LONGEST_ATR) {
+                    Box::new(probe(ReturnCode::InsufficientBuffer))
                 } else {
-                    fits(len, c.atr_length)?;
                     Box::new(StateReturn::new(ok, status.state, status.protocol, status.atr))
                 }
             }
@@ -400,8 +461,9 @@ impl<P: PcSc> Worker<P> {
                 let len = count(out.len());
                 if c.out_buffer_is_null {
                     Box::new(ControlReturn::out_probe(ok, len))
+                } else if len > c.out_buffer_size.min(MOST_CONTROL) {
+                    Box::new(ControlReturn::out_probe(ReturnCode::InsufficientBuffer, len))
                 } else {
-                    fits(len, c.out_buffer_size)?;
                     Box::new(ControlReturn::new(ok, out))
                 }
             }
@@ -411,8 +473,9 @@ impl<P: PcSc> Worker<P> {
                 let len = count(attr.len());
                 if c.attr_is_null {
                     Box::new(GetAttribReturn::attr_probe(ok, len))
+                } else if len > c.attr_length.min(MOST_ATTRIBUTE) {
+                    Box::new(GetAttribReturn::attr_probe(ReturnCode::InsufficientBuffer, len))
                 } else {
-                    fits(len, c.attr_length)?;
                     Box::new(GetAttribReturn::new(ok, attr))
                 }
             }
@@ -447,13 +510,45 @@ fn count(len: usize) -> u32 {
     u32::try_from(len).unwrap_or(u32::MAX)
 }
 
-/// The guest says how much room it has. "Any" is the largest number.
-fn fits(len: u32, room: u32) -> Result<(), ReturnCode> {
-    if len <= room {
-        Ok(())
+/// The length of a list of names in bytes, and what to answer without the list
+/// when the guest does not take it. The guest counts its room in characters:
+/// the largest number is "any", and none asks for the length.
+fn names_room(names: &[String], charset: CharacterSet, null: bool, room: u32) -> (u32, Option<ReturnCode>) {
+    let bytes = count(encoded_multistring_len(names, charset));
+    let characters = if charset == CharacterSet::Unicode {
+        bytes / 2
     } else {
-        Err(ReturnCode::InsufficientBuffer)
-    }
+        bytes
+    };
+    let probe = if null || room == 0 {
+        Some(ReturnCode::Success)
+    } else {
+        (room < characters).then_some(ReturnCode::InsufficientBuffer)
+    };
+    (bytes, probe)
+}
+
+/// The largest answer that a call which changes something can get.
+fn largest(call: &ScardCall) -> Option<Box<dyn rpce::Encode>> {
+    let ok = ReturnCode::Success;
+    let undefined = CardProtocol::SCARD_PROTOCOL_UNDEFINED;
+    let context = ScardContext::new(0);
+    let zeros = |room: u32, most: u32| vec![0; room.min(most) as usize];
+    Some(match call {
+        ScardCall::EstablishContextCall(_) => Box::new(EstablishContextReturn::new(ok, context)),
+        ScardCall::ConnectCall(_) => {
+            Box::new(ConnectReturn::new(ok, ScardHandle::new(context, 0), undefined))
+        }
+        ScardCall::ReconnectCall(_) => Box::new(ReconnectReturn::new(ok, undefined)),
+        // Cancel and ReleaseContext, the transactions and Disconnect.
+        ScardCall::ContextCall(_) | ScardCall::HCardAndDispositionCall(_) => Box::new(LongReturn::new(ok)),
+        ScardCall::TransmitCall(c) if !c.recv_buffer_is_null => {
+            Box::new(TransmitReturn::new(ok, None, zeros(c.recv_length, MOST_RECEIVED)))
+        }
+        ScardCall::ControlCall(c) if c.out_buffer_is_null => Box::new(ControlReturn::out_probe(ok, 0)),
+        ScardCall::ControlCall(c) => Box::new(ControlReturn::new(ok, zeros(c.out_buffer_size, MOST_CONTROL))),
+        _ => return None,
+    })
 }
 
 fn done(req: Request, output: impl rpce::Encode + 'static) -> DeviceControlResponse {
@@ -496,8 +591,8 @@ impl<P: PcSc> RdpdrBackend for Cards<P> {
     /// The server starts the channel again.
     fn reset(&mut self) -> PduResult<()> {
         self.end();
-        // Answers to the old calls have no one to go to.
-        while self.ready.try_recv().is_ok() {}
+        // The calls that still run answer into the old channel, which is closed.
+        (self.answers, self.ready) = channel();
         Ok(())
     }
 
