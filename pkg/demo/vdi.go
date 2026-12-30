@@ -139,7 +139,9 @@ func (d *demoCluster) advance() {
 		}
 	}
 	for name, l := range k.leases {
-		l.Renewed = k.stamp() // the demo runs no broker loop that renews
+		if l.Labels[reservedLabel] == "" { // Corral looks whether it was the last to write its own
+			l.Renewed = k.stamp()
+		}
 		accepted := l.Annotations[readyMark] != "" && l.Annotations[nowMark] == l.Annotations[readyMark]
 		switch {
 		case !accepted:
