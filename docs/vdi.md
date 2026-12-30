@@ -206,6 +206,7 @@ the member.
 |---|---|---|
 | `GET /api/vdi/pools` | any user | The pools that the caller [may use](#who-may-use-a-pool), with member, claimed, and free counts. |
 | `GET`, `PUT /api/vdi/pools/{kind}/{ns}/{pool}/settings` | admin | Reads or changes the [settings](#settings-of-a-pool) of a VM pool. 412 when somebody else changed them meanwhile. |
+| `GET`, `PUT /api/vdi/pools/{kind}/{ns}/{pool}/size` | admin | Reads or changes whether a VM pool [follows the demand](#a-pool-that-follows-the-demand), in the same way. |
 | `POST /api/vdi/pools/{kind}/{ns}/{pool}/claim` | any user | Claims a member for the caller and starts it. A retry returns the desktop the caller already holds. 409 when the pool has no free member. 404 when the caller may not use the pool. |
 | `GET /api/vdi/desktops` | any user | The caller's desktops. `?all=1` lists every user's desktops (admin only). |
 | `GET /api/vdi/desktops/{kind}/{ns}/{member}` | holder or admin | One desktop. |
@@ -552,8 +553,8 @@ corral vdi pool show devpool        # --json for programs
 page. The form has the description, who may use the pool, the rules, the idle time and
 the grace time. It asks once more before it opens a pool to everybody. When somebody
 else changed the settings meanwhile, it saves nothing and shows the new ones. The
-size, the image and the home disks are for the command line. A server without
-`CORRAL_ADMINS` cannot keep a pool to some people, so there the form refuses a list.
+image and the home disks are for the command line, and [the size](#the-size-of-a-pool)
+has a form of its own. A server without `CORRAL_ADMINS` cannot keep a pool to some people, so there the form refuses a list.
 
 `pool create` writes a ConfigMap for the pool, `corral-vdi-pool-<pool>`, in its
 namespace. It has the label `corral.dev/vdi-pool=<pool>` and two keys:
@@ -780,6 +781,9 @@ corral vdi pool scale devpool --min 5 --max 40 --ready 3
 corral vdi pool scale devpool --max 60             # changes one number
 corral vdi pool scale devpool --fixed --size 10    # back to a fixed size
 ```
+
+An admin can also do this in the dashboard: **Size**, beside the pool on the Desktops
+page. That form cannot give a pool another fixed size: `--size` does.
 
 The [broker](#self-service-broker) in `corral web` then keeps the size. Without
 it, nothing happens. The size is **the desktops that people have, and `--ready`

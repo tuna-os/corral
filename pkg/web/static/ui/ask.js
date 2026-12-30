@@ -30,7 +30,7 @@ function fieldMarkup(f, id) {
     const list = f.suggestions?.length
       ? `<datalist id="${id}-list">${f.suggestions.map((s) => `<option value="${esc(s)}"></option>`).join('')}</datalist>` : '';
     control = `<input ${attrs} type="${f.type || 'text'}" value="${esc(f.value || '')}"
-      placeholder="${esc(f.placeholder || '')}" autocomplete="${esc(f.autocomplete || 'off')}" spellcheck="false"
+      placeholder="${esc(f.placeholder || '')}"${f.inputmode ? ` inputmode="${esc(f.inputmode)}"` : ''} autocomplete="${esc(f.autocomplete || 'off')}" spellcheck="false"
       ${list ? `list="${id}-list"` : ''}>${list}`;
   }
   return `<label for="${id}">${esc(f.label)}${control}</label>
@@ -40,6 +40,7 @@ function fieldMarkup(f, id) {
 /** The first problem with the answers, as { name, message }, or null. */
 export function firstProblem(fields, values) {
   for (const f of fields) {
+    if (f.only && !f.only(values)) continue;
     const value = values[f.name];
     if (!value && !f.optional) return { name: f.name, message: `${f.label} is needed.` };
     const message = value && f.check?.(value, values);
@@ -56,7 +57,8 @@ export function firstProblem(fields, values) {
  *   note     optional line about what happens
  *   items    optional names, shown as a list
  *   fields   [{ name, label, type, value, options, suggestions, placeholder,
- *              hint, optional, check(value, values) => problem }]
+ *              hint, optional, inputmode, check(value, values) => problem,
+ *              only(values) => whether the page shows and checks it }]
  *            The type "checks" has options too, and its answer is a list.
  *   action   the button's text: a verb, never "OK"
  *   danger   the action stops or removes something. Cancel then has the focus.
@@ -74,7 +76,7 @@ export function ask({ title, note = '', items = [], fields = [], action, danger 
       <h2 id="${id}-title">${esc(title)}</h2>
       ${items.length ? `<ul class="confirm-items">${items.map((n) => `<li>${esc(n)}</li>`).join('')}</ul>` : ''}
       ${note ? `<p class="confirm-note">${esc(note)}</p>` : ''}
-      ${fields.map((f, i) => fieldMarkup(f, `${id}-f${i}`)).join('')}
+      ${fields.map((f, i) => (f.only ? `<div data-only="${esc(f.name)}">${fieldMarkup(f, `${id}-f${i}`)}</div>` : fieldMarkup(f, `${id}-f${i}`))).join('')}
       <p class="ask-problem" role="alert"></p>
       <div class="dialog-actions">
         <button type="button" class="btn ask-cancel">Cancel</button>
@@ -93,13 +95,24 @@ export function ask({ title, note = '', items = [], fields = [], action, danger 
     };
     const control = (name) => dlg.querySelector(`[name="${name}"]`);
 
+    const read = () => Object.fromEntries(fields.map((f) => {
+      if (f.type === 'checks') return [f.name, [...dlg.querySelectorAll(`[name="${f.name}"]:checked`)].map((c) => c.value)];
+      const raw = control(f.name).value;
+      return [f.name, f.type === 'password' || f.type === 'textarea' ? raw : raw.trim()];
+    }));
+    const some = fields.filter((f) => f.only);
+    const show = () => {
+      const values = read();
+      for (const f of some) dlg.querySelector(`[data-only="${f.name}"]`).hidden = !f.only(values);
+    };
+    if (some.length) {
+      dlg.querySelector('form').addEventListener('change', show);
+      show();
+    }
+
     dlg.querySelector('form').onsubmit = (e) => {
       e.preventDefault();
-      const values = Object.fromEntries(fields.map((f) => {
-        if (f.type === 'checks') return [f.name, [...dlg.querySelectorAll(`[name="${f.name}"]:checked`)].map((c) => c.value)];
-        const raw = control(f.name).value;
-        return [f.name, f.type === 'password' || f.type === 'textarea' ? raw : raw.trim()];
-      }));
+      const values = read();
       const problem = firstProblem(fields, values);
       if (!problem) return finish(values);
       dlg.querySelector('.ask-problem').textContent = problem.message;

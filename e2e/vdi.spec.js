@@ -16,6 +16,8 @@ const MEMBERS = [`${POOL}-1`, `${POOL}-2`];
 const GIFTS = 'e2egifts';
 // A pool where each person has a home disk.
 const HOMES = 'e2efiles';
+// What new desktops of a pool are made from.
+const GOLDEN = 'e2ebrowser-golden';
 const ANA = 'ana@e2e';
 const BEN = 'ben@e2e';
 const ROOT = 'root@e2e';
@@ -44,7 +46,7 @@ async function desktops(page) {
 const clean = () => {
   kubectl(['delete', 'vm', '-n', NS, '-l', `corral.dev/vdi-pool=${POOL}`, '--ignore-not-found', '--timeout=170s']);
   kubectl(['delete', 'configmap', `corral-vdi-pool-${GIFTS}`, '-n', NS, '--ignore-not-found']);
-  kubectl(['delete', 'vm', `${GIFTS}-1`, '-n', NS, '--ignore-not-found', '--timeout=60s']);
+  kubectl(['delete', 'vm', `${GIFTS}-1`, `${GIFTS}-2`, GOLDEN, '-n', NS, '--ignore-not-found', '--timeout=60s']);
   kubectl(['delete', 'vm', '-n', NS, '-l', `corral.dev/vdi-pool=${HOMES}`, '--ignore-not-found', '--timeout=170s']);
   kubectl(['delete', 'lease', '-n', NS, '--ignore-not-found', ...[...MEMBERS, ...HOME_MEMBERS].map((m) => `corral-vdi-${m}`)]);
   kubectl(['delete', 'pvc', '-n', NS, '-l', `corral.dev/vdi-home-pool=${HOMES}`, '--ignore-not-found', '--timeout=60s']);
@@ -56,6 +58,7 @@ test.beforeAll(async ({ browser }, info) => {
     apiVersion: 'v1',
     kind: 'List',
     items: [
+      { name: GOLDEN, namespace: NS },
       ...MEMBERS.map((name) => ({ name, namespace: NS, labels: { 'corral.dev/vdi-pool': POOL } })),
       ...HOME_MEMBERS.map((name) => ({
         name, namespace: NS, labels: { 'corral.dev/vdi-pool': HOMES }, annotations: { 'corral.dev/vdi-home': '{"size":"64Mi"}' },
@@ -65,7 +68,7 @@ test.beforeAll(async ({ browser }, info) => {
         namespace: NS,
         labels: { 'corral.dev/vdi-pool': GIFTS, 'corral.dev/vdi-mode': 'ephemeral' },
         // Without the name of a template, Corral does not take it for an ephemeral pool.
-        annotations: { 'corral.dev/vdi-home': '{"size":"1Gi"}', 'corral.dev/vdi-accounts': 'true', 'corral.dev/vdi-golden': 'e2e-no-template' },
+        annotations: { 'corral.dev/vdi-home': '{"size":"1Gi"}', 'corral.dev/vdi-accounts': 'true', 'corral.dev/vdi-golden': GOLDEN },
       },
     ].map((metadata) => ({
       apiVersion: 'kubevirt.io/v1',
@@ -307,4 +310,22 @@ test('an admin says in the dashboard who may use a pool, and nobody else can', a
   expect(spec().allow).toBeUndefined();
   await desktops(pages[BEN]);
   await expect(poolRow(pages[BEN], GIFTS)).toBeVisible();
+});
+
+test('an admin lets a pool follow the demand in the dashboard, and the pool grows', async () => {
+  const page = pages[ROOT];
+  const form = page.getByRole('dialog');
+  const count = () => kubectl(['get', 'vm', '-n', NS, '-l', `corral.dev/vdi-pool=${GIFTS}`, '-o', 'name']).split('\n').filter(Boolean).length;
+  expect(count()).toBe(1);
+  await desktops(page);
+  await poolRow(page, GIFTS).getByRole('button', { name: 'Size' }).click();
+  await expect(form.getByLabel('At most')).toBeHidden();
+  await form.getByLabel('Number of desktops').selectOption('demand');
+  await form.getByLabel('At least', { exact: true }).fill('2');
+  await form.getByLabel('At most').fill('2');
+  await form.getByRole('button', { name: 'Save' }).click();
+  await expect(form, 'an error brings the form back').toHaveCount(0);
+  await expect.poll(count, { message: 'the desktops of the pool', timeout: 180_000 }).toBe(2);
+  await desktops(page);
+  await expect(poolRow(page, GIFTS)).toContainText('at most 2');
 });

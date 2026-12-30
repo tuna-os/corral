@@ -58,13 +58,19 @@ func FormOf(s PoolSettings) (PoolEdit, error) {
 		Description: s.Description, Everybody: len(s.Allow) == 0, Allow: append([]string{}, s.Allow...),
 		RulesOff: append([]string{}, s.RulesOff()...), Idle: s.Idle, DisconnectGrace: s.DisconnectGrace,
 	}
-	data, err := json.Marshal(e)
+	version, err := versionOf(e)
+	e.Version = version
+	return e, err
+}
+
+// versionOf stands for the values of a form that has no version yet.
+func versionOf(form any) (string, error) {
+	data, err := json.Marshal(form)
 	if err != nil {
-		return e, err
+		return "", err
 	}
 	sum := sha256.Sum256(data)
-	e.Version = hex.EncodeToString(sum[:8])
-	return e, nil
+	return hex.EncodeToString(sum[:8]), nil
 }
 
 // Apply writes the form into s, which must still have what the admin saw. A form
@@ -118,21 +124,24 @@ func (e PoolEdit) check() error {
 	return nil
 }
 
-func (kubeBrokerCluster) PoolForm(pool PoolRef) (PoolEdit, error) {
+// settingsToEdit returns the settings of a pool that is there.
+func settingsToEdit(pool PoolRef) (PoolSettings, error) {
 	c, err := SettingsOf(pool.Namespace, pool.Name)
+	if err == nil && !c.Found { // an older Corral made it, or it is not there
+		var items []vmListItem
+		if items, err = listPoolVMs(pool.Namespace, pool.Name); err == nil && len(items) == 0 {
+			err = fmt.Errorf("%w: %s", ErrPoolNotFound, pool.ID())
+		}
+	}
+	return c.Settings, err
+}
+
+func (kubeBrokerCluster) PoolForm(pool PoolRef) (PoolEdit, error) {
+	s, err := settingsToEdit(pool)
 	if err != nil {
 		return PoolEdit{}, err
 	}
-	if !c.Found { // an older Corral made it, or it is not there
-		items, err := listPoolVMs(pool.Namespace, pool.Name)
-		if err != nil {
-			return PoolEdit{}, err
-		}
-		if len(items) == 0 {
-			return PoolEdit{}, fmt.Errorf("%w: %s", ErrPoolNotFound, pool.ID())
-		}
-	}
-	return FormOf(c.Settings)
+	return FormOf(s)
 }
 
 func (kubeBrokerCluster) EditPool(pool PoolRef, e PoolEdit) (PoolEdited, error) {
@@ -156,16 +165,27 @@ func (kubeBrokerCluster) EditPool(pool PoolRef, e PoolEdit) (PoolEdited, error) 
 	return done, nil
 }
 
-// poolEditor returns who can change this pool, for an admin.
-func (b *Broker) poolEditor(a Actor, pool PoolRef) (PoolEditor, error) {
+// mayEdit lets an admin at the VM pools that the broker serves.
+func (b *Broker) mayEdit(a Actor, pool PoolRef) error {
 	if err := checkActor(a); err != nil {
-		return nil, err
+		return err
 	}
 	if !a.Admin {
-		return nil, ErrNotAdmin
+		return ErrNotAdmin
+	}
+	if pool.Kind != PoolKindVM || !b.serves(pool.Namespace) || pool.Name == "" {
+		return fmt.Errorf("%w: %s", ErrPoolNotFound, pool.ID())
+	}
+	return nil
+}
+
+// poolEditor returns who can change this pool, for an admin.
+func (b *Broker) poolEditor(a Actor, pool PoolRef) (PoolEditor, error) {
+	if err := b.mayEdit(a, pool); err != nil {
+		return nil, err
 	}
 	editor, ok := b.cluster.(PoolEditor)
-	if !ok || pool.Kind != PoolKindVM || !b.serves(pool.Namespace) || pool.Name == "" {
+	if !ok {
 		return nil, fmt.Errorf("%w: %s", ErrPoolNotFound, pool.ID())
 	}
 	return editor, nil

@@ -553,6 +553,7 @@ export function desktopPoolMenuItems(pool, opts = {}) {
   });
   if (typeof opts.onSettings === 'function' && canEditPool(pool, state.me)) {
     items.push({ icon: 'cog', label: 'Settings…', mutate: true, action: () => opts.onSettings(pool.id) });
+    items.push({ icon: 'expand', label: 'Size…', mutate: true, action: () => opts.onSize() });
   }
   return items;
 }

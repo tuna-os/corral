@@ -20,7 +20,7 @@ import { onDesk } from '../ui/desk.js';
 import { $, esc, toast } from '../ui/dom.js';
 import { attachContextMenu } from '../ui/menu.js';
 import {
-  canClaim, canEditPool, claimDesktop, consoleSelection, desktopState, freeText, noAccess, oldRules, opensPool, othersDesktops, poolEdit, poolFields, poolFor, poolGives, poolRules, scaleProblem, scaleText, sessionText, updateLimit, updateState, vdiClaimURL, vdiDesktopURL, vdiDesktopsURL, vdiPoolsURL, vdiSettingsURL,
+  canClaim, canEditPool, claimDesktop, consoleSelection, desktopState, freeText, noAccess, oldRules, opensPool, othersDesktops, poolEdit, poolFields, poolFor, poolGives, poolRules, poolSize, scaleProblem, scaleText, sessionText, sizeFields, updateLimit, updateState, vdiClaimURL, vdiDesktopURL, vdiDesktopsURL, vdiPoolsURL, vdiSettingsURL, vdiSizeURL,
 } from '../vdi.js';
 import { autoOpener, deskMarkup } from './desk.js';
 
@@ -89,43 +89,68 @@ async function openDesktop(id) {
   await post(vdiDesktopURL(id, 'start'), (d) => { if (d.startError) { toast(d.startError); opening = ''; } }, () => { opening = ''; });
 }
 
-// poolSettings lets an admin change a pool. After an error the form comes back with
+// editPool lets an admin change a form of a pool. After an error it comes back with
 // the answers. Only a change by somebody else begins again: then the old form
 // would undo it.
-async function poolSettings(id) {
-  const name = id.split('/').pop();
+async function editPool({ url, title, fields, edit, again, sure = async () => true, said }) {
   let form;
-  try { form = await api(vdiSettingsURL(id)); }
+  try { form = await api(url); }
   catch (e) { toast(e.message); return; }
   let shown = form;
   let note = '';
   for (;;) {
-    const answers = await ask({ title: `Settings of ${name}`, note, fields: poolFields(shown, form.everybody), action: 'Save' });
+    const answers = await ask({ title, note, fields: fields(shown, form), action: 'Save' });
     if (!answers) return;
-    const edit = poolEdit(form, answers);
-    if (!opensPool(form, edit) || await confirmAction({
-      title: `Open ${name} to everybody?`,
-      note: 'Everybody who signs in to Corral can then get a desktop from it.',
-      action: 'Open it',
-      danger: true,
-    })) {
+    const next = edit(form, answers);
+    if (await sure(form, next)) {
       try {
-        const done = await sendJSON(vdiSettingsURL(id), edit, 'PUT');
-        toast(done.warning || (done.later?.length ? `Saved. The clipboard changes when these start next: ${done.later.join(', ')}` : `${name} is changed`));
+        toast(said(await sendJSON(url, next, 'PUT')));
         refresh(true);
         return;
       } catch (e) {
         note = e.message;
         if (e.status === 412) {
-          try { form = await api(vdiSettingsURL(id)); }
-          catch (again) { toast(again.message); return; }
+          try { form = await api(url); }
+          catch (err) { toast(err.message); return; }
           shown = form;
           continue;
         }
       }
     }
-    shown = { ...edit, allow: answers.allow.split('\n') };
+    shown = again(next, answers);
   }
+}
+
+const poolName = (id) => id.split('/').pop();
+
+function poolSettings(id) {
+  const name = poolName(id);
+  return editPool({
+    url: vdiSettingsURL(id),
+    title: `Settings of ${name}`,
+    fields: (shown, form) => poolFields(shown, form.everybody),
+    edit: poolEdit,
+    again: (next, answers) => ({ ...next, allow: answers.allow.split('\n') }),
+    sure: async (form, next) => !opensPool(form, next) || confirmAction({
+      title: `Open ${name} to everybody?`,
+      note: 'Everybody who signs in to Corral can then get a desktop from it.',
+      action: 'Open it',
+      danger: true,
+    }),
+    said: (done) => done.warning || (done.later?.length ? `Saved. The clipboard changes when these start next: ${done.later.join(', ')}` : `${name} is changed`),
+  });
+}
+
+function changeSize({ id, members }) {
+  const name = poolName(id);
+  return editPool({
+    url: vdiSizeURL(id),
+    title: `Size of ${name}`,
+    fields: (shown) => sizeFields(shown, members),
+    edit: poolSize,
+    again: (next) => next,
+    said: (done) => (done.fixed ? `${name} keeps the desktops that it has` : `${name} now follows the demand`),
+  });
 }
 
 const noDesktop = '<p class="muted">You have no desktop. Get one from a pool below.</p>';
@@ -159,7 +184,7 @@ function poolRows(pools) {
       <td style="white-space:nowrap">${waits.get(p.id)?.text
     ? `<span class="muted" title="${esc(waits.get(p.id).text)}">Your desktop is being made…</span> <button class="btn sm" data-vdi-wait-stop="${esc(p.id)}">Stop waiting</button>`
     : `<button class="btn sm" data-vdi-claim="${esc(p.id)}" ${canClaim(p) ? '' : 'disabled title="No free desktop"'}>${icon('plus')} Get a desktop</button>`}
-        ${canEditPool(p, state.me) ? `<button class="btn sm" data-vdi-settings="${esc(p.id)}">Settings</button>` : ''}</td>
+        ${canEditPool(p, state.me) ? `<button class="btn sm" data-vdi-settings="${esc(p.id)}">Settings</button> <button class="btn sm" data-vdi-size="${esc(p.id)}">Size</button>` : ''}</td>
     </tr>`).join('')}
   </tbody></table>`;
 }
@@ -202,6 +227,9 @@ function bind(main, list = [], others = [], pools = []) {
   main.querySelectorAll('[data-vdi-settings]').forEach((b) => {
     b.onclick = () => poolSettings(b.dataset.vdiSettings);
   });
+  main.querySelectorAll('[data-vdi-size]').forEach((b) => {
+    b.onclick = () => changeSize(pools.find((p) => p.id === b.dataset.vdiSize));
+  });
   main.querySelectorAll('[data-vdi-wait-stop]').forEach((b) => {
     b.onclick = () => { waits.delete(b.dataset.vdiWaitStop); refresh(true); };
   });
@@ -225,7 +253,7 @@ function bind(main, list = [], others = [], pools = []) {
     poolsTable.querySelectorAll('tbody tr').forEach((tr, idx) => {
       const p = pools[idx];
       if (p) {
-        attachContextMenu(tr, () => desktopPoolMenuItems(p, { onClaim: claimPool, onSettings: poolSettings }));
+        attachContextMenu(tr, () => desktopPoolMenuItems(p, { onClaim: claimPool, onSettings: poolSettings, onSize: () => changeSize(p) }));
       }
     });
   }

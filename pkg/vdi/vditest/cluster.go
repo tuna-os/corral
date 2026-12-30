@@ -143,6 +143,31 @@ func (c *Cluster) EditPool(ref vdi.PoolRef, e vdi.PoolEdit) (vdi.PoolEdited, err
 	return vdi.PoolEdited{PoolEdit: form}, err
 }
 
+// PoolSize implements vdi.PoolSizer.
+func (c *Cluster) PoolSize(ref vdi.PoolRef) (vdi.PoolSize, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	p, ok := c.pools[ref.ID()]
+	if !ok {
+		return vdi.PoolSize{}, vdi.ErrPoolNotFound
+	}
+	return vdi.PoolSizeOf(p.settings)
+}
+
+// SizePool implements vdi.PoolSizer. It keeps the rule, and makes no desktops.
+func (c *Cluster) SizePool(ref vdi.PoolRef, e vdi.PoolSize) (vdi.PoolSize, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	p, ok := c.pools[ref.ID()]
+	if !ok {
+		return vdi.PoolSize{}, vdi.ErrPoolNotFound
+	}
+	if err := e.Apply(&p.settings); err != nil {
+		return vdi.PoolSize{}, err
+	}
+	return vdi.PoolSizeOf(p.settings)
+}
+
 // PoolOf implements vdi.Cluster.
 func (c *Cluster) PoolOf(ref vdi.MemberRef) (string, error) {
 	c.mu.Lock()
