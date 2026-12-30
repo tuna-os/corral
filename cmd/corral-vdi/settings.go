@@ -51,12 +51,12 @@ var poolSettings = []poolSetting{
 		},
 	},
 	{
-		flag:  "disconnect",
-		usage: "How long a desktop runs on after its last console closed, such as 8h, or never to let it run. Then a persistent desktop stops, and an ephemeral one is made again",
-		get:   func(s vdi.PoolSettings) string { return s.Disconnect },
+		flag:  "grace",
+		usage: "Run a desktop on for this long after its last console closed, such as 4h; 0: for ever. Empty: as the server says",
+		get:   func(s vdi.PoolSettings) string { return s.DisconnectGrace },
 		set: func(s *vdi.PoolSettings, value string) error {
-			s.Disconnect = strings.TrimSpace(value)
-			_, err := s.DisconnectTime()
+			s.DisconnectGrace = strings.TrimSpace(value)
+			_, _, err := s.GraceTime()
 			return err
 		},
 	},

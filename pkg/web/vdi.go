@@ -37,15 +37,19 @@ const vdiReclaimInterval = 30 * time.Second
 // vdiNow is the clock of the broker and of what it knows about consoles.
 var vdiNow = time.Now
 
-// vdiPoolTimes returns the idle time and the disconnect time of each pool in a
-// namespace. Nil: no pool has any.
-var vdiPoolTimes vdi.ReadTimes = vdi.PoolTimesOf
+// vdiIdleTimes returns the idle time of each pool in a namespace that has one
+// (#957). Nil: no pool has one.
+var vdiIdleTimes vdi.IdleTimes = vdi.PoolIdleTimes
+
+// vdiPoolGrace returns the grace time of a pool that has its own (#1058). Nil:
+// no pool has one.
+var vdiPoolGrace = vdi.PoolGrace
 
 // newVDIBroker builds the broker from the environment:
 //
 //	CORRAL_VDI_BROKER            1/true/yes turns the broker on
 //	CORRAL_VDI_NAMESPACES        namespaces whose pools it serves (default: corral's default namespace)
-//	CORRAL_VDI_DISCONNECT_GRACE  end a session this long after the last console closes (default: 8h for an ephemeral desktop, never for a persistent one; 0 disables). A pool can say something else
+//	CORRAL_VDI_DISCONNECT_GRACE  end a session this long after the last console closes (default: 8h for an ephemeral desktop, never for a persistent one; 0 disables; a pool can have its own)
 //	CORRAL_VDI_MAX_SESSION       end a session this old, connected or not (default 0: no ceiling)
 func newVDIBroker() (*vdi.Broker, error) {
 	if !envEnabled("CORRAL_VDI_BROKER") {
@@ -66,7 +70,7 @@ func newVDIBroker() (*vdi.Broker, error) {
 	}
 	return vdi.NewBroker(vdiCluster, vdi.BrokerConfig{
 		Namespaces: namespaces, Audit: auditVDI, DisconnectGrace: grace, MaxSession: maxSession,
-		EveryoneAdmin: len(adminLogins()) == 0, Times: vdiPoolTimes, Now: vdiNow,
+		EveryoneAdmin: len(adminLogins()) == 0, IdleTimes: vdiIdleTimes, PoolGrace: vdiPoolGrace, Now: vdiNow,
 		PersistentRuns: strings.TrimSpace(os.Getenv(graceKey)) == "",
 	}), nil
 }

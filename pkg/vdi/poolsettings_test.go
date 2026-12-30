@@ -304,7 +304,7 @@ func TestPoolSettings_NamesDoNotMeet(t *testing.T) {
 	}
 }
 
-func TestPoolTimesOf_Idle(t *testing.T) {
+func TestPoolIdleTimes(t *testing.T) {
 	s := settingsPool(t, CreateOpts{Size: 1})
 	idle := func(value string) error {
 		_, err := ChangeSettings(simNS, "desk", func(p *PoolSettings) error { p.Idle = value; return nil })
@@ -320,47 +320,14 @@ func TestPoolTimesOf_Idle(t *testing.T) {
 		if err := idle(value); err != nil {
 			t.Fatal(err)
 		}
-		times, err := PoolTimesOf(simNS)
-		if err != nil || times == nil || times[desk].Idle != want {
+		times, err := PoolIdleTimes(simNS)
+		if err != nil || times == nil || times[desk] != want {
 			t.Errorf("%q = %v, %v", value, times, err)
 		}
 	}
 	s.setData("spec", `{"version":1,"idle":"soon","source":{"mode":"persistent"}}`)
-	if times, err := PoolTimesOf(simNS); !errors.Is(err, ErrPoolSettings) || times[desk].Idle != 0 {
+	if times, err := PoolIdleTimes(simNS); !errors.Is(err, ErrPoolSettings) || times[desk] != 0 {
 		t.Errorf("a wrong idle time in the ConfigMap = %v, %v", times, err)
-	}
-}
-
-func TestPoolTimesOf_Disconnect(t *testing.T) {
-	s := settingsPool(t, CreateOpts{Size: 1})
-	desk := PoolRef{Kind: PoolKindVM, Namespace: simNS, Name: "desk"}
-	set := func(value string) error {
-		_, err := ChangeSettings(simNS, "desk", func(p *PoolSettings) error { p.Disconnect = value; return nil })
-		return err
-	}
-	for _, wrong := range []string{"30", "0", "-5m", "30s", "3000h", "Never"} {
-		if err := set(wrong); err == nil {
-			t.Errorf("a disconnect time of %q is accepted", wrong)
-		}
-	}
-	for value, want := range map[string]time.Duration{"8h": 8 * time.Hour, DisconnectNever: 0} {
-		if err := set(value); err != nil {
-			t.Fatal(err)
-		}
-		if times, err := PoolTimesOf(simNS); err != nil || times[desk].Disconnect == nil || *times[desk].Disconnect != want {
-			t.Errorf("%q = %+v, %v", value, times, err)
-		}
-	}
-	if err := set(""); err != nil {
-		t.Fatal(err)
-	}
-	if times, err := PoolTimesOf(simNS); err != nil || times[desk].Disconnect != nil || len(times) != 1 {
-		t.Errorf("no setting = %+v, %v", times, err)
-	}
-	// Nobody knows what the pool wants, so its desktops run on.
-	s.setData("spec", `{"version":1,"disconnect":"soon","source":{"mode":"persistent"}}`)
-	if times, err := PoolTimesOf(simNS); !errors.Is(err, ErrPoolSettings) || times[desk].Disconnect == nil || *times[desk].Disconnect != 0 {
-		t.Errorf("a wrong time in the ConfigMap = %+v, %v", times, err)
 	}
 }
 
@@ -375,5 +342,31 @@ func TestCreatePool_Allow(t *testing.T) {
 	opts.Name, opts.Namespace, opts.From, opts.Allow = "desk", simNS, "golden", nil
 	if _, err := CreatePool(opts); err == nil {
 		t.Error("a second create opened the pool to everybody")
+	}
+}
+
+func TestPoolGrace(t *testing.T) {
+	s := settingsPool(t, CreateOpts{Size: 1})
+	set := func(value string) error {
+		_, err := ChangeSettings(simNS, "desk", func(p *PoolSettings) error { p.DisconnectGrace = value; return nil })
+		return err
+	}
+	for _, wrong := range []string{"30", "-5m", "30s", "200h", "soon"} {
+		if err := set(wrong); err == nil {
+			t.Errorf("a grace time of %q is accepted", wrong)
+		}
+	}
+	desk := PoolRef{Kind: PoolKindVM, Namespace: simNS, Name: "desk"}
+	for value, want := range map[string]time.Duration{"4h": 4 * time.Hour, "1m": time.Minute, "0": 0, "": 0} {
+		if err := set(value); err != nil {
+			t.Fatal(err)
+		}
+		if after, has, err := PoolGrace(desk); err != nil || after != want || has != (value != "") {
+			t.Errorf("%q = %v, %v, %v", value, after, has, err)
+		}
+	}
+	s.setData("spec", `{"version":1,"disconnectGrace":"soon","source":{"mode":"persistent"}}`)
+	if _, _, err := PoolGrace(desk); !errors.Is(err, ErrPoolSettings) {
+		t.Errorf("a wrong grace time in the ConfigMap = %v", err)
 	}
 }

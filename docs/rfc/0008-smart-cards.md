@@ -1,7 +1,9 @@
 # RFC-0008: Smart cards without the USB reader
 
-**Status:** Accepted in part (decided for the maintainer on 2026-12-29). Nothing
-is built yet ([decisions](#decisions)).
+**Status:** Accepted in part (decided for the maintainer on 2026-12-29). The
+GNOME app can answer the card calls of way B for
+[#1067](https://github.com/tuna-os/corral/issues/1067), but it does not use a
+card yet. Nothing else is built ([decisions](#decisions)).
 **Date:** 2026-12-29
 **Tracks:** [#1061](https://github.com/tuna-os/corral/issues/1061)
 
@@ -69,7 +71,9 @@ in step with each QEMU update. A sidecar adds the reader to the VM, as for
 
 Open risk for C and D: the guest still waits a limited time for the answer to
 one command. QEMU's reader never asks the guest for more time
-(`dev-smartcard-reader.c`, QEMU 10.1). Nobody has measured how much delay works.
+(`dev-smartcard-reader.c`, QEMU 10.1). For D with a Linux guest, the
+[test](#the-test-of-d) found no time-out up to 3000 ms each way. C was not
+tested.
 
 ## The person's computer, and the browser
 
@@ -107,6 +111,55 @@ command such as `corral card attach desk` runs beside the browser, as
 3. **Not C.** It is not approved. It is the one to reconsider, in a new decision,
    if D fails the test and Linux guests matter enough to put vpcd in their
    images.
+
+## The test of D
+
+Run on 2026-12-30 with
+[`scripts/e2e-smartcard.py`](../../scripts/e2e-smartcard.py):
+
+    scripts/e2e-smartcard.py 0 20 35 50 100 200 500
+    scripts/e2e-smartcard.py 1000 2000 3000
+
+Plain QEMU 10.2.2 with `usb-ccid` and `ccid-card-passthru`, emulated without
+KVM. The guest was Linux 7.3.11 (Fedora 44) with `pcsc-lite-ccid` 1.7.1 and
+OpenSC 0.27.1. The card was software in the script: a PIV card with an RSA 2048
+key, which answers at once. The delay was on the reader's socket, each way. In
+each boot `pkcs11-tool` logged in with the PIN and signed, and the script
+verified the signature. One boot per delay.
+
+| Delay each way | Sign-in and signature | `pkcs11-tool` took |
+|---|---|---|
+| 0 ms | verified | 0.2 s |
+| 20 ms | verified | 1.3 s |
+| 35 ms | verified | 2.1 s |
+| 50 ms | verified | 2.9 s |
+| 100 ms | verified | 5.6 s |
+| 200 ms | verified | 11.0 s |
+| 500 ms | verified | 27.2 s |
+| 1000 ms | verified | 54.3 s |
+| 2000 ms | verified | 108.4 s |
+| 3000 ms | verified | 162.3 s |
+
+**Commands do not time out near 50 ms**, where the USB reader fails. No command
+timed out at any delay tested, up to 3000 ms each way (6 s for one command and
+its answer). The longest delay that works was not found.
+
+The cost of delay is time. The command makes about 27 round trips one after
+another, so each 100 ms each way adds about 5.4 s to one sign-in and signature.
+
+Not tested:
+
+- A Windows guest. No Windows test VM was available.
+- A real card or a real reader on the person's computer, and the time a card
+  takes to sign.
+- KubeVirt, a relay, `corral web`, and a real network: loss, jitter and little
+  bandwidth. The delay was fixed.
+- A sign-in to the desktop or a domain (PAM, Kerberos). The sign-in here is the
+  PIN login of PKCS#11. Such a sign-in may have its own time limit.
+- Other software in the guest (`p11-kit`, a browser), other keys (ECC, RSA 3072)
+  and the T=1 protocol. QEMU's reader has T=0 only.
+
+The decision whether to build D is still open.
 
 ## Decisions
 

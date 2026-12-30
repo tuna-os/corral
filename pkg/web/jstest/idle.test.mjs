@@ -30,6 +30,16 @@ test('the texts say what is lost', () => {
   assert.doesNotMatch(closedText({ grace: 0 }), /stops/);
 });
 
+test('a long grace time is said in hours and days', () => {
+  assert.match(closedText({ grace: 4 * 3600 }), /It stops in 4 hours unless/);
+  assert.match(closedText({ grace: 9000 }), /It stops in 2 hours 30 minutes unless/);
+  assert.match(noticeText({ grace: 168 * 3600 }), /the desktop stops 7 days after the console closes/);
+  assert.match(noticeText({ grace: 49 * 3600 + 60 }), /stops 2 days 1 hour after/);
+  assert.match(noticeText({ grace: 121 * 60 }), /stops 2 hours 1 minute after/);
+  assert.match(noticeText({ grace: 3600 }), /stops 60 minutes after/);
+  assert.match(noticeText({ grace: 60 }), /stops 60 seconds after/);
+});
+
 test('a restart without a date, or far away, is not announced', () => {
   assert.equal(updateStage({ desktop: true }), 0);
   assert.equal(updateStage({ updateIn: 3601 }), 0);

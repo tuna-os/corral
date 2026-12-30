@@ -40,16 +40,16 @@ func (c *movedClock) advance(d time.Duration) {
 
 func withIdleTime(t *testing.T, after time.Duration, pools ...vdi.PoolRef) *movedClock {
 	t.Helper()
-	now, times, clk := vdiNow, vdiPoolTimes, &movedClock{}
+	now, times, clk := vdiNow, vdiIdleTimes, &movedClock{}
 	vdiNow = clk.now
-	vdiPoolTimes = func(string) (map[vdi.PoolRef]vdi.PoolTimes, error) {
-		out := map[vdi.PoolRef]vdi.PoolTimes{}
+	vdiIdleTimes = func(string) (map[vdi.PoolRef]time.Duration, error) {
+		out := map[vdi.PoolRef]time.Duration{}
 		for _, p := range pools {
-			out[p] = vdi.PoolTimes{Idle: after}
+			out[p] = after
 		}
 		return out, nil
 	}
-	t.Cleanup(func() { vdiNow, vdiPoolTimes = now, times })
+	t.Cleanup(func() { vdiNow, vdiIdleTimes = now, times })
 	return clk
 }
 

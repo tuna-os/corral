@@ -53,6 +53,20 @@ func TestPoolSetAndShow(t *testing.T) {
 		t.Errorf("--idle 30 = %v", err)
 	}
 
+	for _, value := range []string{"4h", ""} {
+		_, err := runVDI("", "pool", "set", "desk", "--grace", value)
+		if wrote := strings.Contains(strings.Join(fake.LastCall().Args, " "), `\"disconnectGrace\":\"4h\"`); err != nil || value != "" && !wrote {
+			t.Errorf("--grace %q = %v, %v", value, err, fake.LastCall().Args)
+		}
+	}
+	if _, err := runVDI("", "pool", "set", "desk", "--grace", "soon"); err == nil || !strings.Contains(err.Error(), "--grace") {
+		t.Errorf("--grace soon = %v", err)
+	}
+	fake.AddPrefixResponse("kubectl get configmap corral-vdi-pool-desk", fmt.Sprintf(deskSettings, `{"version":1,"disconnectGrace":"4h","source":{"mode":"persistent"}}`), nil)
+	if out, err := runVDI("", "pool", "show", "desk"); err != nil || !strings.Contains(out, "grace          4h") {
+		t.Errorf("show = %q, %v", out, err)
+	}
+
 	fake.AddPrefixResponse("kubectl get configmap corral-vdi-pool-desk", fmt.Sprintf(deskSettings, `{"version":9}`), nil)
 	for _, args := range [][]string{{"show", "desk"}, {"set", "desk", "--description", "x"}} {
 		if _, err := runVDI("", append([]string{"pool"}, args...)...); !errors.Is(err, vdi.ErrPoolSettings) || !strings.Contains(err.Error(), `"desk"`) {

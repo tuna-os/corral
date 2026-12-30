@@ -2,6 +2,7 @@ package kubevirt
 
 import (
 	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -185,23 +186,27 @@ func TestGenerateWindowsVM_InputDevice(t *testing.T) {
 	}
 }
 
-func TestGenerateWindowsVM_CPUCores(t *testing.T) {
-	vm := GenerateWindowsVM("win11", "default", "8Gi", 8, false)
-	cpu := getNested(t, vm, "spec", "template", "spec", "domain", "cpu").(map[string]any)
-	if cpu["cores"] != 8 {
-		t.Errorf("cpu.cores = %v, want 8", cpu["cores"])
+func TestGenerateWindowsVM_CPUHotplugSpec(t *testing.T) {
+	// Windows 10/11 use at most 2 sockets (Home 1), so the vCPUs are cores.
+	for _, n := range []int{4, 8} {
+		vm := GenerateWindowsVM("win11", "default", "8Gi", n, false)
+		cpu := getNested(t, vm, "spec", "template", "spec", "domain", "cpu")
+		want := map[string]any{"sockets": 1, "cores": n, "threads": 1, "maxSockets": 2, "model": "host-passthrough"}
+		if !reflect.DeepEqual(cpu, want) {
+			t.Errorf("cpu = %v, want %v", cpu, want)
+		}
 	}
 }
 
-func TestGenerateWindowsVM_Memory(t *testing.T) {
-	vm := GenerateWindowsVM("win11", "default", "16Gi", 4, false)
-	resources := getNested(t, vm, "spec", "template", "spec", "domain", "resources").(map[string]any)
-	requests, ok := resources["requests"].(map[string]any)
-	if !ok {
-		t.Fatal("resources.requests missing")
+func TestGenerateWindowsVM_MemoryHotplugSpec(t *testing.T) {
+	vm := GenerateWindowsVM("win11", "default", "8Gi", 4, false)
+	domain := vm["spec"].(map[string]any)["template"].(map[string]any)["spec"].(map[string]any)["domain"].(map[string]any)
+	want := map[string]any{"guest": "8192Mi", "maxGuest": "32768Mi"}
+	if !reflect.DeepEqual(domain["memory"], want) {
+		t.Errorf("memory = %v, want %v", domain["memory"], want)
 	}
-	if requests["memory"] != "16Gi" {
-		t.Errorf("memory = %v, want 16Gi", requests["memory"])
+	if res, ok := domain["resources"]; ok {
+		t.Errorf("resources = %v, want none", res)
 	}
 }
 

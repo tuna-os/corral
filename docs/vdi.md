@@ -180,7 +180,7 @@ this off; a link to `/desk#sel=desktops` shows the page and opens nothing.
 | `CORRAL_VDI_NAMESPACES` | Comma-separated namespaces whose pools the broker serves. Default: Corral's default namespace. The broker ignores pool labels in any other namespace. |
 | `CORRAL_ADMINS` | The admin allowlist of [ADR-0003](adr/0003-identity-source.md). Admins may inspect, open, start, and take back any user's desktop. The person [sees it](#an-admin-on-the-desktop-of-a-person) when an admin opened theirs. Pools with [accounts](#accounts) and pools that are [not for everybody](#who-may-use-a-pool) need it. |
 | `CORRAL_AUTH_REQUIRED=1` | Recommended. Refuses every anonymous call to `/api`, `/api2` and `/metrics`, not only the broker's. `/api2` accepts `CORRAL_PROXMOX_TOKEN` instead, and `/metrics` accepts `CORRAL_METRICS_TOKEN`. |
-| `CORRAL_VDI_DISCONNECT_GRACE` | How long the desktops of all pools run on after the last console closes; `0`: until somebody stops them. If it is not set, an ephemeral desktop runs on for 8 hours, and a persistent one until somebody stops it. A pool can have [its own time](#sessions-and-reclaim). See [Sessions and reclaim](#sessions-and-reclaim). |
+| `CORRAL_VDI_DISCONNECT_GRACE` | How long a desktop runs on after its last console closes, in a pool without a [grace time](#grace-time-of-a-pool) of its own; `0`: until somebody stops it. If it is not set, an ephemeral desktop runs on for 8 hours, and a persistent one until somebody stops it. See [Sessions and reclaim](#sessions-and-reclaim). |
 | `CORRAL_VDI_MAX_SESSION` | The longest session, such as `8h`, from the claim or the last start. Default `0`: no maximum. |
 
 ### Permissions
@@ -277,24 +277,16 @@ start and end of each connected period on the desktop's Lease, in the
 annotations. Every 30 seconds it applies this policy:
 
 1. **Explicit release** ends the claim at once.
-2. **Disconnect time.** When the last console of a desktop closes, the
-   disconnect time of its pool starts. A reconnect within it cancels this. The next disconnect starts a new one. At its end,
+2. **Grace time.** When the last console of a desktop closes, the
+   [grace time of its pool](#grace-time-of-a-pool) starts. A reconnect within it
+   cancels this. The next disconnect starts a new one. At its end,
    the session ends.
 3. **Maximum duration.** When you set `CORRAL_VDI_MAX_SESSION`, a session
    that old ends, also when the user has a console open.
 
-```bash
-corral vdi pool set devpool --disconnect 12h     # 1m to 2160h
-corral vdi pool set devpool --disconnect never   # the desktops run on
-corral vdi pool set devpool --disconnect ""      # what the server says
-```
-
-A pool without a time has that of `CORRAL_VDI_DISCONNECT_GRACE`. Without that too, it
-is 8 hours for ephemeral desktops, and never for persistent ones: a lunch or a lost
-connection must not end the work of a person. Set a time where memory is short. If
-Corral cannot read the settings of a pool, its desktops run on. A server older than this
-setting does not know it, and then refuses the settings of the pool: update every
-`corral web` first.
+Without a time from the pool or the server, an ephemeral desktop runs on for 8 hours,
+and a persistent one until somebody stops it: a lunch or a lost connection must not end
+the work of a person. Set a time where memory is short.
 
 What happens at the end of a session depends on the pool:
 
@@ -354,7 +346,7 @@ The broker does not do these things:
 - **It does not stop a desktop that somebody only looks at**, unless its pool
   has an [idle time](#idle-time). The broker never treats the age of a
   connection as idleness.
-- **No disconnect time without a console.** A user can use a native client, which
+- **No grace time without a console.** A user can use a native client, which
   the broker cannot see. Only an explicit release or the maximum duration
   ends such a session. This also holds after a start: until the first console
   opens, the desktop runs on.
@@ -373,7 +365,7 @@ the claim. To give the member to a different user, take it back first, with
 
 **Restarts.** After a restart, the broker reads the session marks from the
 Leases. A desktop that was connected when the old process stopped gets
-its full disconnect time from the restart, because the restart closed its
+its full grace time from the restart, because the restart closed its
 consoles. A desktop that was already disconnected keeps its recorded time.
 A restart therefore never stops a desktop at once only because the
 broker restarted.
@@ -456,6 +448,30 @@ passed its [idle time](#idle-time). So a desktop that is open in an app normally
 seconds since the last use and nothing else: see
 [its README](../display/README.md#when-somebody-last-used-the-vm).
 
+### Grace time of a pool
+
+How long a desktop runs on after its last console closed can differ between VM
+pools:
+
+```bash
+corral vdi pool set office --grace 4h     # run through a long meeting
+corral vdi pool set kiosk --grace 1m      # end almost at once
+corral vdi pool set lab --grace 0         # a disconnect ends no session
+corral vdi pool set office --grace ""     # take it away
+```
+
+It is `0`, or from `1m` to `168h`, and `corral web` uses a new one within 30
+seconds, also for desktops that are disconnected then. A pool without one, and a
+CT pool, has `CORRAL_VDI_DISCONNECT_GRACE`. The maximum duration still holds.
+
+Without that too, it is 8 hours for ephemeral desktops, and persistent ones run on until
+somebody stops them. A desktop that runs holds memory, CPU and maybe a GPU, so set a
+time for persistent pools where those are short.
+
+If `corral web` cannot read the settings of a pool, the last grace time that it
+read stays. If it never read one, for example after a restart, no disconnect
+ends a session in that pool, and the log says why.
+
 ### Idle time
 
 A VM pool can have an idle time. No pool has one unless an admin sets it:
@@ -473,9 +489,10 @@ for that long:
    two minutes. A key, a movement of the mouse, a touch or **Stay connected**
    cancels it, in any of them.
 2. Without that, the broker closes the consoles.
-3. The [disconnect time](#sessions-and-reclaim) starts, as after any disconnect. Then
-   the session ends: a persistent desktop stops and stays with its person, and an
-   ephemeral one is released. In a pool without a disconnect time the desktop runs on.
+3. The time to come back starts, as after any disconnect
+   ([grace time of the pool](#grace-time-of-a-pool)). Then the session ends: a
+   persistent desktop stops and stays with its person, and an ephemeral one is
+   released. With a grace time of `0` the desktop runs on.
 
 **Unsaved work is lost when the desktop stops.** Corral does not look into the
 guest. **A long job without input, such as a build or a film, counts as idle.**
@@ -499,7 +516,7 @@ For a console on Corral's integrated display:
 see: `corral display listen`, a native client that goes straight to the guest, or
 the machines of this computer in the GNOME app. It gets no notice, and the broker
 does not close it. A desktop with only such a connection counts as one with no
-console open, so it stops after the disconnect time if its person had one
+console open, so it stops after the grace time if its person had one
 open through the server before. If its person also has a console open through the
 server and does not use that, the desktop can be idle. Only input on Corral's
 integrated display counts then too, and only while one of the consoles that the
@@ -579,8 +596,8 @@ namespace. It has the label `corral.dev/vdi-pool=<pool>` and two keys:
 
 `pool set` accepts only settings that something acts on, or that are for people,
 such as the description. `--allow` says [who may use the pool](#who-may-use-a-pool),
-`--idle` is the [idle time](#idle-time), and `--disconnect` the
-[disconnect time](#sessions-and-reclaim). Later versions add more.
+`--idle` is the [idle time](#idle-time), and `--grace` the
+[grace time](#grace-time-of-a-pool). Later versions add more.
 
 - **The marks on the VMs win.** A claim and a release go by them, and `pool show`
   prints what they say. `source` is for what they do not say, for example the
@@ -720,7 +737,7 @@ key, `spec`: `{"version":1,"groups":{"design":["alice@example.com"]}}`.
 **A change of groups is slow for the sign-in.** Its groups are from the moment when
 the person signed in, at most 8 hours ago. A change on the list of Corral counts at
 the next click. A person who left a group keeps the claim until they release it, or the
-disconnect time is over, or an admin takes it. For a persistent desktop, that is an admin. To close an open screen, release the
+grace time is over, or an admin takes it. For a persistent desktop, that is an admin. To close an open screen, release the
 desktop as an admin.
 
 **When something cannot be read, only admins get in.** This is so for the settings of

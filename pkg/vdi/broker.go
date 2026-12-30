@@ -295,8 +295,12 @@ type BrokerConfig struct {
 	Audit func(AuditEvent)
 	// DisconnectGrace is how long a claim survives after its last console
 	// closes. A reconnect within it cancels the reclaim. Zero disables
-	// disconnect reclaim. A pool can have another time (Times).
+	// disconnect reclaim.
 	DisconnectGrace time.Duration
+	// PoolGrace returns the grace time of a pool that has its own (#1058), in
+	// place of DisconnectGrace. With an error, no disconnect ends a session
+	// earlier than the last time that was read. Nil: no pool has one.
+	PoolGrace func(PoolRef) (after time.Duration, set bool, err error)
 	// MaxSession ends a session this long after the claim, or after the last
 	// start, whether or not a console is open. Zero disables the ceiling.
 	// A persistent desktop then stops and stays claimed.
@@ -307,9 +311,9 @@ type BrokerConfig struct {
 	// PersistentRuns lets a persistent desktop run on after a disconnect, unless
 	// its pool says something else. DisconnectGrace is then for the others.
 	PersistentRuns bool
-	// Times returns the times that the pools in a namespace have of their own.
-	// The broker asks before each Reconcile. Nil: no pool has any.
-	Times ReadTimes
+	// IdleTimes returns the idle time of each pool in namespace that has one
+	// (#957). The broker asks before each Reconcile. Nil: no pool has one.
+	IdleTimes IdleTimes
 	// EveryoneAdmin says that the server has no list of admins, so every
 	// caller is one. Pools with accounts are then refused.
 	EveryoneAdmin bool
@@ -398,8 +402,10 @@ type Broker struct {
 
 	everyoneAdmin bool
 
+	idle   idlePools
+	graces poolGraces
+
 	persistentRuns bool
-	times          knownTimes
 
 	mu       sync.Mutex
 	presence map[string]*presence // namespace/member → open consoles
@@ -418,7 +424,8 @@ func NewBroker(c Cluster, cfg BrokerConfig) *Broker {
 	b := &Broker{cluster: c, now: cfg.Now, audit: cfg.Audit, grace: cfg.DisconnectGrace, maxSession: cfg.MaxSession, everyoneAdmin: cfg.EveryoneAdmin, presence: map[string]*presence{}, modes: map[string]claimMode{},
 		persistentRuns: cfg.PersistentRuns,
 		id:             rand.Text(), jobs: newJobRunner(cfg.MaxJobs), scaled: newScaledPools()}
-	b.times.read = cfg.Times
+	b.idle.times = cfg.IdleTimes
+	b.graces.read = cfg.PoolGrace
 	for _, ns := range cfg.Namespaces {
 		if ns = strings.TrimSpace(ns); ns != "" && !slices.Contains(b.namespaces, ns) {
 			b.namespaces = append(b.namespaces, ns)

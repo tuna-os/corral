@@ -4,6 +4,7 @@
 // the desktop. Unit tests: pkg/web/jstest/vdi.test.mjs.
 
 import { ctKey, vmKey } from './api.js';
+import { timeParts } from './duration.js';
 
 // A pool or desktop ID is kind/namespace/name, and each part is a DNS
 // label, so it is a valid path as it stands. Each part is escaped all the
@@ -84,7 +85,7 @@ export function scaleText(p) {
 export function scaleProblem(p, now = Date.now()) {
   const s = p.scale;
   if (!s || (!s.failing && !s.reason)) return '';
-  const next = s.nextTry ? ` · next try ${minutesUntil(s.nextTry, now)}` : '';
+  const next = s.nextTry ? ` · next try ${timeUntil(s.nextTry, now)}` : '';
   return `${s.failing ? 'Making a desktop failed' : 'The size cannot change now'}${s.reason ? `: ${s.reason}` : ''}${next}`;
 }
 
@@ -179,9 +180,12 @@ export function noAccess(d) {
   return d.accessError || '';
 }
 
-function minutesUntil(at, now) {
+const shortUnits = { day: 'd', hour: 'h', minute: 'min' };
+
+function timeUntil(at, now) {
   const mins = Math.round((Date.parse(at) - now) / 60000);
-  return mins < 1 ? 'now' : `in ${mins} min`;
+  if (mins < 1) return 'now';
+  return `in ${timeParts(mins * 60).map(([n, unit]) => `${n} ${shortUnits[unit]}`).join(' ')}`;
 }
 
 // sessionText says in one line whether a desktop has a console open and what
@@ -191,9 +195,9 @@ function minutesUntil(at, now) {
 export function sessionText(d, now = Date.now()) {
   if (d.stoppedAt) return 'stopped, and kept for its person';
   const what = d.reclaimAction === 'stop' ? 'stops' : 'released';
-  const ends = d.reclaimReason === 'max-duration' && d.reclaimAt ? ` · ${what} ${minutesUntil(d.reclaimAt, now)}` : '';
+  const ends = d.reclaimReason === 'max-duration' && d.reclaimAt ? ` · ${what} ${timeUntil(d.reclaimAt, now)}` : '';
   if (d.connected) return `connected${ends}`;
-  if (d.reclaimReason === 'disconnect-grace' && d.reclaimAt) return `disconnected · ${what} ${minutesUntil(d.reclaimAt, now)} unless you reconnect`;
+  if (d.reclaimReason === 'disconnect-grace' && d.reclaimAt) return `disconnected · ${what} ${timeUntil(d.reclaimAt, now)} unless you reconnect`;
   return `not connected${ends}`;
 }
 

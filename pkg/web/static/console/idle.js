@@ -5,6 +5,8 @@
 //
 // Unit tests: pkg/web/jstest/idle.test.mjs. e2e/idle.spec.js runs it.
 
+import { timeParts } from '../duration.js';
+
 const path = encodeURIComponent;
 export const idleURL = (kind, guest) => `/api/vdi/desktops/${kind}/${path(guest.namespace)}/${path(guest.name)}/idle`
   + (guest.context ? `?context=${path(guest.context)}` : '');
@@ -30,7 +32,8 @@ export function updateStage(status) {
 }
 const updateNoticeLasts = 60_000;
 
-const minutes = (seconds) => (seconds < 90 ? `${Math.round(seconds)} seconds` : `${Math.round(seconds / 60)} minutes`);
+const duration = (seconds) => (seconds < 90 ? `${Math.round(seconds)} seconds`
+  : timeParts(seconds).map(([n, unit]) => `${n} ${unit}${n === 1 ? '' : 's'}`).join(' '));
 
 // clock is a countdown such as 1:05.
 export const clock = (seconds) => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
@@ -39,11 +42,11 @@ const lost = (status) => (status.released ? 'You lose everything on it.' : 'Unsa
 
 // noticeText is the part of the notice that does not change every second.
 export const noticeText = (status) => 'Press a key or move the mouse to stay connected.'
-  + (status.grace ? ` Without that, the desktop ${status.released ? 'is released' : 'stops'} ${minutes(status.grace)} after the console closes. ${lost(status)}` : '');
+  + (status.grace ? ` Without that, the desktop ${status.released ? 'is released' : 'stops'} ${duration(status.grace)} after the console closes. ${lost(status)}` : '');
 export const closedText = (status) => 'Corral closed this console because nobody used the desktop.'
-  + (status.grace ? ` It ${status.released ? 'is released' : 'stops'} in ${minutes(status.grace)} unless you connect again. ${lost(status)}` : '');
+  + (status.grace ? ` It ${status.released ? 'is released' : 'stops'} in ${duration(status.grace)} unless you connect again. ${lost(status)}` : '');
 
-export const updateTitle = (status) => (status.updateIn > 0 ? `This desktop restarts for an update in ${minutes(status.updateIn)}` : 'This desktop restarts for an update soon');
+export const updateTitle = (status) => (status.updateIn > 0 ? `This desktop restarts for an update in ${duration(status.updateIn)}` : 'This desktop restarts for an update soon');
 
 // watchIdle shows the notice in `stage`, which is positioned. Input anywhere in
 // `within` counts while the notice is there; input in the guest always counts,

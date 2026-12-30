@@ -71,10 +71,10 @@ type PoolSettings struct {
 	// Idle is how long nobody may use a key or the mouse before the consoles of
 	// a desktop close, such as "30m". Empty: that never happens. See idle.go.
 	Idle string `json:"idle,omitempty"`
-	// Disconnect is how long a desktop runs on after its last console closed,
-	// such as "8h", or DisconnectNever. Empty: what the server says. See
-	// disconnect.go.
-	Disconnect string `json:"disconnect,omitempty"`
+	// DisconnectGrace is how long a desktop runs on after its last console
+	// closed, such as "4h", or "0" for ever. Empty: as the server says. See
+	// grace.go.
+	DisconnectGrace string `json:"disconnectGrace,omitempty"`
 	// Source is what new desktops are made from. `pool create` and `pool
 	// update` write it.
 	Source PoolSource `json:"source"`
@@ -124,7 +124,7 @@ func (s PoolSettings) Validate() error {
 	if _, err := s.IdleTime(); err != nil {
 		return err
 	}
-	if _, err := s.DisconnectTime(); err != nil {
+	if _, _, err := s.GraceTime(); err != nil {
 		return err
 	}
 	if s.Source.Mode != PoolModePersistent && s.Source.Mode != PoolModeEphemeral {
@@ -310,27 +310,21 @@ func ListPoolSettings(namespace string) ([]PoolConfig, error) {
 }
 
 func listPoolSettings(r shell.Runner, namespace string) ([]PoolConfig, error) {
-	configs, _, err := readAllSettings(r, namespace)
-	return configs, err
-}
-
-// readAllSettings is listPoolSettings that also names the pools that it could not
-// read.
-func readAllSettings(r shell.Runner, namespace string) (configs []PoolConfig, unread []PoolRef, err error) {
 	args := []string{"get", "configmap", "-A", "-l", labelPool, "-o", "json"}
 	if namespace != "" {
 		args = []string{"get", "configmap", "-n", namespace, "-l", labelPool, "-o", "json"}
 	}
 	out, err := r.Run("kubectl", args...)
 	if err != nil {
-		return nil, nil, fmt.Errorf("list the settings of the pools: %w", withOutput(out, err))
+		return nil, fmt.Errorf("list the settings of the pools: %w", withOutput(out, err))
 	}
 	var res struct {
 		Items []poolConfigMap `json:"items"`
 	}
 	if err := json.Unmarshal(out, &res); err != nil {
-		return nil, nil, fmt.Errorf("decode the settings of the pools: %w", err)
+		return nil, fmt.Errorf("decode the settings of the pools: %w", err)
 	}
+	var configs []PoolConfig
 	var errs []error
 	for _, m := range res.Items {
 		pool, ok := strings.CutPrefix(m.Metadata.Name, poolConfigPrefix)
@@ -340,12 +334,11 @@ func readAllSettings(r shell.Runner, namespace string) (configs []PoolConfig, un
 		c, err := m.decode(m.Metadata.Namespace, pool)
 		if err != nil {
 			errs = append(errs, err)
-			unread = append(unread, PoolRef{Kind: PoolKindVM, Namespace: m.Metadata.Namespace, Name: pool})
 			continue
 		}
 		configs = append(configs, c)
 	}
-	return configs, unread, errors.Join(errs...)
+	return configs, errors.Join(errs...)
 }
 
 // ChangeSettings lets change edit the settings of a VM pool, and writes them if

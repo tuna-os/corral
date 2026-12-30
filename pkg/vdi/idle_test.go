@@ -122,21 +122,13 @@ func newIdleEnv(t *testing.T) (*sessionEnv, map[vdi.PoolRef]time.Duration) {
 	t.Helper()
 	env := newSessionEnv(t, 0)
 	times := map[vdi.PoolRef]time.Duration{vmPool: idleAfter, ctPool: idleAfter}
-	env.withIdle(func(string) (map[vdi.PoolRef]vdi.PoolTimes, error) { return idleTimes(times), nil })
+	env.withIdle(func(string) (map[vdi.PoolRef]time.Duration, error) { return times, nil })
 	return env, times
 }
 
-func idleTimes(idle map[vdi.PoolRef]time.Duration) map[vdi.PoolRef]vdi.PoolTimes {
-	out := map[vdi.PoolRef]vdi.PoolTimes{}
-	for pool, after := range idle {
-		out[pool] = vdi.PoolTimes{Idle: after}
-	}
-	return out
-}
-
-func (env *sessionEnv) withIdle(times vdi.ReadTimes) {
+func (env *sessionEnv) withIdle(times vdi.IdleTimes) {
 	env.broker = vdi.NewBroker(env.cluster, vdi.BrokerConfig{
-		Namespaces: []string{"vdi"}, Now: env.clk.Now, DisconnectGrace: grace, Times: times,
+		Namespaces: []string{"vdi"}, Now: env.clk.Now, DisconnectGrace: grace, IdleTimes: times,
 		Audit: func(e vdi.AuditEvent) {
 			env.mu.Lock()
 			defer env.mu.Unlock()
@@ -377,10 +369,10 @@ func TestIdle_OnlyTheHolderAndAdmins(t *testing.T) {
 }
 
 func TestIdle_Off(t *testing.T) {
-	for name, times := range map[string]vdi.ReadTimes{
+	for name, times := range map[string]vdi.IdleTimes{
 		"nobody asks": nil,
-		"other pools": func(string) (map[vdi.PoolRef]vdi.PoolTimes, error) {
-			return idleTimes(map[vdi.PoolRef]time.Duration{ctPool: idleAfter, vmPool: 0}), nil
+		"other pools": func(string) (map[vdi.PoolRef]time.Duration, error) {
+			return map[vdi.PoolRef]time.Duration{ctPool: idleAfter, vmPool: 0}, nil
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -400,11 +392,11 @@ func TestIdle_Off(t *testing.T) {
 func TestIdle_SettingsThatCannotBeRead(t *testing.T) {
 	env := newSessionEnv(t, 0)
 	fail := true
-	env.withIdle(func(string) (map[vdi.PoolRef]vdi.PoolTimes, error) {
+	env.withIdle(func(string) (map[vdi.PoolRef]time.Duration, error) {
 		if fail {
 			return nil, errors.New("the API server timed out")
 		}
-		return idleTimes(map[vdi.PoolRef]time.Duration{vmPool: idleAfter}), nil
+		return map[vdi.PoolRef]time.Duration{vmPool: idleAfter}, nil
 	})
 	mustClaim(t, env.broker, alice, vmPool)
 	console := env.open("desk-1")
@@ -433,11 +425,11 @@ func TestIdle_SettingsThatCannotBeRead(t *testing.T) {
 func TestIdle_OnePoolCannotBeRead(t *testing.T) {
 	env := newSessionEnv(t, 0)
 	ok := true
-	env.withIdle(func(string) (map[vdi.PoolRef]vdi.PoolTimes, error) {
+	env.withIdle(func(string) (map[vdi.PoolRef]time.Duration, error) {
 		if ok {
-			return idleTimes(map[vdi.PoolRef]time.Duration{vmPool: idleAfter, ctPool: idleAfter}), nil
+			return map[vdi.PoolRef]time.Duration{vmPool: idleAfter, ctPool: idleAfter}, nil
 		}
-		return idleTimes(map[vdi.PoolRef]time.Duration{ctPool: idleAfter}), errors.New("desk cannot be read")
+		return map[vdi.PoolRef]time.Duration{ctPool: idleAfter}, errors.New("desk cannot be read")
 	})
 	mustClaim(t, env.broker, alice, vmPool)
 	env.open("desk-1")

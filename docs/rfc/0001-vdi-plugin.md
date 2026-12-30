@@ -119,7 +119,7 @@ tracks this RFC). They are deliberate, not oversights:
 - **Session** — the active connection associated with an Assignment. An open
   websocket to the console proves only that a connection exists. It does not
   prove that the user actively types or moves the mouse. Reclaim policy has
-  distinct inputs: disconnect time, explicit release, maximum session
+  distinct inputs: grace time, explicit release, maximum session
   duration, and an optional activity signal from the guest.
 - **Connect** — one button/command that finds the *actual* reachable protocol
   of a desktop and opens the right client path. Corral already has an RDP probe.
@@ -198,7 +198,7 @@ desktop operation against the holder of the member's Lease. See
 
 Session records and reclaim have shipped (#228) with rules 1 to 4 above.
 The broker counts the open consoles of each desktop and records them on the
-Lease, so a restart keeps the disconnect times. The defaults are a 15-minute
+Lease, so a restart keeps the grace times. The defaults are a 15-minute
 disconnect grace and no maximum duration. `corral vdi pool create
 --ephemeral` makes VM pools whose members Corral clones again from the
 golden VM after each claim. Rule 5 stays unimplemented. (Since December 2026 the
