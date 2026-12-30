@@ -189,6 +189,25 @@ func TestClient_Scale_Stopped(t *testing.T) {
 	}
 }
 
+// A small VM has no headroom, so the old maxGuest must go: with it, KubeVirt refuses
+// the new size.
+func TestClient_Scale_Small(t *testing.T) {
+	c, r := newFakeClient()
+	r.AddResponseKV("kubectl", []string{"get", "vm", "testvm", "-n", "tailvm", "-o", "json"}, `{
+		"metadata":{"name":"testvm"},
+		"spec":{"template":{"spec":{"domain":{"memory":{"guest":"2048Mi","maxGuest":"8192Mi"}}}}},
+		"status":{"printableStatus":"Stopped"}
+	}`, nil)
+	r.AddPrefixResponse("kubectl patch vm testvm -n tailvm --type merge -p", "", nil)
+	if err := c.Scale("testvm", 0, "512M"); err != nil {
+		t.Fatalf("Scale: %v", err)
+	}
+	calls := r.Calls()
+	if last := strings.Join(calls[len(calls)-1].Args, " "); !strings.Contains(last, `"memory":{"guest":"512Mi","maxGuest":null}`) {
+		t.Errorf("the patch: %s", last)
+	}
+}
+
 // ── Volumes ──────────────────────────────────────────────────────
 
 func TestClient_RemoveVolume(t *testing.T) {

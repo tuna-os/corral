@@ -102,7 +102,7 @@ func (c *Client) Scale(name string, vcpus int, mem string) error {
 	if d.windows && vcpus > 2 {
 		cpuFits = false // see windowsCPUSpec
 	}
-	memFits := mem == "" || mib <= d.maxGuestMib
+	memFits := mem == "" || (mib <= d.maxGuestMib && canHotplug(mib))
 
 	if d.running && cpuFits && memFits && c.canLiveMigrate(name) {
 		if vcpus > 0 {
@@ -128,7 +128,11 @@ func (c *Client) Scale(name string, vcpus int, mem string) error {
 		}
 	}
 	if mem != "" {
-		domain["memory"] = memSpec(mib)
+		memory := memSpec(mib)
+		if _, ok := memory["maxGuest"]; !ok {
+			memory["maxGuest"] = nil // a merge patch keeps the old one otherwise
+		}
+		domain["memory"] = memory
 	}
 	return c.offlinePatch(name, d.running, domain)
 }

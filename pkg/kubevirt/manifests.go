@@ -313,7 +313,24 @@ func DetectISOSize(isoURL string) string {
 	return fmt.Sprintf("%dGi", sizeGi)
 }
 
-// GenerateDataVolume creates a CDI DataVolume to import an ISO from URL.
+// registryScheme begins the address of a disk that a container image holds in
+// /disk, as KubeVirt's container disks do: docker://registry.example.com/win@sha256:…
+const registryScheme = "docker://"
+
+// importSource is where CDI gets a disk from. With pullMethod node, the node pulls
+// the image as it pulls any other: with its own mirrors, sign-ins and certificates.
+// CDI's own pod would need all of these once more.
+func importSource(url string) map[string]any {
+	if strings.HasPrefix(url, registryScheme) {
+		return map[string]any{"registry": map[string]any{"url": url, "pullMethod": "node"}}
+	}
+	return map[string]any{"http": map[string]any{"url": url}}
+}
+
+// IsRegistryDisk reports whether source is a disk in a container image.
+func IsRegistryDisk(source string) bool { return strings.HasPrefix(source, registryScheme) }
+
+// GenerateDataVolume creates a CDI DataVolume to import an ISO or a disk from a URL.
 // size should come from DetectISOSize (or an explicit override) — an
 // undersized PVC doesn't fail fast, it crash-loops forever (see
 // DetectISOSize's doc comment).
@@ -336,9 +353,7 @@ func GenerateDataVolume(name, namespace, isoURL, size string) map[string]any {
 			},
 		},
 		"spec": map[string]any{
-			"source": map[string]any{
-				"http": map[string]any{"url": isoURL},
-			},
+			"source": importSource(isoURL),
 			"pvc": map[string]any{
 				"accessModes": []string{"ReadWriteOnce"},
 				"resources": map[string]any{

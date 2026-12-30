@@ -965,15 +965,17 @@ func cpuSpec(cpu int) map[string]any {
 }
 
 // memSpec sets guest memory plus maxGuest headroom so memory can be hotplugged
-// live (up to 4× the initial size). Harmless without LiveUpdate enabled.
+// live (up to 4× the initial size). Harmless without LiveUpdate enabled. A VM that
+// KubeVirt does not hotplug gets no headroom: the cluster would refuse it.
 func memSpec(memMib int) map[string]any {
 	if memMib < 1 {
 		memMib = 1
 	}
-	return map[string]any{
-		"guest":    fmt.Sprintf("%dMi", memMib),
-		"maxGuest": fmt.Sprintf("%dMi", memMib*4),
+	mem := map[string]any{"guest": fmt.Sprintf("%dMi", memMib)}
+	if canHotplug(memMib) {
+		mem["maxGuest"] = fmt.Sprintf("%dMi", memMib*4)
 	}
+	return mem
 }
 
 func parseMem(s string) int {
