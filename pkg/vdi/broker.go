@@ -678,7 +678,8 @@ func (b *Broker) Update(a Actor, ref MemberRef) (Desktop, error) {
 // BeginRelease authorizes the actor to release ref and returns the release
 // itself, which may run for minutes (an ephemeral member is recreated).
 // Callers run it in the background. It waits while MaxJobs others run. The
-// holder keeps the desktop if the release fails, so it can be retried.
+// holder keeps the desktop if the release fails, so it can be retried. After
+// ErrCloneSlow, the broker retries it by itself.
 func (b *Broker) BeginRelease(a Actor, ref MemberRef) (func() error, error) {
 	c, err := b.authorize(a, ref)
 	if err != nil {

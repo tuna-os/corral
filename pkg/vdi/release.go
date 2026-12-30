@@ -183,7 +183,9 @@ func (b *Broker) unmarkRelease(c MemberClaim) error {
 }
 
 // release marks the claim c and releases its member. If that fails, the holder
-// keeps the desktop. If the process dies here, the mark stays.
+// keeps the desktop. If the process dies here, the mark stays. It also stays if only
+// the storage is slow: the old desktop is gone then, so the holder has nothing to keep,
+// and the next pass goes on.
 func (b *Broker) release(c MemberClaim) error {
 	marked, err := b.markRelease(c, releaseJobLimit, nil)
 	if err != nil {
@@ -196,6 +198,12 @@ func (b *Broker) releaseMarked(c MemberClaim) error {
 	err := b.cluster.ReleaseMember(c)
 	if err == nil {
 		return nil
+	}
+	if errors.Is(err, ErrCloneSlow) {
+		// Without time on the mark, any broker goes on at once. If this write fails,
+		// the time runs out by itself.
+		_, _ = b.markRelease(c, 0, nil)
+		return fmt.Errorf("%w; Corral goes on with it by itself", err)
 	}
 	if markErr := b.unmarkRelease(c); markErr != nil {
 		err = errors.Join(err, fmt.Errorf("the broker will try the release again: %w", markErr))
