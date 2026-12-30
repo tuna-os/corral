@@ -37,7 +37,7 @@ echo "ok - a VM runs from it, and does not need the image any more"
 # There is no Windows here. This shows that the cluster takes the VM, with its TPM, and
 # that the disk comes from the image. It does not show that Windows starts.
 go build -o "$bin/corral-windows" ./cmd/corral-windows
-"$bin/corral-windows" create "$win" --import "docker://$image" --disk 1Gi --mem 1Gi --cpu 1 -n "$ns" || fail "corral windows create"
+CORRAL_DEFAULT_BACKEND=kubevirt "$bin/corral-windows" create "$win" --import "docker://$image" --disk 1Gi --mem 1Gi --cpu 1 -n "$ns" || fail "corral windows create"
 kubectl wait "datavolume/$win-disk" -n "$ns" --for=jsonpath='{.status.phase}'=Succeeded --timeout=5m || fail "the import for the Windows VM"
 [ -n "$(kubectl get vm "$win" -n "$ns" -o jsonpath='{.spec.template.spec.domain.devices.tpm}')" ] || fail "the Windows VM has no TPM"
 echo "ok - the cluster takes a Windows VM with a disk from a registry"
