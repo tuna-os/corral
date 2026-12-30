@@ -168,3 +168,20 @@ func TestPoolUpdate_KeepsAccounts(t *testing.T) {
 		t.Errorf("update = %v, ran %q", err, *ran)
 	}
 }
+
+func TestPoolUpdate_Try(t *testing.T) {
+	fake, _ := vdiFake(t)
+	fake.AddPrefixResponse("kubectl get vm -n ns1 -o json -l", fmt.Sprintf(poolVM, `,"corral.dev/vdi-mode":"ephemeral"`), nil)
+	if _, err := runVDI("", "pool", "update", "desk", "--from", "new", "--try", "5s"); err == nil || !strings.Contains(err.Error(), "a minute or more") {
+		t.Errorf("a try that is too short: %v", err)
+	}
+	fake.AddPrefixResponse("kubectl get vm new-try", "", errors.New("the API server is away"))
+	if _, err := runVDI("", "pool", "update", "desk", "--from", "new", "--try", "5m"); err == nil || !strings.Contains(err.Error(), "did not change") {
+		t.Errorf("a try that fails: %v", err)
+	}
+	for _, verb := range []string{"annotate", "label", "delete", "apply", "patch"} {
+		if called(fake, "kubectl "+verb) {
+			t.Errorf("the pool changed: kubectl %s", verb)
+		}
+	}
+}
