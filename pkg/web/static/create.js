@@ -68,26 +68,21 @@ $('#ct-create-form').onsubmit = async (e) => {
 
 // ── Simple wizard: OS cards → name + size → create ────────────────
 
-// Memory and disk are in GiB. sizeUnit says how the target spells that.
+// The wizard names no target, and the server creates its images on KubeVirt
+// when the default is local QEMU, so these are always Kubernetes quantities.
 const WIZ_SIZES = {
-  s: { cpu: 1, mem: 2, disk: 15 },
-  m: { cpu: 2, mem: 4, disk: 20 },
-  l: { cpu: 4, mem: 8, disk: 40 },
+  s: { cpu: 1, mem: '2Gi', disk: '15Gi' },
+  m: { cpu: 2, mem: '4Gi', disk: '20Gi' },
+  l: { cpu: 4, mem: '8Gi', disk: '40Gi' },
 };
 
+// showSizeDefaults spells the form's default sizes for the selected target:
 // KubeVirt takes Kubernetes quantities; libvirt, among others, refuses Gi.
-const sizeUnit = () => (selectedCreateBackend() === 'kubevirt' ? 'Gi' : 'G');
-
-// showSizeDefaults spells the default sizes for the selected target. Setting
-// defaultValue leaves alone a field the user has typed in.
+// Setting defaultValue leaves alone a field the user has typed in.
 function showSizeDefaults() {
-  const unit = sizeUnit();
+  const unit = selectedCreateBackend() === 'kubevirt' ? 'Gi' : 'G';
   document.querySelector('#create-form [name=mem]').defaultValue = `4${unit}`;
   document.querySelector('#create-form [name=disk]').defaultValue = `20${unit}`;
-  $('#wiz-sizes').querySelectorAll('.wiz-size').forEach((card) => {
-    const { cpu, mem, disk } = WIZ_SIZES[card.dataset.size];
-    card.querySelector('span').textContent = `${cpu} vCPU · ${mem}${unit} · ${disk}${unit} disk`;
-  });
 }
 let wizImages = [];   // catalog entries + bootc entries (kind: 'bootc')
 let wizSelected = null;
@@ -346,7 +341,7 @@ $('#wiz-create').onclick = async () => {
   const body = {
     name,
     namespace: state.caps.defaultNamespace || '',
-    cpu: size.cpu, mem: `${size.mem}${sizeUnit()}`, disk: `${size.disk}${sizeUnit()}`,
+    cpu: size.cpu, mem: size.mem, disk: size.disk,
     sshKey: $('#wiz-sshkey').value.trim(),
   };
   if (wizSelected.kind === 'bootc') body.bootc = wizSelected.image;

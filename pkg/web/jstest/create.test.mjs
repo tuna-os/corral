@@ -340,22 +340,19 @@ describe('Default sizes follow the target', () => {
     assert.deepEqual([field('mem').value, field('disk').value], ['4G', '20G']);
   });
 
-  test('the wizard sends and names Gi sizes on KubeVirt', async () => {
-    pick('kubevirt');
-    assert.deepEqual(labels(), ['1 vCPU · 2Gi · 15Gi disk', '2 vCPU · 4Gi · 20Gi disk', '4 vCPU · 8Gi · 40Gi disk']);
-    for (const [size, mem, disk] of [['s', '2Gi', '15Gi'], ['m', '4Gi', '20Gi'], ['l', '8Gi', '40Gi']]) {
-      const body = await wizardBody(size);
-      assert.deepEqual([body.mem, body.disk], [mem, disk]);
-      $('#create-dialog').close();
-    }
-  });
-
-  test('the wizard keeps G sizes on another backend', async () => {
-    pick('qemu');
-    assert.equal(labels()[1], '2 vCPU · 4G · 20G disk');
-    const body = await wizardBody('m');
-    assert.deepEqual([body.mem, body.disk], ['4G', '20G']);
-  });
+  // The wizard's request names no target, and the server creates a catalog or
+  // bootc image on KubeVirt when the default is local QEMU, the built-in one.
+  for (const backend of ['kubevirt', 'qemu']) {
+    test(`the wizard sends and names Gi sizes with ${backend} selected`, async () => {
+      pick(backend);
+      assert.deepEqual(labels(), ['1 vCPU · 2Gi · 15Gi disk', '2 vCPU · 4Gi · 20Gi disk', '4 vCPU · 8Gi · 40Gi disk']);
+      for (const [size, mem, disk] of [['s', '2Gi', '15Gi'], ['m', '4Gi', '20Gi'], ['l', '8Gi', '40Gi']]) {
+        const body = await wizardBody(size);
+        assert.deepEqual([body.mem, body.disk, body.target], [mem, disk, undefined]);
+        $('#create-dialog').close();
+      }
+    });
+  }
 
   test('a typed size is kept when the target changes', () => {
     pick('libvirt');
