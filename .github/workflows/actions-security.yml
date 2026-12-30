@@ -1,18 +1,10 @@
 name: actions-security
 
-# Both jobs read only .github/ (workflows, local composite actions, the lock
-# file, dependabot/zizmor config) plus any nested .github/ tree or action.yml
-# zizmor may discover, so a pull request that changes none of those cannot
-# change either result and the run is not started. Pushes to main and
-# manual runs are unfiltered. Not a required check, so a skipped run blocks
-# nothing.
+# Runs on every pull request, with no path filter, so that `zizmor` always
+# reports: it is a required check on main, and a run that never starts would
+# leave a pull request waiting for it. Pushes to main and manual runs too.
 on:
   pull_request:
-    paths:
-      - '.github/**'
-      - '**/.github/**'
-      - '**/action.yml'
-      - '**/action.yaml'
   push:
     branches:
       - main
