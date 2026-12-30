@@ -114,6 +114,11 @@ type MemberClaim struct {
 	Settings string
 	// Release is the mark of a release or a stop that a broker began.
 	Release ReleaseMark
+	// Wipe is the mark of a release that makes a persistent member again from
+	// Golden, without the files of its person.
+	Wipe string
+	// Visit says which admin opened the desktop last. See visit.go.
+	Visit VisitMark
 }
 
 // UpdateMarks connect a desktop to the program that updates it, such as the
@@ -221,6 +226,9 @@ type Cluster interface {
 	// StopMember stops a claimed member, provided c.Holder still holds it. The
 	// claim and the disks stay. It is no error if the member is stopped.
 	StopMember(c MemberClaim) error
+	// WipeSource is the VM that a release with a wipe makes the member of c again
+	// from. It is an error if there is none.
+	WipeSource(c MemberClaim) (golden string, err error)
 	// UpdateClaim renews c to c.RenewedAt and records c.Session, provided
 	// the claim is still at c.Version. updated is false when it changed.
 	UpdateClaim(c MemberClaim) (updated bool, err error)
@@ -239,11 +247,16 @@ var (
 	ErrForbidden       = errors.New("the desktop belongs to another user")
 	ErrNotFound        = errors.New("no claimed desktop by that ID")
 	ErrNoUpdate        = errors.New("no update waits for this desktop")
+	// ErrKeepsFiles and ErrNeedsWipe refuse a release that would leave the files of
+	// a person to the next one.
+	ErrKeepsFiles = errors.New("this desktop is yours and keeps your files, so you cannot give it back yourself: ask an admin")
+	ErrNeedsWipe  = errors.New("this desktop has the files of its person: say that they can be deleted, with ?files=delete")
 )
 
 // Actor is the caller of a broker operation. Identity comes from the
 // trusted identity contract (ADR-0003, ADR-0006), never from the request
-// body. An admin may inspect, start, and release any user's desktop.
+// body. An admin may inspect, start, and release any user's desktop. Only an admin
+// may release a persistent one, because that deletes the files of its person.
 type Actor struct {
 	Identity string
 	Admin    bool
@@ -260,7 +273,7 @@ type Actor struct {
 
 // AuditEvent records one broker decision.
 type AuditEvent struct {
-	Action string // claim, start, release, force-release, reclaim, stop, disconnect
+	Action string // claim, start, release, force-release, wipe, visit, reclaim, stop, disconnect
 	Actor  string
 	Target string // a pool or member ID
 	Holder string // the claim holder, when it differs from Actor
@@ -295,6 +308,9 @@ type BrokerConfig struct {
 	// MaxJobs is how many releases and stops run at the same time (default
 	// DefaultMaxJobs). The others wait.
 	MaxJobs int
+	// PersistentRuns lets a persistent desktop run on after a disconnect, unless
+	// its pool says something else. DisconnectGrace is then for the others.
+	PersistentRuns bool
 	// IdleTimes returns the idle time of each pool in namespace that has one
 	// (#957). The broker asks before each Reconcile. Nil: no pool has one.
 	IdleTimes IdleTimes
@@ -315,9 +331,23 @@ type Desktop struct {
 	Owner        string    `json:"owner"`
 	ClaimedAt    time.Time `json:"claimedAt"`
 	ClaimExpired bool      `json:"claimExpired,omitempty"`
-	Phase        string    `json:"phase"`
-	Running      bool      `json:"running"`
-	StartError   string    `json:"startError,omitempty"`
+	// Mode is PoolModePersistent or PoolModeEphemeral, or empty if the cluster does
+	// not say it.
+	Mode string `json:"mode,omitempty"`
+	// Release is what the caller can do to give the desktop back: ReleaseFree,
+	// ReleaseWipe or ReleaseNo.
+	Release string `json:"release,omitempty"`
+	// LastUsedAt is when the last console closed, or when it opened if it is open. It
+	// is absent if there never was one. Corral does not see people who connect to a
+	// desktop without it.
+	LastUsedAt *time.Time `json:"lastUsedAt,omitempty"`
+	// Visitor is the last admin who opened the desktop of somebody else, and
+	// VisitedAt when that was.
+	Visitor    string     `json:"visitor,omitempty"`
+	VisitedAt  *time.Time `json:"visitedAt,omitempty"`
+	Phase      string     `json:"phase"`
+	Running    bool       `json:"running"`
+	StartError string     `json:"startError,omitempty"`
 	// AccessError says why the caller cannot start or open the desktop any
 	// more, although the claim is theirs. They can release it.
 	AccessError string `json:"accessError,omitempty"`
@@ -375,8 +405,11 @@ type Broker struct {
 	idle   idlePools
 	graces poolGraces
 
+	persistentRuns bool
+
 	mu       sync.Mutex
 	presence map[string]*presence // namespace/member → open consoles
+	modes    map[string]claimMode // namespace/member → what it is
 
 	reconcileMu sync.Mutex
 
@@ -388,8 +421,9 @@ type Broker struct {
 
 // NewBroker returns a broker that serves the pools in cfg.Namespaces.
 func NewBroker(c Cluster, cfg BrokerConfig) *Broker {
-	b := &Broker{cluster: c, now: cfg.Now, audit: cfg.Audit, grace: cfg.DisconnectGrace, maxSession: cfg.MaxSession, everyoneAdmin: cfg.EveryoneAdmin, presence: map[string]*presence{},
-		id: rand.Text(), jobs: newJobRunner(cfg.MaxJobs), scaled: newScaledPools()}
+	b := &Broker{cluster: c, now: cfg.Now, audit: cfg.Audit, grace: cfg.DisconnectGrace, maxSession: cfg.MaxSession, everyoneAdmin: cfg.EveryoneAdmin, presence: map[string]*presence{}, modes: map[string]claimMode{},
+		persistentRuns: cfg.PersistentRuns,
+		id:             rand.Text(), jobs: newJobRunner(cfg.MaxJobs), scaled: newScaledPools()}
 	b.idle.times = cfg.IdleTimes
 	b.graces.read = cfg.PoolGrace
 	for _, ns := range cfg.Namespaces {
@@ -675,12 +709,66 @@ func (b *Broker) Update(a Actor, ref MemberRef) (Desktop, error) {
 	return Desktop{}, fmt.Errorf("the claim on %s keeps changing, try again", ref.ID())
 }
 
-// BeginRelease authorizes the actor to release ref and returns the release
+// What a caller can do to give a desktop back, as Desktop.Release says it.
+const (
+	ReleaseNo   = "no"   // it keeps their files, and an admin can take it back
+	ReleaseFree = "yes"  // it is made again anyway
+	ReleaseWipe = "wipe" // BeginWipe, which deletes the files on it
+)
+
+// releaseFor is Desktop.Release for the actor a.
+func releaseFor(a Actor, mode string) string {
+	switch {
+	case mode == PoolModeEphemeral:
+		return ReleaseFree
+	case mode == PoolModePersistent && a.Admin:
+		return ReleaseWipe
+	}
+	return ReleaseNo
+}
+
+// BeginRelease releases an ephemeral desktop. A persistent one has the files of its
+// person, and the next one must not get them, so that needs BeginWipe.
+func (b *Broker) BeginRelease(a Actor, ref MemberRef) (func() error, error) {
+	return b.beginRelease(a, ref, false)
+}
+
+// BeginWipe is BeginRelease for an admin. It also releases a persistent desktop: all
+// that is on its disks goes, and it is made again from its template. A home disk
+// stays.
+func (b *Broker) BeginWipe(a Actor, ref MemberRef) (func() error, error) {
+	return b.beginRelease(a, ref, true)
+}
+
+// checkFiles decides whether a may release c, which must not leave files of its
+// person to the next one. It returns c with the marks of a wipe if it needs one.
+func (b *Broker) checkFiles(a Actor, c MemberClaim, wipe bool) (MemberClaim, error) {
+	state, err := b.cluster.MemberState(c)
+	if err != nil {
+		return c, fmt.Errorf("read %s: %w", c.Member.ID(), err)
+	}
+	switch {
+	case state.Ephemeral:
+		return c, nil
+	case !a.Admin:
+		return c, fmt.Errorf("%s: %w", c.Member.ID(), ErrKeepsFiles)
+	case !wipe:
+		return c, fmt.Errorf("%s: %w", c.Member.ID(), ErrNeedsWipe)
+	}
+	golden, err := b.cluster.WipeSource(c)
+	if err != nil {
+		return c, fmt.Errorf("%s: %w", c.Member.ID(), err)
+	}
+	c.Golden, c.Wipe = golden, wipeOn
+	return c, nil
+}
+
+// beginRelease authorizes the actor to release ref and returns the release
 // itself, which may run for minutes (an ephemeral member is recreated).
 // Callers run it in the background. It waits while MaxJobs others run. The
 // holder keeps the desktop if the release fails, so it can be retried. After
 // ErrCloneSlow, the broker retries it by itself.
-func (b *Broker) BeginRelease(a Actor, ref MemberRef) (func() error, error) {
+func (b *Broker) beginRelease(a Actor, ref MemberRef, wipe bool) (func() error, error) {
 	c, err := b.authorize(a, ref)
 	if err != nil {
 		return nil, err
@@ -688,9 +776,15 @@ func (b *Broker) BeginRelease(a Actor, ref MemberRef) (func() error, error) {
 	if b.elsewhere(c) {
 		return nil, fmt.Errorf("%s: %w", ref.ID(), c.Release.Busy())
 	}
+	if c, err = b.checkFiles(a, c, wipe); err != nil {
+		return nil, err
+	}
 	action, holder := "release", ""
 	if c.Holder != a.Identity {
 		action, holder = "force-release", c.Holder
+	}
+	if c.Wipe != "" {
+		action = "wipe"
 	}
 	return func() error {
 		err := b.releaseNow(c)
@@ -718,8 +812,16 @@ func (b *Broker) desktopWithState(c MemberClaim, state MemberState) Desktop {
 		Kind:   c.Member.Kind, Namespace: c.Member.Namespace, Pool: c.Pool, Member: c.Member.Name,
 		Owner: c.Holder, ClaimedAt: c.AcquiredAt, ClaimExpired: c.Expired(b.now()),
 	}
+	if state.Phase != phaseUnknown {
+		b.noteMode(c, state)
+		d.Mode = PoolModePersistent
+		if state.Ephemeral {
+			d.Mode = PoolModeEphemeral
+		}
+	}
 	marks, connected := b.sessionMarks(c)
 	d.Connected = connected
+	d.LastUsedAt = lastUsed(c, marks)
 	if !marks.DisconnectedAt.IsZero() {
 		at := marks.DisconnectedAt
 		d.DisconnectedAt = &at
@@ -735,6 +837,10 @@ func (b *Broker) desktopWithState(c MemberClaim, state MemberState) Desktop {
 		d.StoppedAt = &at
 	}
 	b.reportInput(&d, c)
+	if c.Visit.By != "" {
+		at := c.Visit.At
+		d.Visitor, d.VisitedAt = c.Visit.By, &at
+	}
 	d.Phase, d.Running = state.Phase, state.Running
 	d.Waiting, d.waitReason = state.Unschedulable != "", state.Unschedulable
 	d.Home, d.OldRules = c.Home != "", state.OldRules

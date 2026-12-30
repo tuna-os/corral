@@ -20,7 +20,7 @@ import { onDesk } from '../ui/desk.js';
 import { $, esc, toast } from '../ui/dom.js';
 import { attachContextMenu } from '../ui/menu.js';
 import {
-  canClaim, canEditPool, claimDesktop, consoleSelection, desktopState, freeText, noAccess, oldRules, opensPool, othersDesktops, poolEdit, poolFields, poolFor, poolGives, poolRules, poolSize, scaleProblem, scaleText, sessionText, sizeFields, updateLimit, updateState, vdiClaimURL, vdiDesktopURL, vdiDesktopsURL, vdiPoolsURL, vdiSettingsURL, vdiSizeURL,
+  canClaim, canEditPool, claimDesktop, consoleSelection, desktopState, freeText, mayRelease, noAccess, oldRules, opensPool, othersDesktops, poolEdit, poolFields, poolFor, poolGives, poolRules, poolSize, releaseText, scaleProblem, scaleText, sessionText, sizeFields, updateLimit, updateState, usedText, vdiClaimURL, vdiDesktopsURL, vdiDesktopURL, vdiPoolsURL, vdiReleaseURL, vdiSettingsURL, vdiSizeURL, visitText, wipes,
 } from '../vdi.js';
 import { autoOpener, deskMarkup } from './desk.js';
 
@@ -52,7 +52,8 @@ async function claimPool(id) {
       goOn: mine,
       pause: (ms) => new Promise((done) => { setTimeout(done, ms); }),
     });
-    if (d) toast(d.startError || `${d.member} is yours. ${onDesk() ? 'Select Open.' : 'Select Connect when it runs.'}`);
+    if (d && onDesk() && !d.startError && mine()) opening = d.id;
+    else if (d) toast(d.startError || `${d.member} is yours. Select Connect when it runs.`);
   } catch (e) {
     toast(e.message);
   }
@@ -161,12 +162,12 @@ function desktopRows(list) {
       <td>${icon('desktop')} <strong>${esc(d.member)}</strong>${state.me.login && d.owner !== state.me.login ? ` <span class="muted">${esc(d.owner)}</span>` : ''}</td>
       <td>${esc(d.pool)} <span class="muted">${esc(d.kind)}</span></td>
       <td>${esc(desktopState(d))}${d.waitReason ? `<div class="muted">${esc(d.waitReason)}</div>` : ''}${d.startError ? ` <span class="doc-broken" title="${esc(d.startError)}">start failed</span>` : ''}${updateState(d) === 'accepted' ? ' <span class="muted">updating, it restarts by itself</span>' : ''}${updateState(d) === 'running' ? '<div class="muted">updating while nobody uses it, for some minutes</div>' : ''}${updateLimit(d) ? `<div class="muted">${esc(updateLimit(d))}</div>` : ''}${oldRules(d) ? `<div class="muted">${esc(oldRules(d))}</div>` : ''}</td>
-      <td class="muted">${esc(sessionText(d))}</td>
+      <td class="muted">${esc(sessionText(d))}${d.owner !== state.me.login && usedText(d) ? `<div>${esc(usedText(d))}</div>` : ''}${visitText(d) ? `<div>${esc(visitText(d))}</div>` : ''}</td>
       <td style="white-space:nowrap">
         ${noAccess(d) ? `<span class="doc-broken" title="${esc(noAccess(d))}">no access</span>` : updateState(d) === 'running' ? '' : d.running ? `<button class="btn sm primary" data-vdi-connect="${esc(d.id)}">${icon('desktop')} Connect</button>`
     : d.waiting ? '' : `<button class="btn sm" data-vdi-start="${esc(d.id)}">${icon('play')} Start</button>`}
         ${updateState(d) === 'ready' && !noAccess(d) ? `<button class="btn sm" data-vdi-update="${esc(d.id)}" title="An update is ready. It needs a restart.">${icon('restart')} Update</button>` : ''}
-        <button class="btn sm" data-vdi-release="${esc(d.id)}">Release</button>
+        ${mayRelease(d) ? `<button class="btn sm" data-vdi-release="${esc(d.id)}">${wipes(d) ? 'Take back' : 'Release'}</button>` : ''}
       </td>
     </tr>`).join('')}
   </tbody></table>`;
@@ -194,19 +195,21 @@ function bind(main, list = [], others = [], pools = []) {
   main.querySelectorAll('[data-vdi-connect]').forEach((b) => { b.onclick = () => connect(b.dataset.vdiConnect); });
   const startDesktop = (id) => post(vdiDesktopURL(id, 'start'), (d) => toast(d.startError || `Starting ${d.member}`));
   const releaseDesktop = async (id) => {
+    const d = [...list, ...others].find((x) => x.id === id) || { id };
+    const give = onDesk() ? 'Give it back' : 'Release';
     if (!await confirmAction({
-      title: onDesk() ? 'Give this desktop back?' : `Release ${id}?`,
-      note: 'The desktop stops and goes back to its pool. The next person can get it with the files that are on it. A home disk stays yours. An ephemeral desktop loses its changes.',
-      action: onDesk() ? 'Give it back' : 'Release',
+      title: wipes(d) ? `Delete the files on ${d.member}?` : onDesk() ? 'Give this desktop back?' : `Release ${id}?`,
+      note: releaseText(d),
+      action: wipes(d) ? 'Delete and take back' : give,
       danger: true,
     })) return;
-    post(vdiDesktopURL(id, 'release'), () => toast(`Releasing ${id}`));
+    post(vdiReleaseURL(d), () => toast(`Releasing ${id}`));
   };
   const updateDesktop = async (id) => {
     const limit = updateLimit(desktops?.find((d) => d.id === id) || {});
     if (!await confirmAction({
       title: 'Restart and update?',
-      note: `${id} restarts with its update. Save your work first. If you do nothing, it ${limit || 'updates after you release it'}.`,
+      note: `${id} restarts with its update. Save your work first. If you do nothing, it ${limit || 'updates when nobody uses it'}.`,
       action: 'Restart and update',
     })) return;
     post(vdiDesktopURL(id, 'update'), (d) => toast(`${d.member} updates and restarts in a few minutes`));
@@ -286,8 +289,8 @@ async function renderDesktops(main, linked) {
   if (onDesk()) return renderDesk(main);
   main.innerHTML = `<div class="page-head"><h1>${icon('desktop')} Desktops</h1></div>
     <p class="muted" style="margin-bottom:14px">Get a desktop from a pool and connect to it.
-      Release it when you are done with it for good. A desktop with no console open stops after a grace period.
-      It stays yours, with your files. Only an ephemeral desktop is released then, and loses them.</p>
+      A persistent desktop stays yours, with your files. An ephemeral one is made again when you release it,
+      or some time after you close it, and loses all that is not on a home disk.</p>
     <h2 class="section">Your desktops</h2><div id="vdi-mine"><p class="muted">loading…</p></div>
     <div id="vdi-others"></div>
     <h2 class="section">Pools</h2><div id="vdi-pools"><p class="muted">loading…</p></div>`;

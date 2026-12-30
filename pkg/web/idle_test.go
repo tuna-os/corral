@@ -64,6 +64,7 @@ func (f *vdiFixture) idle(t *testing.T, method, login string) (s vdi.IdleStatus)
 }
 
 func TestIdle_NoticeInputAndClose(t *testing.T) {
+	t.Setenv("CORRAL_VDI_DISCONNECT_GRACE", "15m")
 	clk := withIdleTime(t, 30*time.Minute, vdi.PoolRef{Kind: vdi.PoolKindVM, Namespace: "vdi", Name: "desk"})
 	f := newVDIFixture(t)
 	f.claim(t, alice)
@@ -231,6 +232,7 @@ func TestIdleServer(t *testing.T) {
 	pool := vdi.PoolRef{Kind: vdi.PoolKindVM, Namespace: "corral-vms", Name: "desk"}
 	clk := withIdleTime(t, 30*time.Minute, pool)
 	t.Setenv("CORRAL_VDI_BROKER", "1")
+	t.Setenv("CORRAL_VDI_DISCONNECT_GRACE", "15m") // the notice names it
 	t.Setenv("CORRAL_VDI_NAMESPACES", pool.Namespace)
 	t.Setenv("CORRAL_ADMINS", "root@e2e")
 	cluster := vditest.New(clk.now)

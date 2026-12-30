@@ -396,6 +396,9 @@ impl Corral {
                     .on_press(move |a: &mut Self, _| a.ask = Some(ask.clone())),
             );
         }
+        if !d.can_release() {
+            return row;
+        }
         let ask = Ask::ReleaseDesktop(at, id, member);
         row.button(
             Button::new(format!("vdi-release-{}", d.id), "Give Back…")

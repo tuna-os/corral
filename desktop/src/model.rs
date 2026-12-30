@@ -574,13 +574,22 @@ pub struct VdiDesktop {
     pub updating: bool,
     /// It was started, and no machine of the cluster has room for it yet.
     pub waiting: bool,
-    /// Why the person cannot start or open it any more. They can give it back.
+    /// Why the person cannot start or open it any more.
     pub access_error: String,
     /// The files are on a disk that the next desktop has too.
     pub home: bool,
+    /// Whether the person can give it back: "yes", "no", or "wipe" for an admin, who
+    /// does that in the web page. A server from before this is empty.
+    pub release: String,
 }
 
 impl VdiDesktop {
+    /// The person can give it back here. A desktop that keeps their files cannot go to
+    /// the next person.
+    pub fn can_release(&self) -> bool {
+        matches!(self.release.as_str(), "" | "yes")
+    }
+
     /// What happens when the person gives it back.
     pub fn release_text(&self) -> &'static str {
         match self.home {
@@ -821,5 +830,16 @@ mod tests {
         assert_eq!(bytes(104_857_600.0), "100 MiB");
         assert_eq!(cores(2509.0), "2.5 cores");
         assert_eq!(cores(214.0), "214m");
+    }
+
+    #[test]
+    fn only_a_desktop_that_does_not_keep_files_is_given_back_here() {
+        for (says, want) in [("", true), ("yes", true), ("no", false), ("wipe", false)] {
+            let d = VdiDesktop {
+                release: says.into(),
+                ..Default::default()
+            };
+            assert_eq!(d.can_release(), want, "{says:?}");
+        }
     }
 }

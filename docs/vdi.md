@@ -4,8 +4,8 @@
 gives static desktop pools with admin (CLI-driven) assignment, and it builds
 each pool from clones of an already-built VM. `corral web` adds the Phase 2
 [self-service broker](#self-service-broker): an authenticated user claims,
-starts, connects to, and releases their own desktop without an admin. The
-broker takes back a desktop that its user left, with care.
+starts, and connects to their own desktop without an admin. The
+broker takes back an ephemeral desktop that its user left, with care.
 [Issue #69](https://github.com/tuna-os/corral/issues/69) tracked the VDI epic
 until it closed on 2026-10-15 (see also [VDI Epic Status](vdi-epic-status.md)). What's here is real and cluster-tested:
 create a pool, hand a member to a user, connect, release it, delete the pool.
@@ -62,6 +62,21 @@ no Lease and remain visible; their first atomic claim creates one. A legacy
 `unassign` can clear label-only members, but only its owner can release an
 active Lease.
 
+## Which pool to make
+
+| | A new desktop each time | A desktop to keep |
+|---|---|---|
+| Make it with | `--ephemeral --accounts --home-size 20Gi` | nothing, or `--home-size` |
+| The person has | their account and their files, on any desktop of the pool | one desktop, with all that they installed |
+| A new image comes | by itself, when the desktop is made again | only with a program that [updates desktops in place](#updates-that-wait-for-people) |
+| When they are away | it is made again after 8 hours | it runs on until somebody stops it |
+| Somebody leaves | the desktop is free, and the home disk waits for an admin | an admin takes the desktop back, which deletes its files |
+
+**Begin with the first one.** It is what most people mean by VDI: every desktop is the
+same, and nobody repairs one. It needs a GNOME image that was made for
+[accounts](#accounts), which are a Preview. Without a word, `pool create` makes the
+second one, as it always did.
+
 ## Prerequisites
 
 - A **golden VM**: an already-built VM that works, which you want to copy.
@@ -76,7 +91,7 @@ active Lease.
 - The golden VM's clone needs whatever the source needs — same
   StorageClass availability, same node placement constraints. `corral
   doctor` catches most of this before you find out the hard way.
-- Or no golden VM: `corral vdi pool create devpool --image bluefin --size 3`
+- Or no golden VM: `corral vdi pool create devpool --image bluefin --size 3 --everybody`
   builds one from a bootc image, with the name `devpool-golden`, and clones it
   before it ever runs. Each member then has its own machine ID and SSH host
   keys. Clones of a VM that has run share them. You need the bootc plugin.
@@ -93,8 +108,8 @@ corral start golden-desktop
 # ...customize it however you like (install packages, configure things)...
 corral stop golden-desktop   # clone from a stopped VM for a clean disk state
 
-# 2. Create a pool of 3 clones.
-corral vdi pool create devpool --from golden-desktop --size 3
+# 2. Create a pool of 3 clones. Say who may use it: --allow, or --everybody.
+corral vdi pool create devpool --from golden-desktop --size 3 --allow group:design
 #   pool "devpool" created: 3 members
 #     devpool-1
 #     devpool-2
@@ -129,9 +144,9 @@ corral usb attach devpool-1 1050:0407
 #    `corral vdi usb` is an alias that first checks the assignment:
 corral vdi usb redir devpool-1 --device 1050:0407 --user alice
 
-# 7. When alice is done, release it. This stops the VM too — pooled
-#    desktops don't stay running unclaimed.
-corral vdi unassign devpool-1
+# 7. When alice leaves, take it back. --wipe deletes what is on it, and makes it
+#    again from golden-desktop. Without --wipe, the next person gets her files.
+corral vdi unassign devpool-1 --wipe
 
 # 8. Tear the whole pool down when you're finished with it. Home disks stay.
 corral vdi pool delete devpool
@@ -141,14 +156,15 @@ corral vdi pool delete devpool
 
 `corral web` serves an optional self-service API on `/api/vdi/`
 ([ADR-0013](adr/0013-vdi-broker-placement.md)). An authenticated user
-claims a desktop from a pool, starts it, inspects it, and releases it. Admins
+claims a desktop from a pool, starts it, inspects it, and gives an ephemeral one back. Admins
 still create pools with `corral vdi pool create` or `corral vdi ct-pool apply`.
 The broker serves pools of VMs and [CT-backed pools](vdi-ct-pools.md).
 
 People who only want their desktop open `/desk`, for example
 `https://corral.example.com/desk`. That page has their desktops and the pools where
-they can get one, and nothing of the rest of Corral. **Open** starts a desktop that is
-off, and shows its screen when it runs. The page hides the rest and does not forbid it:
+they can get one, and nothing of the rest of Corral. Somebody with one
+desktop sees its screen at once, unless there is something to read or to choose first.
+**Open** starts a desktop that is off, and shows its screen when it runs. The page hides the rest and does not forbid it:
 who may do what is the same at every address. Use it for the start page of a browser or
 of a PC that only shows desktops, and send people links to it.
 
@@ -164,9 +180,9 @@ this off; a link to `/desk#sel=desktops` shows the page and opens nothing.
 |---|---|
 | `CORRAL_VDI_BROKER=1` | Turns the broker on. When it is off, every `/api/vdi/` route answers 404. |
 | `CORRAL_VDI_NAMESPACES` | Comma-separated namespaces whose pools the broker serves. Default: Corral's default namespace. The broker ignores pool labels in any other namespace. |
-| `CORRAL_ADMINS` | The admin allowlist of [ADR-0003](adr/0003-identity-source.md). Admins may inspect, start, and release any user's desktop. Pools with [accounts](#accounts) and pools that are [not for everybody](#who-may-use-a-pool) need it. |
+| `CORRAL_ADMINS` | The admin allowlist of [ADR-0003](adr/0003-identity-source.md). Admins may inspect, open, start, and take back any user's desktop. The person [sees it](#an-admin-on-the-desktop-of-a-person) when an admin opened theirs. Pools with [accounts](#accounts) and pools that are [not for everybody](#who-may-use-a-pool) need it. |
 | `CORRAL_AUTH_REQUIRED=1` | Recommended. Refuses every anonymous call to `/api`, `/api2` and `/metrics`, not only the broker's. `/api2` accepts `CORRAL_PROXMOX_TOKEN` instead, and `/metrics` accepts `CORRAL_METRICS_TOKEN`. |
-| `CORRAL_VDI_DISCONNECT_GRACE` | How long a desktop runs on after its last console closes, in a pool without a [grace time](#grace-time-of-a-pool) of its own. Default `15m`; `0` turns this off. See [Sessions and reclaim](#sessions-and-reclaim). |
+| `CORRAL_VDI_DISCONNECT_GRACE` | How long a desktop runs on after its last console closes, in a pool without a [grace time](#grace-time-of-a-pool) of its own; `0`: until somebody stops it. If it is not set, an ephemeral desktop runs on for 8 hours, and a persistent one until somebody stops it. See [Sessions and reclaim](#sessions-and-reclaim). |
 | `CORRAL_VDI_MAX_SESSION` | The longest session, such as `8h`, from the claim or the last start. Default `0`: no maximum. |
 
 ### Permissions
@@ -214,14 +230,15 @@ the member.
 | `GET /api/vdi/desktops/{kind}/{ns}/{member}` | holder or admin | One desktop. |
 | `POST /api/vdi/desktops/{kind}/{ns}/{member}/start` | holder or admin | Starts the desktop; a running desktop is left alone. |
 | `POST /api/vdi/desktops/{kind}/{ns}/{member}/update` | holder or admin | Says yes to the [update that waits](#updates-that-wait-for-people). 409 when there is none. |
-| `POST /api/vdi/desktops/{kind}/{ns}/{member}/release` | holder or admin | 202 with a task ID (`GET /api/tasks/{id}`). A VM member stops and keeps its disks; a CT member is destroyed and recreated from its image. |
+| `POST /api/vdi/desktops/{kind}/{ns}/{member}/release` | holder or admin | 202 with a task ID (`GET /api/tasks/{id}`). The member is made again, from its golden VM or its image. A persistent desktop has the files of its person: they get 403, and an admin has to add `?files=delete`. |
 
 A claim whose member fails to start still succeeds. The response carries
 `startError`, the caller keeps the desktop, and a `start` retries. A
 release that fails keeps the claim, so the holder can retry it. The task
 log (`GET /api/tasklog`) records every claim, start, and release as
 `vdi claim`, `vdi start`, `vdi release`, or `vdi force-release` (an admin
-released another user's desktop).
+released another user's desktop). `vdi wipe` is an admin who took a persistent
+desktop back, and `vdi visit` one who opened the desktop of somebody else.
 
 ### Threat boundaries
 
@@ -265,19 +282,22 @@ start and end of each connected period on the desktop's Lease, in the
 annotations. Every 30 seconds it applies this policy:
 
 1. **Explicit release** ends the claim at once.
-2. **Disconnect grace.** When the last console of a desktop closes, the
-   grace period starts (the [grace time of the pool](#grace-time-of-a-pool), or
-   `CORRAL_VDI_DISCONNECT_GRACE`). A reconnect within
-   it cancels this. The next disconnect starts a new grace period. At its end,
+2. **Grace time.** When the last console of a desktop closes, the
+   [grace time of its pool](#grace-time-of-a-pool) starts. A reconnect within it
+   cancels this. The next disconnect starts a new one. At its end,
    the session ends.
 3. **Maximum duration.** When you set `CORRAL_VDI_MAX_SESSION`, a session
    that old ends, also when the user has a console open.
+
+Without a time from the pool or the server, an ephemeral desktop runs on for 8 hours,
+and a persistent one until somebody stops it: a lunch or a lost connection must not end
+the work of a person. Set a time where memory is short.
 
 What happens at the end of a session depends on the pool:
 
 | Pool | At the end of a session | At a release |
 |---|---|---|
-| Persistent VM pool | The desktop **stops**. It stays with its person, with all its disks. | It stops, and the next person can get it, with the files on it. |
+| Persistent VM pool | The desktop **stops**. It stays with its person, with all its disks. | Only an admin can. The broker destroys the desktop with all files on it, and creates it again from its golden VM. A [home disk](#home-disks) stays. |
 | Ephemeral VM pool (`corral vdi pool create --ephemeral`), CT pool | As at a release. | The broker destroys the member and creates it again from its source: a VM from its golden VM, a CT from its image. |
 
 **Unsaved work is lost when a desktop stops.** The files on its disks are not.
@@ -288,9 +308,12 @@ broker writes the times on the Lease, in `corral.dev/vdi-stopped-at` and
 `corral.dev/vdi-started-at`. It stops a desktop once, and keeps the Lease renewed
 while the desktop is stopped.
 
-A stopped desktop still takes a place in its pool. Only a release by its person
-or an admin gives it to somebody else: in the dashboard, with the API, or with
-`corral vdi unassign`. An admin sees the desktops of all people on the Desktops
+A stopped desktop still takes a place in its pool. Only a release gives it to
+somebody else. The person can release an ephemeral desktop. For a persistent one, the
+admin selects **Take back** in the dashboard, or runs `corral vdi unassign --wipe`. Corral
+must know the golden VM for that. If it does not, it deletes nothing and says so:
+`corral vdi pool scale POOL --size N --from VM` tells it. **`corral vdi unassign` without
+`--wipe` keeps the files, and the next person gets them.** An admin sees the desktops of all people on the Desktops
 page, and `corral vdi pool list` shows who has each member and whether it runs.
 
 If the stop or the recreate fails, the user keeps the desktop, the task log
@@ -328,7 +351,7 @@ The broker does not do these things:
 - **It does not stop a desktop that somebody only looks at**, unless its pool
   has an [idle time](#idle-time). The broker never treats the age of a
   connection as idleness.
-- **No grace period without a console.** A user can use a native client, which
+- **No grace time without a console.** A user can use a native client, which
   the broker cannot see. Only an explicit release or the maximum duration
   ends such a session. This also holds after a start: until the first console
   opens, the desktop runs on.
@@ -342,12 +365,12 @@ before.
 An expired claim still protects the desktop. Corral does not give the member
 to a second user, because nothing stopped or recreated it. The VM can still
 run the session of the holder. The holder claims the pool again to renew
-the claim. To give the member to a different user, release it first, with
-`corral vdi unassign`.
+the claim. To give the member to a different user, take it back first, with
+`corral vdi unassign --wipe`.
 
 **Restarts.** After a restart, the broker reads the session marks from the
 Leases. A desktop that was connected when the old process stopped gets
-a full grace period from the restart, because the restart closed its
+its full grace time from the restart, because the restart closed its
 consoles. A desktop that was already disconnected keeps its recorded time.
 A restart therefore never stops a desktop at once only because the
 broker restarted.
@@ -379,7 +402,24 @@ with an open console; its consoles close when the member stops. The task log
 | `vdi reclaim (disconnect-grace)`, `vdi reclaim (max-duration)` | `corral-vdi/broker` | the policy released an ephemeral desktop; an error status means that the next pass retries |
 | `vdi reclaim (unfinished-release)` | `corral-vdi/broker` | the broker took up a release that did not end |
 
+| `vdi wipe` | the admin | an admin took a persistent desktop back and deleted its files; the target names the holder |
+| `vdi visit` | the admin | an admin opened the desktop of somebody else |
+
+### An admin on the desktop of a person
+
+An admin can open the console of every desktop, also while its person works. The person
+does not have to agree. But they can see it: their Desktops page and `/desk` say who
+opened the desktop last, and when. The broker writes this on the Lease before it opens the
+console, in `corral.dev/vdi-visit`, and refuses the console if it cannot. It is gone with
+the claim. The task log keeps it as `vdi visit`.
+
+Somebody with rights on the cluster can open a console without `corral web`. Nobody sees
+that here.
+
 ### When a desktop was last used
+
+An admin sees on the Desktops page when each desktop was last open, for example `last used
+40 days ago`. This is how to find persistent desktops that nobody needs.
 
 `corral web` reads along with what a console sends to the guest, and notes when
 a key or the mouse was last used. It does not change, delay or keep the data. A
@@ -429,10 +469,9 @@ It is `0`, or from `1m` to `168h`, and `corral web` uses a new one within 30
 seconds, also for desktops that are disconnected then. A pool without one, and a
 CT pool, has `CORRAL_VDI_DISCONNECT_GRACE`. The maximum duration still holds.
 
-The default is `15m` for all pools, persistent ones too. A desktop that runs
-holds memory, CPU and maybe a GPU, so an admin gives a longer time to the pools
-that need it. For people who leave their desk, set the grace time of a
-persistent pool to some hours.
+Without that too, it is 8 hours for ephemeral desktops, and persistent ones run on until
+somebody stops them. A desktop that runs holds memory, CPU and maybe a GPU, so set a
+time for persistent pools where those are short.
 
 If `corral web` cannot read the settings of a pool, the last grace time that it
 read stays. If it never read one, for example after a restart, no disconnect
@@ -501,7 +540,8 @@ key or that `POST`.
 curl -X POST https://corral.example.ts.net/api/vdi/pools/vm/corral-vms/devpool/claim
 #   {"id":"vm/corral-vms/devpool-1","sessionId":"5f0c…","poolId":"vm/corral-vms/devpool",
 #    "owner":"alice@example.com","phase":"Running","running":true,…}
-curl -X POST https://corral.example.ts.net/api/vdi/desktops/vm/corral-vms/devpool-1/release
+# An admin takes it back. This deletes the files on it.
+curl -X POST 'https://corral.example.ts.net/api/vdi/desktops/vm/corral-vms/devpool-1/release?files=delete'
 #   {"desktop":"vm/corral-vms/devpool-1","task":"vdi-release-corral-vms-devpool-1-…"}
 ```
 
@@ -714,7 +754,7 @@ key, `spec`: `{"version":1,"groups":{"design":["alice@example.com"]}}`.
 **A change of groups is slow for the sign-in.** Its groups are from the moment when
 the person signed in, at most 8 hours ago. A change on the list of Corral counts at
 the next click. A person who left a group keeps the claim until they release it, or the
-time to come back is over, or an admin takes it. To close an open screen, release the
+grace time is over, or an admin takes it. For a persistent desktop, that is an admin. To close an open screen, release the
 desktop as an admin.
 
 **When something cannot be read, only admins get in.** This is so for the settings of
@@ -833,7 +873,9 @@ corral vdi pool scale devpool --busy none          # ends that
   who comes, as long as the 30 last.
 - **Start them early enough.** The broker makes two desktops at a time, and storage
   that copies whole disks needs minutes for each.
-- The desktops are made, but off: a claim starts one.
+- The desktops are made, but off: a claim starts one, so the first screen takes as long
+  as a boot. The home disk and the account belong to one person, and a VM gets both only
+  when it starts. A spare that already runs could have neither.
 - Days are `mon` to `sun`, as a list or a range, or `daily`. Hours such as
   `22:00-06:00` go into the next day. The time zone has to be there, and the hours
   follow its clock, also when that changes for the summer.
@@ -847,7 +889,7 @@ another one for the next person, up to the maximum. When the pool is full, new p
 get no desktop. An admin has to look at who still needs theirs:
 
 ```bash
-corral vdi unassign devpool-7             # the person does not need it any more
+corral vdi unassign devpool-7 --wipe      # the person does not need it any more
 corral vdi pool scale devpool --delete-used    # deletes the free ones that are too many
 ```
 
@@ -905,7 +947,7 @@ With `--home-size`, each person has a disk of their own in the pool. It holds
 the home folders, and it is on whichever desktop the person gets:
 
 ```bash
-corral vdi pool create devpool --image bluefin --size 5 --ephemeral \
+corral vdi pool create devpool --image bluefin --size 5 --ephemeral --everybody \
   --home-size 20Gi --home-storage-class ceph-block
 corral vdi home list
 ```
@@ -996,7 +1038,7 @@ With `--accounts`, each person has an account of their own in the desktop. The
 desktop signs it in by itself, without a password:
 
 ```bash
-corral vdi pool create devpool --image bluefin --size 5 --ephemeral --accounts
+corral vdi pool create devpool --image bluefin --size 5 --ephemeral --accounts --everybody
 ```
 
 Add `--home-size` for [home disks](#home-disks). It works without them too; then
@@ -1124,7 +1166,7 @@ action to take first: claim the pool again, or start the desktop.
 **In the web UI**, the broker adds **Desktops** to the sidebar. The screen
 lists your desktops and the pools. **Get a desktop** claims a member,
 **Connect** opens the console tab that the broker chose, and **Release**
-gives the desktop back. Only the holder and the admins can open the
+gives an ephemeral desktop back. For a persistent one, an admin has **Take back**. Only the holder and the admins can open the
 console websockets of a claimed desktop. Other VMs keep the access rules
 they had before.
 

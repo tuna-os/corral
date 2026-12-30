@@ -105,7 +105,7 @@ func TestDemoDesktops(t *testing.T) {
 		t.Fatalf("the settings of a pool: HTTP %d, %+v", saved.StatusCode, form)
 	}
 
-	resp, err := http.Post(srv.URL+"/api/vdi/desktops/vm/corral-vms/office-1/release", "application/json", nil)
+	resp, err := http.Post(srv.URL+"/api/vdi/desktops/vm/corral-vms/office-1/release?files=delete", "application/json", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

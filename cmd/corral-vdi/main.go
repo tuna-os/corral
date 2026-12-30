@@ -78,10 +78,16 @@ func poolCreateCmd() *cobra.Command {
 	var ephemeral, accounts bool
 	var golden goldenImage
 	var home vdi.HomeSettings
+	var allow []string
+	var everybody bool
 	c := &cobra.Command{
 		Use:   "create <name>",
 		Short: "Create a pool from an existing VM or a bootc image",
 		Long: `Create a pool of <size> clones.
+
+Say who may use it in corral web: --allow names a login, or a group such as
+group:design, and can be given more than once. --everybody lets in everybody who
+signs in. corral vdi pool set changes it later.
 
 --from clones a VM that you made. Clones of a VM that has run share its machine
 ID and its SSH host keys.
@@ -106,7 +112,7 @@ corral bootc create --session-disk: docs/vdi.md, "Accounts".`,
 			if size < 1 {
 				return fmt.Errorf("--size must be >= 1") // before a build that takes minutes
 			}
-			opts := vdi.CreateOpts{Name: name, Namespace: ns, Size: size, Ephemeral: ephemeral, Accounts: accounts}
+			opts := vdi.CreateOpts{Name: name, Namespace: ns, Size: size, Ephemeral: ephemeral, Accounts: accounts, Allow: allow}
 			if accounts && !ephemeral {
 				return fmt.Errorf("--accounts needs --ephemeral: %w", vdi.ErrAccountsPersistent)
 			}
@@ -162,6 +168,10 @@ corral bootc create --session-disk: docs/vdi.md, "Accounts".`,
 	c.Flags().StringVar(&home.Size, "home-size", "", "Give each person a home disk of this size, such as 20Gi (default: no home disks)")
 	c.Flags().StringVar(&home.StorageClass, "home-storage-class", "", "With --home-size: StorageClass, one that every node can reach (default: that of --storage-class, or else of the cluster)")
 	c.Flags().StringVar(&home.AccessMode, "home-access-mode", "", "With --home-size: ReadWriteOnce, ReadWriteOncePod or ReadWriteMany (default: ReadWriteOnce)")
+	c.Flags().StringArrayVar(&allow, "allow", nil, "Who may use the pool: a login or group:NAME; give it once for each")
+	c.Flags().BoolVar(&everybody, "everybody", false, "Open the pool to everybody who signs in")
+	c.MarkFlagsOneRequired("allow", "everybody")
+	c.MarkFlagsMutuallyExclusive("allow", "everybody")
 	c.MarkFlagsOneRequired("from", "image")
 	c.MarkFlagsMutuallyExclusive("from", "image")
 	return c
@@ -234,14 +244,25 @@ func assignCmd() *cobra.Command {
 }
 
 func unassignCmd() *cobra.Command {
-	return &cobra.Command{
+	var wipe bool
+	c := &cobra.Command{
 		Use:   "unassign <member>",
 		Short: "Release a member back to its pool's free set and stop it",
-		Args:  cobra.ExactArgs(1),
+		Long: `Release a member back to its pool's free set and stop it.
+
+A persistent desktop keeps its disks. The next person gets it with the files that
+are on them. --wipe deletes these disks and makes the desktop again from the
+template of the pool. A home disk stays. An ephemeral desktop is always made again.`,
+		Args: cobra.ExactArgs(1),
 		RunE: func(_ *cobra.Command, args []string) error {
+			if wipe {
+				return vdi.Wipe(nsOrDefault(), args[0])
+			}
 			return vdi.Unassign(nsOrDefault(), args[0])
 		},
 	}
+	c.Flags().BoolVar(&wipe, "wipe", false, "Delete the files on a persistent desktop and make it again from its template")
+	return c
 }
 
 func usbCmd() *cobra.Command {

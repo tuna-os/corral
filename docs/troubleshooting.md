@@ -342,6 +342,7 @@ the broker.
 | `VDI self-service needs an authenticated identity` (401) | The request came without the identity headers | Connect through the Tailscale ingress or the `corral-auth` gateway |
 | `a service identity cannot use VDI self-service` (403) | A Corral peer token sent the request | Use a user identity; peers cannot hold desktops |
 | `the desktop belongs to another user` (403) | Another user holds the desktop | Use your own desktop, or ask an admin to release it |
+| `this desktop is yours and keeps your files, so you cannot give it back yourself` (403) | A persistent desktop cannot go to the next person with your files on it | Ask an admin to take it back. That deletes the files |
 | `pool has no free members` (409) | Users hold every member of the pool, also with stopped desktops | Wait for a release, or ask an admin to release one or to add members |
 | `no claimed desktop by that ID` (404) | The claim ended: a release, or the end of the session of an ephemeral desktop | Claim the pool again |
 | `the claim on this desktop expired` (409) | No broker renewed the Lease for an hour | Claim the pool again; the claim then renews |
@@ -353,7 +354,7 @@ the broker.
 | `startError` in a claim | The member did not start; you keep the desktop | Fix the cause (often cluster capacity), then start it again |
 | A release task ends with `the claim is kept; retry the release` | The stop or the recreate failed | Release again after you fix the cause |
 | A release task ends with `the storage is slow` | The storage needs more than two minutes to copy the disk of the template | Wait. `corral web` goes on with the same copy until the desktop is ready. After `corral vdi unassign`, run the command again |
-| A desktop stopped while you were away | The disconnect grace period or the maximum duration ran out | Select **Start**. The desktop and its files are still yours. An ephemeral one is released instead: claim again; see [Sessions and reclaim](vdi.md#sessions-and-reclaim) |
+| A desktop stopped while you were away | The [grace time](vdi.md#grace-time-of-a-pool) of the pool or the maximum duration ran out | Select **Start**. The desktop and its files are still yours. An ephemeral one is released instead: claim again; see [Sessions and reclaim](vdi.md#sessions-and-reclaim) |
 
 ## Unsupported operations
 
@@ -390,7 +391,7 @@ any other backend these commands stop with
 | `CORRAL_PROXMOX_TOKEN`, `CORRAL_PROXMOX_TOKEN_<CONTEXT>` | Proxmox API token |
 | `CORRAL_SMARTCARDS` | Set to `1` for `corral web` to let the GNOME app offer a smart card over Remote Desktop (off otherwise). See [A card over Remote Desktop](usb.md#a-card-over-remote-desktop) |
 | `CORRAL_VDI_BROKER`, `CORRAL_VDI_NAMESPACES` | Turn on the VDI broker of `corral web`, and the namespaces it serves |
-| `CORRAL_VDI_DISCONNECT_GRACE`, `CORRAL_VDI_MAX_SESSION` | When a VDI session ends (default `15m` after the last console, and no maximum) |
+| `CORRAL_VDI_DISCONNECT_GRACE`, `CORRAL_VDI_MAX_SESSION` | When a VDI session ends (default: an ephemeral desktop 8 hours after the last console, a persistent one never, and no maximum) |
 | `CORRAL_VDI_BROKER_URL` | Default `--broker` of `corral vdi connect` |
 | `KUBECONFIG` | Kubeconfig file. When it exists, Corral adds a `kubevirt` context |
 | `TS_AUTHKEY` | Tailscale auth key that `corral config` shows |

@@ -82,6 +82,102 @@ func TestRelease_FaultAtEachStepIsTakenUp(t *testing.T) {
 	}
 }
 
+// The same for the wipe of a persistent desktop. Nobody ever gets it with the files
+// of alice, and it stays a persistent one.
+func TestWipe_FaultAtEachStepIsTakenUp(t *testing.T) {
+	desk := MemberRef{Kind: PoolKindVM, Namespace: simNS, Name: "desk-1"}
+	root := Actor{Identity: "root", Admin: true}
+	for _, fault := range []simFault{simFailBefore, simFailAfter, simCrash} {
+		for step := 1; ; step++ {
+			s := settingsPool(t, CreateOpts{Size: 1})
+			if _, err := Claim(simNS, "desk", "alice"); err != nil {
+				t.Fatal(err)
+			}
+			sub(meta(s.objects["vm/desk-1"]), "annotations")["files"] = "of alice"
+			b := simBroker(0)
+			c, _, err := KubeCluster().GetClaim(desk)
+			if err == nil {
+				c, err = b.checkFiles(root, c, true)
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			base, hit := s.calls, false
+			s.inject = func(n int, _ string) simFault {
+				if n == base+step {
+					hit = true
+					return fault
+				}
+				return simOK
+			}
+			s.runAll(func() { _ = b.release(c) })
+			s.inject = nil
+			if !hit {
+				if step < 15 {
+					t.Errorf("only %d steps", step)
+				}
+				break
+			}
+			next := simBroker(releaseJobLimit + time.Minute)
+			if err := next.Reconcile(); err != nil {
+				t.Fatalf("step %d: %v\n%s", step, err, strings.Join(s.log, "\n"))
+			}
+			if s.holder("desk-1") == "alice" { // it failed before the first write, or was given back to her
+				again, err := next.BeginWipe(root, desk)
+				if err != nil {
+					t.Fatalf("step %d: %v", step, err)
+				}
+				if err := again(); err != nil {
+					t.Fatalf("step %d: %v\n%s", step, err, strings.Join(s.log, "\n"))
+				}
+			}
+			if _, err := Claim(simNS, "desk", "bob"); err != nil {
+				t.Fatalf("step %d: %v", step, err)
+			}
+			m := meta(s.objects["vm/desk-1"])
+			if sub(m, "annotations")["files"] != nil {
+				t.Fatalf("step %d: bob has the files of alice\n%s", step, strings.Join(s.log, "\n"))
+			}
+			if sub(m, "labels")[labelMode] != nil || sub(m, "annotations")[annoGolden] != nil {
+				t.Fatalf("step %d: the desktop is an ephemeral one now: %v", step, m)
+			}
+			if c, _, _ := KubeCluster().GetClaim(desk); c.Wipe != "" || c.Golden != "" {
+				t.Fatalf("step %d: the claim of bob has the marks of a wipe: %+v", step, c)
+			}
+		}
+	}
+}
+
+// The command does the same, also for a desktop that nobody has.
+func TestWipe_FromTheCommandLine(t *testing.T) {
+	s := settingsPool(t, CreateOpts{Size: 1})
+	for _, claimed := range []bool{true, false} {
+		if claimed {
+			if _, err := Claim(simNS, "desk", "alice"); err != nil {
+				t.Fatal(err)
+			}
+		}
+		sub(meta(s.objects["vm/desk-1"]), "annotations")["files"] = "of alice"
+		if err := Wipe(simNS, "desk-1"); err != nil {
+			t.Fatal(err)
+		}
+		s.isFree("desk-1")
+		if sub(meta(s.objects["vm/desk-1"]), "annotations")["files"] != nil {
+			t.Error("the files are still there")
+		}
+	}
+	// Without a template, nothing is deleted.
+	if _, err := ChangeSettings(simNS, "desk", func(p *PoolSettings) error { p.Source.From = ""; return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Claim(simNS, "desk", "alice"); err != nil {
+		t.Fatal(err)
+	}
+	if err := Wipe(simNS, "desk-1"); !errors.Is(err, ErrNoTemplate) || s.holder("desk-1") != "alice" || s.objects["vm/desk-1"] == nil {
+		t.Errorf("a wipe without a template: %v", err)
+	}
+}
+
 // The storage needs longer to copy the disk than a release waits. The person cannot get
 // the old desktop back, so the broker goes on until the new one is there, with the one
 // copy that it began.
@@ -151,6 +247,48 @@ func TestRelease_SlowStorage(t *testing.T) {
 			}
 			pool.has(s, "desk-1", "bob")
 		})
+	}
+}
+
+// The same for a wipe: the next person gets a new persistent desktop, without the files.
+func TestWipe_SlowStorage(t *testing.T) {
+	s := settingsPool(t, CreateOpts{Size: 1})
+	if _, err := Claim(simNS, "desk", "alice"); err != nil {
+		t.Fatal(err)
+	}
+	sub(meta(s.objects["vm/desk-1"]), "annotations")["files"] = "of alice"
+	limit := cloneWaitTimeout
+	t.Cleanup(func() { cloneWaitTimeout = limit })
+	cloneWaitTimeout = 20 * time.Millisecond
+	s.inject = func(int, string) simFault {
+		for _, c := range s.clones {
+			c.delay = 1 << 40
+		}
+		return simOK
+	}
+	b := simBroker(0)
+	run, err := b.BeginWipe(Actor{Identity: "root", Admin: true}, MemberRef{Kind: PoolKindVM, Namespace: simNS, Name: "desk-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := run(); !errors.Is(err, ErrCloneSlow) {
+		t.Fatalf("wipe = %v", err)
+	}
+	s.inject = nil
+	for _, c := range s.clones {
+		c.delay = 0
+	}
+	for len(s.clones) > 0 {
+		s.tick()
+	}
+	made := meta(s.objects["vm/desk-1"])["uid"]
+	if err := b.Reconcile(); err != nil {
+		t.Fatalf("%v\n%s", err, strings.Join(s.log, "\n"))
+	}
+	s.isFree("desk-1")
+	m := meta(s.objects["vm/desk-1"])
+	if m["uid"] != made || sub(m, "annotations")["files"] != nil || sub(m, "labels")[labelMode] != nil || sub(m, "annotations")[annoGolden] != nil {
+		t.Errorf("the desktop: %v, made %v", m, made)
 	}
 }
 

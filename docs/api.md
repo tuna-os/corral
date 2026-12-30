@@ -484,7 +484,7 @@ takes the caller only from the identity headers. See
 | `GET /api/vdi/desktops/{kind}/{ns}/{member}` | One desktop (holder or admin). |
 | `POST /api/vdi/desktops/{kind}/{ns}/{member}/start` | Starts it (holder or admin). |
 | `POST /api/vdi/desktops/{kind}/{ns}/{member}/update` | The owner agrees that the update in `updateReady` restarts the desktop now (holder or admin). 409 when no update waits. If the update does not wait forever, the desktop has `updateBy`, and `updateIn` in seconds: from then on it restarts without a yes. |
-| `POST /api/vdi/desktops/{kind}/{ns}/{member}/release` | 202 `{"task": "...", "desktop": "..."}`; poll `GET /api/tasks/{id}`. |
+| `POST /api/vdi/desktops/{kind}/{ns}/{member}/release` | 202 `{"task": "...", "desktop": "..."}`; poll `GET /api/tasks/{id}`. A persistent desktop has the files of its owner: 403 for them, and 409 for an admin without `?files=delete`, which deletes the desktop and makes it again. |
 | `GET /api/vdi/desktops/{kind}/{ns}/{member}/idle` | When the consoles close because nobody uses the desktop: `after` (the idle time of the pool), `noticeIn`, `closesIn` during the notice, `closed` after it, `grace` and `released`. `updateIn` is there if the desktop restarts for an update after that time. Times are seconds. The browser and both apps ask it. `{"desktop": false, …}` for a guest that is no claimed desktop. |
 | `POST /api/vdi/desktops/{kind}/{ns}/{member}/idle` | Somebody is there: cancels the notice (holder or admin). |
 | `GET /api/vdi/desktops/{kind}/{ns}/{member}/connect` | The console to open (holder or admin), below. 409 for a stopped desktop or an expired claim. |
@@ -504,7 +504,9 @@ A desktop:
 admin the scheduler's message in `waitReason`.
 `claimExpired` is set when the Lease expired. `home` is true when the owner's
 files are on a home disk, which the next desktop has too. `accessError` is set when the
-pool does not let the owner in any more: they can only release the desktop. The session fields come from
+pool does not let the owner in any more: they can only give the desktop back. `release` says what the caller can do: `yes`, `no`, or
+`wipe` for an admin and a persistent desktop. `visitor` and `visitedAt` name the admin who
+opened it last. For an admin, `lastUsedAt` is when a console was last open. The session fields come from
 the reclaim policy (#228): `connected` (the user has a console open), `disconnectedAt`,
 and `reclaimAt` with `reclaimReason` (`disconnect-grace` or `max-duration`) and
 `reclaimAction`: `stop` for a desktop that keeps its files and stays with its

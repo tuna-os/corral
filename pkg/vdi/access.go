@@ -53,7 +53,7 @@ const (
 var (
 	// ErrNoAccess refuses a person whom the pool does not let in. The reason is
 	// in the log of the server only.
-	ErrNoAccess = errors.New("you may not use the pool of this desktop: ask an admin. You can still release the desktop")
+	ErrNoAccess = errors.New("you may not use the pool of this desktop: ask an admin")
 
 	// ErrAccessNeedsAdmins refuses a pool that is not for everybody on a server
 	// that cannot tell its admins from other people.

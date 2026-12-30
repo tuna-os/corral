@@ -62,7 +62,7 @@ func TestVDIAccess_ByGroupAndEmail(t *testing.T) {
 			t.Errorf("%s claims: HTTP %d, want %d", tc.what, code, want)
 		}
 		if tc.in {
-			f.release(t, tc.login, vdiDesk1)
+			f.release(t, "root@example.com", vdiDesk1)
 		}
 	}
 }
@@ -173,7 +173,7 @@ func TestVDIAccess_AnOpenScreenStays(t *testing.T) {
 		t.Error("alice lost the claim")
 	}
 	works("still")
-	if code := f.release(t, "alice@example.com", vdiDesk1); code != http.StatusAccepted {
+	if code := f.release(t, "root@example.com", vdiDesk1); code != http.StatusAccepted {
 		t.Errorf("release: HTTP %d", code)
 	}
 }

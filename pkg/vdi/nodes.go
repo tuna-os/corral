@@ -92,6 +92,7 @@ func (d Desktop) forActor(a Actor) Desktop {
 	if a.Admin {
 		d.WaitReason = d.waitReason
 	}
+	d.Release = releaseFor(a, d.Mode)
 	return d
 }
 

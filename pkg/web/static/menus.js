@@ -15,7 +15,7 @@ import { ask, confirmAction } from './ui/ask.js';
 import { renderTree } from './tree.js';
 import { capabilityMenuItems } from './ui/capabilities.js';
 import { toast } from './ui/dom.js';
-import { canClaim, canEditPool } from './vdi.js';
+import { canClaim, canEditPool, mayRelease, wipes } from './vdi.js';
 
 export function vmMenuItems(vm) {
   const capability = vm.capabilities || {};
@@ -526,9 +526,10 @@ export function desktopMenuItems(d, opts = {}) {
     });
   }
 
+  if (!mayRelease(d)) return items;
   items.push({
     icon: 'stop',
-    label: 'Release desktop',
+    label: wipes(d) ? 'Take the desktop back…' : 'Release desktop',
     danger: true,
     mutate: true,
     action: () => {

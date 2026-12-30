@@ -124,3 +124,34 @@ func TestGrace_UnreadableSettingsDoNotStopEarlier(t *testing.T) {
 		t.Fatal("not stopped when the settings are readable again")
 	}
 }
+
+// Neither the pool nor the server says a time.
+func TestGrace_WithoutAnyTime(t *testing.T) {
+	env := newSessionEnv(t, 0)
+	env.broker = vdi.NewBroker(env.cluster, vdi.BrokerConfig{
+		Namespaces: []string{"vdi"}, Now: env.clk.Now, DisconnectGrace: vdi.DefaultDisconnectGrace, PersistentRuns: true,
+		PoolGrace: func(vdi.PoolRef) (time.Duration, bool, error) { return 0, false, nil },
+	})
+	mustClaim(t, env.broker, alice, vmPool)
+	d := mustClaim(t, env.broker, bob, ctPool)
+	env.broker.ConsoleOpened("vdi", d.Member)()
+	env.broker.ConsoleOpened("vdi", "desk-1")()
+	env.clk.Advance(vdi.DefaultDisconnectGrace - time.Minute)
+	env.reconcile(t)
+	ct := vdi.MemberRef{Kind: vdi.PoolKindCT, Namespace: "vdi", Name: d.Member}
+	if env.cluster.Holder(ct) == "" {
+		t.Fatal("an ephemeral desktop is gone within the time")
+	}
+	env.clk.Advance(time.Minute)
+	env.reconcile(t)
+	if env.cluster.Holder(ct) != "" {
+		t.Fatal("an ephemeral desktop stays with a person who does not come back")
+	}
+	env.passes(t, 30*24*time.Hour)
+	if !env.cluster.Running(desk1) {
+		t.Fatal("a persistent desktop was turned off")
+	}
+	if d, err := env.broker.Desktop(alice, desk1); err != nil || d.ReclaimAt != nil || d.LastUsedAt == nil || !d.LastUsedAt.Equal(t0) {
+		t.Fatalf("desktop = %+v, %v", d, err)
+	}
+}

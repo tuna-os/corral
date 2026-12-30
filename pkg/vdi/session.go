@@ -290,6 +290,11 @@ func (b *Broker) pass() (started []*job, err error) {
 			delete(b.presence, key)
 		}
 	}
+	for key := range b.modes {
+		if !seen[key] {
+			delete(b.modes, key)
+		}
+	}
 	b.mu.Unlock()
 	sizes, err := b.scalePass()
 	return append(started, sizes...), errors.Join(append(errs, err)...)

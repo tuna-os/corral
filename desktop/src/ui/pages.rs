@@ -718,13 +718,15 @@ pub fn desktops(s: &State, k: &Kit) -> El {
             let id = format!("vdi-update-{}", d.id);
             buttons.push(small(k, "Update", &id, move |s, _| s.ask_update(&update)));
         }
-        let back = d.clone();
-        buttons.push(small(
-            k,
-            "Give back",
-            &format!("vdi-release-{}", d.id),
-            move |s, _| s.ask_release(&back),
-        ));
+        if d.can_release() {
+            let back = d.clone();
+            buttons.push(small(
+                k,
+                "Give back",
+                &format!("vdi-release-{}", d.id),
+                move |s, _| s.ask_release(&back),
+            ));
+        }
         let l = line(k, &d.member, d.about(), buttons);
         mine = mine.child(target_handler(l, Target::Desktop(d.id.clone())));
     }

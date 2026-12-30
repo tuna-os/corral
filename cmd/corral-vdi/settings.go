@@ -98,7 +98,7 @@ corral-vdi-pool-<name>. An empty value takes a setting away.
 
 --allow says who may use the pool in corral web: a login, or a group such as
 group:design. Give it once for each. The new list takes the place of the old one.
---everybody opens the pool to everybody who signs in, as a new pool is. The
+--everybody opens the pool to everybody who signs in. The
 groups are those of the OIDC sign-in and those of corral vdi group.
 
 A pool of an older Corral has no settings. The first change makes them.`,

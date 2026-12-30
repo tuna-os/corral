@@ -49,9 +49,15 @@ func mustClaim(t *testing.T, b *vdi.Broker, a vdi.Actor, p vdi.PoolRef) vdi.Desk
 	return d
 }
 
+// release is what the caller can do to give a desktop back: an admin also wipes a
+// persistent one.
 func release(t *testing.T, b *vdi.Broker, a vdi.Actor, ref vdi.MemberRef) error {
 	t.Helper()
-	run, err := b.BeginRelease(a, ref)
+	begin := b.BeginRelease
+	if a.Admin {
+		begin = b.BeginWipe
+	}
+	run, err := begin(a, ref)
 	if err != nil {
 		return err
 	}
@@ -159,18 +165,43 @@ func TestBroker_StartFailureOnRetryIsReported(t *testing.T) {
 	}
 }
 
-func TestBroker_OwnerReleasesAndPersistentMemberStops(t *testing.T) {
+// A persistent desktop has the files of its person. They cannot give it back, and an
+// admin does it only together with a wipe.
+func TestBroker_PersistentDesktopNeverKeepsFilesForTheNext(t *testing.T) {
 	b, c, events := newBroker(t)
-	mustClaim(t, b, alice, vmPool)
-	if err := release(t, b, alice, desk1); err != nil {
+	if d := mustClaim(t, b, alice, vmPool); d.Mode != vdi.PoolModePersistent {
+		t.Fatalf("mode %q", d.Mode)
+	}
+	for who, want := range map[*vdi.Actor]string{&alice: vdi.ReleaseNo, &admin: vdi.ReleaseWipe} {
+		if d, err := b.Desktop(*who, desk1); err != nil || d.Release != want {
+			t.Errorf("%s may release: %q, want %q (%v)", who.Identity, d.Release, want, err)
+		}
+	}
+	if _, err := b.BeginRelease(alice, desk1); !errors.Is(err, vdi.ErrKeepsFiles) {
+		t.Errorf("alice releases: %v", err)
+	}
+	if _, err := b.BeginWipe(alice, desk1); !errors.Is(err, vdi.ErrKeepsFiles) {
+		t.Errorf("alice wipes: %v", err)
+	}
+	if _, err := b.BeginRelease(admin, desk1); !errors.Is(err, vdi.ErrNeedsWipe) {
+		t.Errorf("an admin releases without a word about the files: %v", err)
+	}
+	c.FailStates(1)
+	if _, err := b.BeginWipe(admin, desk1); err == nil {
+		t.Error("a release although the cluster does not say what the desktop is")
+	}
+	if c.Holder(desk1) != alice.Identity || !c.Running(desk1) {
+		t.Fatal("alice lost the desktop")
+	}
+	if err := release(t, b, admin, desk1); err != nil {
 		t.Fatal(err)
 	}
 	_, stops, recreates := c.Counts(desk1)
-	if c.Holder(desk1) != "" || c.Running(desk1) || stops != 1 || recreates != 0 {
+	if c.Holder(desk1) != "" || c.Running(desk1) || stops != 1 || recreates != 1 {
 		t.Fatalf("after release: holder %q running %v stops %d recreates %d", c.Holder(desk1), c.Running(desk1), stops, recreates)
 	}
 	last := (*events)[len(*events)-1]
-	if last.Action != "release" || last.Err != nil || last.Holder != "" {
+	if last.Action != "wipe" || last.Err != nil || last.Holder != alice.Identity {
 		t.Fatalf("audit = %+v", last)
 	}
 	if _, err := b.Desktop(alice, desk1); !errors.Is(err, vdi.ErrNotFound) {
@@ -182,6 +213,9 @@ func TestBroker_EphemeralCTMemberIsRecreated(t *testing.T) {
 	b, c, _ := newBroker(t)
 	d := mustClaim(t, b, alice, ctPool)
 	ref := vdi.MemberRef{Kind: vdi.PoolKindCT, Namespace: "vdi", Name: d.Member}
+	if got, err := b.Desktop(alice, ref); err != nil || got.Release != vdi.ReleaseFree || got.Mode != vdi.PoolModeEphemeral {
+		t.Fatalf("desktop = %+v, %v", got, err)
+	}
 	if err := release(t, b, alice, ref); err != nil {
 		t.Fatal(err)
 	}
@@ -231,7 +265,7 @@ func TestBroker_AdminForceReleaseIsAudited(t *testing.T) {
 		t.Fatal("force release kept the claim")
 	}
 	last := (*events)[len(*events)-1]
-	if last.Action != "force-release" || last.Actor != admin.Identity || last.Holder != alice.Identity {
+	if last.Action != "wipe" || last.Actor != admin.Identity || last.Holder != alice.Identity {
 		t.Fatalf("audit = %+v", last)
 	}
 }
@@ -240,7 +274,7 @@ func TestBroker_ReleaseFailureKeepsOwnershipForRetry(t *testing.T) {
 	b, c, events := newBroker(t)
 	mustClaim(t, b, alice, vmPool)
 	c.FailReleases(desk1, 1)
-	if err := release(t, b, alice, desk1); err == nil {
+	if err := release(t, b, admin, desk1); err == nil {
 		t.Fatal("expected the injected release failure")
 	}
 	if (*events)[len(*events)-1].Err == nil {
@@ -249,7 +283,7 @@ func TestBroker_ReleaseFailureKeepsOwnershipForRetry(t *testing.T) {
 	if d, err := b.Desktop(alice, desk1); err != nil || d.Owner != alice.Identity {
 		t.Fatalf("after a failed release alice lost her desktop: %+v, %v", d, err)
 	}
-	if err := release(t, b, alice, desk1); err != nil {
+	if err := release(t, b, admin, desk1); err != nil {
 		t.Fatalf("retried release: %v", err)
 	}
 }
@@ -257,7 +291,7 @@ func TestBroker_ReleaseFailureKeepsOwnershipForRetry(t *testing.T) {
 func TestBroker_StaleReleaseLosesToANewClaim(t *testing.T) {
 	b, _, _ := newBroker(t)
 	mustClaim(t, b, alice, vmPool)
-	run, err := b.BeginRelease(alice, desk1)
+	run, err := b.BeginWipe(admin, desk1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -266,7 +300,7 @@ func TestBroker_StaleReleaseLosesToANewClaim(t *testing.T) {
 	}
 	mustClaim(t, b, bob, vmPool)
 	if err := run(); err == nil {
-		t.Fatal("alice's stale release ended bob's new claim")
+		t.Fatal("a stale release ended bob's new claim")
 	}
 	if d, err := b.Desktop(bob, desk1); err != nil || d.Owner != bob.Identity {
 		t.Fatalf("bob's claim = %+v, %v", d, err)
@@ -367,7 +401,7 @@ func TestBroker_UpdateNeedsAnOfferAndTheHolder(t *testing.T) {
 	if d, _ := b.Desktop(alice, desk1); d.UpdateAccepted {
 		t.Error("the yes to v2 counts for v3")
 	}
-	if err := release(t, b, alice, desk1); err != nil {
+	if err := release(t, b, admin, desk1); err != nil {
 		t.Fatal(err)
 	}
 	mustClaim(t, b, bob, vmPool)

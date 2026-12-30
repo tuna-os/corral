@@ -222,7 +222,9 @@ pub fn target_items(s: &State, t: &Target) -> (String, Vec<Option<Item>>) {
                     s.ask_update(&update)
                 })));
             }
-            out.push(Some(danger("Give back…", false, move |s| s.ask_release(&back))));
+            if d.can_release() {
+                out.push(Some(danger("Give back…", false, move |s| s.ask_release(&back))));
+            }
             d.member
         }
         Target::VdiPool(id) => {

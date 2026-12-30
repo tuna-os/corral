@@ -138,7 +138,7 @@ func TestPoolCreate_Accounts(t *testing.T) {
 	fake, ran := vdiFake(t)
 	noPoolSettings(fake)
 	fake.AddPrefixResponse("kubectl get vm -n ns1 -o name", "", nil)
-	if _, err := runVDI("", "pool", "create", "desk", "--image", "bluefin", "--accounts"); !errors.Is(err, vdi.ErrAccountsPersistent) || len(*ran) != 0 {
+	if _, err := runVDI("", "pool", "create", "desk", "--image", "bluefin", "--everybody", "--accounts"); !errors.Is(err, vdi.ErrAccountsPersistent) || len(*ran) != 0 {
 		t.Errorf("a persistent pool: %v, ran %q", err, *ran)
 	}
 	stop := errors.New("stop here")
@@ -146,7 +146,7 @@ func TestPoolCreate_Accounts(t *testing.T) {
 		*ran = append(*ran, strings.Join(args, " "))
 		return stop
 	}
-	if _, err := runVDI("", "pool", "create", "desk", "--image", "bluefin", "--accounts", "--ephemeral"); !errors.Is(err, stop) {
+	if _, err := runVDI("", "pool", "create", "desk", "--image", "bluefin", "--everybody", "--accounts", "--ephemeral"); !errors.Is(err, stop) {
 		t.Fatal(err)
 	}
 	if len(*ran) != 1 || !strings.HasSuffix((*ran)[0], " --session-disk") {

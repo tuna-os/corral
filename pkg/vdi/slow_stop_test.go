@@ -29,7 +29,7 @@ func TestStop_AskedForWhileItRuns(t *testing.T) {
 	if _, err := b.Start(person(1), desk1); !errors.Is(err, vdi.ErrStopping) {
 		t.Errorf("start during the stop: %v", err)
 	}
-	run, err := b.BeginRelease(person(1), desk1)
+	run, err := b.BeginWipe(admin, desk1)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +60,7 @@ func TestStop_PersonIsBackWhileItWaits(t *testing.T) {
 			letGo := c.hold(desk2)
 			defer letGo()
 			released := make(chan error, 1)
-			go func() { released <- release(t, b, person(2), desk2) }() // has the only slot
+			go func() { released <- release(t, b, admin, desk2) }() // has the only slot
 			eventually(t, "the release runs", func() bool { return c.begun(desk2) == 1 })
 			b.ConsoleOpened("vdi", "desk-1")()
 			clk.Advance(40 * time.Minute)

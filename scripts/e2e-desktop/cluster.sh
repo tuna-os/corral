@@ -107,7 +107,7 @@ done
 
 (cd "$HERE/../.." && go build -tags bootc -o "$WORK/corral-vdi" ./cmd/corral-vdi)
 vdi() { CORRAL_DEFAULT_BACKEND=kubevirt "$WORK/corral-vdi" -n "$NS" "$@"; }
-vdi pool create desks --from desktop --size 1 --ephemeral --accounts --home-size 2Gi
+vdi pool create desks --from desktop --size 1 --ephemeral --accounts --home-size 2Gi --everybody
 DESK=desks-1
 
 # ── the claims ───────────────────────────────────────────────────

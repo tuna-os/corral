@@ -7,7 +7,19 @@ import (
 )
 
 // The grace time of a pool (#1058): how long a desktop runs on after its last
-// console closed. A pool without one has BrokerConfig.DisconnectGrace.
+// console closed. A pool without one has that of the server, which is
+// CORRAL_VDI_DISCONNECT_GRACE. Without that too, it depends on the desktop, because
+// people close the lid and go to a meeting:
+//
+//   - A persistent desktop runs on, with all that is open in it.
+//   - An ephemeral one goes back to its pool after DefaultDisconnectGrace, because
+//     its place is for other people too.
+//
+// A doubt lets the desktop run.
+
+// DefaultDisconnectGrace is how long an ephemeral desktop waits for its person if
+// neither the pool nor the server says it: a working day.
+const DefaultDisconnectGrace = 8 * time.Hour
 
 // A grace time is at least graceMin, so that a page that loads again does not
 // end a session. graceMax finds typing errors.
@@ -47,8 +59,8 @@ type poolGraces struct {
 	read func(PoolRef) (time.Duration, bool, error) // nil: no pool has one
 
 	mu    sync.Mutex
-	after map[PoolRef]time.Duration
-	said  map[PoolRef]string // the last error of each pool
+	after map[PoolRef]*time.Duration // nil: the pool has none
+	said  map[PoolRef]string         // the last error of each pool
 }
 
 // readGrace reads the grace time of pool again. If that fails, the last one
@@ -59,23 +71,24 @@ func (b *Broker) readGrace(pool PoolRef) error {
 	if b.graces.read == nil {
 		return nil
 	}
+	var own *time.Duration
 	after, set, err := b.graces.read(pool)
-	if !set {
-		after = b.grace
+	if set {
+		own = &after
 	}
 	g := &b.graces
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if g.after == nil {
-		g.after, g.said = map[PoolRef]time.Duration{}, map[PoolRef]string{}
+		g.after, g.said = map[PoolRef]*time.Duration{}, map[PoolRef]string{}
 	}
 	if err == nil {
-		g.after[pool] = after
+		g.after[pool] = own
 		delete(g.said, pool)
 		return nil
 	}
 	if _, known := g.after[pool]; !known {
-		g.after[pool] = 0
+		g.after[pool] = new(time.Duration)
 	}
 	if g.said[pool] == err.Error() {
 		return nil
@@ -84,14 +97,23 @@ func (b *Broker) readGrace(pool PoolRef) error {
 	return fmt.Errorf("read the grace time of pool %s: %w", pool.ID(), err)
 }
 
-// graceOf returns the grace time of c's pool, or 0 if no disconnect ends the
-// session. Reconcile reads it again at each pass. Before the first one, this
-// reads it, and leaves the error to the pass.
+// graceOf returns the grace time of c, or 0 if no disconnect ends the session.
 func (b *Broker) graceOf(c MemberClaim) time.Duration {
-	if b.graces.read == nil {
-		return b.grace
+	if own := b.poolGrace(c.poolRef()); own != nil {
+		return *own
 	}
-	pool := c.poolRef()
+	if b.persistentRuns && !b.isEphemeral(c) {
+		return 0
+	}
+	return b.grace
+}
+
+// poolGrace returns the pool's own grace time, or nil. Reconcile reads it again at
+// each pass. Before the first one, this reads it, and leaves the error to the pass.
+func (b *Broker) poolGrace(pool PoolRef) *time.Duration {
+	if b.graces.read == nil {
+		return nil
+	}
 	g := &b.graces
 	g.mu.Lock()
 	after, known := g.after[pool]
@@ -106,4 +128,36 @@ func (b *Broker) graceOf(c MemberClaim) time.Duration {
 		delete(g.said, pool) // the pass says it
 	}
 	return g.after[pool]
+}
+
+// isEphemeral reports a desktop that is surely an ephemeral one. What it is does
+// not change during a claim, so the cluster is asked once for each.
+func (b *Broker) isEphemeral(c MemberClaim) bool {
+	if c.Member.Kind == PoolKindCT {
+		return true
+	}
+	key := presenceKey(c.Member.Namespace, c.Member.Name)
+	b.mu.Lock()
+	known, ok := b.modes[key]
+	b.mu.Unlock()
+	if ok && known.session == c.SessionID() {
+		return known.ephemeral
+	}
+	state, err := b.cluster.MemberState(c)
+	if err != nil {
+		return false
+	}
+	b.noteMode(c, state)
+	return state.Ephemeral
+}
+
+func (b *Broker) noteMode(c MemberClaim, state MemberState) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.modes[presenceKey(c.Member.Namespace, c.Member.Name)] = claimMode{c.SessionID(), state.Ephemeral}
+}
+
+type claimMode struct {
+	session   string
+	ephemeral bool
 }

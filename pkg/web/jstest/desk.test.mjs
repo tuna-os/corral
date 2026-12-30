@@ -56,6 +56,10 @@ describe('the cards', () => {
     }
     assert.match(show({ mine: [desk({ accessError: 'you are not on the list' })] }), /you are not on the list/);
   });
+  test('one that keeps the files of its person cannot be given back', () => {
+    assert.match(show({ mine: [desk({ release: 'yes' })] }), /Give it back/);
+    assert.doesNotMatch(show({ mine: [desk({ release: 'no' })] }), /Give it back/);
+  });
   test('an update that waits is offered', () => {
     assert.match(show({ mine: [desk({ updateReady: true })] }), /data-vdi-update/);
     assert.doesNotMatch(show({ mine: [desk()] }), /data-vdi-update/);

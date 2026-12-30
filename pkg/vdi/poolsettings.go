@@ -481,7 +481,7 @@ func writeConfigMap(c configMapRef, key, value string) error {
 // recordNewPool writes the settings of a pool that is about to be made. A pool
 // with settings keeps them when it is made of the same things, so a create that
 // stopped half way can run again.
-func recordNewPool(namespace, pool string, source PoolSource) error {
+func recordNewPool(namespace, pool string, source PoolSource, allow AllowList) error {
 	c, err := SettingsOf(namespace, pool)
 	if err != nil {
 		return err
@@ -491,7 +491,7 @@ func recordNewPool(namespace, pool string, source PoolSource) error {
 		if err != nil {
 			return err
 		}
-		s := PoolSettings{Version: poolSettingsVersion, Source: source, Rules: rulesOfMark(items)}
+		s := PoolSettings{Version: poolSettingsVersion, Source: source, Rules: rulesOfMark(items), Allow: allow}
 		if err := s.Validate(); err != nil {
 			return fmt.Errorf("pool %q: %w", pool, err)
 		}
@@ -506,6 +506,9 @@ func recordNewPool(namespace, pool string, source PoolSource) error {
 		if c, err = SettingsOf(namespace, pool); err != nil || !c.Found {
 			return errors.Join(fmt.Errorf("write the settings of pool %q: %w", pool, writeErr), err)
 		}
+	}
+	if !slices.Equal(c.Settings.Allow, allow) {
+		return fmt.Errorf("pool %q in ns/%s has settings already, and lets other people in: see corral vdi pool show %s, and change it with corral vdi pool set %s", pool, namespace, pool, pool)
 	}
 	if !c.Settings.Source.equal(source) {
 		return fmt.Errorf("pool %q in ns/%s has settings already, for desktops of another kind: see corral vdi pool show %s, or remove it with corral vdi pool delete %s", pool, namespace, pool, pool)

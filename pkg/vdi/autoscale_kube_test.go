@@ -652,7 +652,7 @@ func (r *scalingRun) watch(s *simKube, ephemeral bool, rule *ScaleRule) {
 			s.fatalf("%s is deleted without a reservation", name)
 		}
 		if sub(meta(l), "labels")[labelReserved] == nil {
-			if !ephemeral {
+			if !ephemeral && sub(meta(l), "annotations")[annoWipe] == nil {
 				s.fatalf("%s is deleted, and %s has it", name, s.holder(name))
 			}
 			return // a release makes it again
@@ -795,7 +795,7 @@ func (r *scalingRun) person(who string, rng *rand.Rand, broker func() *Broker, e
 		}
 		for _, d := range mine {
 			ref := MemberRef{Kind: PoolKindVM, Namespace: simNS, Name: d.Member}
-			if release, err := b.BeginRelease(Actor{Identity: who}, ref); err == nil {
+			if release, err := b.BeginWipe(Actor{Identity: who, Admin: true}, ref); err == nil {
 				_ = release()
 			}
 		}

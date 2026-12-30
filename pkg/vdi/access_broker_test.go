@@ -77,7 +77,7 @@ func TestPoolAccess_ListAndClaim(t *testing.T) {
 	mustClaim(t, b, admin, vmPool)
 }
 
-// A person who left the group keeps the claim and can only give it back.
+// A person who left the group keeps the claim, and only an admin can end it.
 func TestPoolAccess_PersonWhoLeft(t *testing.T) {
 	probe := func(vdi.MemberClaim) (string, error) { return "", errors.New("closed") }
 	for what, shut := range map[string]func(b *vdi.Broker) error{
@@ -114,8 +114,11 @@ func TestPoolAccess_PersonWhoLeft(t *testing.T) {
 				t.Errorf("an admin: %v", err)
 			}
 		}
-		if err := release(t, b, alice, desk1); err != nil || c.Holder(desk1) != "" {
-			t.Errorf("alice cannot give the desktop back: %v", err)
+		if err := release(t, b, alice, desk1); !errors.Is(err, vdi.ErrKeepsFiles) {
+			t.Errorf("alice gives the desktop back: %v", err)
+		}
+		if err := release(t, b, admin, desk1); err != nil || c.Holder(desk1) != "" {
+			t.Errorf("an admin cannot take the desktop back: %v", err)
 		}
 	}
 }

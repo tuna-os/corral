@@ -4,7 +4,7 @@
 
 import { icon } from '../icons.js';
 import { esc } from '../ui/dom.js';
-import { canClaim, desktopState, noAccess, oldRules, poolGives, poolRules, updateDue, updateLimit, updateState } from '../vdi.js';
+import { canClaim, desktopState, mayRelease, noAccess, oldRules, poolGives, poolRules, updateDue, updateLimit, updateState, visitText } from '../vdi.js';
 
 const line = (text) => (text ? `<p class="muted">${esc(text)}</p>` : '');
 
@@ -22,12 +22,12 @@ function desktopCard(d, opening) {
   return `<section class="desk-card" aria-label="${esc(d.member)}">
     <h2>${icon('desktop')} ${esc(d.member)}</h2>
     <p class="desk-state">${esc(stateOf(d, opening))}</p>
-    ${line(d.waitReason)}${line(updateLimit(d))}${line(oldRules(d))}
+    ${line(d.waitReason)}${line(updateLimit(d))}${line(oldRules(d))}${line(visitText(d))}
     ${problem ? `<p class="doc-broken">${esc(problem)}</p>` : ''}
     ${canOpen ? `<button class="btn primary desk-open" data-vdi-open="${esc(d.id)}" ${opening || d.waiting ? 'disabled' : ''}>Open</button>` : ''}
     <div class="desk-more">
       ${updateState(d) === 'ready' && !noAccess(d) ? `<button class="btn" data-vdi-update="${esc(d.id)}">${icon('restart')} Restart and update</button>` : ''}
-      <button class="btn ghost" data-vdi-release="${esc(d.id)}">Give it back</button>
+      ${mayRelease(d) ? `<button class="btn ghost" data-vdi-release="${esc(d.id)}">Give it back</button>` : ''}
     </div>
   </section>`;
 }

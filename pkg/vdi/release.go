@@ -117,6 +117,9 @@ func (b *Broker) markRelease(c MemberClaim, limit time.Duration, want func(Membe
 				return c, err
 			}
 		}
+		if c.Wipe != "" { // before anything is deleted, so that a retry knows it
+			now.Golden, now.Wipe = c.Golden, c.Wipe
+		}
 		now.Session, _ = b.sessionMarks(now)
 		now.RenewedAt = b.now().UTC()
 		now.Release = ReleaseMark{By: b.id, Until: now.RenewedAt.Add(limit), Action: action}

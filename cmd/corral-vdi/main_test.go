@@ -141,11 +141,23 @@ func TestUsbRedirCmd_UnsupportedContext(t *testing.T) {
 }
 
 func TestPoolCreateCmd_NeedsOneTemplate(t *testing.T) {
-	for _, args := range [][]string{{"p"}, {"p", "--from", "a", "--image", "b"}} {
+	for _, args := range [][]string{{"p", "--everybody"}, {"p", "--everybody", "--from", "a", "--image", "b"}} {
 		c := poolCreateCmd()
 		c.SetArgs(args)
 		c.SilenceUsage, c.SilenceErrors = true, true
 		if err := c.Execute(); err == nil || !strings.Contains(err.Error(), "from image") {
+			t.Errorf("%v: %v", args, err)
+		}
+	}
+}
+
+// Nobody opens a pool by accident.
+func TestPoolCreateCmd_SaysWhoMayUseThePool(t *testing.T) {
+	for _, args := range [][]string{{}, {"--everybody", "--allow", "alice@example.com"}} {
+		c := poolCreateCmd()
+		c.SetArgs(append([]string{"p", "--from", "a"}, args...))
+		c.SilenceUsage, c.SilenceErrors = true, true
+		if err := c.Execute(); err == nil || !strings.Contains(err.Error(), "allow everybody") {
 			t.Errorf("%v: %v", args, err)
 		}
 	}
@@ -174,7 +186,7 @@ func TestPoolCreateCmd_ImageIsBuiltAndNeverStarted(t *testing.T) {
 	}
 	create := func(args ...string) error {
 		c := poolCreateCmd()
-		c.SetArgs(append([]string{"desk", "--image", "bluefin"}, args...))
+		c.SetArgs(append([]string{"desk", "--image", "bluefin", "--everybody"}, args...))
 		c.SilenceUsage, c.SilenceErrors = true, true
 		return c.Execute()
 	}

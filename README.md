@@ -503,22 +503,19 @@ VirtIO driver containerdisk image (for example
 
 ### The VDI plugin
 
-`corral vdi` — desktop pools. Phase 1 of [RFC-0001](docs/rfc/0001-vdi-plugin.md):
-clone an already-built VM into a pool, hand members to users, connect,
-release, delete. **Full setup guide: [docs/vdi.md](docs/vdi.md).**
+`corral vdi` — desktop pools. People open `/desk` in a browser, and their desktop opens.
+Each time, it is a new one from your image, with their account and their files. **Full setup guide: [docs/vdi.md](docs/vdi.md).**
 
 ```bash
 corral plugin install vdi
-corral vdi pool create devpool --from golden-desktop --size 3
-corral vdi assign devpool alice
-corral vdi connect devpool-1
-corral vdi unassign devpool-1
+corral vdi pool create devpool --from golden-desktop --size 3 \
+  --ephemeral --accounts --home-size 20Gi --allow group:design
+CORRAL_VDI_BROKER=1 CORRAL_ADMINS=you@example.com corral web
 ```
 
-There is no broker, no self-serve web page, and no idle reclaim yet. See the
-RFC and [issue #69](https://github.com/tuna-os/corral/issues/69) for what's
-next. Pool membership and assignment are plain K8s labels on the VM objects,
-nothing more.
+Accounts are a Preview and need a GNOME image that was made for them. A pool can also
+give each person a desktop to keep: see
+[Which pool to make](docs/vdi.md#which-pool-to-make).
 
 `corral vdi ct-pool` keeps a declared pool of CTs: ephemeral Linux desktops
 built from a container image. When a user releases a member, Corral makes it
@@ -742,10 +739,10 @@ corral ct create <name>  --image … [--cpu 1] [--mem 512Mi] [--disk 5Gi]
                           [--allow-host-mounts]  (let it mount node paths)
 corral ct list|start|stop|delete|console <name>
 
-corral vdi pool create <name> --from <golden-vm> --size N   (plugin, desktop pools)
+corral vdi pool create <name> --from <golden-vm> --size N --allow <who>|--everybody   (plugin, desktop pools)
 corral vdi pool list|delete <name>
 corral vdi assign <pool> <user>
-corral vdi unassign <member>
+corral vdi unassign <member> [--wipe]
 corral vdi connect <member>
 ```
 

@@ -31,6 +31,10 @@ const (
 
 	poolNS = "corral-vms"
 
+	// officeTemplate is what the desktops of the pool "office" are clones of. An
+	// admin who takes one back gets a new clone.
+	officeTemplate = "office-golden"
+
 	// restartTime is how long a desktop takes to update after a yes, and
 	// awayTime how long the updates that run without anybody take.
 	restartTime = 15 * time.Second
@@ -72,7 +76,10 @@ func (d *demoCluster) addDesktopPools(viewer, other string) {
 	if d.desks != nil {
 		return
 	}
-	d.desks = &demoDesks{leases: map[string]*demoLease{}, config: map[string]*demoConfig{}, yes: map[string]time.Time{}, now: time.Now}
+	d.desks = &demoDesks{leases: map[string]*demoLease{}, config: map[string]*demoConfig{"corral-vdi-pool-office": {
+		Labels: map[string]string{poolLabel: "office"}, Version: 1,
+		Data: map[string]string{"spec": `{"version":1,"source":{"from":"` + officeTemplate + `","mode":"persistent"}}`},
+	}}, yes: map[string]time.Time{}, now: time.Now}
 	add := func(name, pool, status, holder string) {
 		v := &demoVM{Name: name, NS: poolNS, Status: status, CPU: 2, Mem: "4Gi", Pool: pool, Bootc: true,
 			Labels: map[string]string{poolLabel: pool}, Annotations: map[string]string{}}
@@ -84,6 +91,7 @@ func (d *demoCluster) addDesktopPools(viewer, other string) {
 		}
 		d.vms = append(d.vms, v)
 	}
+	d.vms = append(d.vms, &demoVM{Name: officeTemplate, NS: poolNS, Status: "Stopped", CPU: 2, Mem: "4Gi", Bootc: true})
 	add("office-1", "office", "Running", viewer)
 	add("office-2", "office", "Running", other)
 	add("office-3", "office", "Stopped", "")
@@ -211,6 +219,8 @@ func (d *demoCluster) desktopCommand(stdin string, args []string) (out []byte, h
 		}
 		b, err := json.Marshal(l.object(args[2]))
 		return b, true, err
+	case verb == "apply" && strings.Contains(stdin, `"VirtualMachineClone"`):
+		return d.cloneDesktop(stdin)
 	case kind == "configmap" && (verb == "get" || verb == "patch") && len(args) > 2,
 		verb == "create" && kind == "-f" && strings.Contains(stdin, `"ConfigMap"`):
 		return d.desks.configCommand(verb, selector, stdin, args)
@@ -238,6 +248,26 @@ func (d *demoCluster) desktopCommand(stdin string, args []string) (out []byte, h
 		return []byte{}, true, nil
 	}
 	return nil, false, nil
+}
+
+// cloneDesktop makes a desktop again, at once.
+func (d *demoCluster) cloneDesktop(manifest string) ([]byte, bool, error) {
+	var clone struct {
+		Spec struct {
+			Source, Target struct{ Name string }
+		}
+	}
+	if err := json.Unmarshal([]byte(manifest), &clone); err != nil {
+		return nil, true, err
+	}
+	name, from := clone.Spec.Target.Name, d.find(clone.Spec.Source.Name, poolNS)
+	pool, _, ok := strings.Cut(name, "-")
+	if from == nil || !ok || d.find(name, poolNS) != nil {
+		return nil, false, nil
+	}
+	d.vms = append(d.vms, &demoVM{Name: name, NS: poolNS, Status: "Stopped", CPU: from.CPU, Mem: from.Mem, Bootc: from.Bootc, Pool: pool,
+		Labels: map[string]string{}, Annotations: map[string]string{}})
+	return []byte{}, true, nil
 }
 
 // poolVMsJSON lists the desktops of every pool, or of the pool that selector

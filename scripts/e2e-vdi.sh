@@ -131,6 +131,7 @@ git fetch -q --no-tags --depth 1 origin "refs/tags/$OLD_REF:refs/tags/$OLD_REF"
 git worktree add -q --detach "$OLD/src" "$OLD_REF"
 (cd "$OLD/src" && go build -o "$OLD/corral-vdi" ./cmd/corral-vdi)
 ok "built corral-vdi $OLD_REF"
+go build -o "$OLD/new-vdi" ./cmd/corral-vdi
 
 for i in 1 2; do
   kubectl apply -f - >/dev/null <<EOF
@@ -237,15 +238,13 @@ marks=$(kubectl get pods -n "$NS" -l "vm.kubevirt.io/name=$member" \
 ok "KubeVirt copied both marks for autoscalers to the pod of $member"
 
 # ── explicit release ─────────────────────────────────────────────
-expect 202 "$(call "$ALICE" POST "/api/vdi/desktops/$desk/release")" "alice releases her desktop"
-task=$(jq -r .task "$BODY")
-for _ in $(seq 1 60); do
-  call "$ALICE" GET "/api/tasks/$task" >/dev/null
-  status=$(jq -r .status "$BODY")
-  [ "$status" != running ] && break
-  sleep 2
-done
-[ "$status" = "done" ] || fail "the release task ended $status: $(jq -r .error "$BODY")"
+# The pool is persistent: the files of alice are on the desktop, so it cannot go to
+# the next person. Nobody knows its template, so it cannot be made again either.
+expect 403 "$(call "$ALICE" POST "/api/vdi/desktops/$desk/release")" "alice cannot give a persistent desktop to the next person"
+expect 409 "$(call root@e2e POST "/api/vdi/desktops/$desk/release")" "an admin must say that the files are deleted"
+expect 409 "$(call root@e2e POST "/api/vdi/desktops/$desk/release?files=delete")" "a desktop without a known template is not deleted"
+[ "$(holder "$member")" = "$ALICE" ] || fail "a refused release took the claim of alice"
+"$OLD/new-vdi" -n "$NS" unassign "$member" || fail "unassign $member"
 [ -z "$(holder "$member")" ] || fail "the release left Lease corral-vdi-$member"
 [ "$(kubectl get vm "$member" -n "$NS" -o jsonpath='{.spec.runStrategy}')" = Halted ] || fail "the release did not stop $member"
 ok "the release ended the claim and stopped $member"
@@ -278,11 +277,7 @@ sleep 35 # a pass of the policy: the claim is older than the maximum
 [ "$(holder "$bobmember")" = "$BOB" ] && [ "$(strategy_of "$bobmember")" != Halted ] || fail "bob's desktop did not stay on after its new start"
 [ -z "$(stopped_at "$bobmember")" ] || fail "the Lease still says that $bobmember is stopped"
 ok "the maximum counts from the new start"
-expect 202 "$(call root@e2e POST "/api/vdi/desktops/$bobdesk/release")" "the admin releases bob's desktop"
-for _ in $(seq 1 60); do
-  [ -z "$(holder "$bobmember")" ] && break
-  sleep 2
-done
+"$OLD/new-vdi" -n "$NS" unassign "$bobmember" || fail "unassign $bobmember"
 [ -z "$(holder "$bobmember")" ] || fail "the release left Lease corral-vdi-$bobmember"
 [ "$(strategy_of "$bobmember")" = Halted ] || fail "the release did not stop $bobmember"
 ok "only the release frees the desktop"
@@ -315,22 +310,13 @@ legacydesk=$(jq -r .id "$BODY")
 [ "$(holder "$legacymember")" = "$LEGACY" ] || fail "Lease corral-vdi-$legacymember is not held by $LEGACY"
 ok "the claim of $LEGACY adopts $legacymember as a Lease"
 
-expect 202 "$(call "$LEGACY" POST "/api/vdi/desktops/$legacydesk/release")" "$LEGACY releases the adopted desktop"
-task=$(jq -r .task "$BODY")
-for _ in $(seq 1 60); do
-  call "$LEGACY" GET "/api/tasks/$task" >/dev/null
-  status=$(jq -r .status "$BODY")
-  [ "$status" != running ] && break
-  sleep 2
-done
-[ "$status" = "done" ] || fail "the release task ended $status: $(jq -r .error "$BODY")"
+"$OLD/new-vdi" -n "$NS" unassign "$legacymember" || fail "unassign $legacymember"
 [ -z "$(holder "$legacymember")" ] || fail "the release left Lease corral-vdi-$legacymember"
 [ -z "$(kubectl get vm "$legacymember" -n "$NS" -o jsonpath='{.metadata.labels.corral\.dev/vdi-assigned-to}')" ] ||
   fail "the release left the $OLD_REF assignment label on $legacymember"
 ok "the release ends the adopted claim and clears the $OLD_REF label"
 
 # ── settings of a pool that the previous release used ────────────
-go build -o "$OLD/new-vdi" ./cmd/corral-vdi
 config=corral-vdi-pool-$POOL
 spec_of() { kubectl get configmap "$1" -n "$NS" --ignore-not-found -o jsonpath='{.data.spec}'; }
 [ -z "$(spec_of "$config")" ] || fail "$POOL has settings that nobody made"
@@ -416,17 +402,9 @@ claim_home() {
   done
   [ "$(home_of vmi "$member")" = "$pvc" ] || fail "$member does not run with $pvc"
 }
-# release_home WHO MEMBER PVC
+# release_home WHO MEMBER PVC: an admin takes the desktop back, with its files on it.
 release_home() {
-  expect 202 "$(call "$1" POST "/api/vdi/desktops/vm/$NS/$2/release")" "$1 releases $2"
-  task=$(jq -r .task "$BODY")
-  for _ in $(seq 1 120); do
-    call "$1" GET "/api/tasks/$task" >/dev/null
-    status=$(jq -r .status "$BODY")
-    [ "$status" != running ] && break
-    sleep 2
-  done
-  [ "$status" = "done" ] || fail "the release task ended $status: $(jq -r .error "$BODY")"
+  "$OLD/new-vdi" -n "$NS" unassign "$2" || fail "unassign $2, which $1 has"
   [ -z "$(kubectl get vmi "$2" -n "$NS" --ignore-not-found -o name)" ] || fail "$2 still runs after its release"
   [ -z "$(home_of vm "$2")" ] || fail "$2 kept the home disk of $1"
   kubectl get pvc "$3" -n "$NS" >/dev/null || fail "the release deleted home disk $3"
@@ -481,7 +459,7 @@ expect 403 "$(call "$BOB" GET "/api/vdi/desktops/vm/$NS/$member/connect")" "bob 
 expect 403 "$(call "$BOB" GET "/api/vnc/$NS/$member")" "bob left the group and cannot open the console"
 [ "$(holder "$member")" = "$BOB" ] || fail "bob lost his claim"
 release_home "$BOB" "$member" "$pvc"
-ok "bob gave the desktop back, and his home disk is still there"
+ok "an admin took the desktop back, and the home disk of bob is still there"
 "$OLD/new-vdi" -n "$NS" pool set "$HOMEPOOL" --everybody || fail "pool set --everybody"
 [ "$(pools_of "$BOB")" = "$HOMEPOOL" ] || fail "an open pool is not open to bob"
 ok "an admin opened the pool again"
@@ -548,7 +526,7 @@ session_of() {
   kubectl get "$1" "$2" -n "$NS" --ignore-not-found -o jsonpath="$path"
 }
 
-"$OLD/new-vdi" -n "$NS" pool create "$UPPOOL" --from "$UPPOOL-old" --size 2 --ephemeral --accounts || fail "pool create --accounts"
+"$OLD/new-vdi" -n "$NS" pool create "$UPPOOL" --from "$UPPOOL-old" --size 2 --ephemeral --accounts --everybody || fail "pool create --accounts"
 ok "a pool with accounts is cloned from a template"
 [ "$(spec_of "corral-vdi-pool-$UPPOOL" | jq -r '.source | .from + " " + .mode')" = "$UPPOOL-old ephemeral" ] ||
   fail "pool create wrote '$(spec_of "corral-vdi-pool-$UPPOOL")'"
@@ -625,7 +603,7 @@ ok "deleting the pool also ends the session of bob"
 
 # ── another size for a pool ──────────────────────────────────────
 members_of() { kubectl get vm -n "$NS" -l "corral.dev/vdi-pool=$1" -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' | sort | xargs; }
-"$OLD/new-vdi" -n "$NS" pool create "$SCALEPOOL" --from "$UPPOOL-new" --size 1 --home-size 64Mi || fail "pool create"
+"$OLD/new-vdi" -n "$NS" pool create "$SCALEPOOL" --from "$UPPOOL-new" --size 1 --home-size 64Mi --everybody || fail "pool create"
 claim_home "$ALICE" "$SCALEPOOL"
 hers=$member
 vmuid=$(uid_of "$hers")
@@ -655,10 +633,24 @@ still_hers "the scale to 1 with --delete-used"
 kubectl get pvc "$bobpvc" -n "$NS" >/dev/null || fail "the scale deleted the home disk of bob"
 [ -z "$(kubectl get lease -n "$NS" -l "corral.dev/vdi-pool=$SCALEPOOL,corral.dev/vdi-reserved" -o name)" ] || fail "the scale left a reservation"
 ok "the pool is back at 1, alice has $hers, and the home disk of bob is still there"
+
+# An admin takes the persistent desktop of alice back, with all that is on it.
+expect 202 "$(call root@e2e POST "/api/vdi/desktops/vm/$NS/$hers/release?files=delete")" "the admin takes $hers back"
+task=$(jq -r .task "$BODY")
+for _ in $(seq 1 150); do
+  call root@e2e GET "/api/tasks/$task" >/dev/null
+  status=$(jq -r .status "$BODY")
+  [ "$status" != running ] && break
+  sleep 2
+done
+[ "$status" = "done" ] || fail "the task ended $status: $(jq -r .error "$BODY")"
+[ "$(uid_of "$hers")" != "$vmuid" ] && [ -z "$(holder "$hers")" ] || fail "$hers is the same desktop, or alice still has it"
+kubectl get pvc "$pvc" -n "$NS" >/dev/null || fail "the disk $pvc is gone"
+ok "$hers is made again without the files of alice, and her home disk is still there"
 "$OLD/new-vdi" -n "$NS" pool delete "$SCALEPOOL" || fail "pool delete"
 
 # ── a pool that follows the demand ───────────────────────────────
-"$OLD/new-vdi" -n "$NS" pool create "$AUTOPOOL" --from "$UPPOOL-new" --size 1 || fail "pool create"
+"$OLD/new-vdi" -n "$NS" pool create "$AUTOPOOL" --from "$UPPOOL-new" --size 1 --everybody || fail "pool create"
 if "$OLD/new-vdi" -n "$NS" pool scale "$AUTOPOOL" --min 1 --ready 1 >"$BODY" 2>&1; then fail "a pool scales without a maximum"; fi
 "$OLD/new-vdi" -n "$NS" pool scale "$AUTOPOOL" --min 1 --max 2 --ready 1 || fail "pool scale --min --max --ready"
 scale_of() { # scale_of FIELD: what the dashboard says about the pool

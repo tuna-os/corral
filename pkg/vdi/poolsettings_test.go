@@ -3,6 +3,7 @@ package vdi
 import (
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -327,6 +328,20 @@ func TestPoolIdleTimes(t *testing.T) {
 	s.setData("spec", `{"version":1,"idle":"soon","source":{"mode":"persistent"}}`)
 	if times, err := PoolIdleTimes(simNS); !errors.Is(err, ErrPoolSettings) || times[desk] != 0 {
 		t.Errorf("a wrong idle time in the ConfigMap = %v, %v", times, err)
+	}
+}
+
+// Only those who are named get into a new pool, and a second run does not change it.
+func TestCreatePool_Allow(t *testing.T) {
+	opts := CreateOpts{Size: 1, Allow: AllowList{"alice@example.com"}}
+	settingsPool(t, opts)
+	access, err := accessOf(simNS, "desk")
+	if err != nil || !slices.Equal(access.Allow, opts.Allow) {
+		t.Fatalf("access = %+v, %v", access, err)
+	}
+	opts.Name, opts.Namespace, opts.From, opts.Allow = "desk", simNS, "golden", nil
+	if _, err := CreatePool(opts); err == nil {
+		t.Error("a second create opened the pool to everybody")
 	}
 }
 

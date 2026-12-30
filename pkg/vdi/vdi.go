@@ -38,8 +38,10 @@ const (
 	neverClaimed = "never"
 	// labelMode marks the members of an ephemeral pool; annoGolden names
 	// the VM they are recreated from.
-	labelMode     = "corral.dev/vdi-mode"
-	annoGolden    = "corral.dev/vdi-golden"
+	labelMode  = "corral.dev/vdi-mode"
+	annoGolden = "corral.dev/vdi-golden"
+	// annoWipe is on the claim of a persistent member that a release makes again.
+	annoWipe      = "corral.dev/vdi-wipe"
 	leasePrefix   = "corral-vdi-"
 	claimDuration = time.Hour
 )
@@ -115,6 +117,8 @@ type CreateOpts struct {
 	// Accounts makes each desktop sign its person in by itself, with an
 	// account of their own (RFC-0006). It needs Ephemeral.
 	Accounts bool
+	// Allow says who may use the pool. Nil: everybody who signs in.
+	Allow AllowList
 }
 
 // Member is one desktop in a pool.
@@ -467,6 +471,14 @@ func CreatePool(opts CreateOpts) (Pool, error) {
 		}
 		home = opts.Home.mark()
 	}
+	if err := opts.Allow.validate(); err != nil {
+		return Pool{}, err
+	}
+	if opts.Allow.hasGroup() {
+		if err := ensureGroups(opts.Namespace); err != nil {
+			return Pool{}, err
+		}
+	}
 	source := PoolSource{From: opts.From, Mode: PoolModePersistent, Home: opts.Home, Accounts: opts.Accounts}
 	if opts.Ephemeral {
 		source.Mode = PoolModeEphemeral
@@ -483,7 +495,7 @@ func CreatePool(opts CreateOpts) (Pool, error) {
 	}
 	// Before the first clone, so that nobody gets a desktop of a pool whose
 	// settings could not be written.
-	if err := recordNewPool(ns, opts.Name, source); err != nil {
+	if err := recordNewPool(ns, opts.Name, source, opts.Allow); err != nil {
 		return Pool{}, err
 	}
 	pool, err := cloneMembers(opts, home, accounts)
@@ -968,6 +980,31 @@ func Assign(namespace, pool, user string) (string, error) { return Claim(namespa
 // assignments. A home disk leaves the member first, and is never deleted. A
 // session disk leaves with it, and its Secret is deleted.
 func Release(namespace, member, identity string) error {
+	return releaseMember(namespace, member, identity, false)
+}
+
+// Wipe is Unassign that also deletes what is on the disks of a persistent member,
+// and makes it again from its template. A home disk stays.
+func Wipe(namespace, member string) error { return releaseMember(namespace, member, "", true) }
+
+// wipeOn is the value of annoWipe.
+const wipeOn = "true"
+
+// wipeSource is the VM that a persistent member is a clone of. Only the settings of
+// the pool say it.
+func wipeSource(namespace, pool string) (string, error) {
+	c, err := SettingsOf(namespace, pool)
+	if err != nil {
+		return "", err
+	}
+	from := c.Settings.Source.From
+	if from == "" {
+		return "", fmt.Errorf("pool %q: %w: corral vdi pool scale %s --size N --from VM", pool, ErrNoTemplate, pool)
+	}
+	return from, templateExists(namespace, from)
+}
+
+func releaseMember(namespace, member, identity string, wipe bool) error {
 	unlock, err := lockMember(namespace, member)
 	if err != nil {
 		return err
@@ -991,9 +1028,16 @@ func Release(namespace, member, identity string) error {
 	if err != nil {
 		return fmt.Errorf("release %s: %w", member, err)
 	}
+	if wipe && !spec.ephemeral && spec.wipe == "" {
+		if spec.golden, err = wipeSource(namespace, spec.pool); err != nil {
+			return fmt.Errorf("release %s: %w", member, err)
+		}
+		spec.wipe = wipeOn
+	}
+	again := spec.ephemeral || spec.wipe != "" // it is made again
 	volumes := vm.Spec.Template.Spec.Volumes
 	withDisks := spec.home != "" || spec.accounts != "" || homeClaim(volumes) != "" || volumeClaim(volumes, sessionVolume) != ""
-	if !held && (spec.ephemeral || withDisks) {
+	if !held && (again || withDisks) {
 		// An admin releases a member that nobody holds. Nobody may claim it
 		// while it is made again.
 		if l, held, err = reserveMember(namespace, member, spec); err == nil && !held {
@@ -1003,7 +1047,7 @@ func Release(namespace, member, identity string) error {
 			return fmt.Errorf("release %s: %w", member, err)
 		}
 	}
-	if held && spec.ephemeral && spec.golden != "" {
+	if held && again && spec.golden != "" {
 		if l, err = markLease(namespace, l, spec.marks()); err != nil {
 			return fmt.Errorf("release %s: %w (the claim is kept; retry the release)", member, err)
 		}
@@ -1016,7 +1060,7 @@ func Release(namespace, member, identity string) error {
 		stopped = true
 	}
 	switch {
-	case spec.ephemeral:
+	case again:
 		if err := recycleVM(namespace, member, spec, found, cloneWaitTimeout); err != nil {
 			return fmt.Errorf("release %s: recreate from %q: %w (the claim is kept; retry the release)", member, spec.golden, err)
 		}
@@ -1048,6 +1092,7 @@ func Release(namespace, member, identity string) error {
 type memberSpec struct {
 	pool, golden, home, accounts string
 	settings, rules              string // annoSettings, annoRules
+	wipe                         string // annoWipe: golden is only for this release
 	ephemeral                    bool
 	// unused is a VM that an earlier try cloned and did not get to mark. Nobody
 	// can have had it, because only a member with its marks can be claimed.
@@ -1058,7 +1103,7 @@ type memberSpec struct {
 
 // marks are what a claim or a reservation keeps while the member is made again.
 func (s memberSpec) marks() map[string]string {
-	return map[string]string{annoGolden: s.golden, annoHome: s.home, annoAccounts: s.accounts, annoSettings: s.settings, annoRules: s.rules}
+	return map[string]string{annoGolden: s.golden, annoHome: s.home, annoAccounts: s.accounts, annoSettings: s.settings, annoRules: s.rules, annoWipe: s.wipe}
 }
 
 // memberSpecOf reads what a member is from its VM, its claim and its siblings.
@@ -1076,10 +1121,11 @@ func memberSpecOf(namespace, member string, vm vmListItem, found bool, l lease) 
 		// An earlier recycle failed after it began. The clone that it left
 		// carries only the golden VM's labels, so the claim says what the
 		// member is.
-		s.golden, s.ephemeral = g, true
+		s.golden, s.wipe = g, l.Metadata.Annotations[annoWipe]
+		s.ephemeral = s.wipe == ""
 		s.unused = found && vm.unmarked() && vm.Status.PrintableStatus == "Stopped"
 	}
-	if found || s.ephemeral || s.pool == "" {
+	if found || s.ephemeral || s.wipe != "" || s.pool == "" {
 		return s, nil
 	}
 	// A failed recycle can leave the member deleted; its siblings still say
@@ -1234,7 +1280,7 @@ func recycleVM(namespace, member string, spec memberSpec, exists bool, timeout t
 	if err := waitForVM(namespace, member, timeout); err != nil {
 		return err
 	}
-	spec.ephemeral = true
+	spec.ephemeral = spec.wipe == ""
 	return stampMember(namespace, member, spec, true)
 }
 
