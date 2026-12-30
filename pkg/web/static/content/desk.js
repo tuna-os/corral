@@ -4,7 +4,7 @@
 
 import { icon } from '../icons.js';
 import { esc } from '../ui/dom.js';
-import { canClaim, desktopState, noAccess, oldRules, poolGives, poolRules, updateLimit, updateState } from '../vdi.js';
+import { canClaim, desktopState, noAccess, oldRules, poolGives, poolRules, updateDue, updateLimit, updateState } from '../vdi.js';
 
 const line = (text) => (text ? `<p class="muted">${esc(text)}</p>` : '');
 
@@ -47,6 +47,21 @@ function poolCard(p, wait) {
 export function otherPools(pools, mine) {
   const has = new Set(mine.map((d) => `${d.kind}/${d.namespace}/${d.pool}`));
   return pools.filter((p) => !has.has(`${p.kind}/${p.namespace}/${p.name}`));
+}
+
+/** Which desktop opens by itself. The answer to the first call after the page
+ * loads is the only desktop of the person, if they may open it; every later one
+ * is null. hash is the address at load: the page writes one as soon as it draws,
+ * so a load with one is a return, and nothing opens. */
+export function autoOpener(hash) {
+  let done = !!hash;
+  return (mine) => {
+    if (done) return null;
+    done = true;
+    const [d] = mine;
+    const may = mine.length === 1 && !noAccess(d) && !['running', 'accepted'].includes(updateState(d)) && !updateDue(d);
+    return may ? d : null;
+  };
 }
 
 /** The page. opening is the ID of the desktop that opens when it runs. */

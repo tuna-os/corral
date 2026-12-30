@@ -22,7 +22,7 @@ import { attachContextMenu } from '../ui/menu.js';
 import {
   canClaim, claimDesktop, consoleSelection, desktopState, freeText, noAccess, oldRules, othersDesktops, poolFor, poolGives, poolRules, scaleProblem, scaleText, sessionText, updateLimit, updateState, vdiClaimURL, vdiDesktopURL, vdiDesktopsURL, vdiPoolsURL,
 } from '../vdi.js';
-import { deskMarkup } from './desk.js';
+import { autoOpener, deskMarkup } from './desk.js';
 
 // The caller's desktops, from the last poll. Null while the broker is off.
 let desktops = null;
@@ -31,6 +31,7 @@ let desktops = null;
 let linkTried = '';
 // On /desk, the desktop that opens as soon as it runs.
 let opening = '';
+const autoOpen = autoOpener(globalThis.location?.hash);
 // The pools that make a desktop for this person: pool ID to { text }, which is
 // what the server says. The page asks again by itself until the desktop is there.
 const waits = new Map();
@@ -199,6 +200,10 @@ async function renderDesk(main) {
   if (state.selected.type !== 'desktops') return; // one was opened meanwhile
   main.innerHTML = `<div class="desk-page">${deskMarkup({ mine, pools, opening, waitFor: (id) => waits.get(id)?.text })}</div>`;
   bind(main, mine, [], pools);
+  const only = autoOpen(mine);
+  // One that waits for room is already starting.
+  if (only?.waiting) opening = only.id;
+  else if (only) openDesktop(only.id);
   const next = mine.find((d) => d.id === opening);
   if (opening && (!next || next.running)) {
     opening = '';

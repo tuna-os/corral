@@ -44,11 +44,14 @@ export function updateState(d) {
   return d.updateAccepted ? 'accepted' : 'ready';
 }
 
+// updateDue says that the time for a yes is over: the desktop restarts without one.
+export const updateDue = (d, now = Date.now()) => updateState(d) === 'ready' && !!d.updateBy && new Date(d.updateBy) <= now;
+
 // updateLimit says when an update stops to wait for a yes. Empty: it never does.
 export function updateLimit(d, now = Date.now()) {
   if (updateState(d) !== 'ready' || !d.updateBy) return '';
   const at = new Date(d.updateBy);
-  if (at <= now) return 'restarts soon for an update';
+  if (updateDue(d, now)) return 'restarts soon for an update';
   return `restarts for an update after ${at.toLocaleString([], { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })}`;
 }
 

@@ -413,13 +413,14 @@ func TestRelease_RetryGoesOnWithTheCloneThatRuns(t *testing.T) {
 		clones string
 		goesOn bool
 	}{
-		"runs":           {runs, true},
-		"no phase yet":   {clone("golden", "", 0), true},
-		"old template":   {clone("golden-0", "SnapshotInProgress", time.Minute), false},
-		"failed":         {clone("golden", "Failed", time.Minute), false},
-		"done, but gone": {clone("golden", "Succeeded", time.Minute), false},
-		"stuck":          {clone("golden", "SnapshotInProgress", 31*time.Minute), false},
-		"two":            {runs + "," + runs, false},
+		"runs":            {runs, true},
+		"no phase yet":    {clone("golden", "", 0), true},
+		"old template":    {clone("golden-0", "SnapshotInProgress", time.Minute), false},
+		"failed":          {clone("golden", "Failed", time.Minute), false},
+		"done, but gone":  {clone("golden", "Succeeded", time.Minute), false},
+		"stuck":           {clone("golden", "SnapshotInProgress", 31*time.Minute), false},
+		"two":             {runs + "," + runs, false},
+		"snapshot failed": {strings.Replace(runs, `"phase":`, `"snapshotName":"snap","phase":`, 1), false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			cloned, deleted := retryRelease(t, `{"items":[`+c.clones+`]}`)
@@ -435,6 +436,7 @@ func retryRelease(t *testing.T, clones string) (cloned, deleted bool) {
 	t.Helper()
 	fake := withFake(t)
 	fake.AddPrefixResponse("kubectl get vmclone -n corral-vms -l corral.dev/vm=devpool-1 -o json", clones, nil)
+	fake.AddPrefixResponse("kubectl get vmsnapshot snap -n corral-vms", `{"status":{"phase":"Failed"}}`, nil)
 	fake.AddResponse("kubectl "+leaseGetArgs, `{"metadata":{"name":"corral-vdi-devpool-1","resourceVersion":"7","labels":{"corral.dev/vdi-pool":"devpool"}},`+
 		`"spec":{"holderIdentity":"alice","renewTime":"2099-01-01T00:00:00Z","leaseDurationSeconds":3600}}`, nil)
 	fake.AddResponseKV("kubectl", []string{"get", "vm", "devpool-1", "-n", "corral-vms", "--ignore-not-found", "-o", "json"}, "", nil)
