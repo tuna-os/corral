@@ -39,6 +39,10 @@ futures-util = { version = "0.3", default-features = false }
 rustix = { version = "1", features = ["net"] }
 ironrdp-rdpeai = { version = "0.4", optional = true }
 
+# The PC/SC library of this computer is found when it is needed, as in h264/.
+[target.'cfg(target_os = "linux")'.dependencies]
+libloading = "0.8"
+
 [features]
 default = ["sound"]
 sound = ["dep:ironrdp-rdpsnd-native", "dep:ironrdp-rdpeai"]
