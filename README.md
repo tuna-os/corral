@@ -777,6 +777,7 @@ works depends on the cluster:
   hotplug.
   Windows VMs keep their vCPUs in `cores` (Windows 10/11 use at most 2
   sockets), with `maxSockets: 2`, so most CPU changes restart them.
+  Their memory must be at least 1Gi and rounds up to a multiple of 2Mi.
 - **Live migration / live hotplug** — needs `vmRolloutStrategy: LiveUpdate`
   and masquerade networking (Corral sets this). It also needs migratable
   storage (RWX), **and a target node with the same CPU vendor**. You cannot

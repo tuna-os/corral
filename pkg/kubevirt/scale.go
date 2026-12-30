@@ -90,6 +90,12 @@ func (c *Client) Scale(name string, vcpus int, mem string) error {
 		if mib = quantityToMib(mem); mib < 1 {
 			return fmt.Errorf("invalid memory %q", mem)
 		}
+		// Refused here, before the VM is stopped for a patch that would fail.
+		if d.windows {
+			if mib, err = hotplugMib(mem, mib); err != nil {
+				return err
+			}
+		}
 	}
 	socketsBased := d.cores <= 1 && d.threads <= 1
 	cpuFits := vcpus == 0 || (socketsBased && d.maxSockets >= vcpus)

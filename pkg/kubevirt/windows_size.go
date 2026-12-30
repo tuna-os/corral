@@ -30,8 +30,21 @@ var quantityUnits = map[string]int64{
 	"Ki": 1 << 10, "Mi": 1 << 20, "Gi": 1 << 30, "Ti": 1 << 40, "Pi": 1 << 50, "Ei": 1 << 60,
 }
 
-// windowsMemMib converts a Windows VM's memory quantity to MiB, rounding up.
-// Unlike parseMem it reads the quantity as Kubernetes does (G is decimal, a
+// KubeVirt rejects a VM with maxGuest unless guest is at least 1Gi and a
+// multiple of 2Mi.
+const minHotplugMib = 1024
+
+// hotplugMib rounds mib up to a multiple of 2 and refuses less than 1Gi.
+func hotplugMib(mem string, mib int) (int, error) {
+	mib += mib % 2
+	if mib < minHotplugMib {
+		return 0, fmt.Errorf("invalid memory %q: a Windows VM needs at least 1Gi", mem)
+	}
+	return mib, nil
+}
+
+// windowsMemMib converts a Windows VM's memory quantity to MiB, as hotplugMib
+// allows it. Unlike parseMem it reads the quantity as Kubernetes does (G is decimal, a
 // bare number is bytes), and it rejects what it cannot read.
 func windowsMemMib(mem string) (int, error) {
 	invalid := fmt.Errorf("invalid memory %q: use a size such as 8Gi", mem)
@@ -49,16 +62,16 @@ func windowsMemMib(mem string) (int, error) {
 	}
 	bytes.Mul(bytes, new(big.Rat).SetInt64(quantityUnits[unit]))
 	mib := bytes.Quo(bytes, big.NewRat(1<<20, 1))
-	// Under 1Mi is a missing unit; over 1<<40 Mi would overflow maxGuest.
-	if mib.Cmp(big.NewRat(1, 1)) < 0 || mib.Cmp(big.NewRat(1<<40, 1)) > 0 {
+	// Over 1<<40 Mi would overflow maxGuest.
+	if mib.Cmp(big.NewRat(1<<40, 1)) > 0 {
 		return 0, invalid
 	}
 	up := new(big.Int).Add(mib.Num(), new(big.Int).Sub(mib.Denom(), big.NewInt(1)))
-	return int(up.Quo(up, mib.Denom()).Int64()), nil
+	return hotplugMib(mem, int(up.Quo(up, mib.Denom()).Int64()))
 }
 
-// windowsMemSpec is memSpec for a quantity string. An unreadable one is passed
-// on as it is, so that the API server rejects it.
+// windowsMemSpec is memSpec for a quantity string. One that windowsMemMib
+// refuses is passed on as it is, without maxGuest, for the API server to judge.
 func windowsMemSpec(mem string) map[string]any {
 	mib, err := windowsMemMib(mem)
 	if err != nil {
