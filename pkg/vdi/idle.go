@@ -389,7 +389,7 @@ func (b *Broker) Idle(a Actor, ref MemberRef) (IdleStatus, error) {
 		return IdleStatus{}, err
 	}
 	after := b.idleAfter(c)
-	s := IdleStatus{Desktop: true, After: after.Seconds(), Grace: b.grace.Seconds()}
+	s := IdleStatus{Desktop: true, After: after.Seconds(), Grace: b.graceOf(c).Seconds()}
 	_, s.UpdateIn = c.Update.limit(b.now())
 	if after <= 0 {
 		return s, nil

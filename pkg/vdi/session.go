@@ -13,8 +13,8 @@ import (
 // Lease. Reconcile then applies the reclaim policy:
 //
 //   - An explicit release reclaims at once (BeginRelease).
-//   - The last console closing starts DisconnectGrace. A reconnect within
-//     it cancels the reclaim.
+//   - The last console closing starts DisconnectGrace, or the grace time of
+//     the pool (grace.go). A reconnect within it cancels the reclaim.
 //   - MaxSession, when set, ends a session that old, connected or not.
 //   - A pool can have an idle time, which closes the consoles; see idle.go.
 //
@@ -210,8 +210,9 @@ func (b *Broker) reclaimAt(c MemberClaim, marks SessionMarks, connected bool) (t
 		c.Session = marks
 		at, reason = c.began().Add(b.maxSession), ReclaimMaxDuration
 	}
-	if b.grace > 0 && !connected && !marks.DisconnectedAt.IsZero() {
-		if graceAt := marks.DisconnectedAt.Add(b.grace); reason == "" || graceAt.Before(at) {
+	if !connected && !marks.DisconnectedAt.IsZero() {
+		grace := b.graceOf(c)
+		if graceAt := marks.DisconnectedAt.Add(grace); grace > 0 && (reason == "" || graceAt.Before(at)) {
 			at, reason = graceAt, ReclaimDisconnected
 		}
 	}
@@ -254,8 +255,15 @@ func (b *Broker) pass() (started []*job, err error) {
 		if err := b.readIdleTimes(ns); err != nil {
 			errs = append(errs, err)
 		}
+		read := map[PoolRef]bool{}
 		for _, c := range claims {
 			seen[presenceKey(ns, c.Member.Name)] = true
+			if pool := c.poolRef(); !read[pool] {
+				read[pool] = true
+				if err := b.readGrace(pool); err != nil {
+					errs = append(errs, err)
+				}
+			}
 			j, err := b.reconcileClaim(c, now)
 			if err != nil {
 				errs = append(errs, err)

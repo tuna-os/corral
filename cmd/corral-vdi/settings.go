@@ -51,6 +51,16 @@ var poolSettings = []poolSetting{
 		},
 	},
 	{
+		flag:  "grace",
+		usage: "Run a desktop on for this long after its last console closed, such as 4h; 0: for ever. Empty: as the server says",
+		get:   func(s vdi.PoolSettings) string { return s.DisconnectGrace },
+		set: func(s *vdi.PoolSettings, value string) error {
+			s.DisconnectGrace = strings.TrimSpace(value)
+			_, _, err := s.GraceTime()
+			return err
+		},
+	},
+	{
 		flag:  "rule",
 		usage: "Turn something off for all desktops of the pool, such as clipboard=off: " + strings.Join(vdi.RuleNames, ", ") + ". =on takes the rule away. Can be repeated",
 		get: func(s vdi.PoolSettings) string {

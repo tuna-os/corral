@@ -37,7 +37,7 @@ type vdiFixture struct {
 
 // The settings of the pools are in a real cluster. A test of the idle time sets
 // what it needs.
-func init() { vdiIdleTimes = nil }
+func init() { vdiIdleTimes, vdiPoolGrace = nil, nil }
 
 func newVDIFixture(t *testing.T) *vdiFixture {
 	t.Helper()
@@ -358,6 +358,26 @@ func TestVDI_ConsoleSessionIsTracked(t *testing.T) {
 	_ = ws.Close()
 	d := f.waitDesktop(t, "alice@example.com", func(d vdi.Desktop) bool { return !d.Connected })
 	if d.DisconnectedAt == nil || d.ReclaimReason != vdi.ReclaimDisconnected || d.ReclaimAction != vdi.ActionStop || d.ReclaimAt == nil || !d.ReclaimAt.Equal(d.DisconnectedAt.Add(15*time.Minute)) {
+		t.Fatalf("after disconnect: %+v", d)
+	}
+}
+
+// The pool's own grace time (#1058) reaches the broker of corral web.
+func TestVDI_DisconnectGraceOfThePool(t *testing.T) {
+	orig := vdiPoolGrace
+	vdiPoolGrace = func(p vdi.PoolRef) (time.Duration, bool, error) {
+		return 4 * time.Hour, p == vdi.PoolRef{Kind: vdi.PoolKindVM, Namespace: "vdi", Name: "desk"}, nil
+	}
+	t.Cleanup(func() { vdiPoolGrace = orig })
+	f := newVDIFixture(t)
+	f.claim(t, alice)
+	ws, guest := f.consoleTo(t, "/api/vnc/vdi/desk-1", alice, nil)
+	before, _ := recorded(t, "novnc-qemu.txt", 3000)
+	send(t, ws, before)
+	guest.expect(t, before) // the console is there now
+	_ = ws.Close()
+	d := f.waitDesktop(t, alice, func(d vdi.Desktop) bool { return !d.Connected && d.DisconnectedAt != nil })
+	if d.ReclaimAt == nil || !d.ReclaimAt.Equal(d.DisconnectedAt.Add(4*time.Hour)) {
 		t.Fatalf("after disconnect: %+v", d)
 	}
 }

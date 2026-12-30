@@ -329,3 +329,29 @@ func TestPoolIdleTimes(t *testing.T) {
 		t.Errorf("a wrong idle time in the ConfigMap = %v, %v", times, err)
 	}
 }
+
+func TestPoolGrace(t *testing.T) {
+	s := settingsPool(t, CreateOpts{Size: 1})
+	set := func(value string) error {
+		_, err := ChangeSettings(simNS, "desk", func(p *PoolSettings) error { p.DisconnectGrace = value; return nil })
+		return err
+	}
+	for _, wrong := range []string{"30", "-5m", "30s", "200h", "soon"} {
+		if err := set(wrong); err == nil {
+			t.Errorf("a grace time of %q is accepted", wrong)
+		}
+	}
+	desk := PoolRef{Kind: PoolKindVM, Namespace: simNS, Name: "desk"}
+	for value, want := range map[string]time.Duration{"4h": 4 * time.Hour, "1m": time.Minute, "0": 0, "": 0} {
+		if err := set(value); err != nil {
+			t.Fatal(err)
+		}
+		if after, has, err := PoolGrace(desk); err != nil || after != want || has != (value != "") {
+			t.Errorf("%q = %v, %v, %v", value, after, has, err)
+		}
+	}
+	s.setData("spec", `{"version":1,"disconnectGrace":"soon","source":{"mode":"persistent"}}`)
+	if _, _, err := PoolGrace(desk); !errors.Is(err, ErrPoolSettings) {
+		t.Errorf("a wrong grace time in the ConfigMap = %v", err)
+	}
+}

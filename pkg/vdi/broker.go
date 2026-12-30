@@ -284,6 +284,10 @@ type BrokerConfig struct {
 	// closes. A reconnect within it cancels the reclaim. Zero disables
 	// disconnect reclaim.
 	DisconnectGrace time.Duration
+	// PoolGrace returns the grace time of a pool that has its own (#1058), in
+	// place of DisconnectGrace. With an error, no disconnect ends a session
+	// earlier than the last time that was read. Nil: no pool has one.
+	PoolGrace func(PoolRef) (after time.Duration, set bool, err error)
 	// MaxSession ends a session this long after the claim, or after the last
 	// start, whether or not a console is open. Zero disables the ceiling.
 	// A persistent desktop then stops and stays claimed.
@@ -368,7 +372,8 @@ type Broker struct {
 
 	everyoneAdmin bool
 
-	idle idlePools
+	idle   idlePools
+	graces poolGraces
 
 	mu       sync.Mutex
 	presence map[string]*presence // namespace/member → open consoles
@@ -386,6 +391,7 @@ func NewBroker(c Cluster, cfg BrokerConfig) *Broker {
 	b := &Broker{cluster: c, now: cfg.Now, audit: cfg.Audit, grace: cfg.DisconnectGrace, maxSession: cfg.MaxSession, everyoneAdmin: cfg.EveryoneAdmin, presence: map[string]*presence{},
 		id: rand.Text(), jobs: newJobRunner(cfg.MaxJobs), scaled: newScaledPools()}
 	b.idle.times = cfg.IdleTimes
+	b.graces.read = cfg.PoolGrace
 	for _, ns := range cfg.Namespaces {
 		if ns = strings.TrimSpace(ns); ns != "" && !slices.Contains(b.namespaces, ns) {
 			b.namespaces = append(b.namespaces, ns)
