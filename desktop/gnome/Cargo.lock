@@ -506,6 +506,7 @@ dependencies = [
  "ironrdp-rdpdr-native",
  "ironrdp-rdpeai",
  "ironrdp-rdpsnd-native",
+ "libloading 0.8.9",
  "png",
  "qemu-display",
  "rune",

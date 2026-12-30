@@ -37,6 +37,9 @@ mod hardware;
 // Not in a session yet: that needs the card service of this computer.
 #[allow(dead_code)]
 mod scard;
+#[cfg(target_os = "linux")]
+#[allow(dead_code)]
+mod scard_pcsc;
 #[cfg(debug_assertions)]
 mod scenes;
 mod state;
