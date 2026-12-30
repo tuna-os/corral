@@ -32,8 +32,11 @@ func TestGenerateWindowsVM_Shape(t *testing.T) {
 		`"claimName":"win11-disk"`,
 		`"claimName":"win11-iso"`,
 		VirtioWinImage,
+		`"sockets":1`,
 		`"cores":4`,
-		`"memory":"8Gi"`,
+		`"maxSockets":2`,
+		`"guest":"8192Mi"`,
+		`"maxGuest":"32768Mi"`,
 		`"corral.dev/os":"windows"`,
 	} {
 		if !strings.Contains(s, want) {
