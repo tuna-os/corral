@@ -75,13 +75,16 @@ func TestPullTrouble(t *testing.T) {
 
 // Without internet, no other image than KubeVirt's is there to read the disk.
 func TestDiskReaderImage(t *testing.T) {
-	f := endedBuilder(t, "CORRAL_BUILD_OK", "Succeeded")
-	if got := (Kube{}).diskReaderImage("web-bootc-builder", "lab"); got != "busybox" {
-		t.Errorf("without the Pod of the builder: %s", got)
-	}
-	f.AddPrefixResponse("kubectl get pod -n lab", launcher, nil)
-	f.AddPrefixResponse("kubectl get pod "+launcher, "quay.io/kubevirt/virt-launcher:v1", nil)
-	if got := (Kube{}).diskReaderImage("web-bootc-builder", "lab"); got != "quay.io/kubevirt/virt-launcher:v1" {
-		t.Errorf("got %s", got)
+	f := shell.NewFake()
+	SetPackageRunner(f)
+	t.Cleanup(func() { SetPackageRunner(shell.DefaultKubectl) })
+	for answer, want := range map[string]string{
+		"":                                  "busybox", // an old KubeVirt
+		"quay.io/kubevirt/virt-launcher:v1": "quay.io/kubevirt/virt-launcher:v1",
+	} {
+		f.AddPrefixResponse("kubectl get vmi web-bootc-builder -n lab -o jsonpath={.status.launcherContainerImageVersion}", answer, nil)
+		if got := (Kube{}).diskReaderImage("web-bootc-builder", "lab"); got != want {
+			t.Errorf("%q: got %s, want %s", answer, got, want)
+		}
 	}
 }
