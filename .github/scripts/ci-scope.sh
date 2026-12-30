@@ -49,7 +49,7 @@ else
         # e2e: the filter e2e.yml used to carry.
         case "$f" in
             *_test.go | cmd/tui*.go | cmd/corral-*/* | pkg/device/* | pkg/lifecycle/* | pkg/schedule/* | pkg/testenv/*) ;;
-            *.go | go.mod | go.sum | e2e/* | pkg/web/static/* | deploy/* | Containerfile | scripts/e2e-vdi.sh)
+            *.go | go.mod | go.sum | e2e/* | pkg/web/static/* | deploy/* | Containerfile | scripts/e2e-vdi.sh | scripts/e2e-registry-disk.sh)
                 hit[e2e]=1; hit[ui]=1 ;;
         esac
         case "$f" in

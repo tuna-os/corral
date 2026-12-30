@@ -34,6 +34,8 @@ var quantityUnits = map[string]int64{
 // multiple of 2Mi.
 const minHotplugMib = 1024
 
+func canHotplug(mib int) bool { return mib >= minHotplugMib && mib%2 == 0 }
+
 // hotplugMib rounds mib up to a multiple of 2 and refuses less than 1Gi.
 func hotplugMib(mem string, mib int) (int, error) {
 	mib += mib % 2
