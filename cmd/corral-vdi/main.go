@@ -121,6 +121,11 @@ corral bootc create --session-disk: docs/vdi.md, "Accounts".`,
 				if err := home.Validate(); err != nil {
 					return err
 				}
+				if home.StorageClass == "" {
+					// Not silently the default of the cluster: that can be one
+					// without snapshots, and so without a backup.
+					home.StorageClass = golden.storageClass
+				}
 				opts.Home, golden.homeDisk = &home, true
 			}
 			if golden.image != "" {
@@ -161,7 +166,7 @@ corral bootc create --session-disk: docs/vdi.md, "Accounts".`,
 	c.Flags().BoolVar(&ephemeral, "ephemeral", false, "Recreate each member from its template when its claim ends (default: keep the member's disks)")
 	c.Flags().BoolVar(&accounts, "accounts", false, "Sign each person in by itself, with an account of their own and no password (needs --ephemeral)")
 	c.Flags().StringVar(&home.Size, "home-size", "", "Give each person a home disk of this size, such as 20Gi (default: no home disks)")
-	c.Flags().StringVar(&home.StorageClass, "home-storage-class", "", "With --home-size: StorageClass, one that every node can reach (default: the default of the cluster)")
+	c.Flags().StringVar(&home.StorageClass, "home-storage-class", "", "With --home-size: StorageClass, one that every node can reach (default: that of --storage-class, or else of the cluster)")
 	c.Flags().StringVar(&home.AccessMode, "home-access-mode", "", "With --home-size: ReadWriteOnce, ReadWriteOncePod or ReadWriteMany (default: ReadWriteOnce)")
 	c.Flags().StringArrayVar(&allow, "allow", nil, "Who may use the pool: a login or group:NAME; give it once for each")
 	c.Flags().BoolVar(&everybody, "everybody", false, "Open the pool to everybody who signs in")

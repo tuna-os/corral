@@ -1695,3 +1695,97 @@ fn a_remote_desktop_of_the_guest_does_not_connect_again() {
     assert_eq!(t.app().console.as_ref().unwrap().id, id);
     assert!(requests.try_recv().is_err(), "the server is not asked");
 }
+
+/// The sign-in of a guest's own Remote Desktop, on a server that answers
+/// `answer` when asked about it.
+fn signing_in(answer: &str) -> (Tester<Corral>, u64, std::sync::mpsc::Receiver<String>) {
+    let (client, requests) = fake_server(vec![answer.into(); 2]);
+    let mut t = tester(|a| {
+        fill(a);
+        let lab = &mut a.servers[1];
+        lab.vms[0].capabilities.rdp = true;
+        lab.client = Some(client);
+        let at = (lab.id.clone(), lab.vms[0].key());
+        a.select(Some(at));
+        a.kind = Some(Kind::Remote);
+        a.keep_console();
+    });
+    t.click("sign-in");
+    let id = t.app().console.as_ref().unwrap().id;
+    (t, id, requests)
+}
+
+fn has_card(a: &Corral) -> bool {
+    let c = a.console.as_ref().expect("a console");
+    let mut c2 = Console::new(c.id, c.vm.clone(), c.kind);
+    c2.login = Some(Default::default());
+    a.rdp_target(&c2).expect("a way to the guest").card.is_some()
+}
+
+#[test]
+fn a_card_is_offered_only_if_the_server_says_so() {
+    let (t, ..) = signing_in(r#"{"open":true}"#);
+    assert!(t.has("remote-sound") && !t.has("remote-card"));
+    let (mut t, _, requests) = signing_in(r#"{"open":true,"smartcard":true}"#);
+    assert!(requests.try_recv().unwrap().contains("/rdp"));
+    assert!(t.has("remote-card"));
+    assert!(
+        matches!(t.app().ask, Some(Ask::SignIn(_, _, _, false))),
+        "off until a person turns it on"
+    );
+    t.click("remote-card");
+    assert!(matches!(t.app().ask, Some(Ask::SignIn(_, _, _, true))));
+}
+
+#[test]
+fn a_card_that_the_server_did_not_offer_is_not_connected() {
+    let (mut t, ..) = signing_in(r#"{"open":true}"#);
+    t.act(|a, _| a.sign_in("me".into(), "secret".into(), true, true));
+    assert!(!has_card(t.app()));
+}
+
+#[test]
+fn a_person_connects_a_card_sees_it_and_ends_it() {
+    let (mut t, id, _requests) = signing_in(r#"{"open":true,"smartcard":true}"#);
+    t.act(|a, _| {
+        a.ask = None;
+        a.sign_in("me".into(), "secret".into(), true, true);
+    });
+    assert!(has_card(t.app()));
+    // The same sign-in goes on after a person trusts the certificate.
+    t.act(|a, _| a.remote_ended(id, rdp::End::Certificate("ab:cd".into())));
+    t.settle();
+    t.click("trust");
+    assert!(has_card(t.app()));
+    t.act(|a, _| a.remote_open(id));
+    t.settle();
+    assert!(t.reads("Smart card connected") && t.has("end-card"));
+    // Full screen shows it too.
+    t.act(|a, _| a.full_screen = true);
+    t.settle();
+    assert!(t.has("end-card"));
+    t.click("end-card");
+    t.settle();
+    // The person lands on the sign-in, out of full screen.
+    assert!(t.has("sign-in"));
+    assert!(!t.app().full_screen);
+    let c = t.app().console.as_ref().unwrap();
+    assert!(c.id != id && matches!(c.status, Status::SignIn(None)));
+    assert!(!has_card(t.app()) && !t.has("end-card"));
+}
+
+#[test]
+fn a_card_does_not_come_back_by_itself() {
+    for again in [false, true] {
+        let (mut t, id, _requests) = signing_in(r#"{"open":true,"smartcard":true}"#);
+        t.act(|a, _| {
+            a.ask = None;
+            a.sign_in("me".into(), "secret".into(), true, true);
+        });
+        t.act(|a, _| match again {
+            true => a.reconnect(),
+            false => a.remote_ended(id, rdp::End::Closed("Gone.".into())),
+        });
+        assert!(!has_card(t.app()), "reconnect: {again}");
+    }
+}

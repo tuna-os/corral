@@ -15,7 +15,7 @@ import { ask, confirmAction } from './ui/ask.js';
 import { renderTree } from './tree.js';
 import { capabilityMenuItems } from './ui/capabilities.js';
 import { toast } from './ui/dom.js';
-import { canClaim, mayRelease, wipes } from './vdi.js';
+import { canClaim, canEditPool, mayRelease, wipes } from './vdi.js';
 
 export function vmMenuItems(vm) {
   const capability = vm.capabilities || {};
@@ -552,5 +552,8 @@ export function desktopPoolMenuItems(pool, opts = {}) {
       if (typeof opts.onClaim === 'function') opts.onClaim(pool.id);
     },
   });
+  if (typeof opts.onSettings === 'function' && canEditPool(pool, state.me)) {
+    items.push({ icon: 'cog', label: 'Settings…', mutate: true, action: () => opts.onSettings(pool.id) });
+  }
   return items;
 }

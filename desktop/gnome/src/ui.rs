@@ -28,6 +28,16 @@ fn icon(
     Button::icon(key, name, label).on_press(f)
 }
 
+fn end_card() -> Button<Corral> {
+    Button::new("end-card", "Disconnect Smart Card")
+        .style(ButtonStyle::Destructive)
+        .on_press(|a: &mut Corral, ev| {
+            a.end_card();
+            // The sign-in that follows is on the page, not in full screen.
+            display::full_screen(a, false, ev.tx);
+        })
+}
+
 impl App for Corral {
     fn view(&self, cx: &ViewCx) -> Window<Self> {
         let window = match &self.console {
@@ -511,9 +521,7 @@ impl Corral {
                         Button::new("sign-in", "Sign In…")
                             .style(ButtonStyle::Suggested)
                             .pill()
-                            .on_press(|a: &mut Self, _| {
-                                a.ask = Some(Ask::SignIn(a.remote().user, String::new(), true));
-                            }),
+                            .on_press(|a: &mut Self, _| a.ask_sign_in()),
                     )
             }
             Status::Certificate { print, changed } => {
@@ -548,14 +556,18 @@ impl Corral {
                         .on_press(|a: &mut Self, _| a.reconnect()),
                 ),
             Status::Connecting | Status::Open => {
-                return Page::content(&vm.name, Raw(display::surface(self, c, &cx.style)))
-                    .header_end(keys(c, self.has_agent()))
-                    .header_end(icon(
-                        "full-screen",
-                        "view-fullscreen-symbolic",
-                        "Full Screen",
-                        |a, ev| display::full_screen(a, true, ev.tx),
-                    ));
+                let page = Page::content(&vm.name, Raw(display::surface(self, c, &cx.style)));
+                let page = if self.card == Some(c.id) {
+                    page.banner("Smart card connected", Some(end_card()))
+                } else {
+                    page
+                };
+                return page.header_end(keys(c, self.has_agent())).header_end(icon(
+                    "full-screen",
+                    "view-fullscreen-symbolic",
+                    "Full Screen",
+                    |a, ev| display::full_screen(a, true, ev.tx),
+                ));
             }
         };
         Page::status(&vm.name, page)
@@ -1125,6 +1137,8 @@ struct FullScreen {
     /// Why there is no picture, in place of the last one.
     closed: Option<String>,
     bar: Option<HeaderBar<Corral>>,
+    /// A card is connected, and there is no bar to say so.
+    card: bool,
 }
 
 impl FullScreen {
@@ -1136,16 +1150,19 @@ impl FullScreen {
             "Leave Full Screen",
             |a, ev| display::full_screen(a, false, ev.tx),
         );
+        let card = app.card == Some(c.id);
         Self {
+            card: card && !bar,
             screen: display::surface(app, c, &cx.style),
             closed: match &c.status {
                 Status::Closed(why) => Some(why.clone()),
                 _ => None,
             },
             bar: bar.then(|| {
-                HeaderBar::new(&c.vm.name)
+                let bar = HeaderBar::new(&c.vm.name)
                     .end(leave)
-                    .end(keys(c, app.has_agent()))
+                    .end(keys(c, app.has_agent()));
+                if card { bar.end(end_card()) } else { bar }
             }),
         }
     }
@@ -1168,6 +1185,13 @@ impl Widget<Corral> for FullScreen {
             None => self.screen,
         };
         let root = el().w_full().h_full().child(screen);
+        let root = if self.card {
+            let button = Box::new(end_card()).build(b).fill(b.style.window_bg);
+            let lane = el().key("full-screen-card").pin(None, Some(8.0), Some(8.0), None);
+            root.child(lane.child(button))
+        } else {
+            root
+        };
         let Some(bar) = self.bar else { return root };
         let bar = Box::new(bar).build(b).fill(b.style.window_bg);
         let lane = el()

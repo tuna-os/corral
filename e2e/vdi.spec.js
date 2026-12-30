@@ -20,6 +20,7 @@ const HOMES = 'e2efiles';
 const GOLDEN = 'e2ebrowser-golden';
 const ANA = 'ana@e2e';
 const BEN = 'ben@e2e';
+const ROOT = 'root@e2e';
 
 test.describe.configure({ mode: 'serial' });
 
@@ -45,6 +46,7 @@ async function desktops(page) {
 
 const clean = () => {
   kubectl(['delete', 'vm', '-n', NS, '-l', `corral.dev/vdi-pool=${POOL}`, '--ignore-not-found', '--timeout=170s']);
+  kubectl(['delete', 'configmap', `corral-vdi-pool-${GIFTS}`, '-n', NS, '--ignore-not-found']);
   kubectl(['delete', 'vm', `${GIFTS}-1`, GOLDEN, '-n', NS, '--ignore-not-found', '--timeout=60s']);
   kubectl(['delete', 'vm', '-n', NS, '-l', `corral.dev/vdi-pool=${HOMES}`, '--ignore-not-found', '--timeout=170s']);
   kubectl(['delete', 'lease', '-n', NS, '--ignore-not-found', ...[...MEMBERS, ...HOME_MEMBERS].map((m) => `corral-vdi-${m}`)]);
@@ -91,9 +93,9 @@ test.beforeAll(async ({ browser }, info) => {
     })),
   }));
   web = await startWeb(8017, {
-    CORRAL_VDI_BROKER: '1', CORRAL_VDI_NAMESPACES: NS, CORRAL_ADMINS: 'root@e2e',
+    CORRAL_VDI_BROKER: '1', CORRAL_VDI_NAMESPACES: NS, CORRAL_ADMINS: ROOT,
   }, info.outputPath('corral-web.log'));
-  for (const who of [ANA, BEN]) {
+  for (const who of [ANA, BEN, ROOT]) {
     // What the ingress in front of Corral sends for a person.
     const context = await browser.newContext({ extraHTTPHeaders: { 'Tailscale-User-Login': who } });
     pages[who] = await context.newPage();
@@ -273,4 +275,46 @@ test('what a person leaves on the home disk is there on another desktop', async 
   const second = await homeDesktop(BEN);
   expect(second).not.toBe(first);
   expect(await run(pages[BEN], 'sudo head -c 12 /dev/vdb')).toContain('ben was here');
+});
+
+test('an admin says in the dashboard who may use a pool, and nobody else can', async () => {
+  const spec = () => JSON.parse(kubectl(['get', 'configmap', `corral-vdi-pool-${GIFTS}`, '-n', NS, '-o', 'jsonpath={.data.spec}']));
+  const settings = `/api/vdi/pools/vm/${NS}/${GIFTS}/settings`;
+  await desktops(pages[BEN]);
+  await expect(poolRow(pages[BEN], GIFTS)).toBeVisible();
+  await expect(poolRow(pages[BEN], GIFTS).getByRole('button', { name: 'Settings' })).toHaveCount(0);
+  for (const method of ['GET', 'PUT']) {
+    const status = await pages[BEN].evaluate(async ([p, m]) => (await fetch(p, { method: m, body: m === 'PUT' ? '{}' : undefined })).status, [settings, method]);
+    expect(status, method).toBe(403);
+  }
+
+  const page = pages[ROOT];
+  const form = page.getByRole('dialog');
+  await desktops(page);
+  await poolRow(page, GIFTS).getByRole('button', { name: 'Settings' }).click();
+  await form.getByLabel('Who may use it').selectOption('list');
+  await form.getByLabel('People and groups').fill(ANA);
+  await form.getByLabel('USB devices').check();
+  await form.getByLabel('Close the screen').fill('30m');
+  await form.getByRole('button', { name: 'Save' }).click();
+  await expect(poolRow(page, GIFTS)).toContainText(`${ANA} and admins`);
+  await expect(poolRow(page, GIFTS)).toContainText('Off in this pool: USB devices');
+  expect(spec()).toMatchObject({ allow: [ANA], rules: { usb: 'off' }, idle: '30m' });
+  await desktops(pages[BEN]);
+  await expect(poolRow(pages[BEN], GIFTS)).toHaveCount(0);
+  await desktops(pages[ANA]);
+  await expect(poolRow(pages[ANA], GIFTS)).toBeVisible();
+
+  // To open it again needs a second yes.
+  await poolRow(page, GIFTS).getByRole('button', { name: 'Settings' }).click();
+  await form.getByLabel('Who may use it').selectOption('everybody');
+  await form.getByRole('button', { name: 'Save' }).click();
+  await form.getByRole('button', { name: 'Cancel' }).click();
+  expect(spec().allow, 'after Cancel').toEqual([ANA]);
+  await form.getByRole('button', { name: 'Save' }).click();
+  await form.getByRole('button', { name: 'Open it' }).click();
+  await expect(poolRow(page, GIFTS)).toContainText('everybody who signs in');
+  expect(spec().allow).toBeUndefined();
+  await desktops(pages[BEN]);
+  await expect(poolRow(pages[BEN], GIFTS)).toBeVisible();
 });

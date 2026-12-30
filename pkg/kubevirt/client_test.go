@@ -684,8 +684,8 @@ func TestGenerateBootDataVolume_DefaultSize(t *testing.T) {
 	spec := dv["spec"].(map[string]any)
 	pvc := spec["pvc"].(map[string]any)
 	requests := pvc["resources"].(map[string]any)["requests"].(map[string]any)
-	if requests["storage"] != "20G" {
-		t.Errorf("default storage = %v, want 20G", requests["storage"])
+	if requests["storage"] != "20Gi" {
+		t.Errorf("default storage = %v, want 20Gi", requests["storage"])
 	}
 }
 
@@ -760,7 +760,7 @@ func TestGenerateVM_Defaults(t *testing.T) {
 		t.Errorf("default CPU sockets = %v, want 2", cpu["sockets"])
 	}
 
-	// Default memory should be 4G = 4096Mi
+	// Default memory should be 4Gi = 4096Mi
 	mem := domain["memory"].(map[string]any)
 	if mem["guest"] != "4096Mi" {
 		t.Errorf("default memory = %v, want 4096Mi", mem["guest"])

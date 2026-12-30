@@ -67,8 +67,8 @@ Create a VM.
 | `name` | string | yes | `[a-z0-9][a-z0-9-]*` |
 | `namespace` | string | no | defaults to `corral-vms` (`CORRAL_NAMESPACE`) |
 | `cpu` | int | no | default 2 |
-| `mem` | string | no | e.g. `4G`, default `4G` |
-| `disk` | string | no | e.g. `20G`, default `20G` |
+| `mem` | string | no | e.g. `4G`, default `4G` (KubeVirt: `4Gi`) |
+| `disk` | string | no | e.g. `20G`, default `20G` (KubeVirt: `20Gi`) |
 | `containerDisk` | string | source | OCI containerdisk URI |
 | `image` | string | source | catalog entry name (see `/api/images`) |
 | `import` | string | source | qcow2/raw URL (CDI import) |
@@ -471,6 +471,8 @@ takes the caller only from the identity headers. See
 | Route | Result |
 |---|---|
 | `GET /api/vdi/pools` | The pools that the caller [may use](vdi.md#who-may-use-a-pool): `id`, `kind`, `namespace`, `name`, `mode`, `members`, `claimed`, `free`, and `home`: the size of the [home disk](vdi.md#home-disks) that each person gets, if the pool has them. `accounts` is true if its desktops [sign their person in](vdi.md#accounts). `open` is true if everybody who signs in may use the pool. Admins see all pools, with `allow`, the logins and groups of the pool, and `accessError`, if the settings cannot be read. A pool that [follows the demand](vdi.md#a-pool-that-follows-the-demand) has `scale`: `min`, `max`, `ready` (how many it keeps free), the counts `inUse`, `free` and `making`, and `canGrow`. If the last try to make a desktop failed, `failing` is true and `nextTry` is the time of the next. `reason` is for admins only. |
+| `GET /api/vdi/pools/{kind}/{ns}/{pool}/settings` | For admins: `version`, `description`, `everybody`, `allow`, `rulesOff`, `idle` and `disconnectGrace` of a VM pool. See [settings of a pool](vdi.md#settings-of-a-pool). |
+| `PUT /api/vdi/pools/{kind}/{ns}/{pool}/settings` | For admins. The body is what `GET` answered, with your changes, and it replaces all of these settings. `version` must be the one that you read: 412 when the settings changed meanwhile. 400 for a value or a field that Corral does not know, and when neither or both of `everybody` and `allow` say who may use the pool. The answer has the new values. `later` names desktops that get the rule for the clipboard when they start next, and `warning` says what to save again. |
 | `POST /api/vdi/pools/{kind}/{ns}/{pool}/claim` | The caller's desktop (below). 409 when no member is free, when the caller's home disk is on another desktop, or when the pool has accounts or `allow` and the server has no `CORRAL_ADMINS`. 404 for a pool that the caller may not use, as for one that does not exist. While the pool makes a desktop for the caller, the 409 has `"making": true`: claim again after `retryAfter` seconds (also in `Retry-After`) until it answers 200. |
 | `GET /api/vdi/desktops[?all=1]` | The caller's desktops; `all=1` lists every user's (admin only). |
 | `GET /api/vdi/desktops/{kind}/{ns}/{member}` | One desktop (holder or admin). |

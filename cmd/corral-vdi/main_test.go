@@ -193,10 +193,13 @@ func TestPoolCreateCmd_ImageIsBuiltAndNeverStarted(t *testing.T) {
 	if err := create("--size", "0"); err == nil || len(ran) > 0 {
 		t.Fatalf("a pool of no size was built: %v, %v", err, ran)
 	}
-	if err := create("--storage-class", "fast"); err != nil {
+	if err := create("--storage-class", "fast", "--home-size", "20Gi"); err != nil {
 		t.Fatal(err)
 	}
-	want := "bootc create desk-golden --image bluefin -n corral-vms --disk 80Gi --mem 4G --cpu 2 --storage-class fast"
+	if !called(fake, `"storageClass":"fast"`) {
+		t.Error("the home disks are not on the storage of the pool")
+	}
+	want := "bootc create desk-golden --image bluefin -n corral-vms --disk 80Gi --mem 4G --cpu 2 --storage-class fast --home-disk"
 	if len(ran) != 1 || ran[0] != want {
 		t.Errorf("ran %q, want only %q: a start would give all members one identity", ran, want)
 	}

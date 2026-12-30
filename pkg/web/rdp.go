@@ -4,6 +4,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"os"
 	"time"
 
 	"github.com/tuna-os/corral/pkg/kubevirt"
@@ -23,7 +24,10 @@ var rdpDial = func(addr string) (net.Conn, error) {
 
 // handleRDPCheck reports whether the VM can be opened over RDP: with Corral's
 // integrated display beside it, or with its own server on TCP 3389.
-// GET /api/vms/{ns}/{name}/rdp → {"open": bool, "ip": "…", "display": bool, "pod": "…"}
+// GET /api/vms/{ns}/{name}/rdp → {"open": bool, "ip": "…", "display": bool, "pod": "…", "smartcard": bool}
+//
+// smartcard says that a client may offer the guest's own server a smart card.
+// It is only there when true. See smartcardsOn.
 func handleRDPCheck(w http.ResponseWriter, r *http.Request) {
 	ns, name := r.PathValue("ns"), r.PathValue("name")
 	info := vmiIndex(requestRunner(r))[ns+"/"+name]
@@ -44,8 +48,18 @@ func handleRDPCheck(w http.ResponseWriter, r *http.Request) {
 	if conn != nil {
 		conn.Close()
 	}
-	jsonResp(w, http.StatusOK, map[string]any{"open": err == nil, "ip": info.IP})
+	answer := map[string]any{"open": err == nil, "ip": info.IP}
+	// GuestRDP has refused a pool that has a rule, or rules nobody can read.
+	if err == nil && smartcardsOn() {
+		answer["smartcard"] = true
+	}
+	jsonResp(w, http.StatusOK, answer)
 }
+
+// smartcardsOn says that an admin lets clients offer guests a smart card. It is
+// off unless set. The session is encrypted up to the guest, so this cannot stop
+// the smart card option of another RDP client.
+func smartcardsOn() bool { return os.Getenv("CORRAL_SMARTCARDS") == "1" }
 
 // rdpBridge proxies a binary websocket to the VM's RDP console. Two modes:
 //   - Raw RDP (default): bridges the TCP stream directly. The desktop client

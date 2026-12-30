@@ -389,6 +389,7 @@ any other backend these commands stop with
 | `CORRAL_LOG_LEVEL`, `CORRAL_LOG_FORMAT`, `CORRAL_LOG_FILE` | Log level, format and file. See [Collect evidence](#collect-evidence) |
 | `CORRAL_OVMF_CODE`, `CORRAL_OVMF_VARS` | UEFI firmware files for local VMs |
 | `CORRAL_PROXMOX_TOKEN`, `CORRAL_PROXMOX_TOKEN_<CONTEXT>` | Proxmox API token |
+| `CORRAL_SMARTCARDS` | Set to `1` for `corral web` to let the GNOME app offer a smart card over Remote Desktop (off otherwise). See [A card over Remote Desktop](usb.md#a-card-over-remote-desktop) |
 | `CORRAL_VDI_BROKER`, `CORRAL_VDI_NAMESPACES` | Turn on the VDI broker of `corral web`, and the namespaces it serves |
 | `CORRAL_VDI_DISCONNECT_GRACE`, `CORRAL_VDI_MAX_SESSION` | When a VDI session ends (default: an ephemeral desktop 8 hours after the last console, a persistent one never, and no maximum) |
 | `CORRAL_VDI_BROKER_URL` | Default `--broker` of `corral vdi connect` |

@@ -51,7 +51,8 @@ type demoLease struct {
 
 type demoDesks struct {
 	leases map[string]*demoLease
-	since  time.Time // of the first question about desktops
+	config map[string]*demoConfig // the settings of the pools, by name
+	since  time.Time              // of the first question about desktops
 	yes    map[string]time.Time
 	now    func() time.Time
 }
@@ -75,7 +76,10 @@ func (d *demoCluster) addDesktopPools(viewer, other string) {
 	if d.desks != nil {
 		return
 	}
-	d.desks = &demoDesks{leases: map[string]*demoLease{}, yes: map[string]time.Time{}, now: time.Now}
+	d.desks = &demoDesks{leases: map[string]*demoLease{}, config: map[string]*demoConfig{"corral-vdi-pool-office": {
+		Labels: map[string]string{poolLabel: "office"}, Version: 1,
+		Data: map[string]string{"spec": `{"version":1,"source":{"from":"` + officeTemplate + `","mode":"persistent"}}`},
+	}}, yes: map[string]time.Time{}, now: time.Now}
 	add := func(name, pool, status, holder string) {
 		v := &demoVM{Name: name, NS: poolNS, Status: status, CPU: 2, Mem: "4Gi", Pool: pool, Bootc: true,
 			Labels: map[string]string{poolLabel: pool}, Annotations: map[string]string{}}
@@ -215,16 +219,11 @@ func (d *demoCluster) desktopCommand(stdin string, args []string) (out []byte, h
 		}
 		b, err := json.Marshal(l.object(args[2]))
 		return b, true, err
-	case verb == "get" && kind == "configmap" && len(args) > 2 && args[2] == "corral-vdi-pool-office":
-		b, err := json.Marshal(map[string]any{
-			"metadata": map[string]any{"name": args[2], "namespace": poolNS, "resourceVersion": "1", "labels": map[string]string{poolLabel: "office"}},
-			"data":     map[string]string{"spec": `{"version":1,"source":{"from":"` + officeTemplate + `","mode":"persistent"}}`},
-		})
-		return b, true, err
 	case verb == "apply" && strings.Contains(stdin, `"VirtualMachineClone"`):
 		return d.cloneDesktop(stdin)
-	case verb == "get" && kind == "configmap" && len(args) > 2 && strings.Contains(strings.Join(args, " "), "--ignore-not-found"):
-		return []byte{}, true, nil // no other pool has settings
+	case kind == "configmap" && (verb == "get" || verb == "patch") && len(args) > 2,
+		verb == "create" && kind == "-f" && strings.Contains(stdin, `"ConfigMap"`):
+		return d.desks.configCommand(verb, selector, stdin, args)
 	case (verb == "create" || verb == "replace") && kind == "-f" && strings.Contains(stdin, `"Lease"`):
 		return d.writeLease(verb, stdin)
 	case verb == "delete" && kind == "--raw" && len(args) > 2 && strings.Contains(args[2], "/leases/"):

@@ -35,6 +35,8 @@ var consoleRoutes = map[string][]string{
 var notConsoles = map[string][]string{
 	"the broker decides in the handler (pkg/vdi/access_broker_test.go)": {
 		"POST /api/vdi/pools/{kind}/{ns}/{pool}/claim",
+		"GET /api/vdi/pools/{kind}/{ns}/{pool}/settings",
+		"PUT /api/vdi/pools/{kind}/{ns}/{pool}/settings",
 		"GET /api/vdi/desktops/{kind}/{ns}/{member}",
 		"POST /api/vdi/desktops/{kind}/{ns}/{member}/start",
 		"POST /api/vdi/desktops/{kind}/{ns}/{member}/update",

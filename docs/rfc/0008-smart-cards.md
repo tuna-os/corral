@@ -1,10 +1,11 @@
 # RFC-0008: Smart cards without the USB reader
 
 **Status:** Accepted in part (decided for the maintainer on 2026-12-29). The
-GNOME app can answer the card calls of way B for
-[#1067](https://github.com/tuna-os/corral/issues/1067) and has a PC/SC part for
-Linux, but no session uses it yet. That part has not been run with a real
-`pcscd` or card. Nothing else is built ([decisions](#decisions)).
+first slice of way B is built for
+[#1067](https://github.com/tuna-os/corral/issues/1067): the GNOME app on Linux
+can [give a guest a card](../usb.md#a-card-over-remote-desktop) over the guest's
+own RDP, when an admin turns it on. It has not been run with a real `pcscd`,
+card or guest. Nothing else is built ([decisions](#decisions)).
 **Date:** 2026-12-29
 **Tracks:** [#1061](https://github.com/tuna-os/corral/issues/1061)
 

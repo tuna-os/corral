@@ -38,7 +38,6 @@ const LONGEST_ATR: u32 = 36;
 const SLICE: Duration = Duration::from_millis(250);
 /// The wait that never ends.
 const INFINITE: u32 = u32::MAX;
-const LEAVE_CARD: u32 = 0;
 const RESET_CARD: u32 = 1;
 
 /// The card service of this computer. The numbers of share modes and of

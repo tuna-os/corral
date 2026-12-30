@@ -309,3 +309,56 @@ describe('the wizard and the bootc catalog', () => {
     target.onchange();
   });
 });
+
+describe('Default sizes follow the target', () => {
+  globalThis.FormData = class {
+    constructor(form) { this.form = form; }
+    get(name) { return this.form.querySelector(`[name=${name}]`)?.value ?? null; }
+  };
+  const select = () => $('#create-form [name=target]');
+  const pick = (backend) => {
+    select().innerHTML = `<option value="t" data-backend="${backend}">t</option>`;
+    select().onchange();
+  };
+  const field = (name) => $(`#create-form [name=${name}]`);
+  const labels = () => $('#wiz-sizes').querySelectorAll('.wiz-size').map((c) => c.querySelector('span').textContent);
+  const wizardBody = async (size) => {
+    openCreateDialog();
+    await request('/api/images').answer([{ name: 'fedora', variant: 'server' }]);
+    $('#wiz-cards').querySelector('[data-wiz]').onclick({ target: $('#wiz-cards') });
+    for (const card of $('#wiz-sizes').querySelectorAll('.wiz-size')) card.classList.toggle('selected', card.dataset.size === size);
+    $('#wiz-name').value = 'vm';
+    $('#wiz-create').onclick();
+    return request('/api/vms', 'POST').body;
+  };
+  afterEach(() => { select().innerHTML = '<option value="" selected>Default context</option>'; $('#create-dialog').close(); });
+
+  test('the form is filled in Gi for KubeVirt and G for the others', () => {
+    pick('kubevirt');
+    assert.deepEqual([field('mem').value, field('disk').value], ['4Gi', '20Gi']);
+    pick('libvirt');
+    assert.deepEqual([field('mem').value, field('disk').value], ['4G', '20G']);
+  });
+
+  // The wizard's request names no target, and the server creates a catalog or
+  // bootc image on KubeVirt when the default is local QEMU, the built-in one.
+  for (const backend of ['kubevirt', 'qemu']) {
+    test(`the wizard sends and names Gi sizes with ${backend} selected`, async () => {
+      pick(backend);
+      assert.deepEqual(labels(), ['1 vCPU · 2Gi · 15Gi disk', '2 vCPU · 4Gi · 20Gi disk', '4 vCPU · 8Gi · 40Gi disk']);
+      for (const [size, mem, disk] of [['s', '2Gi', '15Gi'], ['m', '4Gi', '20Gi'], ['l', '8Gi', '40Gi']]) {
+        const body = await wizardBody(size);
+        assert.deepEqual([body.mem, body.disk, body.target], [mem, disk, undefined]);
+        $('#create-dialog').close();
+      }
+    });
+  }
+
+  test('a typed size is kept when the target changes', () => {
+    pick('libvirt');
+    field('disk').value = '50G';
+    pick('kubevirt');
+    assert.deepEqual([field('mem').value, field('disk').value], ['4Gi', '50G']);
+    delete field('disk').typed;
+  });
+});

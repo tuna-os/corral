@@ -22,6 +22,7 @@ func TestGenerateWindowsVM_MemoryQuantities(t *testing.T) {
 		// KubeVirt wants a multiple of 2Mi, so sizes round up to one.
 		"1Gi":    "1024Mi",
 		"4G":     "3816Mi",
+		"4Gi":    "4096Mi",
 		"6G":     "5724Mi",
 		"8G":     "7630Mi",
 		"4097Mi": "4098Mi",

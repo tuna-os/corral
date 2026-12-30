@@ -4,6 +4,7 @@ package web
 // so a change in the broker's kubectl use fails here and not on the demo site.
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -80,6 +81,28 @@ func TestDemoDesktops(t *testing.T) {
 	}
 	if p := pools(); p["lab"].Free != 1 || p["lab"].Claimed != 1 {
 		t.Fatalf("lab after the claim: %+v", p["lab"])
+	}
+
+	const settings = "/api/vdi/pools/vm/corral-vms/lab/settings"
+	var form vdi.PoolEdit
+	getJSON(t, srv, settings, &form)
+	form.RulesOff = []string{"usb"}
+	body, err := json.Marshal(form)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequest("PUT", srv.URL+settings, bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	saved, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = saved.Body.Close()
+	getJSON(t, srv, settings, &form)
+	if saved.StatusCode != http.StatusOK || len(form.RulesOff) != 1 {
+		t.Fatalf("the settings of a pool: HTTP %d, %+v", saved.StatusCode, form)
 	}
 
 	resp, err := http.Post(srv.URL+"/api/vdi/desktops/vm/corral-vms/office-1/release?files=delete", "application/json", nil)
