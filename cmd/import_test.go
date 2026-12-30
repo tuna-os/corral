@@ -113,3 +113,12 @@ func TestRunImport_VMDKRejected(t *testing.T) {
 		t.Fatalf("VMDK import should fail with a conversion hint, got: %v", err)
 	}
 }
+
+// `corral import` only targets KubeVirt, so its default sizes are in Gi.
+func TestImportDefaultSizes_Gi(t *testing.T) {
+	for flag, want := range map[string]string{"disk": "20Gi", "mem": "4Gi"} {
+		if got := importCmd.Flags().Lookup(flag).DefValue; got != want {
+			t.Errorf("--%s default = %q, want %q", flag, got, want)
+		}
+	}
+}

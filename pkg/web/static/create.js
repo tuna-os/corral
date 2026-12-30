@@ -68,11 +68,27 @@ $('#ct-create-form').onsubmit = async (e) => {
 
 // ── Simple wizard: OS cards → name + size → create ────────────────
 
+// Memory and disk are in GiB. sizeUnit says how the target spells that.
 const WIZ_SIZES = {
-  s: { cpu: 1, mem: '2G', disk: '15G' },
-  m: { cpu: 2, mem: '4G', disk: '20G' },
-  l: { cpu: 4, mem: '8G', disk: '40G' },
+  s: { cpu: 1, mem: 2, disk: 15 },
+  m: { cpu: 2, mem: 4, disk: 20 },
+  l: { cpu: 4, mem: 8, disk: 40 },
 };
+
+// KubeVirt takes Kubernetes quantities; libvirt, among others, refuses Gi.
+const sizeUnit = () => (selectedCreateBackend() === 'kubevirt' ? 'Gi' : 'G');
+
+// showSizeDefaults spells the default sizes for the selected target. Setting
+// defaultValue leaves alone a field the user has typed in.
+function showSizeDefaults() {
+  const unit = sizeUnit();
+  document.querySelector('#create-form [name=mem]').defaultValue = `4${unit}`;
+  document.querySelector('#create-form [name=disk]').defaultValue = `20${unit}`;
+  $('#wiz-sizes').querySelectorAll('.wiz-size').forEach((card) => {
+    const { cpu, mem, disk } = WIZ_SIZES[card.dataset.size];
+    card.querySelector('span').textContent = `${cpu} vCPU · ${mem}${unit} · ${disk}${unit} disk`;
+  });
+}
 let wizImages = [];   // catalog entries + bootc entries (kind: 'bootc')
 let wizSelected = null;
 let wizFilter = 'all';
@@ -330,7 +346,7 @@ $('#wiz-create').onclick = async () => {
   const body = {
     name,
     namespace: state.caps.defaultNamespace || '',
-    cpu: size.cpu, mem: size.mem, disk: size.disk,
+    cpu: size.cpu, mem: `${size.mem}${sizeUnit()}`, disk: `${size.disk}${sizeUnit()}`,
     sshKey: $('#wiz-sshkey').value.trim(),
   };
   if (wizSelected.kind === 'bootc') body.bootc = wizSelected.image;
@@ -404,6 +420,7 @@ function updateSourceFields(pvcWant = '', pvcNamespace = '') {
   const local = backend === 'qemu';
   const fileBacked = backend === 'qemu' || backend === 'libvirt' || backend === 'talos';
   const kube = backend === 'kubevirt';
+  showSizeDefaults();
   const srcSel = document.querySelector('[name=sourceType]');
   // File-backed hypervisors accept ISO/qcow2; Incus accepts image aliases;
   // the full source catalog is available only to KubeVirt.
