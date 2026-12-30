@@ -199,6 +199,9 @@ var guestRoutes = map[string][]string{
 	"the number of the desktops, for admins": {
 		"GET /api/vdi/pools/{kind}/{ns}/{pool}/size", "PUT /api/vdi/pools/{kind}/{ns}/{pool}/size",
 	},
+	"the image of the desktops, for admins": {
+		"GET /api/vdi/pools/{kind}/{ns}/{pool}/image", "POST /api/vdi/pools/{kind}/{ns}/{pool}/image",
+	},
 	"the settings with the rules, for admins": {
 		"GET /api/vdi/pools/{kind}/{ns}/{pool}/settings", "PUT /api/vdi/pools/{kind}/{ns}/{pool}/settings",
 	},

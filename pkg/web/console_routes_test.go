@@ -39,6 +39,8 @@ var notConsoles = map[string][]string{
 		"PUT /api/vdi/pools/{kind}/{ns}/{pool}/settings",
 		"GET /api/vdi/pools/{kind}/{ns}/{pool}/size",
 		"PUT /api/vdi/pools/{kind}/{ns}/{pool}/size",
+		"GET /api/vdi/pools/{kind}/{ns}/{pool}/image",
+		"POST /api/vdi/pools/{kind}/{ns}/{pool}/image",
 		"GET /api/vdi/desktops/{kind}/{ns}/{member}",
 		"POST /api/vdi/desktops/{kind}/{ns}/{member}/start",
 		"POST /api/vdi/desktops/{kind}/{ns}/{member}/update",

@@ -168,6 +168,38 @@ func (c *Cluster) SizePool(ref vdi.PoolRef, e vdi.PoolSize) (vdi.PoolSize, error
 	return vdi.PoolSizeOf(p.settings)
 }
 
+// ImageNow implements vdi.PoolImager.
+func (c *Cluster) ImageNow(ref vdi.PoolRef) (vdi.ImageNow, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	p, ok := c.pools[ref.ID()]
+	if !ok {
+		return vdi.ImageNow{}, vdi.ErrPoolNotFound
+	}
+	if p.mode != vdi.PoolModeEphemeral {
+		return vdi.ImageNow{}, vdi.ErrPersistentPool
+	}
+	return vdi.ImageNow{Template: p.settings.Source.From}, nil
+}
+
+// GiveImage implements vdi.PoolImager. It builds, and keeps the template, and makes
+// no desktops.
+func (c *Cluster) GiveImage(ref vdi.PoolRef, n vdi.NewImage) (vdi.ImageDone, error) {
+	done := vdi.ImageDone{New: n.From}
+	if n.Image != "" {
+		done.New = vdi.GoldenName(ref.Name) + "-2"
+		n.Say(vdi.StepBuild, done.New)
+		if err := n.Build(vdi.TemplateBuild{Name: done.New, Namespace: ref.Namespace, Image: n.Image}); err != nil {
+			return done, err
+		}
+	}
+	n.Say(vdi.StepGive, done.New)
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.pools[ref.ID()].settings.Source.From = done.New
+	return done, nil
+}
+
 // PoolOf implements vdi.Cluster.
 func (c *Cluster) PoolOf(ref vdi.MemberRef) (string, error) {
 	c.mu.Lock()

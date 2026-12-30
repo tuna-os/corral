@@ -63,7 +63,7 @@ func TestNextGoldenName(t *testing.T) {
 		{"mine", map[string]bool{"mine": true}, "desk-golden"},
 		{"desk-golden-2", map[string]bool{"desk-golden": true, "desk-golden-2": true}, "desk-golden-3"},
 	} {
-		if got := nextGoldenName("desk", tc.current, tc.taken); got != tc.want {
+		if got := vdi.NextGoldenName("desk", tc.current, tc.taken); got != tc.want {
 			t.Errorf("in use %s, taken %v: got %s, want %s", tc.current, tc.taken, got, tc.want)
 		}
 	}
@@ -175,6 +175,7 @@ func TestPoolUpdate_Try(t *testing.T) {
 	if _, err := runVDI("", "pool", "update", "desk", "--from", "new", "--try", "5s"); err == nil || !strings.Contains(err.Error(), "a minute or more") {
 		t.Errorf("a try that is too short: %v", err)
 	}
+	fake.AddPrefixResponse("kubectl get vm new -n", `{"metadata":{"name":"new"}}`, nil)
 	fake.AddPrefixResponse("kubectl get vm new-try", "", errors.New("the API server is away"))
 	if _, err := runVDI("", "pool", "update", "desk", "--from", "new", "--try", "5m"); err == nil || !strings.Contains(err.Error(), "did not change") {
 		t.Errorf("a try that fails: %v", err)

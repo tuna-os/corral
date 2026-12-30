@@ -203,6 +203,8 @@ namespace. `deploy/corral-web.yaml` grants the VM and Lease rules.
 - For ephemeral VM pools: `create`, `delete`, `get` and `list` of
   `clone.kubevirt.io` `virtualmachineclones`, and `delete` of the VM and of
   what belongs to it.
+- To [build an image](#a-new-image-for-a-pool) in the dashboard: `create` of
+  `virtualmachines`, `persistentvolumeclaims`, `secrets` and `pods`, `get` of `pods/log`.
 - For VM pools: `get` of `snapshot.kubevirt.io` `virtualmachinesnapshots` and
   `virtualmachinerestores`, so that a clone that cannot finish ends the wait.
   Without it, the wait ends only at its timeout.
@@ -225,6 +227,7 @@ the member.
 | `GET /api/vdi/pools` | any user | The pools that the caller [may use](#who-may-use-a-pool), with member, claimed, and free counts. |
 | `GET`, `PUT /api/vdi/pools/{kind}/{ns}/{pool}/settings` | admin | Reads or changes the [settings](#settings-of-a-pool) of a VM pool. 412 when somebody else changed them meanwhile. |
 | `GET`, `PUT /api/vdi/pools/{kind}/{ns}/{pool}/size` | admin | Reads or changes whether a VM pool [follows the demand](#a-pool-that-follows-the-demand), in the same way. |
+| `GET`, `POST /api/vdi/pools/{kind}/{ns}/{pool}/image` | admin | Reads what an ephemeral VM pool is made from, or gives it a [new image](#a-new-image-for-a-pool). 202 with a task ID. |
 | `POST /api/vdi/pools/{kind}/{ns}/{pool}/claim` | any user | Claims a member for the caller and starts it. A retry returns the desktop the caller already holds. 409 when the pool has no free member. 404 when the caller may not use the pool. |
 | `GET /api/vdi/desktops` | any user | The caller's desktops. `?all=1` lists every user's desktops (admin only). |
 | `GET /api/vdi/desktops/{kind}/{ns}/{member}` | holder or admin | One desktop. |
@@ -933,6 +936,16 @@ desktop. A guest that starts and has no working desktop session passes.
 half way: `corral vdi pool update devpool --from devpool-golden-2` goes on, and
 skips the desktops that have the new image. If a desktop stays "updating",
 `corral vdi unassign <member>` makes it again and frees it.
+
+An admin can also do this in the dashboard: **New image**, beside the pool on the
+Desktops page. It asks for an image or a template, and tries it for 10 minutes unless
+you turn that off. The row of the pool says how far it is, and why it stopped. To build
+from an image there, `corral web` needs the bootc plugin (the `corral:bootc` image). The
+work ends when `corral web` stops: free desktops can then stay reserved. Do it again
+with the name of the new template, if that VM is there, or else with the image.
+
+A desktop of a pool cannot be a template: each new desktop would have the files that are
+on it.
 
 Corral does not delete the old template. To go back, run the update with
 `--from` and its name. Delete it with `corral delete` when you do not need it.

@@ -32,18 +32,6 @@ var corralRun = func(args ...string) error {
 	return cmd.Run()
 }
 
-func goldenName(pool string) string { return pool + "-golden" }
-
-// nextGoldenName is a free name for a new template of pool: the build must not
-// touch the one in use.
-func nextGoldenName(pool, current string, taken map[string]bool) string {
-	name := goldenName(pool)
-	for i := 2; taken[name] || name == current; i++ {
-		name = fmt.Sprintf("%s-%d", goldenName(pool), i)
-	}
-	return name
-}
-
 // addFlags adds the flags that say how to build. The defaults differ between
 // a new pool and an update, which keeps what the pool has.
 func (g *goldenImage) addFlags(c *cobra.Command, disk, mem string, cpu int, note string) {
@@ -60,28 +48,6 @@ func either(first bool, a, b string) string {
 		return a
 	}
 	return b
-}
-
-// inherit fills what the flags left open from the template in use.
-func (g *goldenImage) inherit(size vdi.VMSize) {
-	fill := func(have *string, from, last string) {
-		if *have == "" {
-			*have = from
-		}
-		if *have == "" {
-			*have = last
-		}
-	}
-	fill(&g.disk, size.Disk, "80Gi")
-	fill(&g.mem, size.Mem, "4G")
-	fill(&g.storageClass, size.StorageClass, "")
-	fill(&g.sshKey, size.SSHKey, "")
-	if g.cpu == 0 {
-		g.cpu = max(size.CPU, 0)
-	}
-	if g.cpu == 0 {
-		g.cpu = 2
-	}
 }
 
 // build makes the golden VM and leaves it off.
@@ -142,39 +108,21 @@ keeps them: a VM for --from must be built with corral bootc create --session-dis
 			if cmd.Flags().Changed("try") && try < time.Minute {
 				return errors.New("--try must be a minute or more, for example 10m")
 			}
-			template, err := vdi.TemplateOf(ns, pool)
-			if err != nil {
-				return err
-			}
-			if !template.Ephemeral { // before a build that takes minutes
-				return fmt.Errorf("pool %q: %w", pool, vdi.ErrPersistentPool)
-			}
-			if golden.image != "" {
-				taken, err := vdi.VMNames(ns)
-				if err != nil {
-					return err
-				}
-				size, err := vdi.SizeOf(ns, template.Golden)
-				if err != nil {
-					return err
-				}
-				golden.inherit(size)
-				golden.homeDisk, golden.accounts = template.Home, template.Accounts
-				from = nextGoldenName(pool, template.Golden, taken)
-				if err := golden.build(from, ns); err != nil {
-					return fmt.Errorf("%w (pool %q did not change)", err, pool)
-				}
-			}
-			// An update that goes on after it stopped has tried the template already.
-			if try > 0 && from != template.Golden {
-				if _, err := fmt.Fprintf(out, "trying %s in a VM of its own, for %s at most\n", from, try); err != nil {
-					return err
-				}
-				if err := vdi.TryTemplate(ns, pool, from, try); err != nil {
-					return fmt.Errorf("%w (pool %q did not change, and the template %s stays)", err, pool, from)
-				}
-			}
-			done, err := vdi.UpdatePool(ns, pool, from)
+			var sayErr error
+			done, err := vdi.GiveImage(ns, pool, vdi.NewImage{
+				Image: golden.image, From: from, Try: try,
+				Size: vdi.VMSize{CPU: golden.cpu, Mem: golden.mem, Disk: golden.disk, StorageClass: golden.storageClass, SSHKey: golden.sshKey},
+				Build: func(t vdi.TemplateBuild) error {
+					g := goldenImage{image: t.Image, disk: t.Size.Disk, mem: t.Size.Mem, cpu: t.Size.CPU, storageClass: t.Size.StorageClass, sshKey: t.Size.SSHKey, homeDisk: t.Home, accounts: t.Accounts}
+					return g.build(t.Name, t.Namespace)
+				},
+				Say: func(step, template string) {
+					if step == vdi.StepTry {
+						_, sayErr = fmt.Fprintf(out, "trying %s in a VM of its own, for %s at most\n", template, try)
+					}
+				},
+			})
+			err = errors.Join(err, sayErr)
 			for _, line := range []struct {
 				what  string
 				names []string
@@ -186,13 +134,13 @@ keeps them: a VM for --from must be built with corral bootc create --session-dis
 				}
 			}
 			if err != nil {
-				return fmt.Errorf("%w\nto go on: corral vdi pool update %s --from %s", err, pool, from)
-			}
-			if _, err := fmt.Fprintf(out, "pool %q now uses %s\n", pool, from); err != nil {
 				return err
 			}
-			if template.Golden != "" && template.Golden != from {
-				_, err = fmt.Fprintf(out, "the old template %s stays; delete it when you do not want to go back\n", template.Golden)
+			if _, err := fmt.Fprintf(out, "pool %q now uses %s\n", pool, done.New); err != nil {
+				return err
+			}
+			if done.Old != "" && done.Old != done.New {
+				_, err = fmt.Fprintf(out, "the old template %s stays; delete it when you do not want to go back\n", done.Old)
 			}
 			return err
 		},

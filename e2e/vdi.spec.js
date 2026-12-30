@@ -18,6 +18,7 @@ const GIFTS = 'e2egifts';
 const HOMES = 'e2efiles';
 // What the desktops of both pools are made from again, after a release.
 const GOLDEN = 'e2ebrowser-golden';
+const NEXT = 'e2ebrowser-golden-2';
 const ANA = 'ana@e2e';
 const BEN = 'ben@e2e';
 const ROOT = 'root@e2e';
@@ -47,7 +48,7 @@ async function desktops(page) {
 const clean = () => {
   kubectl(['delete', 'vm', '-n', NS, '-l', `corral.dev/vdi-pool=${POOL}`, '--ignore-not-found', '--timeout=170s']);
   kubectl(['delete', 'configmap', `corral-vdi-pool-${GIFTS}`, '-n', NS, '--ignore-not-found']);
-  kubectl(['delete', 'vm', `${GIFTS}-1`, `${GIFTS}-2`, GOLDEN, '-n', NS, '--ignore-not-found', '--timeout=60s']);
+  kubectl(['delete', 'vm', `${GIFTS}-1`, `${GIFTS}-2`, GOLDEN, NEXT, '-n', NS, '--ignore-not-found', '--timeout=60s']);
   kubectl(['delete', 'vm', '-n', NS, '-l', `corral.dev/vdi-pool=${HOMES}`, '--ignore-not-found', '--timeout=170s']);
   kubectl(['delete', 'lease', '-n', NS, '--ignore-not-found', ...[...MEMBERS, ...HOME_MEMBERS].map((m) => `corral-vdi-${m}`)]);
   kubectl(['delete', 'pvc', '-n', NS, '-l', `corral.dev/vdi-home-pool=${HOMES}`, '--ignore-not-found', '--timeout=60s']);
@@ -60,6 +61,7 @@ test.beforeAll(async ({ browser }, info) => {
     kind: 'List',
     items: [
       { name: GOLDEN, namespace: NS },
+      { name: NEXT, namespace: NS },
       ...MEMBERS.map((name) => ({
         name, namespace: NS, labels: { 'corral.dev/vdi-pool': POOL, 'corral.dev/vdi-mode': 'ephemeral' }, annotations: { 'corral.dev/vdi-golden': GOLDEN },
       })),
@@ -337,4 +339,35 @@ test('an admin lets a pool follow the demand in the dashboard, and the pool grow
   await expect.poll(count, { message: 'the desktops of the pool', timeout: 180_000 }).toBe(2);
   await desktops(page);
   await expect(poolRow(page, GIFTS)).toContainText('at most 2');
+});
+
+test('an admin gives a pool a new image in the dashboard, and its free desktops are made again', async () => {
+  const page = pages[ROOT];
+  const form = page.getByRole('dialog');
+  const members = () => kubectl(['get', 'vm', '-n', NS, '-l', `corral.dev/vdi-pool=${GIFTS}`, '-o', 'jsonpath={range .items[*]}{.metadata.name}={.metadata.annotations.corral\\.dev/vdi-made-from} {end}']).trim();
+  const before = uid(`${GIFTS}-1`);
+  const button = poolRow(page, GIFTS).getByRole('button', { name: 'New image' });
+  await desktops(page);
+  const give = async (template) => {
+    await button.click();
+    await expect(form, 'the form says what the pool has').toContainText(GOLDEN);
+    const how = form.getByLabel('The new desktops are made from');
+    if (await how.count()) await how.selectOption('template'); // a server that can build
+    await form.getByLabel('Before anybody gets it').selectOption('no');
+    await form.getByLabel('Template VM').fill(template);
+    await form.getByRole('button', { name: 'Give it' }).click();
+  };
+
+  // A desktop of a pool has the files of a person.
+  await give(MEMBERS[0]);
+  await expect(poolRow(page, GIFTS)).toContainText('The new image stopped', { timeout: 30_000 });
+  expect(uid(`${GIFTS}-1`)).toBe(before);
+
+  await give(NEXT);
+  await expect(form, 'an error brings the form back').toHaveCount(0);
+  await expect.poll(members, { message: 'what the desktops are made from', timeout: 240_000 })
+    .toBe([1, 2].map((n) => `${GIFTS}-${n}=${NEXT}`).join(' '));
+  expect(uid(`${GIFTS}-1`)).not.toBe(before);
+  await expect(button, 'the page says by itself that it is done').toBeEnabled({ timeout: 60_000 });
+  await expect(poolRow(page, GIFTS)).not.toContainText('new image');
 });

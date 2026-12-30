@@ -20,7 +20,7 @@ import { onDesk } from '../ui/desk.js';
 import { $, esc, toast } from '../ui/dom.js';
 import { attachContextMenu } from '../ui/menu.js';
 import {
-  canClaim, canEditPool, claimDesktop, consoleSelection, desktopState, freeText, mayRelease, noAccess, oldRules, opensPool, othersDesktops, poolEdit, poolFields, poolFor, poolGives, poolRules, poolSize, releaseText, scaleProblem, scaleText, sessionText, sizeFields, updateLimit, updateState, usedText, vdiClaimURL, vdiDesktopsURL, vdiDesktopURL, vdiPoolsURL, vdiReleaseURL, vdiSettingsURL, vdiSizeURL, visitText, wipes,
+  canClaim, canEditPool, canGiveImage, claimDesktop, consoleSelection, desktopState, freeText, imageFields, imageProblem, imageText, mayRelease, newImage, noAccess, oldRules, opensPool, othersDesktops, poolEdit, poolFields, poolFor, poolGives, poolRules, poolSize, releaseText, scaleProblem, scaleText, sessionText, sizeFields, startImage, updateLimit, updateState, usedText, vdiClaimURL, vdiDesktopsURL, vdiDesktopURL, vdiImageURL, vdiPoolsURL, vdiReleaseURL, vdiSettingsURL, vdiSizeURL, visitText, wipes,
 } from '../vdi.js';
 import { autoOpener, deskMarkup } from './desk.js';
 
@@ -154,6 +154,40 @@ function changeSize({ id, members }) {
   });
 }
 
+// giveImage lets an admin give an ephemeral pool a new image. The work goes on when
+// the page is gone, and the row of the pool says how far it is.
+async function giveImage({ id, newImage: last }) {
+  const name = poolName(id);
+  let now;
+  let catalog = [];
+  try {
+    now = await api(vdiImageURL(id));
+    if (now.canBuild) catalog = (await api('/api/images?type=bootc').catch(() => [])).map((i) => i.name);
+  } catch (e) { toast(e.message); return; }
+  let shown = startImage(now, last);
+  let note = 'Free desktops are made again, one after the other. One that somebody uses gets the new image when that person gives it back.';
+  for (;;) {
+    const answers = await ask({ title: `New image for ${name}`, note, fields: imageFields(shown, now, catalog), action: 'Give it' });
+    if (!answers) return;
+    shown = newImage(answers);
+    try {
+      await sendJSON(vdiImageURL(id), shown, 'POST');
+      toast(`${name} gets a new image. The list of pools says how far it is.`);
+      refresh(true);
+      return;
+    } catch (e) { note = e.message; }
+  }
+}
+
+// lookAgain draws the page anew while a pool gets an image: the server does not say
+// by itself that a step has ended.
+let looking = 0;
+function lookAgain(pools) {
+  clearTimeout(looking);
+  if (!pools.some(imageText)) return;
+  looking = setTimeout(() => { if (state.selected.type === 'desktops') refresh(true); }, 10_000);
+}
+
 const noDesktop = '<p class="muted">You have no desktop. Get one from a pool below.</p>';
 
 function desktopRows(list) {
@@ -181,11 +215,12 @@ function poolRows(pools) {
       <td>${esc(p.kind)}</td>
       <td>${esc(p.mode)}${poolGives(p) ? `<div class="muted">${esc(poolGives(p))}</div>` : ''}${poolRules(p) ? `<div class="muted">${esc(poolRules(p))}</div>` : ''}</td>
       <td class="muted">${esc(poolFor(p))}</td>
-      <td>${esc(scaleText(p) || freeText(p))}${scaleProblem(p) ? `<div class="doc-broken">${esc(scaleProblem(p))}</div>` : ''}</td>
+      <td>${esc(scaleText(p) || freeText(p))}${scaleProblem(p) ? `<div class="doc-broken">${esc(scaleProblem(p))}</div>` : ''}${imageText(p) ? `<div class="muted">${esc(imageText(p))}</div>` : ''}${imageProblem(p) ? `<div class="doc-broken">${esc(imageProblem(p))}</div>` : ''}</td>
       <td style="white-space:nowrap">${waits.get(p.id)?.text
     ? `<span class="muted" title="${esc(waits.get(p.id).text)}">Your desktop is being made…</span> <button class="btn sm" data-vdi-wait-stop="${esc(p.id)}">Stop waiting</button>`
     : `<button class="btn sm" data-vdi-claim="${esc(p.id)}" ${canClaim(p) ? '' : 'disabled title="No free desktop"'}>${icon('plus')} Get a desktop</button>`}
-        ${canEditPool(p, state.me) ? `<button class="btn sm" data-vdi-settings="${esc(p.id)}">Settings</button> <button class="btn sm" data-vdi-size="${esc(p.id)}">Size</button>` : ''}</td>
+        ${canEditPool(p, state.me) ? `<button class="btn sm" data-vdi-settings="${esc(p.id)}">Settings</button> <button class="btn sm" data-vdi-size="${esc(p.id)}">Size</button>` : ''}
+        ${canGiveImage(p, state.me) ? `<button class="btn sm" data-vdi-image="${esc(p.id)}" ${imageText(p) ? 'disabled title="The pool is getting one"' : ''}>New image</button>` : ''}</td>
     </tr>`).join('')}
   </tbody></table>`;
 }
@@ -233,6 +268,9 @@ function bind(main, list = [], others = [], pools = []) {
   main.querySelectorAll('[data-vdi-size]').forEach((b) => {
     b.onclick = () => changeSize(pools.find((p) => p.id === b.dataset.vdiSize));
   });
+  main.querySelectorAll('[data-vdi-image]').forEach((b) => {
+    b.onclick = () => giveImage(pools.find((p) => p.id === b.dataset.vdiImage));
+  });
   main.querySelectorAll('[data-vdi-wait-stop]').forEach((b) => {
     b.onclick = () => { waits.delete(b.dataset.vdiWaitStop); refresh(true); };
   });
@@ -256,7 +294,7 @@ function bind(main, list = [], others = [], pools = []) {
     poolsTable.querySelectorAll('tbody tr').forEach((tr, idx) => {
       const p = pools[idx];
       if (p) {
-        attachContextMenu(tr, () => desktopPoolMenuItems(p, { onClaim: claimPool, onSettings: poolSettings, onSize: () => changeSize(p) }));
+        attachContextMenu(tr, () => desktopPoolMenuItems(p, { onClaim: claimPool, onSettings: poolSettings, onSize: () => changeSize(p), onImage: () => giveImage(p) }));
       }
     });
   }
@@ -312,6 +350,7 @@ async function renderDesktops(main, linked) {
   if (others.length) $('#vdi-others').innerHTML = `<h2 class="section">Desktops of other people</h2>${desktopRows(others)}`;
   $('#vdi-pools').innerHTML = poolRows(pools);
   bind(main, mine, others, pools);
+  lookAgain(pools);
   // A link from `corral vdi connect --broker` names the desktop to open.
   if (linked && linkTried !== linked) {
     linkTried = linked;

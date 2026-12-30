@@ -218,6 +218,8 @@ func registerVDIRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("PUT /api/vdi/pools/{kind}/{ns}/{pool}/settings", vdiRoute(handleVDIPoolEdit))
 	mux.HandleFunc("GET /api/vdi/pools/{kind}/{ns}/{pool}/size", vdiRoute(handleVDIPoolSize))
 	mux.HandleFunc("PUT /api/vdi/pools/{kind}/{ns}/{pool}/size", vdiRoute(handleVDIPoolResize))
+	mux.HandleFunc("GET /api/vdi/pools/{kind}/{ns}/{pool}/image", vdiRoute(handleVDIPoolImage))
+	mux.HandleFunc("POST /api/vdi/pools/{kind}/{ns}/{pool}/image", vdiRoute(handleVDIPoolNewImage))
 	mux.HandleFunc("GET /api/vdi/desktops", vdiRoute(handleVDIDesktops))
 	mux.HandleFunc("GET /api/vdi/desktops/{kind}/{ns}/{member}", vdiRoute(handleVDIDesktop))
 	mux.HandleFunc("POST /api/vdi/desktops/{kind}/{ns}/{member}/start", vdiRoute(handleVDIStart))
@@ -266,7 +268,7 @@ func vdiStatus(err error) int {
 		return http.StatusForbidden
 	case errors.Is(err, vdi.ErrNotFound), errors.Is(err, vdi.ErrPoolNotFound):
 		return http.StatusNotFound
-	case errors.Is(err, vdi.ErrPoolExhausted), errors.Is(err, vdi.ErrPersistentCTPool),
+	case errors.Is(err, vdi.ErrPoolExhausted), errors.Is(err, vdi.ErrPersistentCTPool), errors.Is(err, vdi.ErrPersistentPool), errors.Is(err, vdi.ErrImageRuns),
 		errors.Is(err, vdi.ErrNotRunning), errors.Is(err, vdi.ErrClaimExpired), errors.Is(err, vdi.ErrUnreachable),
 		errors.Is(err, vdi.ErrNoUpdate), errors.Is(err, vdi.ErrNeedsWipe), errors.Is(err, vdi.ErrNoTemplate), errors.Is(err, vdi.ErrReleasing), errors.Is(err, vdi.ErrStopping), errors.Is(err, vdi.ErrUpdating), errors.Is(err, vdi.ErrHomeBusy), errors.Is(err, vdi.ErrAccountsNeedAdmins),
 		errors.Is(err, vdi.ErrAccountsNeedBroker), errors.Is(err, vdi.ErrAccessNeedsAdmins),

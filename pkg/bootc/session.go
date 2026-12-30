@@ -25,6 +25,19 @@ func SessionDiskProvisionScript() string {
 	return strings.NewReplacer("@SCRIPT@", sessionDiskScript, "@UNIT@", sessionDiskUnit).Replace(sessionDiskProvision) + sharedFolderSetup + printerSetup
 }
 
+// DesktopProvisionScript is what the image of a pool gets: the home disk of its person,
+// and the account that comes with the desktop. Empty if it needs neither.
+func DesktopProvisionScript(home, accounts bool) string {
+	var parts []string
+	if home {
+		parts = append(parts, HomeDiskProvisionScript())
+	}
+	if accounts {
+		parts = append(parts, SessionDiskProvisionScript())
+	}
+	return strings.Join(parts, "\n")
+}
+
 const sessionDiskProvision = `#!/usr/bin/env bash
 set -euo pipefail
 

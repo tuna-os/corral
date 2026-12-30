@@ -132,7 +132,7 @@ corral bootc create --session-disk: docs/vdi.md, "Accounts".`,
 				if _, err := vdi.SettingsOf(ns, name); err != nil { // before the build too
 					return err
 				}
-				from = goldenName(name)
+				from = vdi.GoldenName(name)
 				if err := golden.build(from, ns); err != nil {
 					return err
 				}

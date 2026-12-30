@@ -6,7 +6,7 @@ import { test } from 'node:test';
 import './dom-stub.mjs';
 import { firstProblem } from '../static/ui/ask.js';
 import {
-  canEditPool, opensPool, poolEdit, poolFields, poolSize, sizeFields, vdiSettingsURL, vdiSizeURL,
+  canEditPool, canGiveImage, imageFields, imageProblem, imageText, newImage, opensPool, poolEdit, poolFields, poolSize, sizeFields, startImage, vdiSettingsURL, vdiSizeURL,
 } from '../static/vdi.js';
 
 const open = {
@@ -71,4 +71,35 @@ test('the size: a fixed pool begins with its own number, and only numbers that g
   assert.equal(bad(rule, { busyMin: '3', busy: 'daily 07:00-10:00 UTC' }), undefined);
   assert.equal(bad(rule, { busy: 'daily 07:00-10:00 UTC' }), 'busy');
   assert.equal(bad(rule, { how: 'fixed', max: 'many' }), undefined, 'the numbers of a fixed pool mean nothing');
+});
+
+test('a new image is for ephemeral pools, and comes from an image or a template', () => {
+  const pool = { kind: 'vm', mode: 'ephemeral' };
+  assert.equal(canGiveImage(pool, { admin: true }), true);
+  assert.equal(canGiveImage(pool, {}), false);
+  assert.equal(canGiveImage({ ...pool, mode: 'persistent' }, { admin: true }), false);
+
+  const now = { template: 'desk-golden', image: 'ghcr.io/a/b', canBuild: true };
+  const fill = (shown, n, change) => ({ ...Object.fromEntries(imageFields(shown, n).map((f) => [f.name, f.value])), ...change });
+  const first = startImage(now);
+  assert.deepEqual(newImage(fill(first, now)), { image: 'ghcr.io/a/b', from: '', try: true });
+  assert.equal(firstProblem(imageFields(first, now), fill(first, now)), null, 'the template is not asked for');
+  assert.deepEqual(newImage(fill(first, now, { how: 'template', from: 'new', try: 'no' })), { image: '', from: 'new', try: false });
+
+  // A server that cannot build does not offer it.
+  const lean = { ...now, canBuild: false };
+  assert.deepEqual(imageFields(first, lean).map((f) => f.name), ['from', 'try']);
+  assert.equal(firstProblem(imageFields(first, lean), fill(first, lean))?.name, 'from');
+  assert.deepEqual(newImage(fill(first, lean, { from: 'new' })), { image: '', from: 'new', try: true });
+});
+
+test('the row of a pool says how far its new image is', () => {
+  assert.equal(imageText({}), '');
+  assert.equal(imageText({ newImage: { step: 'building', template: 'desk-golden-2' } }), 'Building a new image: desk-golden-2');
+  const stopped = { step: 'giving', template: 'desk-golden-2', error: 'no room' };
+  assert.equal(imageText({ newImage: stopped }), '');
+  assert.match(imageProblem({ newImage: stopped }), /no room/);
+  // It goes on with the template that is ready, but not with one that did not come up.
+  assert.equal(startImage({ image: 'a' }, stopped).from, 'desk-golden-2');
+  assert.deepEqual(startImage({ image: 'a' }, { ...stopped, step: 'trying' }), { image: 'a', from: '', try: true });
 });

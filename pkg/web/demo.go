@@ -117,5 +117,6 @@ func DemoHandler() (http.Handler, error) {
 		return nil, err
 	}
 	startMetricSampler(context.Background()) // as long as the page
+	startVDIReclaim(context.Background())
 	return asDemoViewer(mux), nil
 }

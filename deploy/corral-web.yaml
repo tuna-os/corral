@@ -86,10 +86,11 @@ rules:
   - apiGroups: [""]
     resources: ["configmaps"]
     verbs: ["get", "list", "create", "update", "patch", "delete"]
-  # VM delete removes a bootc build's leftover <vm>-sizecheck pod.
+  # A bootc build reads its result from the disk with a <vm>-sizecheck pod, and
+  # VM delete removes one that is left.
   - apiGroups: [""]
     resources: ["pods"]
-    verbs: ["get", "list", "delete"]
+    verbs: ["get", "list", "create", "delete"]
   # Bootc builder reads pod logs to extract build variables.
   - apiGroups: [""]
     resources: ["pods/log"]
