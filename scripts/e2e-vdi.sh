@@ -579,6 +579,12 @@ done
 ok "$used runs with the session disk of alice, and the free desktop has none"
 
 useduid=$(uid_of "$used") unuseduid=$(uid_of "$unused")
+# This guest has no guest agent, so a try of it fails.
+if tried=$("$OLD/new-vdi" -n "$NS" pool update "$UPPOOL" --from "$UPPOOL-new" --try 2m 2>&1); then fail "a template that does not answer was used"; fi
+grep -q "guest agent did not answer" <<<"$tried" || fail "the try failed for another reason: $tried"
+[ "$(uid_of "$unused")" = "$unuseduid" ] || fail "the try changed the free desktop $unused"
+[ -z "$(kubectl get vm "$UPPOOL-new-try" -n "$NS" --ignore-not-found -o name)" ] || fail "the VM of the try is left"
+ok "a new template whose guest does not answer reaches nobody"
 "$OLD/new-vdi" -n "$NS" pool update "$UPPOOL" --from "$UPPOOL-new" || fail "pool update"
 [ "$(template_of "$unused")" = new ] && [ "$(uid_of "$unused")" != "$unuseduid" ] || fail "the update did not make the free desktop $unused again"
 [ -z "$(holder "$unused")" ] || fail "$unused is still reserved after the update"

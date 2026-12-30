@@ -854,6 +854,19 @@ use, for example `devpool-golden-2`, with the size of the old one. Then:
   claim ends.
 - If the build fails, the pool does not change.
 
+An image can build and then not start. `--try 10m` finds that before anybody gets
+it:
+
+```bash
+corral vdi pool update devpool --image bluefin --try 10m
+```
+
+Corral then starts one VM from the new template, which is in no pool. If the QEMU
+guest agent in it answers for half a minute, the update goes on. If it does not do so
+within the time, the pool stays as it is, and the command fails. The VM is deleted in
+each case. The image needs `qemu-guest-agent`, and the cluster needs room for one more
+desktop. A guest that starts and has no working desktop session passes.
+
 `--from VM` takes a template that you made. Use it too when an update stopped
 half way: `corral vdi pool update devpool --from devpool-golden-2` goes on, and
 skips the desktops that have the new image. If a desktop stays "updating",
