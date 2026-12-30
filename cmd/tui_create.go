@@ -50,6 +50,9 @@ type createModel struct {
 	pref      textinput.Model
 	cloudinit textinput.Model
 
+	// Set once the user edits a size, which then stays as they left it.
+	memTyped, diskTyped bool
+
 	cursor int // index into visibleRows()
 	err    string
 }
@@ -71,8 +74,8 @@ func newCreateModel() createModel {
 		name:      mk("vm name (a-z0-9-)", "", 63),
 		source:    mk("", "", 512),
 		cpu:       mk("2", "2", 3),
-		mem:       mk("4G", "4G", 8),
-		disk:      mk("20G", "20G", 8),
+		mem:       mk("", "", 8),
+		disk:      mk("", "", 8),
 		namespace: mk(kubevirt.DefaultNamespace, "", 63),
 		node:      mk("any node", "", 63),
 		itype:     mk("cluster instancetype (optional)", "", 63),
@@ -87,7 +90,33 @@ func newCreateModel() createModel {
 			break
 		}
 	}
+	c.applySizeDefaults()
 	return c
+}
+
+// sizeDefaults are the memory and disk sizes the form starts from. KubeVirt
+// takes Kubernetes quantities; libvirt, among others, refuses a Gi suffix.
+func (c createModel) sizeDefaults() (mem, disk string) {
+	if c.kube() {
+		return "4Gi", "20Gi"
+	}
+	return "4G", "20G"
+}
+
+// applySizeDefaults fills the sizes the user has not edited with the defaults
+// of the selected target.
+func (c *createModel) applySizeDefaults() {
+	mem, disk := c.sizeDefaults()
+	if !c.memTyped {
+		c.mem.Placeholder = mem
+		c.mem.SetValue(mem)
+		c.mem.CursorEnd()
+	}
+	if !c.diskTyped {
+		c.disk.Placeholder = disk
+		c.disk.SetValue(disk)
+		c.disk.CursorEnd()
+	}
 }
 
 // backend returns the backend of the currently selected target.
@@ -97,6 +126,9 @@ func (c createModel) backend() string {
 	}
 	return c.targets[c.targetIdx].Backend
 }
+
+// kube reports whether the selected target is a KubeVirt cluster.
+func (c createModel) kube() bool { return c.backend() == "kubevirt" }
 
 // sourceTypes lists the source types the current backend accepts, in the same
 // order and with the same gating the web form uses (updateSourceFields).
@@ -125,7 +157,7 @@ func (c createModel) sourceType() string {
 
 // visibleRows is the ordered list of navigable keys for the current state.
 func (c createModel) visibleRows() []string {
-	kube := c.backend() == "kubevirt"
+	kube := c.kube()
 	st := c.sourceType()
 	rows := []string{"name", "target", "source_type"}
 	if kube && st == "catalog" {
@@ -230,6 +262,7 @@ func (c createModel) Update(msg tea.KeyPressMsg) (createModel, tea.Cmd, crAction
 			c.targetIdx = (c.targetIdx + 1) % len(c.targets)
 			c.clampSourceType()
 		}
+		c.applySizeDefaults()
 		return c, nil, crNone
 	case "source_type":
 		sts := c.sourceTypes()
@@ -262,7 +295,12 @@ func (c createModel) Update(msg tea.KeyPressMsg) (createModel, tea.Cmd, crAction
 		}
 		if ti := c.tiFor(key); ti != nil {
 			var cmd tea.Cmd
+			before := ti.Value()
 			*ti, cmd = ti.Update(msg)
+			if ti.Value() != before {
+				c.memTyped = c.memTyped || key == "mem"
+				c.diskTyped = c.diskTyped || key == "disk"
+			}
 			return c, cmd, crNone
 		}
 		return c, nil, crNone
@@ -421,8 +459,9 @@ func applyCreate(c createModel) error {
 		cpu = 2
 	}
 	createCPU = cpu
-	createMem = createValueOr(c.mem.Value(), "4G")
-	createDisk = createValueOr(c.disk.Value(), "20G")
+	mem, disk := c.sizeDefaults()
+	createMem = createValueOr(c.mem.Value(), mem)
+	createDisk = createValueOr(c.disk.Value(), disk)
 
 	target := c.targets[c.targetIdx]
 	rootBackend = target.Backend

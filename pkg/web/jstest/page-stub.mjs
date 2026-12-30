@@ -87,6 +87,9 @@ class Element extends EventTarget {
     return this.typed ?? this.attrs.value ?? '';
   }
   set value(v) { this.typed = String(v); }
+  // What an input shows until something is typed or set in it.
+  get defaultValue() { return this.attrs.value ?? ''; }
+  set defaultValue(v) { this.attrs.value = String(v); }
   get isConnected() { return this === body || !!this.parentNode?.isConnected; }
   contains(el) { return !!el && (el === this || this.contains(el.parentNode)); }
   closest(sel) { return hits(this, sel) ? this : this.parentNode?.closest(sel) ?? null; }

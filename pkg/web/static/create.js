@@ -68,11 +68,22 @@ $('#ct-create-form').onsubmit = async (e) => {
 
 // ── Simple wizard: OS cards → name + size → create ────────────────
 
+// The wizard names no target, and the server creates its images on KubeVirt
+// when the default is local QEMU, so these are always Kubernetes quantities.
 const WIZ_SIZES = {
-  s: { cpu: 1, mem: '2G', disk: '15G' },
-  m: { cpu: 2, mem: '4G', disk: '20G' },
-  l: { cpu: 4, mem: '8G', disk: '40G' },
+  s: { cpu: 1, mem: '2Gi', disk: '15Gi' },
+  m: { cpu: 2, mem: '4Gi', disk: '20Gi' },
+  l: { cpu: 4, mem: '8Gi', disk: '40Gi' },
 };
+
+// showSizeDefaults spells the form's default sizes for the selected target:
+// KubeVirt takes Kubernetes quantities; libvirt, among others, refuses Gi.
+// Setting defaultValue leaves alone a field the user has typed in.
+function showSizeDefaults() {
+  const unit = selectedCreateBackend() === 'kubevirt' ? 'Gi' : 'G';
+  document.querySelector('#create-form [name=mem]').defaultValue = `4${unit}`;
+  document.querySelector('#create-form [name=disk]').defaultValue = `20${unit}`;
+}
 let wizImages = [];   // catalog entries + bootc entries (kind: 'bootc')
 let wizSelected = null;
 let wizFilter = 'all';
@@ -404,6 +415,7 @@ function updateSourceFields(pvcWant = '', pvcNamespace = '') {
   const local = backend === 'qemu';
   const fileBacked = backend === 'qemu' || backend === 'libvirt' || backend === 'talos';
   const kube = backend === 'kubevirt';
+  showSizeDefaults();
   const srcSel = document.querySelector('[name=sourceType]');
   // File-backed hypervisors accept ISO/qcow2; Incus accepts image aliases;
   // the full source catalog is available only to KubeVirt.

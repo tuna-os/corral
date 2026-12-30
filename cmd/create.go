@@ -116,7 +116,7 @@ func init() {
 	createCmd.Flags().BoolVar(&createLoopback, "loopback", false, "[qemu] Bind VNC and forwarded SSH only to 127.0.0.1")
 	createCmd.Flags().StringVar(&createMem, "mem", "4G", "Memory allocation")
 	createCmd.Flags().IntVar(&createCPU, "cpu", 2, "CPU cores")
-	createCmd.Flags().StringVar(&createDisk, "disk", "", "Disk size (default: 20G)")
+	createCmd.Flags().StringVar(&createDisk, "disk", "", "Disk size (default: 20G; KubeVirt: 20Gi)")
 	createCmd.Flags().StringVar(&createISO, "iso", "", "ISO path/URL (QEMU: local file, KubeVirt: CDI imports from URL, Proxmox: PVE volume id such as local:iso/x.iso)")
 	createCmd.Flags().StringVar(&createQCOW, "qcow", "", "[qemu, libvirt, talos] QCOW2 template")
 	createCmd.Flags().BoolVar(&createForce, "force", false, "Overwrite existing VM")

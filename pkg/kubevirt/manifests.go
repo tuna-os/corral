@@ -35,7 +35,7 @@ func generateVM(opts types.CreateOpts) (map[string]any, string) {
 	}
 	mem := opts.Mem
 	if mem == "" {
-		mem = "4G"
+		mem = "4Gi"
 	}
 	cpu := opts.CPU
 	if cpu == 0 {
@@ -353,7 +353,7 @@ func GenerateDataVolume(name, namespace, isoURL, size string) map[string]any {
 // image from a URL into a bootable PVC (sized, optional StorageClass).
 func GenerateBootDataVolume(name, namespace, url, size, storageClass string) map[string]any {
 	if size == "" {
-		size = "20G"
+		size = "20Gi"
 	}
 	dv := GenerateDataVolume(name, namespace, url, size)
 	if storageClass != "" {

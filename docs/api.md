@@ -67,8 +67,8 @@ Create a VM.
 | `name` | string | yes | `[a-z0-9][a-z0-9-]*` |
 | `namespace` | string | no | defaults to `corral-vms` (`CORRAL_NAMESPACE`) |
 | `cpu` | int | no | default 2 |
-| `mem` | string | no | e.g. `4G`, default `4G` |
-| `disk` | string | no | e.g. `20G`, default `20G` |
+| `mem` | string | no | e.g. `4G`, default `4G` (KubeVirt: `4Gi`) |
+| `disk` | string | no | e.g. `20G`, default `20G` (KubeVirt: `20Gi`) |
 | `containerDisk` | string | source | OCI containerdisk URI |
 | `image` | string | source | catalog entry name (see `/api/images`) |
 | `import` | string | source | qcow2/raw URL (CDI import) |
