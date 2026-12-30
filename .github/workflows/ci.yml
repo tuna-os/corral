@@ -1348,6 +1348,13 @@ jobs:
           CORRAL_NS: corral-vms
         run: scripts/e2e-vdi.sh ./corral
 
+      # A template can come from a registry: the disk in a container image.
+      - name: Disk from a registry
+        env:
+          E2E_CONTAINERDISK: quay.io/kubevirt/cirros-container-disk-demo:latest
+          CORRAL_NS: corral-vms
+        run: scripts/e2e-registry-disk.sh ./corral
+
       # The same broker as people see it: two browsers, one pool.
       - name: VDI in the dashboard
         working-directory: e2e

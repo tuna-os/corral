@@ -122,7 +122,7 @@ func init() {
 	createCmd.Flags().BoolVar(&createForce, "force", false, "Overwrite existing VM")
 	createCmd.Flags().StringVar(&createContainerDisk, "container-disk", "", "[kubevirt] Container disk image")
 	createCmd.Flags().StringVar(&createImage, "image", "", "[kubevirt] OS image from the catalog (see `corral images`)")
-	createCmd.Flags().StringVar(&createImport, "import", "", "[kubevirt] Import a qcow2/raw disk image URL via CDI")
+	createCmd.Flags().StringVar(&createImport, "import", "", "[kubevirt] Import a qcow2/raw disk via CDI: a URL, or docker://IMAGE for the disk in a container image")
 	createCmd.Flags().StringVar(&createPVC, "pvc", "", "[kubevirt] Existing PVC to use")
 	createCmd.Flags().StringVar(&createTemplate, "template", "", "[kubevirt] Golden-image template VM to clone (mutually exclusive with other source flags)")
 	createCmd.Flags().StringVarP(&createNamespace, "namespace", "n", kubevirt.DefaultNamespace, "[kubevirt] Namespace")

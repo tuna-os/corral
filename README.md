@@ -303,7 +303,9 @@ corral ct create myproj --devcontainer ./myproj
 
 For persistent KubeVirt workspaces, use `--import URL` to put a bootable cloud
 image on a root PVC. A container disk remains ephemeral even with a separate
-`--disk` data PVC. See the [persistent workspace recipe](docs/user-guide.md#a-persistent-kubevirt-workspace-root)
+`--disk` data PVC. `--import docker://IMAGE` does the same with the disk of a container image, so a
+registry can hold your templates, by digest.
+See the [persistent workspace recipe](docs/user-guide.md#a-persistent-kubevirt-workspace-root)
 and [copy/authentication/trust details](docs/user-guide.md#copying-files-to-and-from-kubevirt).
 
 Local QEMU defaults to the host architecture. `--arch amd64|arm64` selects

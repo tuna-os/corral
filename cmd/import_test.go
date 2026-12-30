@@ -69,6 +69,27 @@ func TestRunImport_URL(t *testing.T) {
 	}
 }
 
+func TestRunImport_Registry(t *testing.T) {
+	fake := withImportFakes(t)
+
+	if err := runImport("legacy", "tailvm", "docker://registry.example.com/disk@sha256:1", "20G", "4G", 2); err != nil {
+		t.Fatalf("runImport: %v", err)
+	}
+	// CDI HTTP import path: boot DataVolume + VM, no virtctl upload.
+	applies := 0
+	for _, c := range fake.Calls() {
+		if c.Name == "virtctl" {
+			t.Errorf("URL import must not call virtctl: %v", c.Args)
+		}
+		if len(c.Args) > 0 && c.Args[0] == "apply" {
+			applies++
+		}
+	}
+	if applies != 2 {
+		t.Errorf("applied %d manifests, want 2 (DataVolume + VM)", applies)
+	}
+}
+
 func TestRunImport_LocalFile(t *testing.T) {
 	fake := withImportFakes(t)
 	img := filepath.Join(t.TempDir(), "disk.qcow2")

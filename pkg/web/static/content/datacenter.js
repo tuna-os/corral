@@ -296,8 +296,8 @@ async function importImage() {
     fields: [
       {
         name: 'url', label: 'URL', type: 'url', placeholder: 'https://example.com/installer.iso',
-        hint: 'An ISO, qcow2 or raw image.',
-        check: (v) => (/^https?:\/\/\S+$/i.test(v) ? '' : 'The URL must start with http:// or https://.'),
+        hint: 'An ISO, qcow2 or raw image. For the disk in a container image: docker:// and its name.',
+        check: (v) => (/^(https?|docker):\/\/\S+$/.test(v) ? '' : 'The URL must start with https://, http:// or docker://.'),
       },
       { name: 'name', label: 'Name', optional: true, hint: 'Leave empty to use the file name.' },
       { name: 'size', label: 'Disk size', value: '10Gi', check: sizeProblem },
@@ -306,7 +306,7 @@ async function importImage() {
   });
   if (!answer) return;
   const { url, size } = answer;
-  const name = answer.name || imageName(url.split(/[?#]/)[0].split('/').pop()) || 'image';
+  const name = answer.name || imageName(url.split(/[?#@]/)[0].split('/').pop()) || 'image';
   try {
     await sendJSON('/api/datavolumes', { name, namespace: '', url, size });
     toast('Import started');

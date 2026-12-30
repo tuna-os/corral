@@ -3,6 +3,7 @@ package kubevirt
 import (
 	"encoding/json"
 	"fmt"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -675,6 +676,16 @@ func TestGenerateBootDataVolume(t *testing.T) {
 	// Check storage class
 	if pvc["storageClassName"] != "longhorn" {
 		t.Errorf("storageClassName = %v, want longhorn", pvc["storageClassName"])
+	}
+}
+
+// The node pulls the image, because it has the mirrors and the certificates.
+func TestGenerateBootDataVolume_Registry(t *testing.T) {
+	const image = "docker://registry.example.com/win@sha256:1"
+	dv := GenerateBootDataVolume("win-disk", "lab", image, "64Gi", "")
+	want := map[string]any{"registry": map[string]any{"url": image, "pullMethod": "node"}}
+	if got := dv["spec"].(map[string]any)["source"]; !reflect.DeepEqual(got, want) {
+		t.Errorf("source = %v, want %v", got, want)
 	}
 }
 

@@ -38,6 +38,7 @@ qcow2 and raw images work as-is. Convert other formats first:
   qemu-img convert -O qcow2 disk.vmdk disk.qcow2             # VMDK
   tar xf appliance.ova && qemu-img convert -O qcow2 *.vmdk disk.qcow2   # OVA`,
 	Example: `  corral import legacy --source https://server/disk.qcow2   # CDI HTTP import
+  corral import legacy --source docker://registry.example.com/legacy@sha256:…   # a disk in a container image
   corral import legacy --source ./disk.qcow2                # upload local file`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
@@ -74,7 +75,7 @@ func runImport(name, ns, source, disk, mem string, cpu int) error {
 		SSHPublicKey: kubevirt.LoadSSHPublicKey(),
 	}
 
-	if strings.HasPrefix(source, "http://") || strings.HasPrefix(source, "https://") {
+	if strings.HasPrefix(source, "http://") || strings.HasPrefix(source, "https://") || kubevirt.IsRegistryDisk(source) {
 		opts.ImportURL = source
 	} else {
 		// Local file → CDI upload proxy. image-upload creates the DataVolume
@@ -123,7 +124,7 @@ func checkImportFormat(source string) error {
 }
 
 func init() {
-	importCmd.Flags().StringVar(&importSource, "source", "", "Disk image URL or local qcow2/raw file")
+	importCmd.Flags().StringVar(&importSource, "source", "", "Disk image URL, docker://IMAGE for the disk in a container image, or local qcow2/raw file")
 	importCmd.Flags().StringVarP(&importNamespace, "namespace", "n", "", "Namespace (default corral)")
 	importCmd.Flags().StringVar(&importDisk, "disk", "20Gi", "Boot disk size")
 	importCmd.Flags().StringVar(&importMem, "mem", "4Gi", "Memory")

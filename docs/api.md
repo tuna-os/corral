@@ -433,6 +433,10 @@ Start a CDI import. Body:
 {"name": "jammy", "namespace": "corral-vms", "url": "https://.../jammy.qcow2", "size": "10Gi"}
 ```
 
+`url` can also be `docker://registry.example.com/jammy@sha256:...`: the disk in a
+container image, as KubeVirt's container disks have it in `/disk`. The node pulls it like
+any other image, with its own mirrors, sign-ins and certificates.
+
 **Response**: `{"name": "jammy"}`
 
 ### `DELETE /api/datavolumes/{ns}/{name}`
