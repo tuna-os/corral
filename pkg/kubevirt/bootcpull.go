@@ -34,7 +34,9 @@ func (p *pullTrouble) check(k Kube, builder, namespace string, progress io.Write
 	// ImagePullBackOff comes after the reason, and says less.
 	if p.said == "" || !strings.HasPrefix(why, "ImagePullBackOff") {
 		if why != p.said {
-			fmt.Fprintf(progress, "  the cluster cannot get the image %s yet: %s\n", image, why)
+			if _, err := fmt.Fprintf(progress, "  the cluster cannot get the image %s yet: %s\n", image, why); err != nil {
+				return err
+			}
 		}
 		p.said = why
 	}
