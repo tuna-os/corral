@@ -7,20 +7,20 @@
 // (CORRAL_VDI_BROKER). It is a capability: it holds its own data and
 // registers its screen, tree row and palette entry with ui/capabilities.js.
 
-import { api } from '../api.js';
+import { api, sendJSON } from '../api.js';
 import { refresh } from '../refresh.js';
 import { select } from '../router.js';
 import { icon } from '../icons.js';
 import { desktopMenuItems, desktopPoolMenuItems } from '../menus.js';
 import { state } from '../state.js';
 import { treeRow } from '../tree.js';
-import { confirmAction } from '../ui/ask.js';
+import { ask, confirmAction } from '../ui/ask.js';
 import { registerCapability } from '../ui/capabilities.js';
 import { onDesk } from '../ui/desk.js';
 import { $, esc, toast } from '../ui/dom.js';
 import { attachContextMenu } from '../ui/menu.js';
 import {
-  canClaim, claimDesktop, consoleSelection, desktopState, freeText, noAccess, oldRules, othersDesktops, poolFor, poolGives, poolRules, scaleProblem, scaleText, sessionText, updateLimit, updateState, vdiClaimURL, vdiDesktopURL, vdiDesktopsURL, vdiPoolsURL,
+  canClaim, canEditPool, claimDesktop, consoleSelection, desktopState, freeText, noAccess, oldRules, opensPool, othersDesktops, poolEdit, poolFields, poolFor, poolGives, poolRules, scaleProblem, scaleText, sessionText, updateLimit, updateState, vdiClaimURL, vdiDesktopURL, vdiDesktopsURL, vdiPoolsURL, vdiSettingsURL,
 } from '../vdi.js';
 import { autoOpener, deskMarkup } from './desk.js';
 
@@ -89,6 +89,45 @@ async function openDesktop(id) {
   await post(vdiDesktopURL(id, 'start'), (d) => { if (d.startError) { toast(d.startError); opening = ''; } }, () => { opening = ''; });
 }
 
+// poolSettings lets an admin change a pool. After an error the form comes back with
+// the answers. Only a change by somebody else begins again: then the old form
+// would undo it.
+async function poolSettings(id) {
+  const name = id.split('/').pop();
+  let form;
+  try { form = await api(vdiSettingsURL(id)); }
+  catch (e) { toast(e.message); return; }
+  let shown = form;
+  let note = '';
+  for (;;) {
+    const answers = await ask({ title: `Settings of ${name}`, note, fields: poolFields(shown, form.everybody), action: 'Save' });
+    if (!answers) return;
+    const edit = poolEdit(form, answers);
+    if (!opensPool(form, edit) || await confirmAction({
+      title: `Open ${name} to everybody?`,
+      note: 'Everybody who signs in to Corral can then get a desktop from it.',
+      action: 'Open it',
+      danger: true,
+    })) {
+      try {
+        const done = await sendJSON(vdiSettingsURL(id), edit, 'PUT');
+        toast(done.warning || (done.later?.length ? `Saved. The clipboard changes when these start next: ${done.later.join(', ')}` : `${name} is changed`));
+        refresh(true);
+        return;
+      } catch (e) {
+        note = e.message;
+        if (e.status === 412) {
+          try { form = await api(vdiSettingsURL(id)); }
+          catch (again) { toast(again.message); return; }
+          shown = form;
+          continue;
+        }
+      }
+    }
+    shown = { ...edit, allow: answers.allow.split('\n') };
+  }
+}
+
 const noDesktop = '<p class="muted">You have no desktop. Get one from a pool below.</p>';
 
 function desktopRows(list) {
@@ -117,9 +156,10 @@ function poolRows(pools) {
       <td>${esc(p.mode)}${poolGives(p) ? `<div class="muted">${esc(poolGives(p))}</div>` : ''}${poolRules(p) ? `<div class="muted">${esc(poolRules(p))}</div>` : ''}</td>
       <td class="muted">${esc(poolFor(p))}</td>
       <td>${esc(scaleText(p) || freeText(p))}${scaleProblem(p) ? `<div class="doc-broken">${esc(scaleProblem(p))}</div>` : ''}</td>
-      <td>${waits.get(p.id)?.text
+      <td style="white-space:nowrap">${waits.get(p.id)?.text
     ? `<span class="muted" title="${esc(waits.get(p.id).text)}">Your desktop is being made…</span> <button class="btn sm" data-vdi-wait-stop="${esc(p.id)}">Stop waiting</button>`
-    : `<button class="btn sm" data-vdi-claim="${esc(p.id)}" ${canClaim(p) ? '' : 'disabled title="No free desktop"'}>${icon('plus')} Get a desktop</button>`}</td>
+    : `<button class="btn sm" data-vdi-claim="${esc(p.id)}" ${canClaim(p) ? '' : 'disabled title="No free desktop"'}>${icon('plus')} Get a desktop</button>`}
+        ${canEditPool(p, state.me) ? `<button class="btn sm" data-vdi-settings="${esc(p.id)}">Settings</button>` : ''}</td>
     </tr>`).join('')}
   </tbody></table>`;
 }
@@ -159,6 +199,9 @@ function bind(main, list = [], others = [], pools = []) {
   main.querySelectorAll('[data-vdi-claim]').forEach((b) => {
     b.onclick = () => claimPool(b.dataset.vdiClaim);
   });
+  main.querySelectorAll('[data-vdi-settings]').forEach((b) => {
+    b.onclick = () => poolSettings(b.dataset.vdiSettings);
+  });
   main.querySelectorAll('[data-vdi-wait-stop]').forEach((b) => {
     b.onclick = () => { waits.delete(b.dataset.vdiWaitStop); refresh(true); };
   });
@@ -182,7 +225,7 @@ function bind(main, list = [], others = [], pools = []) {
     poolsTable.querySelectorAll('tbody tr').forEach((tr, idx) => {
       const p = pools[idx];
       if (p) {
-        attachContextMenu(tr, () => desktopPoolMenuItems(p, { onClaim: claimPool }));
+        attachContextMenu(tr, () => desktopPoolMenuItems(p, { onClaim: claimPool, onSettings: poolSettings }));
       }
     });
   }

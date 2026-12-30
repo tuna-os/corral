@@ -31,6 +31,7 @@ type pool struct {
 	accounts  bool
 	access    vdi.PoolAccess
 	accessErr error
+	settings  vdi.PoolSettings
 }
 
 // Cluster is an in-memory vdi.Cluster. The zero value is not usable; call
@@ -113,6 +114,33 @@ func (c *Cluster) Access(ref vdi.PoolRef) (vdi.PoolAccess, error) {
 		return p.access, p.accessErr
 	}
 	return vdi.PoolAccess{}, nil
+}
+
+// PoolForm implements vdi.PoolEditor.
+func (c *Cluster) PoolForm(ref vdi.PoolRef) (vdi.PoolEdit, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	p, ok := c.pools[ref.ID()]
+	if !ok {
+		return vdi.PoolEdit{}, vdi.ErrPoolNotFound
+	}
+	return vdi.FormOf(p.settings)
+}
+
+// EditPool implements vdi.PoolEditor. The list of people counts at once.
+func (c *Cluster) EditPool(ref vdi.PoolRef, e vdi.PoolEdit) (vdi.PoolEdited, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	p, ok := c.pools[ref.ID()]
+	if !ok {
+		return vdi.PoolEdited{}, vdi.ErrPoolNotFound
+	}
+	if err := e.Apply(&p.settings); err != nil {
+		return vdi.PoolEdited{}, err
+	}
+	p.access.Allow = p.settings.Allow
+	form, err := vdi.FormOf(p.settings)
+	return vdi.PoolEdited{PoolEdit: form}, err
 }
 
 // PoolOf implements vdi.Cluster.

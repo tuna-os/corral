@@ -189,7 +189,8 @@ namespace. `deploy/corral-web.yaml` grants the VM and Lease rules.
   `virtualmachinerestores`, so that a clone that cannot finish ends the wait.
   Without it, the wait ends only at its timeout.
 - `configmaps` `get`/`list`, for the [settings](#settings-of-a-pool) of VM pools and
-  for CT pools. Without it, only admins get desktops.
+  for CT pools. Without it, only admins get desktops. To change the settings in the
+  dashboard, `create` and `patch` too.
 - For CT pools: the `pods`, `services`, and
   `persistentvolumeclaims` permissions that `corral vdi ct-pool reconcile`
   uses, because a CT release destroys and recreates the member.
@@ -204,6 +205,7 @@ the member.
 | Route | Who | Result |
 |---|---|---|
 | `GET /api/vdi/pools` | any user | The pools that the caller [may use](#who-may-use-a-pool), with member, claimed, and free counts. |
+| `GET`, `PUT /api/vdi/pools/{kind}/{ns}/{pool}/settings` | admin | Reads or changes the [settings](#settings-of-a-pool) of a VM pool. 412 when somebody else changed them meanwhile. |
 | `POST /api/vdi/pools/{kind}/{ns}/{pool}/claim` | any user | Claims a member for the caller and starts it. A retry returns the desktop the caller already holds. 409 when the pool has no free member. 404 when the caller may not use the pool. |
 | `GET /api/vdi/desktops` | any user | The caller's desktops. `?all=1` lists every user's desktops (admin only). |
 | `GET /api/vdi/desktops/{kind}/{ns}/{member}` | holder or admin | One desktop. |
@@ -546,6 +548,13 @@ corral vdi pool set devpool --description "Desktops of the design team"
 corral vdi pool show devpool        # --json for programs
 ```
 
+**In the dashboard**, an admin selects **Settings** beside the pool on the Desktops
+page. The form has the description, who may use the pool, the rules, the idle time and
+the grace time. It asks once more before it opens a pool to everybody. When somebody
+else changed the settings meanwhile, it saves nothing and shows the new ones. The
+size, the image and the home disks are for the command line. A server without
+`CORRAL_ADMINS` cannot keep a pool to some people, so there the form refuses a list.
+
 `pool create` writes a ConfigMap for the pool, `corral-vdi-pool-<pool>`, in its
 namespace. It has the label `corral.dev/vdi-pool=<pool>` and two keys:
 
@@ -656,6 +665,8 @@ corral vdi pool set devpool --allow group:design --allow bob@example.com
 corral vdi pool show devpool
 corral vdi pool set devpool --everybody    # open it again
 ```
+
+An admin can do the same in the dashboard: **Settings**, beside the pool.
 
 Each `--allow` is one login or one group. The new list takes the place of the old
 one. This is for VM pools. CT pools are open to everybody who signs in.
