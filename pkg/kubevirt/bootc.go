@@ -648,6 +648,7 @@ func (k Kube) waitForBuilderVM(name, namespace string, progress io.Writer) error
 	deadline := time.Now().Add(bootcBuildTimeout())
 	seen := map[string]bool{}
 	var lastFail string
+	var pull pullTrouble
 
 	emit := func(log string) (ok, fail bool) {
 		for _, line := range strings.Split(log, "\n") {
@@ -669,7 +670,11 @@ func (k Kube) waitForBuilderVM(name, namespace string, progress io.Writer) error
 
 	for time.Now().Before(deadline) {
 		log := k.builderSerialLog(name, namespace)
-		if log != "" {
+		if log == "" {
+			if err := pull.check(k, name, namespace, progress); err != nil {
+				return err
+			}
+		} else {
 			ok, fail := emit(log)
 			if ok {
 				return nil
@@ -722,12 +727,13 @@ func (k Kube) bootcDiskResult(builderName, namespace string) (string, error) {
 		"metadata": {"name": %q, "namespace": %q, "labels": {%q: %q}},
 		"spec": {
 			"restartPolicy": "Never",
-			"containers": [{"name": "c", "image": "busybox",
+			"containers": [{"name": "c", "image": %q,
+				"securityContext": {"runAsUser": 0},
 				"command": ["sh", "-c", "set -o pipefail; dd if=/disk/disk.img bs=512 skip=40 count=1 status=none | tr -cd 'A-Za-z_ '"],
 				"volumeMounts": [{"name": "d", "mountPath": "/disk", "readOnly": true}]}],
 			"volumes": [{"name": "d", "persistentVolumeClaim": {"claimName": %q}}]
 		}
-	}`, podName, namespace, VMLabel, base, base+"-bootc-disk")
+	}`, podName, namespace, VMLabel, base, k.diskReaderImage(builderName, namespace), base+"-bootc-disk")
 
 	// One from a prior attempt would answer for the prior build.
 	remove := func() {
