@@ -91,16 +91,14 @@ func (k Kube) imageThatFails(builder, namespace string) (image, why string) {
 	return "", ""
 }
 
-// diskReaderImage has a shell and dd. The builder's own Pod has KubeVirt's image,
+// diskReaderImage has a shell and dd. The VM of the builder ran in KubeVirt's image,
 // which has both, and is on the node already: a cluster without internet gets no
-// other one.
+// other one. Its Pod does not serve here: it counts as failed when the VM is off.
 func (k Kube) diskReaderImage(builder, namespace string) string {
-	if pod := k.builderLauncherPod(builder, namespace); pod != "" {
-		out, err := k.runPkg("kubectl", "get", "pod", pod, "-n", namespace,
-			"-o", `jsonpath={.spec.containers[?(@.name=="compute")].image}`)
-		if image := strings.TrimSpace(string(out)); err == nil && image != "" {
-			return image
-		}
+	out, err := k.runPkg("kubectl", "get", "vmi", builder, "-n", namespace,
+		"-o", "jsonpath={.status.launcherContainerImageVersion}")
+	if image := strings.TrimSpace(string(out)); err == nil && image != "" {
+		return image
 	}
 	return "busybox"
 }
