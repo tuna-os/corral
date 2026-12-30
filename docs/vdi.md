@@ -899,6 +899,10 @@ identity, for admins.
 
 **Storage.** Use a storage class that all nodes can reach. With a class that
 is local to a node, a person can only get desktops on the node with the disk.
+Take one with snapshots too, if your backups need them. Corral does not move a
+home disk to another class later. Without `--home-storage-class`, home disks
+use the class of `--storage-class`, and without both, the default class of the
+cluster.
 `--home-access-mode ReadWriteOncePod` makes the storage refuse a second VM too,
 if its CSI driver can do that. This stops live migration, which
 `ReadWriteOnce` stops as well.
