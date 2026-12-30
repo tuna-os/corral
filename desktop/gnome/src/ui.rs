@@ -31,7 +31,11 @@ fn icon(
 fn end_card() -> Button<Corral> {
     Button::new("end-card", "Disconnect Smart Card")
         .style(ButtonStyle::Destructive)
-        .on_press(|a: &mut Corral, _| a.end_card())
+        .on_press(|a: &mut Corral, ev| {
+            a.end_card();
+            // The sign-in that follows is on the page, not in full screen.
+            display::full_screen(a, false, ev.tx);
+        })
 }
 
 impl App for Corral {

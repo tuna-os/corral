@@ -1765,6 +1765,10 @@ fn a_person_connects_a_card_sees_it_and_ends_it() {
     t.settle();
     assert!(t.has("end-card"));
     t.click("end-card");
+    t.settle();
+    // The person lands on the sign-in, out of full screen.
+    assert!(t.has("sign-in"));
+    assert!(!t.app().full_screen);
     let c = t.app().console.as_ref().unwrap();
     assert!(c.id != id && matches!(c.status, Status::SignIn(None)));
     assert!(!has_card(t.app()) && !t.has("end-card"));
