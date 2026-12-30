@@ -64,6 +64,10 @@ func bootcRebuild(k Kube, name, namespace, imageURI, sshPublicKey, diskSize, pro
 	if progress == nil {
 		progress = os.Stderr
 	}
+	// Before the old disk is gone.
+	if _, err := builderCA(); err != nil {
+		return err
+	}
 	c := k.client(namespace)
 	pvc := name + "-bootc-disk"
 
@@ -137,6 +141,9 @@ func bootcBuildDisk(k Kube, name, namespace, imageURI, sshPublicKey, diskSize, s
 	}
 	if storageClass == "" {
 		storageClass = k.PreferredStorageClass()
+	}
+	if _, err := builderCA(); err != nil {
+		return nil, err
 	}
 
 	pvcName := name + "-bootc-disk"
@@ -304,6 +311,7 @@ func (k Kube) builderScript(imageURI, sshPublicKey, provisionScript string, karg
 		"__IMAGE__", imageURI,
 		"__SSHKEY__", strings.TrimSpace(sshPublicKey),
 		"__MIRRORCONF__", k.builderMirrorConf(),
+		"__CAB64__", builderCAB64(),
 		"__PROVISIONB64__", base64.StdEncoding.EncodeToString([]byte(provisionScript)),
 		"__RUNNERB64__", base64.StdEncoding.EncodeToString([]byte(bootc.InstalledRootRunner)),
 		"__KARGS__", BootcKargFlags(kargs),
@@ -365,7 +373,11 @@ func (k Kube) builderMirrorConf() string {
 		`location = "ghcr.io"`,
 		`[[registry.mirror]]`,
 		fmt.Sprintf(`location = %q`, host),
-		`insecure = true`,
+	}
+	// The cache in the cluster has no TLS. A mirror of the site, whose certificate
+	// the builder knows, must have it.
+	if builderCAB64() == "" || strings.TrimSpace(os.Getenv("CORRAL_REGISTRY_MIRROR")) == "" {
+		lines = append(lines, `insecure = true`)
 	}
 	return strings.Join(lines, "\n      ") // 6-space indent under content: |
 }
@@ -473,6 +485,8 @@ write_files:
   - path: /etc/containers/registries.conf.d/corral-mirror.conf
     content: |
       __MIRRORCONF__
+  - path: /root/corral-ca.b64
+    content: "__CAB64__"
   - path: /root/buildkey.pub
     content: "__SSHKEY__"
   - path: /root/provision.b64
@@ -505,6 +519,11 @@ write_files:
       # GHCR's blob CDN answers those with 501 Unsupported client range, and
       # this podman errors out instead of falling back to a full pull.
       printf '[storage]\ndriver = "overlay"\nrunroot = "/run/containers/storage"\ngraphroot = "/var/lib/containers/storage"\n\n[storage.options.pull_options]\nenable_partial_images = "false"\n' > /etc/containers/storage.conf
+      # A registry with a certificate of the site.
+      if [ -s /root/corral-ca.b64 ]; then
+        base64 -d /root/corral-ca.b64 > /etc/pki/ca-trust/source/anchors/corral.pem && update-ca-trust \
+          || { result "CORRAL_BUILD_FAIL ca"; sync; sleep 2; poweroff; exit 1; }
+      fi
       IMG=__IMAGE__
       podman pull "$IMG" || { result "CORRAL_BUILD_FAIL pull"; sync; sleep 2; poweroff; exit 1; }
       # Inspect real GRUB update payloads, not just bootupctl: Marlin ships
