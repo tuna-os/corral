@@ -179,7 +179,7 @@ impl Idle {
                         true => format!(
                             " Without that, the desktop {} {} after the console closes. {}",
                             ends(&self.last),
-                            minutes(self.last.grace),
+                            duration(self.last.grace),
                             lost(&self.last)
                         ),
                         false => String::new(),
@@ -195,7 +195,7 @@ impl Idle {
         let left = self.last.update_in?;
         (now.duration_since(since) < UPDATE_NOTICE).then(|| Notice::Update {
             title: match left > 0.0 {
-                true => format!("This desktop restarts for an update in {}", minutes(left)),
+                true => format!("This desktop restarts for an update in {}", duration(left)),
                 false => "This desktop restarts for an update soon".into(),
             },
             text: "Save your work before that.".into(),
@@ -235,7 +235,7 @@ pub fn closed_text(status: &Status) -> Option<String> {
         text = format!(
             "{text} It {} in {} unless you connect again. {}",
             ends(status),
-            minutes(status.grace),
+            duration(status.grace),
             lost(status)
         );
     }
@@ -276,12 +276,23 @@ fn lost(s: &Status) -> &'static str {
     }
 }
 
-fn minutes(seconds: f64) -> String {
+/// How long a time is, as `timeParts` in `pkg/web/static/duration.js` says it:
+/// minutes up to two hours, then hours and minutes, and from two days on days
+/// and hours.
+fn duration(seconds: f64) -> String {
     if seconds < 90.0 {
-        format!("{seconds:.0} seconds")
-    } else {
-        format!("{:.0} minutes", seconds / 60.0)
+        return format!("{seconds:.0} seconds");
     }
+    let mins = (seconds / 60.0).round() as u64;
+    let hours = (mins + 30) / 60;
+    let parts = match mins {
+        ..120 => [(mins, "minute"), (0, "")],
+        120..2880 => [(mins / 60, "hour"), (mins % 60, "minute")],
+        _ => [(hours / 24, "day"), (hours % 24, "hour")],
+    };
+    let said = parts.into_iter().filter(|(n, _)| *n > 0);
+    let said = said.map(|(n, unit)| format!("{n} {unit}{}", if n == 1 { "" } else { "s" }));
+    said.collect::<Vec<_>>().join(" ")
 }
 
 #[cfg(test)]
@@ -351,6 +362,38 @@ mod tests {
             )
         );
         assert_eq!(closed_text(&soon(1.0)), None);
+    }
+
+    #[test]
+    fn a_long_grace_time_is_said_in_hours_and_days() {
+        for (grace, says) in [
+            (60.0, "60 seconds"),
+            (119.0 * 60.0, "119 minutes"),
+            (7200.0, "2 hours"),
+            (7260.0, "2 hours 1 minute"),
+            (4.0 * 3600.0, "4 hours"),
+            (25.0 * 3600.0, "25 hours"),
+            (48.0 * 3600.0, "2 days"),
+            (49.0 * 3600.0, "2 days 1 hour"),
+            (168.0 * 3600.0, "7 days"),
+        ] {
+            let (mut idle, now) = (Idle::default(), Instant::now());
+            let turn = idle.turn();
+            let status = Status {
+                grace,
+                closed: true,
+                ..soon(100.0)
+            };
+            idle.answer(turn, Method::Get, Ok(status.clone()), now);
+            let Some(Notice::Soon { text, .. }) = idle.notice(now) else {
+                panic!("no notice");
+            };
+            let stops = format!("the desktop stops {says} after the console closes.");
+            assert!(text.contains(&stops), "{grace}: {text}");
+            let closed = closed_text(&status).unwrap();
+            let stops = format!("It stops in {says} unless you connect again.");
+            assert!(closed.contains(&stops), "{grace}: {closed}");
+        }
     }
 
     #[test]
