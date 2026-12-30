@@ -595,6 +595,18 @@ func TestMemSpec(t *testing.T) {
 	}
 }
 
+// KubeVirt refuses maxGuest for less than 1Gi, and for an odd number of Mi.
+func TestMemSpec_NoHotplug(t *testing.T) {
+	for _, mib := range []int{256, 1023, 1025} {
+		if mem := memSpec(mib); mem["maxGuest"] != nil {
+			t.Errorf("%d Mi: %v", mib, mem)
+		}
+	}
+	if mem := memSpec(1024); mem["maxGuest"] != "4096Mi" {
+		t.Errorf("1024 Mi: %v", mem)
+	}
+}
+
 func TestMemSpec_Minimum(t *testing.T) {
 	mem := memSpec(0)
 	if mem["guest"] != "1Mi" {
