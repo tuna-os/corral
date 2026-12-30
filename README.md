@@ -650,6 +650,7 @@ Environment overrides (handy for the in-cluster web deployment):
 | `CORRAL_METRICS_TOKEN` | bearer token that lets a scraper read `/metrics` when a login is required |
 | `CORRAL_REGISTRY_MIRROR` | override/disable (`off`) the bootc builder's pull-through cache host |
 | `CORRAL_BOOTC_BUILDER_IMAGE` | your own copy of the VM that installs bootc disks, for a cluster that cannot reach quay.io (default `quay.io/containerdisks/fedora:42`) |
+| `CORRAL_BOOTC_CA_FILE` | PEM file with the certificates of your own registry's CA, which the VM that installs bootc disks then trusts. A mirror in `CORRAL_REGISTRY_MIRROR` must then have TLS |
 | `CORRAL_BOOTC_BUILD_TIMEOUT` | minutes to wait for a bootc builder VM (default 45) |
 | `CORRAL_QEMU_GPU` | prototype: `1` gives a new local VM [3D graphics](docs/rfc/0005-integrated-display.md#phases). The VM has no VNC. The GNOME app on the same computer has its Display console, with the picture that the guest draws on the GPU if the window can import its buffer. Not tried on a real QEMU or GPU, so use a disk image and SSH |
 
