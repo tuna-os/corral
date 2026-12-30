@@ -2,6 +2,7 @@ package web
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -211,6 +212,8 @@ func auditVDI(e vdi.AuditEvent) {
 func registerVDIRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("GET /api/vdi/pools", vdiRoute(handleVDIPools))
 	mux.HandleFunc("POST /api/vdi/pools/{kind}/{ns}/{pool}/claim", vdiRoute(handleVDIClaim))
+	mux.HandleFunc("GET /api/vdi/pools/{kind}/{ns}/{pool}/settings", vdiRoute(handleVDIPoolForm))
+	mux.HandleFunc("PUT /api/vdi/pools/{kind}/{ns}/{pool}/settings", vdiRoute(handleVDIPoolEdit))
 	mux.HandleFunc("GET /api/vdi/desktops", vdiRoute(handleVDIDesktops))
 	mux.HandleFunc("GET /api/vdi/desktops/{kind}/{ns}/{member}", vdiRoute(handleVDIDesktop))
 	mux.HandleFunc("POST /api/vdi/desktops/{kind}/{ns}/{member}/start", vdiRoute(handleVDIStart))
@@ -249,9 +252,13 @@ func vdiRoute(h vdiHandler) http.HandlerFunc {
 
 func vdiStatus(err error) int {
 	switch {
+	case errors.Is(err, vdi.ErrPoolEdit):
+		return http.StatusBadRequest
+	case errors.Is(err, vdi.ErrPoolChanged):
+		return http.StatusPreconditionFailed
 	case errors.Is(err, vdi.ErrUnauthenticated):
 		return http.StatusUnauthorized
-	case errors.Is(err, vdi.ErrForbidden), errors.Is(err, vdi.ErrNoAccess):
+	case errors.Is(err, vdi.ErrForbidden), errors.Is(err, vdi.ErrNoAccess), errors.Is(err, vdi.ErrNotAdmin):
 		return http.StatusForbidden
 	case errors.Is(err, vdi.ErrNotFound), errors.Is(err, vdi.ErrPoolNotFound):
 		return http.StatusNotFound
@@ -267,6 +274,39 @@ func vdiStatus(err error) int {
 
 func memberRef(r *http.Request) vdi.MemberRef {
 	return vdi.MemberRef{Kind: vdi.PoolKind(r.PathValue("kind")), Namespace: r.PathValue("ns"), Name: r.PathValue("member")}
+}
+
+func poolRef(r *http.Request) vdi.PoolRef {
+	return vdi.PoolRef{Kind: vdi.PoolKind(r.PathValue("kind")), Namespace: r.PathValue("ns"), Name: r.PathValue("pool")}
+}
+
+// GET /api/vdi/pools/{kind}/{ns}/{pool}/settings — the settings of a VM pool,
+// for admins only: they say who may use it.
+func handleVDIPoolForm(w http.ResponseWriter, r *http.Request, b *vdi.Broker, a vdi.Actor) {
+	form, err := b.PoolForm(a, poolRef(r))
+	if err != nil {
+		errResp(w, vdiStatus(err), err)
+		return
+	}
+	jsonResp(w, http.StatusOK, form)
+}
+
+// PUT /api/vdi/pools/{kind}/{ns}/{pool}/settings — change them. The body is what
+// GET answered, with the changes. 412 when somebody else changed them meanwhile.
+func handleVDIPoolEdit(w http.ResponseWriter, r *http.Request, b *vdi.Broker, a vdi.Actor) {
+	var form vdi.PoolEdit
+	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+	d.DisallowUnknownFields() // a setting that nobody keeps must not look saved
+	if err := d.Decode(&form); err != nil {
+		errResp(w, http.StatusBadRequest, fmt.Errorf("%w: %w", vdi.ErrPoolEdit, err))
+		return
+	}
+	done, err := b.EditPool(a, poolRef(r), form)
+	if err != nil {
+		errResp(w, vdiStatus(err), err)
+		return
+	}
+	jsonResp(w, http.StatusOK, done)
 }
 
 // GET /api/vdi/pools — the pools that the caller may use, with free counts.
@@ -292,8 +332,7 @@ func handleVDIPools(w http.ResponseWriter, _ *http.Request, b *vdi.Broker, a vdi
 // retryAfter seconds. It is an error so that a client that does not know it shows
 // the text and does not take it for a desktop.
 func handleVDIClaim(w http.ResponseWriter, r *http.Request, b *vdi.Broker, a vdi.Actor) {
-	pool := vdi.PoolRef{Kind: vdi.PoolKind(r.PathValue("kind")), Namespace: r.PathValue("ns"), Name: r.PathValue("pool")}
-	d, err := b.Claim(a, pool)
+	d, err := b.Claim(a, poolRef(r))
 	if making := new(vdi.MakingError); errors.As(err, &making) {
 		seconds := int(vdi.MakingRetry / time.Second)
 		w.Header().Set("Retry-After", strconv.Itoa(seconds))

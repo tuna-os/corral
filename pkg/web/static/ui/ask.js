@@ -19,6 +19,11 @@ function fieldMarkup(f, id) {
       const { value, label } = typeof o === 'string' ? { value: o, label: o } : o;
       return `<option value="${esc(value)}"${value === f.value ? ' selected' : ''}>${esc(label)}</option>`;
     }).join('')}</select>`;
+  } else if (f.type === 'checks') {
+    // More than one answer: a group, so the label of each box is its own.
+    return `<fieldset class="ask-checks"${f.hint ? ` aria-describedby="${id}-hint"` : ''}><legend>${esc(f.label)}</legend>
+      ${f.options.map((o) => `<label><input type="checkbox" name="${esc(f.name)}" value="${esc(o.value)}"${f.value?.includes(o.value) ? ' checked' : ''}> ${esc(o.label)}</label>`).join('')}
+      </fieldset>${f.hint ? `<p class="hint" id="${id}-hint">${esc(f.hint)}</p>` : ''}`;
   } else if (f.type === 'textarea') {
     control = `<textarea ${attrs} rows="5" spellcheck="false">${esc(f.value || '')}</textarea>`;
   } else {
@@ -52,6 +57,7 @@ export function firstProblem(fields, values) {
  *   items    optional names, shown as a list
  *   fields   [{ name, label, type, value, options, suggestions, placeholder,
  *              hint, optional, check(value, values) => problem }]
+ *            The type "checks" has options too, and its answer is a list.
  *   action   the button's text: a verb, never "OK"
  *   danger   the action stops or removes something. Cancel then has the focus.
  */
@@ -90,6 +96,7 @@ export function ask({ title, note = '', items = [], fields = [], action, danger 
     dlg.querySelector('form').onsubmit = (e) => {
       e.preventDefault();
       const values = Object.fromEntries(fields.map((f) => {
+        if (f.type === 'checks') return [f.name, [...dlg.querySelectorAll(`[name="${f.name}"]:checked`)].map((c) => c.value)];
         const raw = control(f.name).value;
         return [f.name, f.type === 'password' || f.type === 'textarea' ? raw : raw.trim()];
       }));

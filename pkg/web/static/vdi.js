@@ -14,6 +14,7 @@ const idPath = (id) => id.split('/').map(encodeURIComponent).join('/');
 export const vdiPoolsURL = '/api/vdi/pools';
 export const vdiDesktopsURL = '/api/vdi/desktops';
 export const vdiClaimURL = (poolId) => `/api/vdi/pools/${idPath(poolId)}/claim`;
+export const vdiSettingsURL = (poolId) => `/api/vdi/pools/${idPath(poolId)}/settings`;
 export const vdiDesktopURL = (id, action = '') => `/api/vdi/desktops/${idPath(id)}${action ? `/${action}` : ''}`;
 
 // The guest tab that runs each of the broker's protocols.
@@ -175,3 +176,61 @@ export function sessionText(d, now = Date.now()) {
 // othersDesktops is what an admin sees besides their own: a stopped desktop
 // still takes a place in its pool.
 export const othersDesktops = (all, login) => all.filter((d) => d.owner !== login);
+
+// canEditPool says whether the dashboard has a form for the settings of a pool.
+export const canEditPool = (p, me) => !!me?.admin && p.kind === 'vm';
+
+const lines = (text) => text.split('\n').map((s) => s.trim()).filter(Boolean);
+const timeProblem = (value) => (/^(0|(\d+(\.\d+)?(h|m|s))+)$/.test(value) ? '' : 'Enter a time such as 30m or 4h.');
+
+// poolFields is the form with the settings of a pool. wasOpen says that everybody
+// may use the pool now. The server has the last word on each setting.
+export function poolFields(form, wasOpen = form.everybody) {
+  return [
+    { name: 'description', label: 'What the pool is for', value: form.description, optional: true, hint: 'A note for admins.' },
+    {
+      name: 'who',
+      label: 'Who may use it',
+      type: 'select',
+      value: form.everybody ? 'everybody' : 'list',
+      options: [{ value: 'everybody', label: 'Everybody who signs in' }, { value: 'list', label: 'Only the people below, and admins' }],
+      check: (who, values) => {
+        const some = lines(values.allow).length > 0;
+        if (who === 'list' && !some) return 'Name at least one person or group.';
+        return who === 'everybody' && some && wasOpen ? 'There are names on the list, but the pool is for everybody. Change one of them.' : '';
+      },
+    },
+    {
+      name: 'allow',
+      label: 'People and groups',
+      type: 'textarea',
+      value: form.allow.join('\n'),
+      optional: true,
+      hint: 'One on each line: a login, or a group such as group:design. Whoever is taken off keeps their desktop, and cannot open it any more.',
+    },
+    {
+      name: 'rulesOff',
+      label: 'Turn off for all desktops',
+      type: 'checks',
+      value: form.rulesOff,
+      options: Object.entries(ruleNames).map(([value, label]) => ({ value, label })),
+      optional: true,
+      hint: 'This holds for admins too.',
+    },
+    {
+      name: 'idle', label: 'Close the screen of a desktop that nobody uses after', value: form.idle, optional: true, placeholder: 'never', hint: 'Such as 30m.', check: timeProblem,
+    },
+    {
+      name: 'disconnectGrace', label: 'After the last screen is closed, let it run for', value: form.disconnectGrace, optional: true, placeholder: 'as the server says', hint: 'Such as 4h. 0: for ever.', check: timeProblem,
+    },
+  ];
+}
+
+// poolEdit is what goes back to the server.
+export function poolEdit(form, answers) {
+  const { who, allow, ...rest } = answers;
+  return { version: form.version, ...rest, everybody: who === 'everybody', allow: who === 'everybody' ? [] : lines(allow) };
+}
+
+// opensPool says that a change lets in everybody, where it was only some.
+export const opensPool = (form, edit) => !form.everybody && edit.everybody;
