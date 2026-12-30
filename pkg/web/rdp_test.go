@@ -6,6 +6,8 @@ import (
 	"net"
 	"net/http"
 	"testing"
+
+	"github.com/tuna-os/corral/pkg/vdi"
 )
 
 // vmiJSON builds a one-VMI kubectl response with the given IP.
@@ -166,5 +168,49 @@ func TestRDPCheck_GuestInAnotherContext(t *testing.T) {
 	body := getRDP(t, fx.Server.URL+"/api/vms/tailvm/winvm/rdp?context=prod")
 	if body["ip"] != "10.9.9.9" {
 		t.Errorf("body = %v, want the VMI IP of the context", body)
+	}
+}
+
+// A client offers a smart card only if the server says so: an admin turned it
+// on, the session ends in the guest's own server, and the pool has no rule.
+func TestRDPCheck_Smartcard(t *testing.T) {
+	for name, tc := range map[string]struct {
+		setting string
+		rules   []string
+		unread  bool
+		display bool
+		want    bool
+	}{
+		"off by default":         {},
+		"another value":          {setting: "true"},
+		"on":                     {setting: "1", want: true},
+		"a pool with a rule":     {setting: "1", rules: []string{vdi.RuleUSB}},
+		"another rule":           {setting: "1", rules: []string{vdi.RuleClipboard}},
+		"rules nobody can read":  {setting: "1", unread: true},
+		"the integrated display": {setting: "1", display: true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("CORRAL_SMARTCARDS", tc.setting)
+			f := newRuledFixture(t)
+			f.rules(tc.rules...)
+			if tc.unread {
+				f.spec("{")
+			}
+			f.display(tc.display)
+			f.Runner.AddResponse("kubectl get vmis -A -o json", vmiJSON("vdi", "desk-1", "10.1.2.3"), nil)
+
+			code, body := f.ask(t, "GET", "/api/vms/vdi/desk-1/rdp", ruleCallers["admin"], "")
+			var got map[string]any
+			if err := json.Unmarshal([]byte(body), &got); err != nil || code != http.StatusOK {
+				t.Fatalf("%d %s", code, body)
+			}
+			if (got["smartcard"] == true) != tc.want {
+				t.Errorf("smartcard = %v, want %v: %s", got["smartcard"], tc.want, body)
+			}
+			// The case must reach the answer that it is about.
+			if (got["display"] == true) != tc.display || (got["open"] == true) != (len(tc.rules) == 0 && !tc.unread) {
+				t.Errorf("another answer than the case is about: %s", body)
+			}
+		})
 	}
 }

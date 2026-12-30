@@ -17,6 +17,13 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
+/// The card service of this computer, for one session.
+#[cfg(target_os = "linux")]
+const CARD: Option<rdp::Card> =
+    Some(|| Box::new(crate::scard::Cards::new(crate::scard_pcsc::PcscLite::new())));
+#[cfg(not(target_os = "linux"))]
+const CARD: Option<rdp::Card> = None;
+
 /// The window that a console is in. There is one, but the shared console code asks.
 pub const MAIN: &str = "main";
 
@@ -124,8 +131,9 @@ pub enum Ask {
     DeleteSnapshot(String),
     Grow(f64),
     Forward(crate::hardware::Forward),
-    /// The account inside the guest, for Remote Desktop: user, password, sound.
-    SignIn(String, String, bool),
+    /// The account inside the guest, for Remote Desktop: user, password, sound
+    /// and whether to connect the smart card.
+    SignIn(String, String, bool, bool),
     ForgetServer(String),
     /// A desktop: its server, its id and its name.
     UpdateDesktop(String, String, String),
@@ -196,6 +204,11 @@ pub struct NewServer {
 }
 
 pub struct Corral {
+    /// The console whose server lets a person connect a smart card.
+    pub card_offered: Option<u64>,
+    /// The console that a person connected the smart card to. It is never saved,
+    /// and a new console starts without.
+    pub card: Option<u64>,
     pub handle: Option<AppHandle<Shell<Corral>>>,
     engine: Option<Engine>,
     pub config: Config,
@@ -259,6 +272,8 @@ impl Corral {
             tab: Tab::default(),
             details: Details::default(),
             visit: 0,
+            card_offered: None,
+            card: None,
             visit_folders: Vec::new(),
             console: None,
             kind: None,
@@ -1407,6 +1422,7 @@ impl Corral {
 
     pub fn close_console(&mut self) {
         self.close_second_monitor();
+        self.card = None;
         if let Some(mut c) = self.console.take() {
             c.release();
         }
@@ -1637,8 +1653,34 @@ impl Corral {
             .unwrap_or_default()
     }
 
-    pub fn sign_in(&mut self, user: String, password: String, sound: bool) {
+    /// Opens the sign-in form, and asks the server if it may offer a card.
+    pub fn ask_sign_in(&mut self) {
+        self.ask = Some(Ask::SignIn(self.remote().user, String::new(), true, false));
+        self.card_offered = None;
+        let Some(c) = self.console.as_ref().filter(|c| !c.kind.integrated(&c.vm)) else {
+            return;
+        };
+        if CARD.is_none() {
+            return;
+        }
+        let (id, vm) = (c.id, c.vm.clone());
+        self.ask_rdp(&vm, move |s, answer| {
+            // An answer for a console that is gone offers nothing.
+            if answer.is_some_and(|v| v["smartcard"] == true) {
+                s.card_offered = Some(id);
+            }
+        });
+    }
+
+    /// Ends the use of the card at once: the session goes, and its card device
+    /// with it, which resets the card. The next sign-in starts without.
+    pub fn end_card(&mut self) {
+        self.reconnect();
+    }
+
+    pub fn sign_in(&mut self, user: String, password: String, sound: bool, card: bool) {
         if let Some(c) = &mut self.console {
+            self.card = (card && self.card_offered == Some(c.id)).then_some(c.id);
             c.login = Some(rdp::Login {
                 user,
                 password,
@@ -1677,6 +1719,7 @@ impl Corral {
             login,
             trusted,
             integrated: c.kind.integrated(&c.vm),
+            card: CARD.filter(|_| self.card == Some(c.id) && !c.kind.integrated(&c.vm)),
             // The protocol takes even widths only.
             size: (
                 size(c.area.0, 1280.0, 7680.0) as u16 & !1,
@@ -1715,6 +1758,10 @@ impl Corral {
         }
         let changed = !self.remote().certificate.is_empty();
         let mut closed = false;
+        // Only the answer about the certificate keeps the sign-in, and its card.
+        if self.card == Some(id) && !matches!(end, rdp::End::Certificate(_)) {
+            self.card = None;
+        }
         self.on_console(id, |c| {
             c.release();
             c.out = None;
@@ -1740,17 +1787,22 @@ impl Corral {
     /// Asks the console's server where its integrated display is. Without a
     /// window the answer comes at once.
     fn ask_display(&mut self, vm: &Vm, done: impl FnOnce(&mut Corral, Option<String>) + Send + 'static) {
+        self.ask_rdp(vm, |s, answer| done(s, answer.and_then(|v| moved::pod(&v))));
+    }
+
+    /// Asks the console's server how this machine opens over Remote Desktop.
+    fn ask_rdp(&mut self, vm: &Vm, done: impl FnOnce(&mut Corral, Option<Value>) + Send + 'static) {
         let server = self.console_server();
         let Some(client) = server.and_then(|s| self.server(&s)?.client.clone()) else {
             return;
         };
         let path = api::vm_path(vm, "/rdp");
-        let ask = move || client.get::<Value>(&path).ok().and_then(|v| moved::pod(&v));
+        let ask = move || client.get::<Value>(&path).ok();
         match self.handle.clone() {
             Some(handle) => {
                 std::thread::spawn(move || {
-                    let pod = ask();
-                    handle.update(move |s, _| done(&mut s.app, pod));
+                    let answer = ask();
+                    handle.update(move |s, _| done(&mut s.app, answer));
                 });
             }
             None => done(self, ask()),

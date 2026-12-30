@@ -162,7 +162,11 @@ impl Corral {
             ))),
             Ask::Grow(size) => window.dialog(Some(self.grow_form(*size))),
             Ask::Forward(f) => window.dialog(Some(port_form(f))),
-            Ask::SignIn(user, password, sound) => window.dialog(Some(sign_in_form(user, password, *sound))),
+            Ask::SignIn(user, password, sound, card) => {
+                let offered = self.console.as_ref().map(|c| c.id) == self.card_offered;
+                let card = (offered && self.card_offered.is_some()).then_some(*card);
+                window.dialog(Some(sign_in_form(user, password, *sound, card)))
+            }
             Ask::Shortcuts => window.dialog(Some(shortcuts())),
             Ask::About => window.dialog(Some(
                 AboutDialog::new(
@@ -548,8 +552,9 @@ fn port_form(f: &Forward) -> Dialog<Corral> {
     })
 }
 
-fn sign_in_form(user: &str, password: &str, sound: bool) -> Dialog<Corral> {
-    let group = PreferencesGroup::new()
+/// `card` is the state of the smart card switch, if the server offers a card.
+fn sign_in_form(user: &str, password: &str, sound: bool, card: Option<bool>) -> Dialog<Corral> {
+    let mut group = PreferencesGroup::new()
         .row(
             EntryRow::new("user", "User")
                 .text(user)
@@ -564,7 +569,7 @@ fn sign_in_form(user: &str, password: &str, sound: bool) -> Dialog<Corral> {
                 .secret()
                 .text(password)
                 .on_change(|a: &mut Corral, text, _| {
-                    if let Some(Ask::SignIn(_, password, _)) = &mut a.ask {
+                    if let Some(Ask::SignIn(_, password, ..)) = &mut a.ask {
                         *password = text;
                     }
                 }),
@@ -573,19 +578,31 @@ fn sign_in_form(user: &str, password: &str, sound: bool) -> Dialog<Corral> {
             SwitchRow::new("remote-sound", "Play Sound")
                 .active(sound)
                 .on_toggle(|a: &mut Corral, on, _| {
-                    if let Some(Ask::SignIn(_, _, sound)) = &mut a.ask {
+                    if let Some(Ask::SignIn(_, _, sound, _)) = &mut a.ask {
                         *sound = on;
                     }
                 }),
         );
+    if let Some(card) = card {
+        group = group.row(
+            SwitchRow::new("remote-card", "Connect Smart Card")
+                .subtitle("The guest can use the card in this computer until you disconnect it")
+                .active(card)
+                .on_toggle(|a: &mut Corral, on, _| {
+                    if let Some(Ask::SignIn(_, _, _, card)) = &mut a.ask {
+                        *card = on;
+                    }
+                }),
+        );
+    }
     form(
         "Sign In",
         "Sign In",
         !user.trim().is_empty(),
         [group],
         |a, ask| {
-            if let Ask::SignIn(user, password, sound) = ask {
-                a.sign_in(user.trim().into(), password, sound);
+            if let Ask::SignIn(user, password, sound, card) = ask {
+                a.sign_in(user.trim().into(), password, sound, card);
             }
             Ok(())
         },

@@ -1268,6 +1268,7 @@ impl State {
                     guest: c.vm.name.clone(),
                     login,
                     integrated: c.kind.integrated(&c.vm),
+                    card: None,
                     trusted: Some(certificate).filter(|c| !c.is_empty()),
                     // The protocol takes even widths only.
                     size: (

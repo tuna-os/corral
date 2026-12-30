@@ -362,6 +362,7 @@ fn real_film() {
             trusted: None,
             integrated: true,
             size: (1920, 1080),
+            card: None,
         };
         let seen = Arc::new(Mutex::new(Seen::default()));
         let (theirs, their_times) = (seen.clone(), times.clone());
@@ -459,6 +460,7 @@ fn real_sound() {
         trusted: None,
         integrated: true,
         size: (1024, 768),
+        card: None,
     };
     let (tx, rx) = std::sync::mpsc::channel();
     let out = connect(target, move |e| {

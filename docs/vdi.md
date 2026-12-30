@@ -641,6 +641,9 @@ What the rules do **not** keep:
   `corral` do, but on such an account that is a help and not a limit.
 - **The disk.** An admin can export or clone it.
 
+A pool with any rule also gets no [smart card over Remote
+Desktop](usb.md#a-card-over-remote-desktop).
+
 CT pools have no rules: they have only a terminal.
 
 ## Who may use a pool

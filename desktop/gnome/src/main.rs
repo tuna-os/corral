@@ -34,11 +34,10 @@ mod display;
 mod engine;
 mod graph;
 mod hardware;
-// Not in a session yet: that needs the card service of this computer.
-#[allow(dead_code)]
+// Only Linux has a card service here.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod scard;
 #[cfg(target_os = "linux")]
-#[allow(dead_code)]
 mod scard_pcsc;
 #[cfg(debug_assertions)]
 mod scenes;

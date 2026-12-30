@@ -21,6 +21,10 @@ finish-args:
   - --usb=all
   # The printers of this computer, for a machine whose Printers switch is on.
   - --socket=cups
+  # The card service of this computer, for a smart card that a person connects
+  # to a guest (docs/usb.md). Nobody has checked that the runtime has
+  # libpcsclite.so.1.
+  - --socket=pcsc
   # Tokens of servers.
   - --talk-name=org.freedesktop.secrets
   # Machines are here, and stay in ~/.var/app/io.github.tuna_os.Corral.
