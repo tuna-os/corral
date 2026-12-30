@@ -1,9 +1,11 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
+	"time"
 
 	"github.com/spf13/cobra"
 	"github.com/tuna-os/corral/pkg/vdi"
@@ -111,6 +113,7 @@ func (g goldenImage) build(name, ns string) error {
 
 func poolUpdateCmd() *cobra.Command {
 	var from string
+	var try time.Duration
 	var golden goldenImage
 	c := &cobra.Command{
 		Use:   "update <name>",
@@ -119,6 +122,12 @@ func poolUpdateCmd() *cobra.Command {
 
 --image builds a new template VM beside the one in use. When the build fails,
 the pool stays as it is. --from takes a VM that you made.
+
+With --try 10m, Corral first starts one VM from the new template that nobody can
+get. If its QEMU guest agent does not answer in that time, the pool stays as it is.
+The VM is deleted then in each case. This finds an image that does not start. It
+does not find one whose desktop session is broken. The image needs qemu-guest-agent,
+and the cluster needs room for one more desktop.
 
 Then each free desktop is made again, one after the other. A desktop that
 somebody uses changes when the person leaves. If this stops half way, run it
@@ -130,6 +139,9 @@ keeps them: a VM for --from must be built with corral bootc create --session-dis
 		Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			pool, ns, out := args[0], nsOrDefault(), cmd.OutOrStdout()
+			if cmd.Flags().Changed("try") && try < time.Minute {
+				return errors.New("--try must be a minute or more, for example 10m")
+			}
 			template, err := vdi.TemplateOf(ns, pool)
 			if err != nil {
 				return err
@@ -151,6 +163,15 @@ keeps them: a VM for --from must be built with corral bootc create --session-dis
 				from = nextGoldenName(pool, template.Golden, taken)
 				if err := golden.build(from, ns); err != nil {
 					return fmt.Errorf("%w (pool %q did not change)", err, pool)
+				}
+			}
+			// An update that goes on after it stopped has tried the template already.
+			if try > 0 && from != template.Golden {
+				if _, err := fmt.Fprintf(out, "trying %s in a VM of its own, for %s at most\n", from, try); err != nil {
+					return err
+				}
+				if err := vdi.TryTemplate(ns, pool, from, try); err != nil {
+					return fmt.Errorf("%w (pool %q did not change, and the template %s stays)", err, pool, from)
 				}
 			}
 			done, err := vdi.UpdatePool(ns, pool, from)
@@ -177,6 +198,7 @@ keeps them: a VM for --from must be built with corral bootc create --session-dis
 		},
 	}
 	c.Flags().StringVar(&from, "from", "", "Existing VM to use as the new template")
+	c.Flags().DurationVar(&try, "try", 0, "First start one VM from the new template, and wait this long for its guest agent, for example 10m")
 	golden.addFlags(c, "", "", 0, " (default: as now)")
 	c.MarkFlagsOneRequired("from", "image")
 	c.MarkFlagsMutuallyExclusive("from", "image")

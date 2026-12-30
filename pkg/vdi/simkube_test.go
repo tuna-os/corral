@@ -33,6 +33,7 @@ type simKube struct {
 	objects map[string]simObject // kind/name
 	vmis    map[string]*simVMI
 	clones  []*simClone
+	done    []*simClone       // made their VM
 	homes   map[string]string // home disks that must exist: name → uid
 	log     []string
 
@@ -58,6 +59,7 @@ type simKube struct {
 
 	enter chan chan struct{}
 	locks map[string]bool
+	agent func(vm string) string // AgentConnected
 }
 
 type simFault int
@@ -330,6 +332,7 @@ func (s *simKube) tick() {
 			sub(s.objects["vm/"+c.to]["spec"].(simObject)["template"].(simObject), "metadata")["annotations"] = marks
 		}
 		s.objects["vm/"+c.to]["madeFrom"] = c.from
+		s.done = append(s.done, c)
 	}
 	s.clones = waiting
 }
@@ -539,12 +542,16 @@ func (s *simKube) get(names []string, flags map[string]string) ([]byte, error) {
 	}
 	if kind == "vmclone" && flags["-o"] == "json" {
 		items := []any{}
-		for _, c := range s.clones {
+		for i, c := range slices.Concat(s.clones, s.done) {
+			phase := map[bool]string{true: "Failed", false: "SnapshotInProgress"}[c.failed]
+			if i >= len(s.clones) {
+				phase = "Succeeded"
+			}
 			if flags["-l"] == kubevirt.VMLabel+"="+c.to {
 				items = append(items, simObject{
 					"metadata": simObject{"creationTimestamp": c.created},
 					"spec":     simObject{"source": simObject{"name": c.from}},
-					"status":   simObject{"phase": map[bool]string{true: "Failed", false: "SnapshotInProgress"}[c.failed]},
+					"status":   simObject{"phase": phase},
 				})
 			}
 		}
@@ -590,6 +597,12 @@ func (s *simKube) get(names []string, flags map[string]string) ([]byte, error) {
 	}
 	name := names[1]
 	var o simObject
+	if strings.Contains(flags["-o"], "AgentConnected") {
+		if s.vmis[name] == nil {
+			return nil, nil
+		}
+		return []byte("Running/" + s.agent(name)), nil
+	}
 	if kind == "vmi" {
 		if vmi := s.vmis[name]; vmi != nil {
 			o = simObject{"metadata": simObject{"name": name, "annotations": vmi.marks}, "spec": simObject{"volumes": vmi.volumes}}
@@ -719,7 +732,8 @@ func (s *simKube) remove(stdin string, names []string, flags map[string]string) 
 		return nil, nil
 	}
 	if strings.HasPrefix(names[0], "virtualmachineclones.") {
-		s.clones = slices.DeleteFunc(s.clones, func(c *simClone) bool { return flags["-l"] == kubevirt.VMLabel+"="+c.to })
+		old := func(c *simClone) bool { return flags["-l"] == kubevirt.VMLabel+"="+c.to }
+		s.clones, s.done = slices.DeleteFunc(s.clones, old), slices.DeleteFunc(s.done, old)
 		return nil, nil
 	}
 	var gone []string

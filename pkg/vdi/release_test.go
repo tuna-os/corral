@@ -82,6 +82,105 @@ func TestRelease_FaultAtEachStepIsTakenUp(t *testing.T) {
 	}
 }
 
+// The storage needs longer to copy the disk than a release waits. The person cannot get
+// the old desktop back, so the broker goes on until the new one is there, with the one
+// copy that it began.
+func TestRelease_SlowStorage(t *testing.T) {
+	for name, c := range map[string]struct {
+		passes int  // that also end before the copy
+		other  bool // another process goes on
+	}{"ready before the next pass": {}, "slower": {passes: 3}, "restart": {passes: 1, other: true}} {
+		t.Run(name, func(t *testing.T) {
+			pool := poolKind{home: true, accounts: true, ephemeral: true}
+			s := pool.make(t, 1, 1)
+			if _, err := Claim(simNS, "desk", "alice"); err != nil {
+				t.Fatal(err)
+			}
+			before := meta(s.objects["vm/desk-1"])["uid"]
+			desk := MemberRef{Kind: PoolKindVM, Namespace: simNS, Name: "desk-1"}
+			made := 0
+			s.inject = func(int, string) simFault {
+				for _, c := range s.clones {
+					if c.delay < 1000 {
+						made++
+						c.delay = 1 << 40
+					}
+				}
+				return simOK
+			}
+			limit := cloneWaitTimeout
+			t.Cleanup(func() { cloneWaitTimeout = limit })
+			cloneWaitTimeout = 20 * time.Millisecond
+
+			b := simBroker(0)
+			run, err := b.BeginRelease(Actor{Identity: "alice"}, desk)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := run(); !errors.Is(err, ErrCloneSlow) {
+				t.Fatalf("release = %v", err)
+			}
+			if _, err := b.Start(Actor{Identity: "alice"}, desk); !errors.Is(err, ErrReleasing) {
+				t.Errorf("alice wants the desktop that is gone: %v", err)
+			}
+			if c.other {
+				b = simBroker(0)
+			}
+			for range c.passes {
+				if err := b.Reconcile(); !errors.Is(err, ErrCloneSlow) {
+					t.Fatalf("a pass = %v", err)
+				}
+			}
+			for _, c := range s.clones {
+				c.delay = 1000 // more than a pass needs to look, and less than it waits
+			}
+			s.inject = nil
+			for len(s.clones) > 0 {
+				s.tick()
+			}
+			after := meta(s.objects["vm/desk-1"])["uid"]
+			if err := b.Reconcile(); err != nil {
+				t.Fatalf("%v\n%s", err, strings.Join(s.log, "\n"))
+			}
+			s.isFree("desk-1")
+			if now := meta(s.objects["vm/desk-1"])["uid"]; made != 1 || now != after || now == before {
+				t.Errorf("%d copies; the desktop was %v, then %v, and is %v", made, before, after, now)
+			}
+			if _, err := Claim(simNS, "desk", "bob"); err != nil {
+				t.Fatal(err)
+			}
+			pool.has(s, "desk-1", "bob")
+		})
+	}
+}
+
+// A desktop that somebody can have used is never taken for a new one.
+func TestMemberSpec_UnusedIsOnlyAnUnmarkedClone(t *testing.T) {
+	var l lease
+	l.Metadata.Annotations = map[string]string{annoGolden: "golden"}
+	for name, c := range map[string]struct {
+		labels, annotations map[string]string
+		l                   lease
+		phase               string
+		want                bool
+	}{
+		"new":                 {l: l, want: true},
+		"runs":                {l: l, phase: "Running"},
+		"no release began":    {},
+		"in the pool":         {l: l, labels: map[string]string{labelPool: "desk"}},
+		"marked":              {l: l, annotations: map[string]string{annoGolden: "golden"}},
+		"assigned, no pool":   {l: l, labels: map[string]string{labelAssignedTo: "alice"}},
+		"assigned annotation": {l: l, annotations: map[string]string{annoAssignedTo: "alice"}},
+	} {
+		var vm vmListItem
+		vm.Status.PrintableStatus = either(c.phase, "Stopped")
+		vm.Metadata.Labels, vm.Metadata.Annotations = c.labels, c.annotations
+		if s, err := memberSpecOf(simNS, "desk-1", vm, true, c.l); err != nil || s.unused != c.want {
+			t.Errorf("%s: unused = %v, %v", name, s.unused, err)
+		}
+	}
+}
+
 // A pool update and a release want the same desktop. The Lease lets one of them
 // have it.
 func TestRelease_AndPoolUpdate(t *testing.T) {
