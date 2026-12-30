@@ -309,6 +309,39 @@ func TestCreateWindowsVMFromPVC_NoISODataVolume(t *testing.T) {
 	}
 }
 
+// A finished disk needs the TPM and the devices, and nothing for Setup.
+func TestCreateWindowsVM_FinishedDisk(t *testing.T) {
+	fake := shell.NewFake()
+	fake.AddPrefixResponse("kubectl", "", nil)
+	k := Kube{pkg: fake, apply: fake}
+	const image = "docker://registry.example.com/win@sha256:1"
+	if _, err := k.CreateWindowsVMWithOptions(WindowsOptions{Name: "win", Namespace: "vms", Import: image}); err != nil {
+		t.Fatal(err)
+	}
+	var disk, vm string
+	for _, c := range fake.Calls() {
+		switch {
+		case strings.Contains(c.Stdin, `"kind":"DataVolume"`):
+			disk += c.Stdin
+		case strings.Contains(c.Stdin, `"kind":"VirtualMachine"`):
+			vm = c.Stdin
+		}
+	}
+	if !strings.Contains(disk, `"name":"win-disk"`) || !strings.Contains(disk, image) || strings.Contains(disk, "win-iso") {
+		t.Errorf("the disk: %s", disk)
+	}
+	if !strings.Contains(vm, `"tpm":{}`) || !strings.Contains(vm, `"claimName":"win-disk"`) || strings.Contains(vm, "cdrom") {
+		t.Errorf("the VM: %s", vm)
+	}
+	for _, o := range []WindowsOptions{{ISO: "https://example.com/w.iso"}, {ISOPVC: "iso"}, {Unattended: true}, {VirtioImage: "x"}} {
+		o.Name, o.Import = "win", image
+		before := len(fake.Calls())
+		if _, err := k.CreateWindowsVMWithOptions(o); err == nil || len(fake.Calls()) != before {
+			t.Errorf("%+v: err = %v, and %d calls", o, err, len(fake.Calls())-before)
+		}
+	}
+}
+
 // The VM records the user's ISO PVC so a delete and GC leave it alone; a VM
 // that imports its own ISO records nothing.
 func TestCreateWindowsVM_RecordsTheExternalISOPVC(t *testing.T) {

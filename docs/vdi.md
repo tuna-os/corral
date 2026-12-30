@@ -67,6 +67,8 @@ active Lease.
 - A **golden VM**: an already-built VM that works, which you want to copy.
   Build it the normal way:
   - Desktop Linux: `corral bootc create mydesktop --image ghcr.io/ublue-os/bluefin:latest`
+  - Windows, with a finished disk from your registry:
+    `corral windows create mydesktop --import docker://IMAGE`
   - Windows: `corral windows create mydesktop --iso <url>` (see the create
     dialog's ISO presets in the web UI, or `docs/api.md`'s note on
     `POST /api/vms` with `windows: true`)

@@ -485,6 +485,10 @@ corral plugin install windows
 corral windows create win11 --iso https://example/Win11.iso --cpu 4 --mem 8Gi
 ```
 
+With `--import URL` or `--import docker://IMAGE` it takes a finished Windows disk
+instead, which must have the virtio drivers. Prepare it with `sysprep` if you will
+make a pool of it.
+
 The plugin imports the installer ISO via CDI. It provisions a UEFI+TPM+q35 VM
 with Hyper-V enlightenments. It attaches the virtio-win driver ISO as a second
 CD-ROM, so Setup can see the virtio disk/network. It also sets up proper

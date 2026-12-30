@@ -35,12 +35,14 @@ const VirtioWinImage = "quay.io/kubevirt/virtio-container-disk:20260702_54ce361f
 const ExternalISOAnnotation = "corral.dev/external-iso-pvc"
 
 // WindowsOptions configures Windows VM generation and creation on KubeVirt.
-// Either ISO (a URL to import via CDI) or ISOPVC (an existing PVC name) is required.
+// One of these is required: ISO (a URL to import via CDI), ISOPVC (an existing PVC name)
+// or Import (a finished Windows disk, so there is no Setup: a URL or docker://IMAGE).
 type WindowsOptions struct {
 	Name        string
 	Namespace   string
 	ISO         string
 	ISOPVC      string
+	Import      string
 	Disk        string
 	Mem         string
 	CPU         int
@@ -89,13 +91,17 @@ func GenerateWindowsVMWithOptions(opts WindowsOptions) map[string]any {
 	}
 	disks := []map[string]any{
 		{"name": "rootdisk", "bootOrder": 1, "disk": map[string]any{"bus": "virtio"}},
-		{"name": "windows-iso", "bootOrder": 2, "cdrom": map[string]any{"bus": "sata"}},
-		{"name": "virtio-drivers", "cdrom": map[string]any{"bus": "sata"}},
 	}
 	volumes := []map[string]any{
 		{"name": "rootdisk", "persistentVolumeClaim": map[string]any{"claimName": name + "-disk"}},
-		{"name": "windows-iso", "persistentVolumeClaim": map[string]any{"claimName": isoClaim}},
-		{"name": "virtio-drivers", "containerDisk": map[string]any{"image": virtioImage}},
+	}
+	if opts.Import == "" {
+		disks = append(disks,
+			map[string]any{"name": "windows-iso", "bootOrder": 2, "cdrom": map[string]any{"bus": "sata"}},
+			map[string]any{"name": "virtio-drivers", "cdrom": map[string]any{"bus": "sata"}})
+		volumes = append(volumes,
+			map[string]any{"name": "windows-iso", "persistentVolumeClaim": map[string]any{"claimName": isoClaim}},
+			map[string]any{"name": "virtio-drivers", "containerDisk": map[string]any{"image": virtioImage}})
 	}
 	if unattended {
 		disks = append(disks, map[string]any{"name": "autounattend", "cdrom": map[string]any{"bus": "sata"}})
@@ -222,6 +228,17 @@ func (k Kube) CreateWindowsVMFromPVC(name, ns, isoPVC, disk, mem string, cpu int
 // CreateWindowsVMWithOptions creates a Windows VM with full WindowsOptions
 // (including optional custom VirtioImage).
 func (k Kube) CreateWindowsVMWithOptions(opts WindowsOptions) (password string, err error) {
+	if opts.Import != "" {
+		switch {
+		case opts.ISO != "" || opts.ISOPVC != "":
+			return "", fmt.Errorf("a finished Windows disk and an installer ISO are mutually exclusive")
+		case opts.Unattended:
+			return "", fmt.Errorf("a finished Windows disk has no Setup to run unattended")
+		case opts.VirtioImage != "":
+			return "", fmt.Errorf("a finished Windows disk has its virtio drivers already, so it takes no driver image")
+		}
+		return k.createWindowsVM(opts)
+	}
 	switch {
 	case opts.ISO != "" && opts.ISOPVC != "":
 		return "", fmt.Errorf("a Windows installer ISO URL and an existing ISO PVC name are mutually exclusive")
@@ -263,14 +280,18 @@ func (k Kube) createWindowsVM(opts WindowsOptions) (password string, err error) 
 	claim := k.storageClaimSpec(sc)
 
 	isoClaim := opts.ISOPVC
-	if opts.ISOPVC == "" {
+	if isoClaim == "" && opts.Import == "" {
 		isoClaim = name + "-iso"
 		if err := k.Apply(labelForVM(generateDataVolumeForClaim(isoClaim, ns, opts.ISO, DetectISOSize(opts.ISO), sc, claim), name)); err != nil {
 			return "", fmt.Errorf("creating ISO DataVolume: %w", err)
 		}
 	}
-	if err := k.Apply(labelForVM(generatePVCForClaim(name+"-disk", ns, disk, sc, claim), name)); err != nil {
-		return "", fmt.Errorf("creating boot disk PVC: %w", err)
+	bootDisk := generatePVCForClaim(name+"-disk", ns, disk, sc, claim)
+	if opts.Import != "" {
+		bootDisk = generateBootDataVolumeForClaim(name+"-disk", ns, opts.Import, disk, sc, claim)
+	}
+	if err := k.Apply(labelForVM(bootDisk, name)); err != nil {
+		return "", fmt.Errorf("creating boot disk: %w", err)
 	}
 	if opts.Unattended {
 		password = windows.RandomPassword()
@@ -283,6 +304,7 @@ func (k Kube) createWindowsVM(opts WindowsOptions) (password string, err error) 
 		Name:        name,
 		Namespace:   ns,
 		ISOPVC:      isoClaim,
+		Import:      opts.Import,
 		Mem:         mem,
 		CPU:         cpu,
 		Unattended:  opts.Unattended,
