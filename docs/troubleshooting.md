@@ -353,6 +353,7 @@ the broker.
 | `the desktop offers no console Corral can open` (409) | The VM has no RDP, graphics device, or serial console | Enable a console in the golden VM |
 | `startError` in a claim | The member did not start; you keep the desktop | Fix the cause (often cluster capacity), then start it again |
 | A release task ends with `the claim is kept; retry the release` | The stop or the recreate failed | Release again after you fix the cause |
+| A release task ends with `the storage is slow` | The storage needs more than two minutes to copy the disk of the template | Wait. `corral web` goes on with the same copy until the desktop is ready. After `corral vdi unassign`, run the command again |
 | A desktop stopped while you were away | The [grace time](vdi.md#grace-time-of-a-pool) of the pool or the maximum duration ran out | Select **Start**. The desktop and its files are still yours. An ephemeral one is released instead: claim again; see [Sessions and reclaim](vdi.md#sessions-and-reclaim) |
 
 ## Unsupported operations

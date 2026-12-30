@@ -766,7 +766,8 @@ func (b *Broker) checkFiles(a Actor, c MemberClaim, wipe bool) (MemberClaim, err
 // beginRelease authorizes the actor to release ref and returns the release
 // itself, which may run for minutes (an ephemeral member is recreated).
 // Callers run it in the background. It waits while MaxJobs others run. The
-// holder keeps the desktop if the release fails, so it can be retried.
+// holder keeps the desktop if the release fails, so it can be retried. After
+// ErrCloneSlow, the broker retries it by itself.
 func (b *Broker) beginRelease(a Actor, ref MemberRef, wipe bool) (func() error, error) {
 	c, err := b.authorize(a, ref)
 	if err != nil {

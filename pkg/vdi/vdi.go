@@ -564,6 +564,10 @@ func stampMember(ns, member string, spec memberSpec, fresh bool) error {
 	return labelMember(ns, member, spec.pool, "")
 }
 
+// ErrCloneSlow is a clone that has not failed but takes longer than a try waits. The
+// next try goes on with it.
+var ErrCloneSlow = errors.New("the storage is slow")
+
 // waitForVM polls until the clone controller has actually created the
 // target VM object, the clone fails, or timeout elapses.
 func waitForVM(ns, name string, timeout time.Duration) error {
@@ -582,7 +586,7 @@ func waitForVMWhile(ns, name string, timeout time.Duration, goOn func() error) e
 			return err
 		}
 		if time.Now().After(deadline) {
-			return fmt.Errorf("timed out after %s waiting for the clone to produce VM %q", timeout, name)
+			return fmt.Errorf("%w: timed out after %s waiting for the clone to produce VM %q", ErrCloneSlow, timeout, name)
 		}
 		if err := goOn(); err != nil {
 			return err
@@ -1090,6 +1094,9 @@ type memberSpec struct {
 	settings, rules              string // annoSettings, annoRules
 	wipe                         string // annoWipe: golden is only for this release
 	ephemeral                    bool
+	// unused is a VM that an earlier try cloned and did not get to mark. Nobody
+	// can have had it, because only a member with its marks can be claimed.
+	unused bool
 	// leaving is the mark of a reservation whose member is about to be deleted.
 	leaving string
 }
@@ -1116,6 +1123,7 @@ func memberSpecOf(namespace, member string, vm vmListItem, found bool, l lease) 
 		// member is.
 		s.golden, s.wipe = g, l.Metadata.Annotations[annoWipe]
 		s.ephemeral = s.wipe == ""
+		s.unused = found && vm.unmarked() && vm.Status.PrintableStatus == "Stopped"
 	}
 	if found || s.ephemeral || s.wipe != "" || s.pool == "" {
 		return s, nil
@@ -1132,6 +1140,11 @@ func memberSpecOf(namespace, member string, vm vmListItem, found bool, l lease) 
 	s.settings = either(s.settings, settingsMark(items))
 	s.rules = either(s.rules, rulesMark(items))
 	return s, nil
+}
+
+// unmarked reports a VM without anything that stampMember or a claim writes.
+func (v vmListItem) unmarked() bool {
+	return v.Metadata.Labels[labelPool] == "" && v.Metadata.Annotations[annoGolden] == "" && assignedIdentity(v) == ""
 }
 
 // giveBack ends a claim that was just made, whose desktop did not start here.
@@ -1243,16 +1256,16 @@ func markLease(namespace string, l lease, marks map[string]string) (lease, error
 
 // recycleVM deletes an ephemeral member and clones it again from its golden
 // VM, as an unclaimed member of its pool. Each of its waits ends after timeout.
-// The next try goes on with a clone that is not ready: where the storage copies
-// the disk, a new one each time would never be ready.
+// The next try goes on with a clone that is not ready, or that became ready after the
+// last one: where the storage copies the disk, a new one each time would never be ready.
 func recycleVM(namespace, member string, spec memberSpec, exists bool, timeout time.Duration) error {
 	if spec.golden == "" {
 		return fmt.Errorf("member %s has no %s annotation", member, annoGolden)
 	}
 	begun := false
-	if !exists { // an old one that exists must go first, and its clones with it
+	if !exists || spec.unused { // an old one must go first, and its clones with it
 		var err error
-		if begun, err = cloneRuns(namespace, spec.golden, member); err != nil {
+		if begun, err = cloneRuns(namespace, spec.golden, member, exists); err != nil {
 			return err
 		}
 	}
@@ -1271,10 +1284,11 @@ func recycleVM(namespace, member string, spec memberSpec, exists bool, timeout t
 	return stampMember(namespace, member, spec, true)
 }
 
-// cloneRuns reports whether one clone from golden is about to make member. One that
+// cloneRuns reports whether one clone from golden is about to make member, or with
+// exists, whether it made the member that is there. One that
 // is older than poolCloneTimeout is stuck and does not count. Two would disturb each
 // other, so then none counts.
-func cloneRuns(namespace, golden, member string) (bool, error) {
+func cloneRuns(namespace, golden, member string, exists bool) (bool, error) {
 	out, err := run("kubectl", "get", "vmclone", "-n", namespace, "-l", kubevirt.VMLabel+"="+member, "-o", "json")
 	if err != nil {
 		return false, fmt.Errorf("list the clones of %s: %w", member, err)
@@ -1303,6 +1317,9 @@ func cloneRuns(namespace, golden, member string) (bool, error) {
 		return false, nil
 	}
 	c := list.Items[0]
+	if exists && c.Status.Phase == "Succeeded" {
+		return c.Spec.Source.Name == golden, nil
+	}
 	return c.Spec.Source.Name == golden && c.Status.Phase != "Failed" && c.Status.Phase != "Succeeded" &&
 		time.Since(c.Metadata.Created) < poolCloneTimeout &&
 		cloneStepFailure(namespace, c.Status.Phase, c.Status.SnapshotName, c.Status.RestoreName) == "", nil
