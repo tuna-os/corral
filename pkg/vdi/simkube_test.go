@@ -59,6 +59,7 @@ type simKube struct {
 
 	enter chan chan struct{}
 	locks map[string]bool
+	agent func(vm string) string // AgentConnected
 }
 
 type simFault int
@@ -596,6 +597,12 @@ func (s *simKube) get(names []string, flags map[string]string) ([]byte, error) {
 	}
 	name := names[1]
 	var o simObject
+	if strings.Contains(flags["-o"], "AgentConnected") {
+		if s.vmis[name] == nil {
+			return nil, nil
+		}
+		return []byte("Running/" + s.agent(name)), nil
+	}
 	if kind == "vmi" {
 		if vmi := s.vmis[name]; vmi != nil {
 			o = simObject{"metadata": simObject{"name": name, "annotations": vmi.marks}, "spec": simObject{"volumes": vmi.volumes}}
