@@ -212,11 +212,8 @@ func (o loginOptions) provisionScript(in io.Reader, out io.Writer, local bool) (
 	if script != "" {
 		parts = append(parts, script)
 	}
-	if o.homeDisk {
-		parts = append(parts, bootc.HomeDiskProvisionScript())
-	}
-	if o.sessionDisk {
-		parts = append(parts, bootc.SessionDiskProvisionScript())
+	if desktop := bootc.DesktopProvisionScript(o.homeDisk, o.sessionDisk); desktop != "" {
+		parts = append(parts, desktop)
 	}
 	if local {
 		parts = append(parts, bootc.LocalPrinterProvisionScript())

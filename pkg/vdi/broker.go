@@ -83,6 +83,8 @@ type PoolStatus struct {
 	// only admins, or nobody, can get in now. Only admins see the two.
 	Allow       []string `json:"allow,omitempty"`
 	AccessError string   `json:"accessError,omitempty"`
+	// NewImage is the image that the pool gets now, or that failed. For admins.
+	NewImage *ImageRun `json:"newImage,omitempty"`
 }
 
 // MemberClaim is the cluster-visible claim on a member: its Lease.
@@ -417,6 +419,7 @@ type Broker struct {
 	jobs *jobRunner
 
 	scaled *scaledPools
+	images imageRuns
 }
 
 // NewBroker returns a broker that serves the pools in cfg.Namespaces.
@@ -462,6 +465,7 @@ func checkActor(a Actor) error {
 // who may use each.
 func (b *Broker) Pools(a Actor) ([]PoolStatus, error) {
 	var out []PoolStatus
+	images := b.images.all()
 	for _, ns := range b.namespaces {
 		pools, err := b.cluster.Pools(ns)
 		if err != nil {
@@ -479,6 +483,9 @@ func (b *Broker) Pools(a Actor) ([]PoolStatus, error) {
 			p.Open = readErr == nil && len(access.Allow) == 0
 			if a.Admin {
 				p.Allow = access.Allow
+				if run, ok := images[p.PoolRef]; ok {
+					p.NewImage = &run
+				}
 				if err != nil {
 					p.AccessError = err.Error()
 				} else if readErr != nil {

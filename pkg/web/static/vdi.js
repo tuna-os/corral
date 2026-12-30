@@ -15,6 +15,7 @@ export const vdiPoolsURL = '/api/vdi/pools';
 export const vdiDesktopsURL = '/api/vdi/desktops';
 export const vdiClaimURL = (poolId) => `/api/vdi/pools/${idPath(poolId)}/claim`;
 export const vdiSettingsURL = (poolId) => `/api/vdi/pools/${idPath(poolId)}/settings`;
+export const vdiImageURL = (poolId) => `/api/vdi/pools/${idPath(poolId)}/image`;
 export const vdiSizeURL = (poolId) => `/api/vdi/pools/${idPath(poolId)}/size`;
 export const vdiDesktopURL = (id, action = '') => `/api/vdi/desktops/${idPath(id)}${action ? `/${action}` : ''}`;
 
@@ -212,6 +213,67 @@ export const canEditPool = (p, me) => !!me?.admin && p.kind === 'vm';
 
 const countProblem = (value) => (/^\d{1,5}$/.test(value) ? '' : 'Enter a number.');
 const DEMAND = 'demand';
+
+// canGiveImage says whether a pool can get a new image here. The desktops of a
+// persistent pool keep their disks, so nobody would get it.
+export const canGiveImage = (p, me) => canEditPool(p, me) && p.mode === 'ephemeral';
+
+const imageSteps = { building: 'Building a new image', trying: 'Trying the new image', giving: 'Desktops get the new image' };
+
+// imageText says how far the new image of a pool is, and imageProblem why the last
+// one stopped. The server tells admins only.
+export function imageText(p) {
+  const run = p.newImage;
+  if (!run || run.error) return '';
+  return `${imageSteps[run.step] || 'A new image is on its way'}${run.template ? `: ${run.template}` : ''}`;
+}
+export const imageProblem = (p) => (p.newImage?.error ? `The new image stopped: ${p.newImage.error}` : '');
+
+// startImage is what the form begins with. After an update that stopped with a
+// template that is ready, it goes on with that.
+export function startImage(now, run) {
+  const ready = run?.error && run.step === 'giving' ? run.template || '' : '';
+  return { image: ready ? '' : now.image || '', from: ready, try: true };
+}
+
+// imageFields is the form with a new image. now is what the pool has.
+export function imageFields(shown, now, catalog = []) {
+  const source = (name) => (v) => (v.how || 'template') === name;
+  const fields = [
+    {
+      name: 'image',
+      label: 'Image',
+      value: shown.image,
+      suggestions: catalog,
+      only: source('image'),
+      hint: 'A name from the catalog, or a bootc image such as ghcr.io/you/desktop:latest. To build takes up to an hour.',
+    },
+    {
+      name: 'from', label: 'Template VM', value: shown.from, only: source('template'), hint: `A VM beside the pool that is off, and that never ran. The pool has ${now.template} now.`,
+    },
+    {
+      name: 'try',
+      label: 'Before anybody gets it',
+      type: 'select',
+      value: shown.try ? 'yes' : 'no',
+      options: [{ value: 'yes', label: 'Start one desktop, and see if it comes up' }, { value: 'no', label: 'Do not try it' }],
+      hint: 'The image needs qemu-guest-agent to be tried, and the cluster needs room for one more desktop.',
+    },
+  ];
+  if (!now.canBuild) return fields.slice(1);
+  return [{
+    name: 'how',
+    label: 'The new desktops are made from',
+    type: 'select',
+    value: shown.from ? 'template' : 'image',
+    options: [{ value: 'image', label: 'An image' }, { value: 'template', label: 'A template that is ready' }],
+  }, ...fields];
+}
+
+// newImage is what goes back to the server.
+export const newImage = (answers) => ({
+  image: answers.how === 'image' ? answers.image : '', from: answers.how === 'image' ? '' : answers.from, try: answers.try === 'yes',
+});
 
 // sizeFields is the form with the size of a pool that has this many desktops.
 export function sizeFields(form, members) {

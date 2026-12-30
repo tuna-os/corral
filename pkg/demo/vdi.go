@@ -35,6 +35,12 @@ const (
 	// admin who takes one back gets a new clone.
 	officeTemplate = "office-golden"
 
+	// labTemplate is the same for the ephemeral pool "lab". There is a newer one, too.
+	labTemplate = "lab-golden"
+
+	// trySuffix ends the name of the VM that tries a template.
+	trySuffix = "-try"
+
 	// restartTime is how long a desktop takes to update after a yes, and
 	// awayTime how long the updates that run without anybody take.
 	restartTime = 15 * time.Second
@@ -95,9 +101,14 @@ func (d *demoCluster) addDesktopPools(viewer, other string) {
 	add("office-1", "office", "Running", viewer)
 	add("office-2", "office", "Running", other)
 	add("office-3", "office", "Stopped", "")
-	add("lab-1", "lab", "Stopped", "")
-	add("lab-2", "lab", "Stopped", "")
-	add("lab-3", "lab", "Running", "")
+	for _, name := range []string{labTemplate, labTemplate + "-2"} {
+		d.vms = append(d.vms, &demoVM{Name: name, NS: poolNS, Status: "Stopped", CPU: 2, Mem: "4Gi", Bootc: true})
+	}
+	for i, status := range []string{"Stopped", "Stopped", "Running"} {
+		add("lab-"+strconv.Itoa(i+1), "lab", status, "")
+		v := d.vms[len(d.vms)-1]
+		v.Labels["corral.dev/vdi-mode"], v.Annotations["corral.dev/vdi-golden"] = vdi.PoolModeEphemeral, labTemplate
+	}
 
 	stamp := d.desks.stamp()
 	claim := func(member, pool, holder string, marks map[string]string) {
@@ -192,10 +203,29 @@ func (d *demoCluster) desktopCommand(stdin string, args []string) (out []byte, h
 	case verb == "get" && kind == "vm" && strings.HasPrefix(selector, poolLabel):
 		d.advance()
 		return d.poolVMsJSON(selector), true, nil
-	case verb == "get" && kind == "lease" && strings.HasPrefix(selector, memberLabel):
+	case verb == "get" && kind == "vm" && len(args) > 2 && strings.Contains(strings.Join(args, " "), "--ignore-not-found") && d.find(args[2], flagValue(args, "-n")) == nil:
+		return []byte{}, true, nil
+	case verb == "get" && kind == "vm" && flagValue(args, "-o") == "name":
+		var b strings.Builder
+		for _, v := range d.vms {
+			if v.NS == flagValue(args, "-n") {
+				b.WriteString("virtualmachine.kubevirt.io/" + v.Name + "\n")
+			}
+		}
+		return []byte(b.String()), true, nil
+	case verb == "get" && kind == "vmi" && len(args) > 2 && strings.Contains(flagValue(args, "-o"), "AgentConnected"):
+		if v := d.find(args[2], flagValue(args, "-n")); v != nil && v.Status == "Running" {
+			return []byte("Running/True"), true, nil
+		}
+		return []byte{}, true, nil
+	case verb == "get" && kind == "lease" && (strings.HasPrefix(selector, memberLabel) || strings.HasPrefix(selector, poolLabel)):
 		d.advance()
 		items := []any{}
+		_, pool, _ := strings.Cut(selector, poolLabel+"=")
 		for _, name := range d.desks.sortedNames(memberLabel) {
+			if pool != "" && d.desks.leases[name].Labels[poolLabel] != pool {
+				continue
+			}
 			items = append(items, d.desks.leases[name].object(name))
 		}
 		b, err := json.Marshal(map[string]any{"items": items})
@@ -231,7 +261,7 @@ func (d *demoCluster) desktopCommand(stdin string, args []string) (out []byte, h
 		return []byte{}, true, nil
 	case (verb == "label" || verb == "annotate") && kind == "vm" && len(args) > 2:
 		v := d.find(args[2], flagValue(args, "-n"))
-		if v == nil || v.Pool == "" {
+		if v == nil || v.Pool == "" && !strings.HasSuffix(v.Name, trySuffix) {
 			return nil, false, nil
 		}
 		marks := v.Labels
@@ -264,6 +294,9 @@ func (d *demoCluster) cloneDesktop(manifest string) ([]byte, bool, error) {
 	pool, _, ok := strings.Cut(name, "-")
 	if from == nil || !ok || d.find(name, poolNS) != nil {
 		return nil, false, nil
+	}
+	if strings.HasSuffix(name, trySuffix) { // the VM that tries a template is in no pool
+		pool = ""
 	}
 	d.vms = append(d.vms, &demoVM{Name: name, NS: poolNS, Status: "Stopped", CPU: from.CPU, Mem: from.Mem, Bootc: from.Bootc, Pool: pool,
 		Labels: map[string]string{}, Annotations: map[string]string{}})
