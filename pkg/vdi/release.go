@@ -202,8 +202,11 @@ func (b *Broker) releaseMarked(c MemberClaim) error {
 	if errors.Is(err, ErrCloneSlow) {
 		// Without time on the mark, any broker goes on at once. If this write fails,
 		// the time runs out by itself.
-		_, _ = b.markRelease(c, 0, nil)
-		return fmt.Errorf("%w; Corral goes on with it by itself", err)
+		err = fmt.Errorf("%w; Corral goes on with it by itself", err)
+		if _, markErr := b.markRelease(c, 0, nil); markErr != nil {
+			err = errors.Join(err, markErr)
+		}
+		return err
 	}
 	if markErr := b.unmarkRelease(c); markErr != nil {
 		err = errors.Join(err, fmt.Errorf("the broker will try the release again: %w", markErr))
