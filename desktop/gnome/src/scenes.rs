@@ -223,6 +223,10 @@ pub const ALL: &[(&str, Scene)] = &[
             c.idle.nobody();
         }
     }),
+    ("smart-card", |s| {
+        open(&mut s.app, Tab::Console);
+        s.app.card = s.app.console.as_ref().map(|c| c.id);
+    }),
     ("usage", |s| open(&mut s.app, Tab::Usage)),
     ("hardware", |s| open(&mut s.app, Tab::Hardware)),
     ("remote-usb", |s| open_remote_usb(&mut s.app)),

@@ -32,9 +32,10 @@ use ironrdp::pdu::rdp::capability_sets::{MajorPlatformType, RailSupportLevel, cl
 use ironrdp::pdu::rdp::client_info::{PerformanceFlags, TimezoneInfo};
 use ironrdp::pdu::rdp::headers::{ShareDataPdu, decode_share_data};
 use ironrdp::pdu::{Action, gcc, mcs, nego::NegoRequestData};
+use ironrdp::rdpdr::{Rdpdr, RdpdrBackend};
 use ironrdp::session::image::DecodedImage;
 use ironrdp::session::{ActiveStage, ActiveStageBuilder, ActiveStageOutput, SessionResult};
-use ironrdp::svc::SvcProcessor as _;
+use ironrdp::svc::{SvcProcessor as _, SvcProcessorMessages};
 use ironrdp_blocking::Framed;
 use ironrdp_cliprdr_format::bitmap::{dib_to_png, dibv5_to_png, png_to_cf_dib};
 use ironrdp_egfx::client::{GraphicsPipelineClient, GraphicsPipelineHandler};
@@ -102,7 +103,12 @@ pub struct Target {
     /// goes through Corral's server, which knows who asks.
     pub integrated: bool,
     pub size: (u16, u16),
+    /// Set only when a person connects a smart card to this session.
+    pub card: Option<Card>,
 }
+
+/// Makes the smart card device of one session. Only the GNOME app has one.
+pub type Card = fn() -> Box<dyn RdpdrBackend>;
 
 pub enum Event<'a> {
     /// The guest let the person in.
@@ -511,8 +517,10 @@ fn connector(
         client.attach_static_channel(ironrdp::rdpsnd::client::Rdpsnd::new(Box::new(player)));
     }
     // Windows sends sound only to a client that also has the channel for devices.
-    if target.login.sound || target.login.folder.is_some() {
-        client.attach_static_channel(devices(target.login.folder.as_deref())?);
+    // Corral's own display has no card channel.
+    let card = target.card.filter(|_| !target.integrated);
+    if target.login.sound || target.login.folder.is_some() || card.is_some() {
+        client.attach_static_channel(devices(target.login.folder.as_deref(), card)?);
     }
     Ok(client)
 }
@@ -749,6 +757,10 @@ fn session(
                 }
             }
         }
+        // The card service answers when it can, which a wait for a card makes late.
+        if let Some(answers) = card_answers(&mut s.stage).map_err(lost)? {
+            s.framed.write_all(&answers).map_err(lost)?;
+        }
         let (action, frame) = match s.framed.read_pdu() {
             Ok(f) => f,
             Err(e) if wire::is_quiet(&e) => continue,
@@ -778,6 +790,21 @@ fn session(
             (s.on)(Event::CanResize)?;
         }
     }
+}
+
+/// The answers of the device channel that are ready now, as one frame.
+fn card_answers(stage: &mut ActiveStage) -> SessionResult<Option<Vec<u8>>> {
+    let Some(devices) = stage.get_svc_processor_mut::<Rdpdr>() else {
+        return Ok(None);
+    };
+    let answers = devices
+        .poll_deferred_messages()
+        .map_err(|e| ironrdp::session::custom_err!("device answers", e))?;
+    if answers.is_empty() {
+        return Ok(None);
+    }
+    let answers = SvcProcessorMessages::<Rdpdr>::new(answers);
+    stage.process_svc_processor_messages(answers).map(Some)
 }
 
 fn picture(size: DesktopSize) -> DecodedImage {
@@ -1171,10 +1198,19 @@ pub fn shareable(typed: &str, home: Option<&Path>) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-/// The channel for devices, with one folder or with nothing. The library opens
-/// no link and no mount in the folder, so the guest cannot leave it.
-fn devices(folder: Option<&Path>) -> Result<ironrdp::rdpdr::Rdpdr, End> {
+/// The channel for devices, with a smart card, one folder or nothing. The
+/// library opens no link and no mount in the folder, so the guest cannot leave
+/// it.
+///
+/// IronRDP logs each card call, APDU included, at `debug` level. Neither app
+/// installs a logger, so those go nowhere. Keep it so, or filter them out.
+fn devices(folder: Option<&Path>, card: Option<Card>) -> Result<ironrdp::rdpdr::Rdpdr, End> {
     use ironrdp::rdpdr::{NoopRdpdrBackend, Rdpdr};
+
+    // The one client with a card shares no folder over this channel.
+    if let Some(card) = card {
+        return Ok(Rdpdr::new(card(), "corral".into()).with_smartcard(1));
+    }
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     if let Some(folder) = folder {
         let path = folder
@@ -1920,6 +1956,7 @@ mod tests {
             trusted: None,
             integrated: false,
             size: (800, 600),
+            card: None,
         };
         let mut client = connector(&target, Clip::new(std::sync::mpsc::channel().0), None).unwrap();
         assert_eq!(
@@ -1933,6 +1970,87 @@ mod tests {
             assert!(channel.process(&part(MAX_MESSAGE + 1)).is_err(), "{name:?}");
             assert!(channel.process(&part(MAX_MESSAGE)).is_ok(), "{name:?}");
         }
+    }
+
+    /// A card device that has one answer ready.
+    #[derive(Debug, Default)]
+    struct Late(Vec<ironrdp::svc::SvcMessage>);
+
+    ironrdp::core::impl_as_any!(Late);
+
+    impl RdpdrBackend for Late {
+        fn handle_scard_call(
+            &mut self,
+            _: ironrdp::rdpdr::pdu::efs::DeviceControlRequest<ironrdp::rdpdr::pdu::esc::ScardIoCtlCode>,
+            _: ironrdp::rdpdr::pdu::esc::ScardCall,
+        ) -> ironrdp::pdu::PduResult<Vec<ironrdp::svc::SvcMessage>> {
+            Ok(Vec::new())
+        }
+        fn poll_deferred_messages(&mut self) -> ironrdp::pdu::PduResult<Vec<ironrdp::svc::SvcMessage>> {
+            Ok(std::mem::take(&mut self.0))
+        }
+        fn handle_server_device_announce_response(
+            &mut self,
+            _: ironrdp::rdpdr::pdu::efs::ServerDeviceAnnounceResponse,
+        ) -> ironrdp::pdu::PduResult<()> {
+            Ok(())
+        }
+        fn handle_drive_io_request(
+            &mut self,
+            _: ironrdp::rdpdr::pdu::efs::ServerDriveIoRequest,
+        ) -> ironrdp::pdu::PduResult<Vec<ironrdp::svc::SvcMessage>> {
+            Ok(Vec::new())
+        }
+    }
+
+    #[test]
+    fn an_answer_that_comes_late_goes_to_the_guest() {
+        let late = Late(vec![ironrdp::svc::SvcMessage::from(vec![0xC5_u8; 4])]);
+        let mut channels = ironrdp::svc::StaticChannelSet::new();
+        channels.insert(Rdpdr::new(Box::new(late), "corral".into()));
+        channels.attach_channel_id(std::any::TypeId::of::<Rdpdr>(), 1005);
+        let mut stage = ActiveStageBuilder {
+            static_channels: channels,
+            user_channel_id: 1002,
+            io_channel_id: 1003,
+            message_channel_id: None,
+            share_id: 0,
+            compression_type: None,
+            enable_server_pointer: false,
+            pointer_software_rendering: false,
+        }
+        .build();
+        let frame = card_answers(&mut stage).unwrap().expect("a frame for the guest");
+        assert!(frame.windows(4).any(|w| w == [0xC5; 4]), "{frame:?}");
+        assert!(card_answers(&mut stage).unwrap().is_none(), "it goes once");
+    }
+
+    #[test]
+    fn a_card_joins_only_a_session_of_the_guests_own_server() {
+        static MADE: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+        fn card() -> Box<dyn RdpdrBackend> {
+            MADE.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Box::new(Late::default())
+        }
+        let channels = |card: Option<Card>, integrated| {
+            let target = Target {
+                url: String::new(),
+                token: None,
+                guest: String::new(),
+                login: Login::default(),
+                trusted: None,
+                integrated,
+                size: (800, 600),
+                card,
+            };
+            let clip = Clip::new(std::sync::mpsc::channel().0);
+            connector(&target, clip, None).unwrap().static_channels.len()
+        };
+        let without = channels(None, false);
+        assert_eq!(channels(Some(card), false), without + 1);
+        assert_eq!(MADE.load(std::sync::atomic::Ordering::SeqCst), 1);
+        assert_eq!(channels(Some(card), true), channels(None, true));
+        assert_eq!(MADE.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
     #[test]
@@ -2037,6 +2155,7 @@ mod tests {
             trusted: None,
             integrated: true,
             size: (1000, 700),
+            card: None,
         };
         let screen = Arc::new(std::sync::Mutex::new((Screen::default(), 0)));
         let theirs = screen.clone();
@@ -2097,6 +2216,7 @@ mod tests {
             trusted,
             integrated: false,
             size: (1000, 700),
+            card: None,
         };
         let go = |t: Target, seconds: u64, keys: Vec<u8>| {
             let (tx, rx) = std::sync::mpsc::channel();

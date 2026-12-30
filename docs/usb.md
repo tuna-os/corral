@@ -96,8 +96,46 @@ A card reader goes to the VM as any USB device does, with two limits:
 - **The reader has one owner.** While the VM has it, your computer cannot use
   it, for example to sign you in.
 
-[RFC-0008](rfc/0008-smart-cards.md) compares ways to pass the card without the
-reader. None of them is built.
+To pass only the card, and keep the reader, see below.
+[RFC-0008](rfc/0008-smart-cards.md) compares the ways to do that.
+
+### A card over Remote Desktop
+
+The GNOME app on Linux can give a Windows guest the smart card of your computer
+over the guest's own Remote Desktop. The reader and its driver stay on your
+computer, and your computer can still use them. Corral's integrated display and
+VNC have no card.
+
+**An admin turns it on.** Set `CORRAL_SMARTCARDS=1` for `corral web`. It is off
+when unset or with any other value. A desktop of a pool with any
+[rule](vdi.md#rules-for-the-clipboard-files-and-devices) gets no card, and
+neither does one whose rules nobody can read.
+
+This setting only tells the Corral app whether to offer the card. The session is
+encrypted up to the guest, so the server cannot stop the smart card option of
+another RDP client.
+
+**A person connects it.** Your computer needs a running `pcscd` and the driver of
+your reader.
+
+1. Open the Remote Desktop console of the guest and select **Sign In…**.
+2. Turn on **Connect Smart Card**. The switch is off each time, and only there
+   when the server allows the card.
+3. Sign in. **Smart card connected** shows above the screen.
+
+**To end it,** select **Disconnect Smart Card**. The session closes, the card is
+reset so that it forgets the PIN, and you can sign in again without it. A command
+that the card is working on finishes first. A new connection never takes the
+card by itself.
+
+The app does not log or store what goes to or comes from the card. The label
+says that the guest may use your card service. It does not say that a reader or
+a card is there: without `pcscd`, the guest gets "no service".
+
+**Not tested:** a real `pcscd`, a real card and reader, a real Windows sign-in or
+any other real guest, and the Flatpak. It is also not confirmed that the
+Flatpak's runtime has `libpcsclite.so.1`; without it the guest gets no card.
+The tests use a fake card service.
 
 ## Security
 
