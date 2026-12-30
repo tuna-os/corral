@@ -46,7 +46,7 @@ func TestGiveImage(t *testing.T) {
 		t.Fatalf("%v, and the pool has %s", err, golden())
 	}
 	// A desktop of a pool has the files of its person.
-	if err := give(ImageForm{From: "desk-1"}, nil); !errors.Is(err, ErrPoolEdit) || golden() != "golden" {
+	if err := give(ImageForm{From: "desk-1"}, nil); !errors.Is(err, ErrTemplateUsed) || golden() != "golden" {
 		t.Fatalf("a desktop as the template: %v", err)
 	}
 	if err := give(ImageForm{From: "nope"}, nil); err == nil || golden() != "golden" {

@@ -46,6 +46,9 @@ const (
 // ErrImageRuns is returned while a pool gets another image.
 var ErrImageRuns = errors.New("the pool is getting a new image already")
 
+// ErrTemplateUsed refuses the desktop of a person as a template.
+var ErrTemplateUsed = errors.New("a desktop cannot be a template, because each new desktop would get the files that are on it")
+
 func GoldenName(pool string) string { return pool + "-golden" }
 
 // NextGoldenName is a free name for a new template of pool: the build must not
@@ -132,7 +135,7 @@ func checkTemplate(namespace, name string) error {
 	case !found:
 		return fmt.Errorf("template VM %q not found in ns/%s", name, namespace)
 	case vm.Metadata.Labels[labelPool] != "":
-		return fmt.Errorf("%w: %s is a desktop of the pool %q, and the new desktops would get what is on it", ErrPoolEdit, name, vm.Metadata.Labels[labelPool])
+		return fmt.Errorf("%w: %s is one of the pool %q", ErrTemplateUsed, name, vm.Metadata.Labels[labelPool])
 	}
 	return nil
 }

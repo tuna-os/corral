@@ -348,23 +348,22 @@ test('an admin gives a pool a new image in the dashboard, and its free desktops 
   const before = uid(`${GIFTS}-1`);
   const button = poolRow(page, GIFTS).getByRole('button', { name: 'New image' });
   await desktops(page);
-  await button.click();
-  await expect(form).toContainText(GOLDEN);
-  const how = form.getByLabel('The new desktops are made from');
-  if (await how.count()) await how.selectOption('template'); // a server that can build
-  await form.getByLabel('Before anybody gets it').selectOption('no');
+  const give = async (template) => {
+    await button.click();
+    await expect(form, 'the form says what the pool has').toContainText(GOLDEN);
+    const how = form.getByLabel('The new desktops are made from');
+    if (await how.count()) await how.selectOption('template'); // a server that can build
+    await form.getByLabel('Before anybody gets it').selectOption('no');
+    await form.getByLabel('Template VM').fill(template);
+    await form.getByRole('button', { name: 'Give it' }).click();
+  };
 
   // A desktop of a pool has the files of a person.
-  await form.getByLabel('Template VM').fill(MEMBERS[0]);
-  await form.getByRole('button', { name: 'Give it' }).click();
+  await give(MEMBERS[0]);
   await expect(poolRow(page, GIFTS)).toContainText('The new image stopped', { timeout: 30_000 });
   expect(uid(`${GIFTS}-1`)).toBe(before);
 
-  await button.click();
-  if (await how.count()) await how.selectOption('template');
-  await form.getByLabel('Before anybody gets it').selectOption('no');
-  await form.getByLabel('Template VM').fill(NEXT);
-  await form.getByRole('button', { name: 'Give it' }).click();
+  await give(NEXT);
   await expect(form, 'an error brings the form back').toHaveCount(0);
   await expect.poll(members, { message: 'what the desktops are made from', timeout: 240_000 })
     .toBe([1, 2].map((n) => `${GIFTS}-${n}=${NEXT}`).join(' '));
