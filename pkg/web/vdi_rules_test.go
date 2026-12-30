@@ -196,6 +196,9 @@ var guestRoutes = map[string][]string{
 		"GET /api/vdi/desktops/{kind}/{ns}/{member}/connect",
 	},
 	"a page that uses /api/vnc and /api/rdp": {"GET /console/{ns}/{name}"},
+	"the number of the desktops, for admins": {
+		"GET /api/vdi/pools/{kind}/{ns}/{pool}/size", "PUT /api/vdi/pools/{kind}/{ns}/{pool}/size",
+	},
 	"the settings with the rules, for admins": {
 		"GET /api/vdi/pools/{kind}/{ns}/{pool}/settings", "PUT /api/vdi/pools/{kind}/{ns}/{pool}/settings",
 	},

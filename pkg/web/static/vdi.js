@@ -15,6 +15,7 @@ export const vdiPoolsURL = '/api/vdi/pools';
 export const vdiDesktopsURL = '/api/vdi/desktops';
 export const vdiClaimURL = (poolId) => `/api/vdi/pools/${idPath(poolId)}/claim`;
 export const vdiSettingsURL = (poolId) => `/api/vdi/pools/${idPath(poolId)}/settings`;
+export const vdiSizeURL = (poolId) => `/api/vdi/pools/${idPath(poolId)}/size`;
 export const vdiDesktopURL = (id, action = '') => `/api/vdi/desktops/${idPath(id)}${action ? `/${action}` : ''}`;
 
 // The guest tab that runs each of the broker's protocols.
@@ -208,6 +209,53 @@ export const othersDesktops = (all, login) => all.filter((d) => d.owner !== logi
 
 // canEditPool says whether the dashboard has a form for the settings of a pool.
 export const canEditPool = (p, me) => !!me?.admin && p.kind === 'vm';
+
+const countProblem = (value) => (/^\d{1,5}$/.test(value) ? '' : 'Enter a number.');
+const DEMAND = 'demand';
+
+// sizeFields is the form with the size of a pool that has this many desktops.
+export function sizeFields(form, members) {
+  const count = (more) => (value, values) => countProblem(value) || more?.(+value, values) || '';
+  const start = (value, otherwise) => String(form.fixed && !value ? otherwise : value);
+  const numbers = [
+    { name: 'min', label: 'At least', inputmode: 'numeric', value: start(form.min, 1), check: count((n) => (n < 1 ? 'A pool has at least 1 desktop.' : '')) },
+    { name: 'max', label: 'At most', inputmode: 'numeric', value: start(form.max, Math.max(1, members)), check: count((n, v) => (n < +v.min ? '“At most” is less than “At least”.' : '')) },
+    {
+      name: 'ready', label: 'Free ones, ready for the next people', inputmode: 'numeric', value: start(form.ready, 1), check: count((n, v) => (n > +v.max ? 'More are ready than the pool can have.' : '')),
+    },
+    {
+      name: 'busy',
+      label: 'Busy hours',
+      value: form.busy,
+      optional: true,
+      placeholder: 'none',
+      hint: 'Such as mon-fri 07:00-10:00 Europe/Berlin. The pool then has more desktops before the people come.',
+      check: (_, v) => (v.busyMin ? '' : 'Enter how many desktops there are at least in the busy hours.'),
+    },
+    {
+      name: 'busyMin', label: 'At least, in the busy hours', inputmode: 'numeric', value: form.busyMin ? String(form.busyMin) : '', optional: true, check: count((n, v) => (v.busy ? '' : 'Enter the busy hours too.')),
+    },
+  ];
+  return [
+    {
+      name: 'how',
+      label: 'Number of desktops',
+      type: 'select',
+      value: form.fixed ? 'fixed' : DEMAND,
+      options: [{ value: 'fixed', label: 'Stays as it is' }, { value: DEMAND, label: 'Follows the demand' }],
+      hint: 'A pool that follows the demand makes desktops when people need them, and deletes free ones. It never deletes one that can have the files of a person.',
+    },
+    ...numbers.map((f) => ({ ...f, only: (v) => v.how === DEMAND })),
+  ];
+}
+
+// poolSize is what goes back to the server.
+export function poolSize(form, answers) {
+  if (answers.how !== DEMAND) return { version: form.version, fixed: true, min: 0, max: 0, ready: 0, busy: '', busyMin: 0 };
+  return {
+    version: form.version, fixed: false, min: +answers.min, max: +answers.max, ready: +answers.ready, busy: answers.busy, busyMin: +answers.busyMin,
+  };
+}
 
 const lines = (text) => text.split('\n').map((s) => s.trim()).filter(Boolean);
 const timeProblem = (value) => (/^(0|(\d+(\.\d+)?(h|m|s))+)$/.test(value) ? '' : 'Enter a time such as 30m or 4h.');

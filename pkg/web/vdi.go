@@ -216,6 +216,8 @@ func registerVDIRoutes(mux *http.ServeMux) {
 	mux.HandleFunc("POST /api/vdi/pools/{kind}/{ns}/{pool}/claim", vdiRoute(handleVDIClaim))
 	mux.HandleFunc("GET /api/vdi/pools/{kind}/{ns}/{pool}/settings", vdiRoute(handleVDIPoolForm))
 	mux.HandleFunc("PUT /api/vdi/pools/{kind}/{ns}/{pool}/settings", vdiRoute(handleVDIPoolEdit))
+	mux.HandleFunc("GET /api/vdi/pools/{kind}/{ns}/{pool}/size", vdiRoute(handleVDIPoolSize))
+	mux.HandleFunc("PUT /api/vdi/pools/{kind}/{ns}/{pool}/size", vdiRoute(handleVDIPoolResize))
 	mux.HandleFunc("GET /api/vdi/desktops", vdiRoute(handleVDIDesktops))
 	mux.HandleFunc("GET /api/vdi/desktops/{kind}/{ns}/{member}", vdiRoute(handleVDIDesktop))
 	mux.HandleFunc("POST /api/vdi/desktops/{kind}/{ns}/{member}/start", vdiRoute(handleVDIStart))
@@ -297,13 +299,47 @@ func handleVDIPoolForm(w http.ResponseWriter, r *http.Request, b *vdi.Broker, a 
 // GET answered, with the changes. 412 when somebody else changed them meanwhile.
 func handleVDIPoolEdit(w http.ResponseWriter, r *http.Request, b *vdi.Broker, a vdi.Actor) {
 	var form vdi.PoolEdit
-	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
-	d.DisallowUnknownFields() // a setting that nobody keeps must not look saved
-	if err := d.Decode(&form); err != nil {
-		errResp(w, http.StatusBadRequest, fmt.Errorf("%w: %w", vdi.ErrPoolEdit, err))
+	if !readForm(w, r, &form) {
 		return
 	}
 	done, err := b.EditPool(a, poolRef(r), form)
+	if err != nil {
+		errResp(w, vdiStatus(err), err)
+		return
+	}
+	jsonResp(w, http.StatusOK, done)
+}
+
+// readForm reads a form into to, or answers that it cannot.
+func readForm(w http.ResponseWriter, r *http.Request, to any) bool {
+	d := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20))
+	d.DisallowUnknownFields() // a setting that nobody keeps must not look saved
+	if err := d.Decode(to); err != nil {
+		errResp(w, http.StatusBadRequest, fmt.Errorf("%w: %w", vdi.ErrPoolEdit, err))
+		return false
+	}
+	return true
+}
+
+// GET /api/vdi/pools/{kind}/{ns}/{pool}/size — whether a VM pool follows the
+// demand, and between which numbers. For admins.
+func handleVDIPoolSize(w http.ResponseWriter, r *http.Request, b *vdi.Broker, a vdi.Actor) {
+	form, err := b.PoolSize(a, poolRef(r))
+	if err != nil {
+		errResp(w, vdiStatus(err), err)
+		return
+	}
+	jsonResp(w, http.StatusOK, form)
+}
+
+// PUT /api/vdi/pools/{kind}/{ns}/{pool}/size — change that. The broker makes and
+// deletes the desktops after the answer.
+func handleVDIPoolResize(w http.ResponseWriter, r *http.Request, b *vdi.Broker, a vdi.Actor) {
+	var form vdi.PoolSize
+	if !readForm(w, r, &form) {
+		return
+	}
+	done, err := b.SizePool(a, poolRef(r), form)
 	if err != nil {
 		errResp(w, vdiStatus(err), err)
 		return
