@@ -5,7 +5,7 @@ import './dom-stub.mjs';
 import assert from 'node:assert/strict';
 import { afterEach, describe, test } from 'node:test';
 
-import { deskMarkup, opensItself, otherPools } from '../static/content/desk.js';
+import { autoOpener, deskMarkup, otherPools } from '../static/content/desk.js';
 import { allowed, home, onDesk } from '../static/ui/desk.js';
 
 const at = (pathname) => { globalThis.location = { pathname }; };
@@ -60,14 +60,6 @@ describe('the cards', () => {
     assert.match(show({ mine: [desk({ release: 'yes' })] }), /Give it back/);
     assert.doesNotMatch(show({ mine: [desk({ release: 'no' })] }), /Give it back/);
   });
-  test('the only desktop opens by itself, unless there is something to read', () => {
-    for (const running of [true, false]) assert.equal(opensItself([desk({ running })])?.member, 'office-1');
-    assert.equal(opensItself([]), null);
-    assert.equal(opensItself([desk(), desk({ id: 'vm/desks/lab-1' })]), null);
-    for (const over of [{ updating: true }, { updateReady: 'v2' }, { accessError: 'x' }, { waiting: true }, { startError: 'x' }]) {
-      assert.equal(opensItself([desk(over)]), null, JSON.stringify(over));
-    }
-  });
   test('an update that waits is offered', () => {
     assert.match(show({ mine: [desk({ updateReady: true })] }), /data-vdi-update/);
     assert.doesNotMatch(show({ mine: [desk()] }), /data-vdi-update/);
@@ -79,5 +71,34 @@ describe('the cards', () => {
   });
   test('names are text', () => {
     assert.doesNotMatch(show({ mine: [desk({ member: '<img src=x>' })], pools: [pool({ name: '<b>x</b>' })] }), /<img|<b>x/);
+  });
+});
+
+describe('the only desktop opens by itself', () => {
+  const first = (mine, hash = '') => autoOpener(hash)(mine);
+  test('when it runs, and when it must start first', () => {
+    for (const over of [{}, { running: false }, { running: false, waiting: true }, { updateReady: true }, { updateReady: true, updateBy: '2999-01-01T00:00:00Z' }]) {
+      const d = desk(over);
+      assert.equal(first([d]), d);
+    }
+  });
+  test('once after the page loads', () => {
+    const open = autoOpener('');
+    assert.ok(open([desk()]));
+    assert.equal(open([desk()]), null);
+  });
+  test('not when the person comes back: the address then names a screen', () => {
+    for (const hash of ['#sel=desktops', '#sel=vm://desks/office-1&tab=rdp']) assert.equal(first([desk()], hash), null);
+  });
+  test('not while it updates, or when the person may not open it', () => {
+    for (const over of [{ updating: true }, { updateReady: true, updateAccepted: true }, { updateReady: true, updateBy: '2020-01-01T00:00:00Z' }, { accessError: 'you are not on the list' }]) {
+      assert.equal(first([desk(over)]), null);
+    }
+  });
+  test('not with two, and none is claimed or opened later with none', () => {
+    assert.equal(first([desk(), desk({ id: 'vm/desks/lab-1' })]), null);
+    const open = autoOpener('');
+    assert.equal(open([]), null);
+    assert.equal(open([desk()]), null);
   });
 });

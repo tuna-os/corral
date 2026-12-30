@@ -9,6 +9,7 @@
 package vdi
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -577,8 +578,8 @@ func waitForVMWhile(ns, name string, timeout time.Duration, goOn func() error) e
 		if client.VMExists(name) {
 			return nil
 		}
-		if cloneFailed(ns, name) {
-			return fmt.Errorf("KubeVirt could not make the clone %q: see kubectl describe vmclone -n %s", name, ns)
+		if err := cloneFailed(ns, name); err != nil {
+			return err
 		}
 		if time.Now().After(deadline) {
 			return fmt.Errorf("timed out after %s waiting for the clone to produce VM %q", timeout, name)
@@ -590,12 +591,75 @@ func waitForVMWhile(ns, name string, timeout time.Duration, goOn func() error) e
 	}
 }
 
-// cloneFailed reports whether the newest clone into the VM name has failed. An
-// error counts as not failed: the caller asks again.
-func cloneFailed(ns, name string) bool {
+// cloneFailed returns an error if the newest clone into the VM name has failed.
+// A failed read counts as not failed: the caller asks again.
+func cloneFailed(ns, name string) error {
 	out, err := run("kubectl", "get", "vmclone", "-n", ns, "-l", kubevirt.VMLabel+"="+name,
-		"--sort-by=.metadata.creationTimestamp", "-o", "jsonpath={.items[-1:].status.phase}")
-	return err == nil && strings.TrimSpace(string(out)) == "Failed"
+		"--sort-by=.metadata.creationTimestamp", "-o",
+		"jsonpath={.items[-1:].status.phase}/{.items[-1:].status.snapshotName}/{.items[-1:].status.restoreName}")
+	if err != nil {
+		return nil
+	}
+	f := strings.Split(strings.TrimSpace(string(out))+"//", "/")
+	why := ""
+	if f[0] != "Failed" {
+		if why = cloneStepFailure(ns, f[0], f[1], f[2]); why == "" {
+			return nil
+		}
+		why = ": " + why
+	}
+	return fmt.Errorf("KubeVirt could not make the clone %q%s: see kubectl describe vmclone -n %s", name, why, ns)
+}
+
+// cloneStepFailure says why the snapshot or the restore that a clone waits for
+// has failed for good: the clone itself does not say so, and stays in its phase.
+// It returns "" if that did not fail, or cannot be read.
+func cloneStepFailure(ns, phase, snapshot, restore string) string {
+	kind, object := "vmsnapshot", snapshot
+	switch phase {
+	case "SnapshotInProgress":
+	case "RestoreInProgress", "CreatingTargetVM": // a failed restore passes for a ready one
+		kind, object = "vmrestore", restore
+	default:
+		return ""
+	}
+	if object == "" {
+		return ""
+	}
+	out, err := run("kubectl", "get", kind, object, "-n", ns, "-o", "json")
+	if err != nil {
+		return ""
+	}
+	var o struct {
+		Status struct {
+			Phase string `json:"phase"` // a restore has none
+			Error struct {
+				Message string `json:"message"`
+			} `json:"error"`
+			Conditions []struct {
+				Type    string `json:"type"`
+				Status  string `json:"status"`
+				Message string `json:"message"`
+				Reason  string `json:"reason"`
+			} `json:"conditions"`
+		} `json:"status"`
+	}
+	if json.Unmarshal(out, &o) != nil {
+		return ""
+	}
+	failed, message := o.Status.Phase == "Failed", o.Status.Error.Message
+	for _, c := range o.Status.Conditions {
+		if c.Type == "Failure" && c.Status == "True" {
+			failed = true
+			if message == "" {
+				message = cmp.Or(c.Reason, c.Message)
+			}
+		}
+	}
+	if !failed {
+		return ""
+	}
+	return strings.TrimSuffix(fmt.Sprintf("%s %s failed: %s", kind, object, message), ": ")
 }
 
 // labelMember writes a member's presentation state: the pool label and, for
@@ -1226,7 +1290,9 @@ func cloneRuns(namespace, golden, member string) (bool, error) {
 				} `json:"source"`
 			} `json:"spec"`
 			Status struct {
-				Phase string `json:"phase"`
+				Phase        string `json:"phase"`
+				SnapshotName string `json:"snapshotName"`
+				RestoreName  string `json:"restoreName"`
 			} `json:"status"`
 		} `json:"items"`
 	}
@@ -1238,7 +1304,8 @@ func cloneRuns(namespace, golden, member string) (bool, error) {
 	}
 	c := list.Items[0]
 	return c.Spec.Source.Name == golden && c.Status.Phase != "Failed" && c.Status.Phase != "Succeeded" &&
-		time.Since(c.Metadata.Created) < poolCloneTimeout, nil
+		time.Since(c.Metadata.Created) < poolCloneTimeout &&
+		cloneStepFailure(namespace, c.Status.Phase, c.Status.SnapshotName, c.Status.RestoreName) == "", nil
 }
 
 // removeVM deletes a member with its own disks, and waits until it is gone: a

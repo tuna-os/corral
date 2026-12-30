@@ -166,6 +166,12 @@ desktop sees its screen at once, unless there is something to read or to choose 
 who may do what is the same at every address. Use it for the start page of a browser or
 of a PC that only shows desktops, and send people links to it.
 
+A person with exactly one desktop does not have to select **Open**: `/desk` opens it
+once when the page loads, and starts it first when it is off. It does not when they
+come back from the desktop or reload the page, when an update runs, is accepted or is past
+its deadline, or when they may not open it. With no desktop it claims none. No setting turns
+this off; a link to `/desk#sel=desktops` shows the page and opens nothing.
+
 ### Configuration
 
 | Variable | Meaning |
@@ -195,6 +201,9 @@ namespace. `deploy/corral-web.yaml` grants the VM and Lease rules.
 - For ephemeral VM pools: `create`, `delete`, `get` and `list` of
   `clone.kubevirt.io` `virtualmachineclones`, and `delete` of the VM and of
   what belongs to it.
+- For VM pools: `get` of `snapshot.kubevirt.io` `virtualmachinesnapshots` and
+  `virtualmachinerestores`, so that a clone that cannot finish ends the wait.
+  Without it, the wait ends only at its timeout.
 - `configmaps` `get`/`list`, for the [settings](#settings-of-a-pool) of VM pools and
   for CT pools. Without it, only admins get desktops.
 - For CT pools: the `pods`, `services`, and
