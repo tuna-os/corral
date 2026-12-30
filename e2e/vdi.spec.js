@@ -64,7 +64,8 @@ test.beforeAll(async ({ browser }, info) => {
         name: `${GIFTS}-1`,
         namespace: NS,
         labels: { 'corral.dev/vdi-pool': GIFTS, 'corral.dev/vdi-mode': 'ephemeral' },
-        annotations: { 'corral.dev/vdi-home': '{"size":"1Gi"}', 'corral.dev/vdi-accounts': 'true' },
+        // Without the name of a template, Corral does not take it for an ephemeral pool.
+        annotations: { 'corral.dev/vdi-home': '{"size":"1Gi"}', 'corral.dev/vdi-accounts': 'true', 'corral.dev/vdi-golden': 'e2e-no-template' },
       },
     ].map((metadata) => ({
       apiVersion: 'kubevirt.io/v1',
@@ -285,6 +286,7 @@ test('an admin says in the dashboard who may use a pool, and nobody else can', a
   await form.getByLabel('USB devices').check();
   await form.getByLabel('Close the screen').fill('30m');
   await form.getByRole('button', { name: 'Save' }).click();
+  await expect(form, 'an error brings the form back').toHaveCount(0);
   await expect(poolRow(page, GIFTS)).toContainText(`${ANA} and admins`);
   await expect(poolRow(page, GIFTS)).toContainText('Off in this pool: USB devices');
   expect(spec()).toMatchObject({ allow: [ANA], rules: { usb: 'off' }, idle: '30m' });
