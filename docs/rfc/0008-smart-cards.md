@@ -2,8 +2,9 @@
 
 **Status:** Accepted in part (decided for the maintainer on 2026-12-29). The
 GNOME app can answer the card calls of way B for
-[#1067](https://github.com/tuna-os/corral/issues/1067), but it does not use a
-card yet. Nothing else is built ([decisions](#decisions)).
+[#1067](https://github.com/tuna-os/corral/issues/1067) and has a PC/SC part for
+Linux, but no session uses it yet. That part has not been run with a real
+`pcscd` or card. Nothing else is built ([decisions](#decisions)).
 **Date:** 2026-12-29
 **Tracks:** [#1061](https://github.com/tuna-os/corral/issues/1061)
 
