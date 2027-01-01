@@ -52,6 +52,18 @@
       "matchFileNames": ["display/e2e/guest/Containerfile"],
       "matchPackageNames": ["docker.io/library/ubuntu"],
       "allowedVersions": "/^24\\.04$/"
+    },
+    {
+      "description": "The display images are built on one KubeVirt version, which displayKubeVirt in pkg/kubevirt/display.go, virtctl and the cluster jobs name too (TestDisplayVersions); a person moves them together and passes the kubevirt-display cluster job",
+      "matchManagers": ["dockerfile"],
+      "matchPackageNames": ["quay.io/kubevirt/sidecar-shim", "quay.io/kubevirt/virt-launcher"],
+      "allowedVersions": "/^v1\\.8\\.2$/"
+    },
+    {
+      "description": "The GNOME app's rune must be the revision that its rune-adwaita (adw) pins, or Cargo builds two copies and it does not compile; Renovate moves them to different ones, so a person moves both together",
+      "matchFileNames": ["desktop/gnome/Cargo.toml"],
+      "matchDepNames": ["adw", "rune"],
+      "enabled": false
     }
   ]
 }

@@ -62,8 +62,8 @@ pub fn with_dbus_display(xml: &str, vmi: &str, bus: &str, keys: &str) -> Result<
         let event = reader.read_event().context("the VM's XML is not valid")?;
         match &event {
             Event::Eof => break,
-            Event::Start(e) if e.name().as_ref() == b"video" => video = true,
-            Event::End(e) if e.name().as_ref() == b"video" => video = false,
+            Event::Start(e) if e.name().as_ref() == "video" => video = true,
+            Event::End(e) if e.name().as_ref() == "video" => video = false,
             Event::Start(e) | Event::Empty(e) if any_card && video && plain_vga(e)? => {
                 let mut card = BytesStart::new("model");
                 card.push_attribute(("type", "virtio"));
@@ -84,42 +84,39 @@ pub fn with_dbus_display(xml: &str, vmi: &str, bus: &str, keys: &str) -> Result<
             }
             Event::Empty(e) if ours(e) => continue,
             _ if skip > 0 => continue,
-            Event::Start(e) | Event::Empty(e) if e.name().as_ref() == b"sound" => sound = true,
-            Event::Start(e) if e.name().as_ref() == b"type" => {
+            Event::Start(e) | Event::Empty(e) if e.name().as_ref() == "sound" => sound = true,
+            Event::Start(e) if e.name().as_ref() == "type" => {
                 let arch = e.try_get_attribute("arch")?;
-                pc |= arch.is_some_and(|a| a.value.as_ref() == b"x86_64");
+                pc |= arch.is_some_and(|a| a.value.as_ref() == "x86_64");
             }
-            Event::Start(e) | Event::Empty(e) if e.name().as_ref() == b"target" => {
+            Event::Start(e) | Event::Empty(e) if e.name().as_ref() == "target" => {
                 // QEMU takes one port with this name.
                 let name = e.try_get_attribute("name")?;
-                let is = |port: &str| {
-                    name.as_ref()
-                        .is_some_and(|n| n.value.as_ref() == port.as_bytes())
-                };
+                let is = |port: &str| name.as_ref().is_some_and(|n| n.value.as_ref() == port);
                 agent |= is(AGENT);
                 folder &= !is(FOLDER);
             }
             // Two of these are one too many for KubeVirt.
-            Event::Empty(e) if !env && e.name().as_ref() == COMMANDLINE.as_bytes() => {
+            Event::Empty(e) if !env && e.name().as_ref() == COMMANDLINE => {
                 env = true;
                 writer.write_event(Event::Start(e.borrow()))?;
                 variable(&mut writer, keys)?;
                 writer.write_event(Event::End(e.to_end()))?;
                 continue;
             }
-            Event::Start(e) if !env && e.name().as_ref() == COMMANDLINE.as_bytes() => {
+            Event::Start(e) if !env && e.name().as_ref() == COMMANDLINE => {
                 env = true;
                 writer.write_event(event.borrow())?;
                 variable(&mut writer, keys)?;
                 continue;
             }
-            Event::End(e) if !env && e.name().as_ref() == b"domain" => {
+            Event::End(e) if !env && e.name().as_ref() == "domain" => {
                 writer
                     .create_element(COMMANDLINE)
                     .with_attribute(("xmlns:qemu", "http://libvirt.org/schemas/domain/qemu/1.0"))
                     .write_inner_content(|w| variable(w, keys))?;
             }
-            Event::End(e) if e.name().as_ref() == b"devices" => {
+            Event::End(e) if e.name().as_ref() == "devices" => {
                 display(&mut writer, bus)?;
                 if !agent {
                     port(&mut writer, AGENT, PORT)?;
@@ -148,14 +145,14 @@ pub fn with_dbus_display(xml: &str, vmi: &str, bus: &str, keys: &str) -> Result<
 /// What this program writes anew. A sound card without a way for the sound
 /// keeps the VM from starting.
 fn ours(e: &BytesStart) -> bool {
-    matches!(e.name().as_ref(), b"graphics" | b"audio")
+    matches!(e.name().as_ref(), "graphics" | "audio")
 }
 
 /// A card that KubeVirt gives to each VM of a PC.
 fn plain_vga(e: &BytesStart) -> Result<bool> {
     let kind = e.try_get_attribute("type")?;
-    Ok(e.name().as_ref() == b"model"
-        && kind.is_some_and(|t| matches!(t.value.as_ref(), b"vga" | b"bochs")))
+    Ok(e.name().as_ref() == "model"
+        && kind.is_some_and(|t| matches!(t.value.as_ref(), "vga" | "bochs")))
 }
 
 const COMMANDLINE: &str = "qemu:commandline";
