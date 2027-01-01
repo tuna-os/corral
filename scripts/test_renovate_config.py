@@ -24,6 +24,26 @@ class RunnerImageHold(unittest.TestCase):
         self.assertFalse(allowed.search("26.04"))
         self.assertIn("bootc install", hold["description"])
 
+class GuestImageHold(unittest.TestCase):
+    def test_the_desktop_test_image_stays_on_ubuntu_24_04(self):
+        path = "display/e2e/desktop/Containerfile"
+        # The hold goes when the image no longer needs it.
+        containerfile = ROOT.joinpath(path).read_text()
+        self.assertIn("FROM docker.io/library/ubuntu:24.04@", containerfile)
+        self.assertIn("linux-modules-extra", containerfile)
+        rules = json.loads(ROOT.joinpath("renovate.json").read_text())["packageRules"]
+        holds = [r for r in rules if r.get("matchFileNames") == [path]]
+        self.assertEqual(len(holds), 1)
+        hold = holds[0]
+        self.assertEqual(hold["matchPackageNames"], ["docker.io/library/ubuntu"])
+        allowed = re.compile(hold["allowedVersions"].strip("/"))
+        self.assertTrue(allowed.search("24.04"))
+        self.assertFalse(allowed.search("26.04"))
+        self.assertIn("linux-modules-extra", hold["description"])
+        # Digest updates of 24.04 still come through.
+        self.assertNotIn("enabled", hold)
+        self.assertNotIn("matchUpdateTypes", hold)
+
 
 if __name__ == "__main__":
     unittest.main()
