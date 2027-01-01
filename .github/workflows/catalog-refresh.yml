@@ -6,6 +6,7 @@ on:
       - scripts/regen-catalog.py
       - scripts/test_regen_catalog.py
       - renovate.json
+      - scripts/test_renovate_config.py
       - .github/workflows/catalog-refresh.yml
   schedule:
     - cron: "37 6 * * 2"
@@ -28,6 +29,8 @@ jobs:
           persist-credentials: false
       - name: Test catalog generator
         run: python3 -m unittest discover -s scripts -p test_regen_catalog.py
+      - name: Test Renovate holds
+        run: python3 -m unittest discover -s scripts -p test_renovate_config.py
       - uses: actions/setup-node@v7.2.0
         with:
           node-version: 26
