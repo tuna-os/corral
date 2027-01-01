@@ -54,6 +54,12 @@
       "allowedVersions": "/^24\\.04$/"
     },
     {
+      "description": "The desktop test guest installs linux-modules-extra for its kernel, and Ubuntu 26.04 publishes no such package; moving it to a newer Ubuntu means changing the Containerfile and passing the gnome-monitors job",
+      "matchFileNames": ["display/e2e/desktop/Containerfile"],
+      "matchPackageNames": ["docker.io/library/ubuntu"],
+      "allowedVersions": "/^24\\.04$/"
+    },
+    {
       "description": "The display images are built on one KubeVirt version, which displayKubeVirt in pkg/kubevirt/display.go, virtctl and the cluster jobs name too (TestDisplayVersions); a person moves them together and passes the kubevirt-display cluster job",
       "matchManagers": ["dockerfile"],
       "matchPackageNames": ["quay.io/kubevirt/sidecar-shim", "quay.io/kubevirt/virt-launcher"],
