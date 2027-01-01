@@ -64,6 +64,14 @@
       "matchFileNames": ["desktop/gnome/Cargo.toml"],
       "matchDepNames": ["adw", "rune"],
       "enabled": false
+    },
+    {
+      "description": "The VDI desktop job in ci.yml stays on ubuntu-24.04: on 26.04 `bootc install` fails for some of its images (root partition 3 has type <none>)",
+      "matchDatasources": ["github-runners"],
+      "matchPackageNames": ["ubuntu"],
+      "matchFileNames": [".github/workflows/ci.yml"],
+      "matchCurrentValue": "24.04",
+      "allowedVersions": "/^24\\.04$/"
     }
   ]
 }
