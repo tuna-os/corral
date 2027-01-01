@@ -728,7 +728,7 @@ jobs:
       - uses: sigstore/cosign-installer@v4.1.4
         if: github.ref == 'refs/heads/main'
         with:
-          cosign-release: v3.1.6
+          cosign-release: v3.1.7
       - uses: anchore/sbom-action/download-syft@v0.24.4
         if: github.ref == 'refs/heads/main'
         id: syft
@@ -804,7 +804,7 @@ jobs:
       - uses: sigstore/cosign-installer@v4.1.4
         if: steps.tag.outputs.missing
         with:
-          cosign-release: v3.1.6
+          cosign-release: v3.1.7
       - uses: anchore/sbom-action/download-syft@v0.24.4
         if: steps.tag.outputs.missing
         id: syft
@@ -920,7 +920,7 @@ jobs:
           go-version-file: go.mod
       - uses: sigstore/cosign-installer@v4.1.4
         with:
-          cosign-release: v3.1.6
+          cosign-release: v3.1.7
       - uses: anchore/sbom-action/download-syft@v0.24.4
         id: syft
 
@@ -1011,7 +1011,7 @@ jobs:
           go-version-file: go.mod
       - uses: sigstore/cosign-installer@v4.1.4
         with:
-          cosign-release: v3.1.6
+          cosign-release: v3.1.7
       - uses: anchore/sbom-action/download-syft@v0.24.4
         id: syft
 
