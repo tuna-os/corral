@@ -138,6 +138,23 @@ func TestStopSwtpm_LeavesTheDaemonOfAnotherVM(t *testing.T) {
 	}
 }
 
+// An exiting process loses its command line before it turns into a zombie.
+// Stop must go on waiting for it, not take it for some other process.
+func TestSwtpm_ExitingDaemonWithoutCommandLineIsStillRunning(t *testing.T) {
+	fakeSwtpm(t, "0")
+	withVMHome(t)
+	t.Cleanup(func() { _ = StopSwtpm("win") })
+	if err := StartSwtpm("win"); err != nil {
+		t.Fatal(err)
+	}
+	original := procCmdline
+	procCmdline = func(int) ([]byte, error) { return nil, nil }
+	t.Cleanup(func() { procCmdline = original })
+	if _, alive := tpmPID("win"); !alive {
+		t.Fatal("a daemon that is still exiting was reported gone")
+	}
+}
+
 // After a crash or a host reboot the pid file can name a PID that now
 // belongs to some unrelated process. Stopping the VM must not kill it.
 func TestStopSwtpm_StalePidFileNeverSignalsAnotherProcess(t *testing.T) {
