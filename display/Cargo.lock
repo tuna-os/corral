@@ -4570,9 +4570,9 @@ dependencies = [
 
 [[package]]
 name = "yuv"
-version = "0.8.23"
+version = "0.8.24"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "617aa725cf8a3c24f6d1664de9f8f778335e82c07f3e6ecf5630cb7bf2df8810"
+checksum = "2e26498f3b7af1165e444bc9e96dd1878218e8803852c845d9db6ece517efcdd"
 dependencies = [
  "num-traits",
 ]
